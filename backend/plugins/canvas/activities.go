@@ -27,13 +27,16 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
 
 type DeepLinkOut struct {
-	Course     string `json:"course"`
-	Team       string `json:"team"`
+	Course string `json:"course"`
+	// Who the LMS says is placing, and whether they connected an account.
+	Person     string `json:"person"`
+	Connected  bool   `json:"connected" doc:"Whether the teacher connected an account of the platform; until then they can do nothing else."`
 	Authorized bool   `json:"authorized" doc:"Whether the teacher allowed the platform to read their course files."`
 	// Whether the platform can read course files at all.
 	Files bool `json:"files" doc:"Whether the platform can read course files at all: it has a developer key for the REST API."`
@@ -71,71 +74,126 @@ type ActivityOut struct {
 	Workspace *workspace.WorkspaceOut `json:"workspace" doc:"The caller's workspace for it, if they have one."`
 }
 
-// deepLink is a teacher's placing in progress, which only they may continue.
-func (c *Canvas) deepLink(ctx context.Context, actor *authz.Principal, id string) (DeepLink, store.CanvasPlatform, error) {
+// launchOf is what a launch said, while it is kept.
+func (c *Canvas) launchOf(ctx context.Context, id string) (Launch, store.CanvasPlatform, error) {
 	client := c.d.Bus.Client
-	raw, err := client.Do(ctx, client.B().Get().Key(c.deepLinkKey(id)).Build()).ToString()
-	var session DeepLink
-	if err != nil || json.Unmarshal([]byte(raw), &session) != nil || session.User != actor.ID {
-		return session, store.CanvasPlatform{}, apierr.NotFound("not_found", "placing the activity expired; start again from the LMS")
+	raw, err := client.Do(ctx, client.B().Get().Key(c.launchedKey(id)).Build()).ToString()
+	var l Launch
+	if err != nil || json.Unmarshal([]byte(raw), &l) != nil {
+		return l, store.CanvasPlatform{}, apierr.NotFound("not_found", "the launch expired; start again from the LMS")
 	}
-	p, err := store.New(c.d.Pool).GetPlatform(ctx, session.Platform)
-	return session, p, err
+	p, err := store.New(c.d.Pool).GetPlatform(ctx, l.Platform)
+	return l, p, err
+}
+
+// placing is a teacher placing an activity, and the account they connected,
+// none until they do: the picker's link stands for them inside the LMS's
+// frame, where the platform's session does not reach.
+func (c *Canvas) placing(ctx context.Context, tx *db.Tx, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
+	l, p, err := c.launchOf(ctx, id)
+	if err == nil && l.ReturnURL == "" {
+		err = apierr.NotFound("not_found", "the launch expired; start again from the LMS")
+	}
+	if err != nil {
+		return l, p, nil, err
+	}
+	person, err := store.New(tx).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
+	if db.IsNotFound(err) {
+		return l, p, nil, nil
+	}
+	if err != nil {
+		return l, p, nil, err
+	}
+	u, err := user.Get(ctx, tx, person.UserID, false)
+	if err != nil {
+		return l, p, nil, err
+	}
+	if u.Status != "active" {
+		return l, p, nil, apierr.Forbidden("account_inactive", "account is not active")
+	}
+	actor, err := user.Principal(ctx, tx, u)
+	return l, p, actor, err
+}
+
+// placer is the account placing, which must be connected.
+func (c *Canvas) placer(ctx context.Context, tx *db.Tx, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
+	l, p, actor, err := c.placing(ctx, tx, id)
+	if err == nil && actor == nil {
+		err = apierr.Conflict("canvas_not_connected", "connect your account of the platform first")
+	}
+	return l, p, actor, err
 }
 
 func (c *Canvas) activityRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "canvas") }
 
-	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}", "get_canvas_deep_link"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}", "get_canvas_deep_link"), api.Public,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
 		},
 		) (*api.Body[DeepLinkOut], error) {
-			session, p, err := c.deepLink(ctx, r.Actor, in.ID)
+			l, p, actor, err := c.placing(ctx, r.Tx, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			_, err = store.New(r.Tx).GetToken(ctx, store.GetTokenParams{UserID: r.Actor.ID, PlatformID: p.ID})
-			if err != nil && !db.IsNotFound(err) {
-				return nil, err
-			}
-			return api.Reply(DeepLinkOut{
-				Course: session.Course, Team: session.Team.String(), Authorized: err == nil,
+			out := DeepLinkOut{
+				Course: l.Course, Person: cmpOr(l.Name, l.Email), Connected: actor != nil,
 				Files: p.APIClientID != "" && p.APIClientSecret != nil,
-			}), nil
+			}
+			if actor != nil {
+				_, err = store.New(r.Tx).GetToken(ctx, store.GetTokenParams{UserID: actor.ID, PlatformID: p.ID})
+				out.Authorized = err == nil
+				if db.IsNotFound(err) {
+					err = nil
+				}
+			}
+			return api.Reply(out), err
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/canvas/deep-links/{id}/authorize", "authorize_canvas_files"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/canvas/deep-links/{id}/authorize", "authorize_canvas_files"), api.Public,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
 		},
 		) (*api.Body[struct {
 			URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
 		}], error) {
-			_, p, err := c.deepLink(ctx, r.Actor, in.ID)
+			_, p, actor, err := c.placer(ctx, r.Tx, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			address, err := c.authorization(ctx, r.Actor.ID, p)
+			address, err := c.authorization(ctx, actor.ID, p)
 			return api.Reply(struct {
 				URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
 			}{address}), err
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}/files", "list_canvas_files"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}/templates", "list_canvas_templates"), api.Public,
+		func(ctx context.Context, r *api.Request, in *struct {
+			ID string `path:"id"`
+		},
+		) (*api.Body[[]template.TemplateOut], error) {
+			_, _, actor, err := c.placer(ctx, r.Tx, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			usable, err := template.UsableBy(ctx, r.Tx, actor, 100)
+			return api.Reply(usable), err
+		})
+
+	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}/files", "list_canvas_files"), api.Public,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
 		},
 		) (*api.Body[[]File], error) {
-			session, p, err := c.deepLink(ctx, r.Actor, in.ID)
+			l, p, actor, err := c.placer(ctx, r.Tx, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			course, err := store.New(r.Tx).CourseOfTeam(ctx, session.Team)
+			course, err := store.New(r.Tx).GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
 			if err != nil {
 				return nil, err
 			}
-			token, err := c.token(ctx, r.Actor.ID, p)
+			token, err := c.token(ctx, actor.ID, p)
 			if err != nil {
 				return nil, err
 			}
@@ -151,17 +209,21 @@ func (c *Canvas) activityRoutes(a *api.API) {
 
 	place := op(http.MethodPost, "/v1/canvas/deep-links/{id}", "place_canvas_activity")
 	place.Description = "Make an activity of the course and answer the LMS with a link to it, signed by the platform."
-	api.Register(a, place, api.Authenticated,
+	api.Register(a, place, api.Public,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID   string `path:"id"`
 			Body ActivityIn
 		},
 		) (*api.Body[Placed], error) {
-			session, p, err := c.deepLink(ctx, r.Actor, in.ID)
+			session, p, actor, err := c.placer(ctx, r.Tx, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			if _, err := template.Usable(ctx, r.Tx, r.Actor, in.Body.TemplateID); err != nil {
+			course, err := store.New(r.Tx).GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: session.Context})
+			if err != nil {
+				return nil, err
+			}
+			if _, err := template.Usable(ctx, r.Tx, actor, in.Body.TemplateID); err != nil {
 				return nil, err
 			}
 			listed, err := json.Marshal(in.Body.Files)
@@ -169,8 +231,8 @@ func (c *Canvas) activityRoutes(a *api.API) {
 				return nil, err
 			}
 			created, err := store.New(r.Tx).CreateActivity(ctx, store.CreateActivityParams{
-				TeamID: session.Team, Title: in.Body.Title, TemplateID: &in.Body.TemplateID, CPUm: in.Body.CPUm,
-				MemoryMB: in.Body.MemoryMB, Files: listed, CreatedBy: &r.Actor.ID,
+				TeamID: course.TeamID, Title: in.Body.Title, TemplateID: &in.Body.TemplateID, CPUm: in.Body.CPUm,
+				MemoryMB: in.Body.MemoryMB, Files: listed, CreatedBy: &actor.ID,
 			})
 			if err != nil {
 				return nil, err
@@ -197,9 +259,9 @@ func (c *Canvas) activityRoutes(a *api.API) {
 				return nil, err
 			}
 			client := c.d.Bus.Client
-			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.deepLinkKey(in.ID)).Build()) })
-			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, r.Actor,
-				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "team": session.Team})
+			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.launchedKey(in.ID)).Build()) })
+			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, actor,
+				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "team": course.TeamID})
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/canvas/activities/{id}", "get_canvas_activity"), api.Authenticated,

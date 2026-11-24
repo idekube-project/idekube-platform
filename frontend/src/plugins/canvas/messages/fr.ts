@@ -2,6 +2,7 @@ export default {
   title: 'Canvas',
   description:
     'Permet aux enseignants de placer des activités avec leurs fichiers de cours dans Canvas, et toute plateforme LTI 1.3, d’où les étudiants arrivent dans un espace de travail.',
+  tabs: { canvas: 'Canvas' },
   nav: { canvas: 'Canvas' },
   platform: 'Plateforme',
   files: 'Fichiers du cours',
@@ -22,7 +23,6 @@ export default {
   apiHint:
     'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est {console}/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
   apiClientSecret: 'Son secret',
-  autoCreate: 'Créer un compte à la première connexion',
   learnerQuota: 'Quota par étudiant',
   learnerQuotaHint:
     'L’équipe d’un cours dispose d’autant par étudiant ; vide garde le quota propre des équipes.',
@@ -31,6 +31,31 @@ export default {
   removeTitle: 'Retirer {title} ?',
   removeBody:
     'Les équipes de ses cours restent ; leurs liens dans la plateforme cessent de fonctionner.',
+  connectTitle: 'Connecter votre compte {platform}',
+  connectedTitle: 'Connecté',
+  connectWho: '{person} ({email}) a ouvert IDEKube depuis {course}.',
+  connectBody:
+    'Le connecter à votre compte IDEKube {username} ? Ses lancements depuis le LMS vous mèneront alors au cours ici. Une connexion n’ouvre de session pour personne ; vous pouvez la retirer depuis votre profil.',
+  connectedElsewhere:
+    'Il est connecté à un autre compte IDEKube que {username}. Connectez-vous avec ce compte, ou déconnectez-le depuis son profil.',
+  connectedPlacing: 'Revenez à {platform} pour placer l’activité.',
+  connect: 'Connecter et continuer',
+  connectedNow: 'Connecté.',
+  switchAccount: 'Se connecter avec un autre compte',
+  pickerConnect:
+    'Pour placer des activités, {person} connecte d’abord un compte IDEKube, dans une fenêtre où vous vous connectez à IDEKube.',
+  connectAccount: 'Connecter un compte IDEKube',
+  connections: 'Connexions aux LMS',
+  connectionsHint:
+    'Qui vous êtes sur un LMS, connecté à ce compte : ses lancements vous mènent à vos cours ici. Ils n’ouvrent jamais de session.',
+  noConnections:
+    'Rien n’est connecté. Vous connectez la première fois que vous ouvrez IDEKube depuis un LMS.',
+  connectedOn: 'connecté le {date}',
+  disconnect: 'Déconnecter',
+  disconnected: 'Déconnecté.',
+  disconnectTitle: 'Déconnecter {person} de {platform} ?',
+  disconnectBody:
+    'Vous restez dans les cours rejoints, et IDEKube ne lit plus vos fichiers de cours là-bas. Le prochain lancement demandera de vous connecter à nouveau.',
   placeTitle: 'Placer une activité IDEKube',
   placeHint:
     'Les étudiants de {course} qui l’ouvrent démarrent un espace de travail avec ce que vous choisissez ici.',
@@ -53,6 +78,8 @@ export default {
   filesWhere:
     'Les fichiers sont placés dans votre répertoire personnel, sous le nom du cours et de l’activité, au premier démarrage.',
   errors: {
+    canvas_not_connected: 'Connectez d’abord un compte IDEKube.',
+    canvas_connected_elsewhere: 'Cette personne du LMS est connectée à un autre compte IDEKube.',
     course_activity_only:
       'Dans un cours, les étudiants démarrent leurs espaces depuis ses activités.',
     lms_unauthorized: 'Autorisez à nouveau IDEKube à lire vos fichiers sur la plateforme.',
@@ -64,13 +91,14 @@ export default {
     lms_course_unknown:
       'La plateforme n’a pas dit de quel cours il s’agit. Relancez IDEKube depuis le cours.',
     lti_message: 'IDEKube ne prend pas en charge ce type de lancement.',
-    lti_no_account: 'Aucun compte ne vous est associé. Demandez à un administrateur d’IDEKube.',
     lti_refused: 'La plateforme a refusé le lancement : {message}',
     lti_state:
       'Votre navigateur n’a pas gardé le lancement. Autorisez les cookies pour IDEKube, ou ouvrez l’activité dans un nouvel onglet.',
     lti_token: 'Le jeton de la plateforme n’est pas valide. Relancez l’activité.',
   },
   audit: {
+    connect: 'A connecté une personne d’un LMS',
+    disconnect: 'A déconnecté une personne d’un LMS',
     register: 'Inscription auprès d’un LMS',
     update: 'Inscription à un LMS modifiée',
     unregister: 'Désinscription d’un LMS',

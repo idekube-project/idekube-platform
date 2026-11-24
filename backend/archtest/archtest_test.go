@@ -75,7 +75,6 @@ func TestAModuleUsesNoOtherModulesStore(t *testing.T) {
 	ratchet(t, "a module imports another's store", found, []string{
 		"modules/auth -> modules/user/store",
 		"modules/team -> modules/user/store",
-		"plugins/canvas -> modules/user/store",
 	})
 }
 

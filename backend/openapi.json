@@ -608,7 +608,9 @@
           "backup.take",
           "branding.image_delete",
           "branding.image_set",
+          "canvas.connect",
           "canvas.course",
+          "canvas.disconnect",
           "canvas.place",
           "canvas.register",
           "canvas.unregister",
@@ -1353,6 +1355,43 @@
         ],
         "type": "object"
       },
+      "ConnectionOut": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "connected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "platform_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform_id",
+          "platform",
+          "base_url",
+          "subject",
+          "name",
+          "email",
+          "connected_at"
+        ],
+        "type": "object"
+      },
       "Credentials": {
         "additionalProperties": false,
         "properties": {
@@ -1491,6 +1530,10 @@
             "description": "Whether the teacher allowed the platform to read their course files.",
             "type": "boolean"
           },
+          "connected": {
+            "description": "Whether the teacher connected an account of the platform; until then they can do nothing else.",
+            "type": "boolean"
+          },
           "course": {
             "type": "string"
           },
@@ -1498,13 +1541,14 @@
             "description": "Whether the platform can read course files at all: it has a developer key for the REST API.",
             "type": "boolean"
           },
-          "team": {
+          "person": {
             "type": "string"
           }
         },
         "required": [
           "course",
-          "team",
+          "person",
+          "connected",
           "authorized",
           "files"
         ],
@@ -2276,6 +2320,55 @@
           "runtimes",
           "examples",
           "extensions"
+        ],
+        "type": "object"
+      },
+      "LaunchOut": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "description": "The activity it opens, once the caller is connected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "connected": {
+            "description": "Whom the person is connected to: the caller, another account, or no one yet.",
+            "enum": [
+              "you",
+              "another",
+              "none"
+            ],
+            "type": "string"
+          },
+          "course": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "person": {
+            "description": "Who the LMS says opened it.",
+            "type": "string"
+          },
+          "placing": {
+            "description": "Whether the launch places an activity, which goes on in the LMS's frame.",
+            "type": "boolean"
+          },
+          "platform": {
+            "description": "The LMS the launch came from.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "platform",
+          "person",
+          "email",
+          "course",
+          "connected",
+          "placing",
+          "activity"
         ],
         "type": "object"
       },
@@ -3982,9 +4075,6 @@
             "description": "The developer key teachers pick course files through; empty when they cannot.",
             "type": "string"
           },
-          "auto_create": {
-            "type": "boolean"
-          },
           "base_url": {
             "type": "string"
           },
@@ -4016,7 +4106,6 @@
           "client_id",
           "base_url",
           "api_client_id",
-          "auto_create",
           "learner_quota",
           "created_at"
         ],
@@ -4034,9 +4123,6 @@
             "type": "string",
             "writeOnly": true
           },
-          "auto_create": {
-            "type": "boolean"
-          },
           "learner_quota": {
             "$ref": "#/components/schemas/Quota"
           },
@@ -4050,7 +4136,6 @@
           "title",
           "api_client_id",
           "api_client_secret",
-          "auto_create",
           "learner_quota"
         ],
         "type": "object"
@@ -9412,6 +9497,101 @@
         ]
       }
     },
+    "/v1/canvas/connections": {
+      "get": {
+        "operationId": "list_canvas_connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectionOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/connections/{platform_id}/{subject}": {
+      "delete": {
+        "description": "Disconnect a person of an LMS from the caller. The caller stays in the courses they joined.",
+        "operationId": "disconnect_canvas",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "platform_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subject",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
     "/v1/canvas/deep-links/{id}": {
       "get": {
         "operationId": "get_canvas_deep_link",
@@ -9624,6 +9804,59 @@
         ]
       }
     },
+    "/v1/canvas/deep-links/{id}/templates": {
+      "get": {
+        "operationId": "list_canvas_templates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TemplateOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
     "/v1/canvas/jwks": {
       "get": {
         "operationId": "canvas_jwks",
@@ -9633,6 +9866,107 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BodyStruct { Keys ListJwk \"json:\\\"keys\\\"\" }Body"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/launches/{id}": {
+      "get": {
+        "operationId": "get_canvas_launch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
+    "/v1/canvas/launches/{id}/connect": {
+      "post": {
+        "description": "Connect the person a launch names to the caller, who then joins the course; again, it only joins them.",
+        "operationId": "connect_canvas_launch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchOut"
                 }
               }
             },

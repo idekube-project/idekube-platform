@@ -134,7 +134,7 @@ func (e *env) connectLMS(l *lms) string {
 	expect(e.t, added.status, http.StatusCreated, added.body)
 	id := added.get("id").(string)
 	set := e.PUT("/v1/canvas/platforms/"+id, admin, map[string]any{
-		"title": "Canvas", "api_client_id": "api-id", "api_client_secret": "api-secret", "auto_create": true,
+		"title": "Canvas", "api_client_id": "api-id", "api_client_secret": "api-secret",
 		"learner_quota": map[string]any{"workspaces": 1, "cpu_m": 2000, "memory_mb": 4096, "storage_mb": 4096},
 	})
 	expect(e.t, set.status, http.StatusOK, set.body)
@@ -221,14 +221,15 @@ func (e *env) page(path string) response {
 	return response{status: shown.StatusCode, header: shown.Header, body: string(raw)}
 }
 
-// signedIn trades the ticket a launch lands with for the person's tokens.
-func (e *env) signedIn(landed response) (headers, *url.URL) {
+// landed is where a launch sends the browser: the picker or the activity's
+// launch, by a link that signs no one in.
+func (e *env) landed(launched response, page string) string {
 	e.t.Helper()
-	expect(e.t, landed.status, http.StatusFound, landed.body)
-	target, _ := url.Parse(landed.header.Get("Location"))
-	tokens := e.exchange(target.Query().Get("ticket"))
-	expect(e.t, tokens.status, http.StatusOK, tokens.body)
-	return headers{"Authorization": "Bearer " + tokens.get("access_token").(string)}, target
+	expect(e.t, launched.status, http.StatusFound, launched.body)
+	target, _ := url.Parse(launched.header.Get("Location"))
+	expect(e.t, strings.HasPrefix(target.Path, page), true, target)
+	expect(e.t, target.RawQuery, "")
+	return strings.TrimPrefix(target.Path, page)
 }
 
 func TestAnLMSRegistersThePlatformDynamically(t *testing.T) {
@@ -268,31 +269,47 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	e.connectLMS(l)
 	template := e.template()
 
-	// The teacher places an activity from the course.
-	asTeacher, target := e.signedIn(e.launch(l, teacher, "LtiDeepLinkingRequest", map[string]any{"canvas_course_id": "42"}, nil))
-	expect(t, strings.HasPrefix(target.Path, "/lti/deep-link/"), true, target)
-	session := "/v1/canvas/deep-links/" + strings.TrimPrefix(target.Path, "/lti/deep-link/")
-	opened := e.GET(session, asTeacher)
+	asTeacher, asStudent := e.user("tess"), e.user("stu")
+
+	// The teacher places an activity from the course, once connected.
+	id := e.landed(e.launch(l, teacher, "LtiDeepLinkingRequest", map[string]any{"canvas_course_id": "42"}, nil), "/lti/deep-link/")
+	session := "/v1/canvas/deep-links/" + id
+	opened := e.GET(session, nil)
 	expect(t, opened.get("course").(string), "Intro to Programming")
+	expect(t, opened.get("connected").(bool), false)
+	expect(t, e.GET(session+"/templates", nil).get("code").(string), "canvas_not_connected")
+	launch := e.GET("/v1/canvas/launches/"+id, asTeacher)
+	expect(t, launch.get("connected").(string), "none", launch.body)
+	expect(t, launch.get("placing").(bool), true)
+	connected := e.POST("/v1/canvas/launches/"+id+"/connect", asTeacher, nil)
+	expect(t, connected.status, http.StatusOK, connected.body)
+	expect(t, connected.get("connected").(string), "you")
+	// Connected to one account, the teacher cannot be connected to another.
+	expect(t, e.POST("/v1/canvas/launches/"+id+"/connect", asStudent, nil).get("code").(string), "canvas_connected_elsewhere")
+	opened = e.GET(session, nil)
+	expect(t, opened.get("connected").(bool), true)
 	expect(t, opened.get("authorized").(bool), false)
-	expect(t, e.GET(session+"/files", asTeacher).get("code").(string), "lms_unauthorized")
+	expect(t, e.GET(session+"/templates", nil).status, http.StatusOK)
+	expect(t, e.GET(session+"/files", nil).get("code").(string), "lms_unauthorized")
 	// A teacher who declines is told so, and can ask again.
-	declined, _ := url.Parse(e.POST(session+"/authorize", asTeacher, nil).get("url").(string))
+	declined, _ := url.Parse(e.POST(session+"/authorize", nil, nil).get("url").(string))
 	refused := e.page("/v1/canvas/oauth/callback?state=" + url.QueryEscape(declined.Query().Get("state")) + "&error=access_denied&error_description=The+user+denied+access")
 	expect(t, strings.Contains(refused.body.(string), "Not allowed: the LMS refused: The user denied access"), true, refused.body)
-	started := e.POST(session+"/authorize", asTeacher, nil)
+	started := e.POST(session+"/authorize", nil, nil)
 	asked, _ := url.Parse(started.get("url").(string))
 	expect(t, asked.Path, "/login/oauth2/auth")
 	allowed := e.page("/v1/canvas/oauth/callback?state=" + url.QueryEscape(asked.Query().Get("state")) + "&code=good")
 	expect(t, strings.Contains(allowed.body.(string), "<p>Allowed."), true, allowed.body)
-	listed := e.GET(session+"/files", asTeacher)
+	listed := e.GET(session+"/files", nil)
 	expect(t, listed.status, http.StatusOK, listed.body)
 	expect(t, listed.get(1, "path").(string), "labs/lab1.py")
-	placed := e.POST(session, asTeacher, map[string]any{
+	placed := e.POST(session, nil, map[string]any{
 		"title": "Lab 1", "template_id": template, "cpu_m": 500, "memory_mb": 1024, "files": listed.body,
 	})
 	expect(t, placed.status, http.StatusOK, placed.body)
 	expect(t, placed.get("return_url").(string), l.URL+"/courses/42/deep_linking_response")
+	// The picker's link is spent.
+	expect(t, e.GET(session, nil).status, http.StatusNotFound)
 
 	// The LMS checks the answer against the platform's keys.
 	keys := e.GET("/v1/canvas/jwks", nil).get("keys").([]any)
@@ -309,9 +326,15 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	activity := item["custom"].(map[string]any)["activity"].(string)
 	e.work()
 
-	// A student opens it.
-	asStudent, target := e.signedIn(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil))
-	expect(t, target.Path, "/lti/activities/"+activity)
+	// A student opens it, signs in to the platform and connects.
+	id = e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
+	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusNotFound)
+	launch = e.GET("/v1/canvas/launches/"+id, asStudent)
+	expect(t, launch.get("connected").(string), "none", launch.body)
+	expect(t, launch.get("activity"), nil)
+	connected = e.POST("/v1/canvas/launches/"+id+"/connect", asStudent, nil)
+	expect(t, connected.status, http.StatusOK, connected.body)
+	expect(t, connected.get("activity").(string), activity)
 	seen := e.GET("/v1/canvas/activities/"+activity, asStudent)
 	expect(t, seen.get("state").(string), "ready", seen.body)
 	expect(t, seen.get("teaches").(bool), false)
@@ -320,18 +343,18 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	expect(t, e.GET("/v1/teams/"+team, asStudent).get("usage", "quota", "workspaces").(json.Number).String(), "1")
 	started = e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, nil)
 	expect(t, started.status, http.StatusOK, started.body)
-	id := started.get("workspace", "id").(string)
+	ws := started.get("workspace", "id").(string)
 	expect(t, started.get("workspace", "cpu_m").(json.Number).String(), "500")
-	expect(t, e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, nil).get("workspace", "id").(string), id)
+	expect(t, e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, nil).get("workspace", "id").(string), ws)
 	expect(t, e.POST("/v1/workspaces", asStudent, map[string]any{"name": "mine", "template_id": template, "team_id": team}).get("code").(string),
 		"course_activity_only")
 
 	// Its sidecar fetches the course files.
 	e.reconcile()
-	cfg := e.sidecar(e.local, id)
+	cfg := e.sidecar(e.local, ws)
 	expect(t, len(cfg.Provision), 1)
 	expect(t, cfg.Provision[0].Dir, "intro-to-programming/lab-1")
-	signed, err := ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: id, AccessToken: e.accessToken(id), Blob: cfg.Provision[0].GetFetch().Blob})
+	signed, err := ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: ws, AccessToken: e.accessToken(ws), Blob: cfg.Provision[0].GetFetch().Blob})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +378,17 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	expect(t, contents["README.md"], "# Intro\n")
 
 	// The teacher may help in it.
-	expect(t, e.GET("/v1/workspaces/"+id, asTeacher).status, http.StatusOK)
+	expect(t, e.GET("/v1/workspaces/"+ws, asTeacher).status, http.StatusOK)
+
+	// Connected, the student is let in by the next launch; disconnected,
+	// they stay in the course, and the next launch asks to connect again.
+	id = e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
+	expect(t, e.GET("/v1/canvas/launches/"+id, asStudent).get("activity").(string), activity)
+	connections := e.GET("/v1/canvas/connections", asStudent)
+	expect(t, connections.get(0, "name").(string), "Stu Student", connections.body)
+	expect(t, e.DELETE("/v1/canvas/connections/"+connections.get(0, "platform_id").(string)+"/"+student.sub, asStudent).status, http.StatusNoContent)
+	expect(t, e.GET("/v1/canvas/launches/"+id, asStudent).get("connected").(string), "none")
+	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusOK)
 }
 
 func TestALaunchIsTakenOnlyAsTheLMSSignedIt(t *testing.T) {

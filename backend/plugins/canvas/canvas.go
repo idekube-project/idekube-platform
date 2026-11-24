@@ -1,7 +1,8 @@
 // Package canvas is the plugin that connects the platform to Canvas, and to
 // any LMS that speaks LTI 1.3: a teacher places an activity in a course,
 // with the course files it starts from; a student who opens it lands in the
-// platform, signed in, and works in a workspace that has those files.
+// platform and, signed in there and connected, works in a workspace that has
+// those files.
 //
 // A course is a team. Its instructors administer it and may help in their
 // learners' workspaces; its quota grows with the number of learners.
@@ -62,7 +63,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	p.Workspaces.Contribute(c.contribution())
 	return &module.Module{
 		Name:    Name,
-		Actions: []string{"canvas.register", "canvas.update", "canvas.unregister", "canvas.course", "canvas.place"},
+		Actions: []string{"canvas.register", "canvas.update", "canvas.unregister", "canvas.course", "canvas.place", "canvas.connect", "canvas.disconnect"},
 		Plugin: &plugin.Info{
 			Title:       "Canvas",
 			Description: "Lets teachers place activities with their course files in Canvas, and any LMS that speaks LTI 1.3, from which students land in a workspace.",

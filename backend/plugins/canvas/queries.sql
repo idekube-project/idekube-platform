@@ -26,7 +26,7 @@ ON CONFLICT (issuer, client_id) DO UPDATE SET
 RETURNING *;
 
 -- name: UpdatePlatform :one
-UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4, auto_create = $5, learner_quota = $6
+UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4, learner_quota = $5
 WHERE id = $1
 RETURNING *;
 
@@ -94,3 +94,26 @@ WHERE w.workspace_id = $1;
 -- name: ActivitiesOfWorkspaces :many
 SELECT w.workspace_id, a.id, a.title FROM canvas_workspaces w JOIN canvas_activities a ON a.id = w.activity_id
 WHERE w.workspace_id = ANY(@ids::varchar[]);
+
+-- name: PersonOf :one
+SELECT * FROM canvas_people WHERE platform_id = $1 AND subject = $2;
+
+-- name: Connect :one
+-- Connects a person to an account, unless another holds them; it returns
+-- the account that does.
+INSERT INTO canvas_people (platform_id, subject, user_id, name, email) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (platform_id, subject) DO UPDATE SET name = excluded.name, email = excluded.email
+    WHERE canvas_people.user_id = excluded.user_id
+RETURNING user_id;
+
+-- name: ConnectionsOf :many
+SELECT c.*, p.title AS platform_title, p.base_url FROM canvas_people c JOIN canvas_platforms p ON p.id = c.platform_id
+WHERE c.user_id = $1 ORDER BY c.connected_at;
+
+-- name: Disconnect :execrows
+DELETE FROM canvas_people WHERE user_id = $1 AND platform_id = $2 AND subject = $3;
+
+-- name: ForgetToken :exec
+-- The token of the files of an LMS goes with the last person of it.
+DELETE FROM canvas_tokens t WHERE t.user_id = $1 AND t.platform_id = $2
+    AND NOT EXISTS (SELECT 1 FROM canvas_people c WHERE c.user_id = $1 AND c.platform_id = $2);

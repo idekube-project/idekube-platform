@@ -5,17 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -27,15 +26,15 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
-	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
 
 const (
 	// A launch has this long between its login and its id token.
 	launchTTL = 10 * time.Minute
-	// A teacher has this long to place what they chose.
-	deepLinkTTL = time.Hour
+	// What a launch said is kept this long: to sign in and connect, or to
+	// place what a teacher chose.
+	launchedTTL = time.Hour
 	stateCookie = "idekube_lti_state"
 
 	claimMessageType = "https://purl.imsglobal.org/spec/lti/claim/message_type"
@@ -53,19 +52,29 @@ type launch struct {
 	Nonce    string    `json:"nonce"`
 }
 
-// DeepLink is a teacher placing an activity, between the launch and the answer.
-type DeepLink struct {
-	Platform   uuid.UUID `json:"platform"`
-	Team       uuid.UUID `json:"team"`
-	User       uuid.UUID `json:"user"`
-	Course     string    `json:"course"`
-	ReturnURL  string    `json:"return_url"`
-	Data       string    `json:"data,omitempty"`
-	Deployment string    `json:"deployment"`
+// Launch is what a launch said, kept for whoever continues it. It acts as an
+// account only once the person it names is connected to one, by the
+// account's owner signed in to the platform: a launch signs no one in.
+type Launch struct {
+	Platform uuid.UUID `json:"platform"`
+	Subject  string    `json:"subject"`
+	Name     string    `json:"name"`
+	Email    string    `json:"email"`
+	Teaches  bool      `json:"teaches"`
+	// The course: its LTI context, its title and its id in the REST API.
+	Context string `json:"context"`
+	Course  string `json:"course"`
+	APIID   string `json:"api_id"`
+	// Opening an activity.
+	Activity *uuid.UUID `json:"activity,omitempty"`
+	// Placing one: where to answer the LMS.
+	ReturnURL  string `json:"return_url,omitempty"`
+	Data       string `json:"data,omitempty"`
+	Deployment string `json:"deployment"`
 }
 
 func (c *Canvas) launchKey(state string) string { return c.d.Bus.Key("canvas", "launch", state) }
-func (c *Canvas) deepLinkKey(id string) string  { return c.d.Bus.Key("canvas", "deeplink", id) }
+func (c *Canvas) launchedKey(id string) string  { return c.d.Bus.Key("canvas", "launched", id) }
 
 func (c *Canvas) launchRoutes(a *api.API) {
 	a.HandleFunc("GET /v1/canvas/login", c.login)
@@ -148,8 +157,9 @@ type claims struct {
 	} `json:"https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings"`
 }
 
-// launch takes the id token of a launch: whoever it names is signed in,
-// joins the course's team, and lands where the launch leads.
+// launch takes the id token of a launch and sends the browser on: a teacher
+// placing an activity to the picker, inside the LMS's frame; someone opening
+// one to a tab of its own, where they sign in to the platform.
 func (c *Canvas) launch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Del("X-Frame-Options")
 	_ = r.ParseForm()
@@ -177,11 +187,11 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 	if err != nil {
 		return "", apierr.Forbidden("lti_state", "the launch expired; start it again")
 	}
-	var l launch
-	if err := json.Unmarshal([]byte(raw), &l); err != nil {
+	var started launch
+	if err := json.Unmarshal([]byte(raw), &started); err != nil {
 		return "", err
 	}
-	p, err := store.New(c.d.Pool).GetPlatform(ctx, l.Platform)
+	p, err := store.New(c.d.Pool).GetPlatform(ctx, started.Platform)
 	if err != nil {
 		return "", err
 	}
@@ -196,7 +206,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 	); err != nil {
 		return "", apierr.Forbidden("lti_token", "the LMS's token is not valid: %v", err)
 	}
-	if said.Nonce != l.Nonce {
+	if said.Nonce != started.Nonce {
 		return "", apierr.Forbidden("lti_token", "the LMS's token is not of this launch")
 	}
 	if len(said.Audience) > 1 && said.AZP != p.ClientID {
@@ -205,55 +215,68 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 	if said.Version != "1.3.0" || said.Subject == "" || said.Context.ID == "" {
 		return "", apierr.Forbidden("lti_token", "the launch is not one of a course in LTI 1.3")
 	}
-	var target string
+	l := Launch{
+		Platform: p.ID, Subject: said.Subject, Name: said.Name, Email: said.Email, Teaches: instructs(said.Roles),
+		Context: said.Context.ID, Course: text.Clip(strings.TrimSpace(cmpOr(said.Context.Title, said.Context.Label, said.Context.ID)), 128),
+		Deployment: said.Deployment,
+	}
+	if id, _ := said.Custom["canvas_course_id"].(string); !strings.HasPrefix(id, "$") {
+		l.APIID = id
+	}
+	q := store.New(c.d.Pool)
+	switch said.MessageType {
+	case "LtiDeepLinkingRequest":
+		if !l.Teaches {
+			return "", apierr.Forbidden("forbidden", "only instructors place activities")
+		}
+		l.ReturnURL, l.Data = said.DeepLinking.ReturnURL, said.DeepLinking.Data
+	case "LtiResourceLinkRequest":
+		activity, _ := said.Custom["activity"].(string)
+		id, err := uuid.Parse(activity)
+		if err != nil {
+			return "", apierr.NotFound("not_found", "the link names no activity of the platform")
+		}
+		course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
+		if err == nil {
+			var a store.CanvasActivity
+			if a, err = q.GetActivity(ctx, id); err == nil && a.TeamID != course.TeamID {
+				err = pgx.ErrNoRows
+			}
+		}
+		if db.IsNotFound(err) {
+			return "", apierr.NotFound("not_found", "the activity is not of this course")
+		}
+		if err != nil {
+			return "", err
+		}
+		l.Activity = &id
+	default:
+		return "", apierr.BadRequest("lti_message", "the platform does not handle %s", said.MessageType)
+	}
+	// Someone connected joins the course as what the LMS says they are now.
 	err = db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
-		u, err := c.account(ctx, tx, p, said)
+		person, err := store.New(tx).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
+		if db.IsNotFound(err) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		course, err := c.course(ctx, tx, p, said, u)
-		if err != nil {
-			return err
-		}
-		ticket, err := c.p.Auth.SignIn(ctx, tx, u, "canvas")
-		if err != nil {
-			return err
-		}
-		base := platform.ExternalURL(c.d.Settings)
-		switch said.MessageType {
-		case "LtiDeepLinkingRequest":
-			if !instructs(said.Roles) {
-				return apierr.Forbidden("forbidden", "only instructors place activities")
-			}
-			id := security.Token(16)
-			session, _ := json.Marshal(DeepLink{
-				Platform: p.ID, Team: course.TeamID, User: u.ID, Course: course.Title,
-				ReturnURL: said.DeepLinking.ReturnURL, Data: said.DeepLinking.Data, Deployment: said.Deployment,
-			})
-			if err := client.Do(ctx, client.B().Set().Key(c.deepLinkKey(id)).Value(string(session)).Ex(deepLinkTTL).Build()).Error(); err != nil {
-				return err
-			}
-			target = base + "/lti/deep-link/" + id + "?" + url.Values{"ticket": {ticket}}.Encode()
-		case "LtiResourceLinkRequest":
-			activity, _ := said.Custom["activity"].(string)
-			id, err := uuid.Parse(activity)
-			if err != nil {
-				return apierr.NotFound("not_found", "the link names no activity of the platform")
-			}
-			a, err := store.New(tx).GetActivity(ctx, id)
-			if db.IsNotFound(err) || err == nil && a.TeamID != course.TeamID {
-				return apierr.NotFound("not_found", "the activity is not of this course")
-			}
-			if err != nil {
-				return err
-			}
-			target = base + "/lti/activities/" + id.String() + "?" + url.Values{"ticket": {ticket}}.Encode()
-		default:
-			return apierr.BadRequest("lti_message", "the platform does not handle %s", said.MessageType)
-		}
-		return nil
+		return c.admit(ctx, tx, p, l, person.UserID)
 	})
-	return target, err
+	if err != nil {
+		return "", err
+	}
+	id := security.Token(16)
+	kept, _ := json.Marshal(l)
+	if err := client.Do(ctx, client.B().Set().Key(c.launchedKey(id)).Value(string(kept)).Ex(launchedTTL).Build()).Error(); err != nil {
+		return "", err
+	}
+	base := platform.ExternalURL(c.d.Settings)
+	if l.ReturnURL != "" {
+		return base + "/lti/deep-link/" + id, nil
+	}
+	return base + "/lti/launches/" + id, nil
 }
 
 // instructs tells whether the roles of a launch are those of someone who
@@ -269,83 +292,45 @@ func instructs(roles []string) bool {
 	})
 }
 
-var unsafe = regexp.MustCompile(`[^A-Za-z0-9._@-]+`)
-
-// account is who a launch names: the account linked to their identity on the
-// LMS, or a new one when the platform makes them.
-func (c *Canvas) account(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, said claims) (userstore.User, error) {
-	provider := "canvas:" + p.ID.String()
-	u, ok, err := user.Identified(ctx, tx, provider, said.Subject)
-	switch {
-	case err != nil:
-		return u, err
-	case ok && u.Status != "active":
-		return u, apierr.Forbidden("account_inactive", "account is not active")
-	case ok:
-		return u, nil
-	case !p.AutoCreate:
-		return u, apierr.Forbidden("lti_no_account", "no account is linked to this person; ask an administrator of the platform")
+// admit has an account join the course of a launch as what the LMS says
+// they are there. The first instructor admitted makes its team.
+func (c *Canvas) admit(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l Launch, account uuid.UUID) error {
+	u, err := user.Get(ctx, tx, account, false)
+	if err != nil {
+		return err
 	}
-	base := strings.Trim(unsafe.ReplaceAllString(said.Email, "-"), "-._@")
-	if base == "" {
-		base = "lms-" + strings.ToLower(unsafe.ReplaceAllString(said.Subject, ""))
+	if u.Status != "active" {
+		return apierr.Forbidden("account_inactive", "account is not active")
 	}
-	base = text.Clip(base, 56)
-	in := user.UserCreate{Username: base, DisplayName: text.Clip(said.Name, 128)}
-	if said.Email != "" {
-		in.Email = api.Some(said.Email)
-	}
-	for n := 2; ; n++ {
-		taken, err := user.ByUsername(ctx, tx, in.Username)
-		if err != nil {
-			return u, err
-		}
-		if taken == nil {
-			break
-		}
-		in.Username = fmt.Sprintf("%s-%d", base, n)
-	}
-	if err := user.Validate(in); err != nil {
-		in.Email = api.Nullable[string]{}
-	}
-	if u, err = c.p.Users.Create(ctx, tx, nil, in); err != nil {
-		return u, err
-	}
-	return u, user.Identify(ctx, tx, provider, said.Subject, u.ID)
+	_, err = c.course(ctx, tx, p, l, u.ID)
+	return err
 }
 
-// course is the team of the course of a launch, which the person joins as
-// what they are there. The first instructor to launch from it makes it.
-func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, said claims, u userstore.User) (store.CanvasCourse, error) {
+// course is the team of the course of a launch, which the account joins.
+func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l Launch, account uuid.UUID) (store.CanvasCourse, error) {
 	q := store.New(tx)
-	title := text.Clip(strings.TrimSpace(cmpOr(said.Context.Title, said.Context.Label, said.Context.ID)), 128)
-	apiID, _ := said.Custom["canvas_course_id"].(string)
-	if strings.HasPrefix(apiID, "$") {
-		apiID = ""
-	}
-	course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: said.Context.ID})
-	teaches := instructs(said.Roles)
+	course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
 	switch {
-	case db.IsNotFound(err) && !teaches:
+	case db.IsNotFound(err) && !l.Teaches:
 		return course, apierr.NotFound("not_found", "the course has no activities of the platform yet")
 	case db.IsNotFound(err):
-		created, err := c.p.Teams.Create(ctx, tx, title, "A course of "+p.Title, u.ID)
+		created, err := c.p.Teams.Create(ctx, tx, l.Course, "A course of "+p.Title, account)
 		if err != nil {
 			return course, err
 		}
-		course = store.CanvasCourse{PlatformID: p.ID, ContextID: said.Context.ID, TeamID: created.ID, Title: title, APIID: apiID}
+		course = store.CanvasCourse{PlatformID: p.ID, ContextID: l.Context, TeamID: created.ID, Title: l.Course, APIID: l.APIID}
 		if err := q.AddCourse(ctx, store.AddCourseParams{
-			PlatformID: p.ID, ContextID: said.Context.ID, TeamID: created.ID, Title: title, APIID: apiID,
+			PlatformID: p.ID, ContextID: l.Context, TeamID: created.ID, Title: l.Course, APIID: l.APIID,
 		}); err != nil {
 			return course, err
 		}
-		if err := c.d.Audit.Record(ctx, tx, nil, "canvas.course", created.ID.String(), audit.Detail{"title": title}); err != nil {
+		if err := c.d.Audit.Record(ctx, tx, nil, "canvas.course", created.ID.String(), audit.Detail{"title": l.Course}); err != nil {
 			return course, err
 		}
 	case err != nil:
 		return course, err
 	default:
-		if err := q.UpdateCourse(ctx, store.UpdateCourseParams{PlatformID: p.ID, ContextID: said.Context.ID, Title: title, APIID: apiID}); err != nil {
+		if err := q.UpdateCourse(ctx, store.UpdateCourseParams{PlatformID: p.ID, ContextID: l.Context, Title: l.Course, APIID: l.APIID}); err != nil {
 			return course, err
 		}
 	}
@@ -354,10 +339,10 @@ func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, 
 		return course, err
 	}
 	role := "member"
-	if teaches {
+	if l.Teaches {
 		role = "admin"
 	}
-	if err := c.p.Teams.Join(ctx, tx, locked.ID, u.ID, role); err != nil {
+	if err := c.p.Teams.Join(ctx, tx, locked.ID, account, role); err != nil {
 		return course, err
 	}
 	return course, c.scale(ctx, tx, p, locked.ID)

@@ -423,17 +423,17 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 		_, err := a.confirm(ctx, tx, u, flow.Confirm.Session, "sso:"+name)
 		return ui + flow.Next, err
 	}
-	ticket, err := a.SignIn(ctx, tx, u, name)
+	ticket, err := a.signIn(ctx, tx, u, name)
 	if err != nil {
 		return "", err
 	}
 	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), nil
 }
 
-// SignIn records that someone signed in with method, e.g. through a plugin,
+// signIn records that someone signed in with method, a provider of theirs,
 // and returns the ticket the UI trades for their tokens within a minute, at
 // /login/callback?ticket=.
-func (a *Auth) SignIn(ctx context.Context, tx *db.Tx, u store.User, method string) (string, error) {
+func (a *Auth) signIn(ctx context.Context, tx *db.Tx, u store.User, method string) (string, error) {
 	if err := a.recordSignIn(ctx, tx, u, method); err != nil {
 		return "", err
 	}

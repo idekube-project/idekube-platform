@@ -15,7 +15,6 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import State from '@/components/common/State.vue'
-import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { dateTime } from '@/lib/format'
@@ -48,7 +47,6 @@ const editing = reactive({
   title: '',
   api_client_id: '',
   api_client_secret: '',
-  auto_create: true,
   quota: {} as Record<string, number | null>,
 })
 function edit(p: Platform) {
@@ -58,7 +56,6 @@ function edit(p: Platform) {
     title: p.title,
     api_client_id: p.api_client_id,
     api_client_secret: p.api_client_id ? '**********' : '',
-    auto_create: p.auto_create,
     quota: { ...p.learner_quota },
   })
 }
@@ -71,7 +68,6 @@ const save = useAction(
           title: editing.title,
           api_client_id: editing.api_client_id,
           api_client_secret: editing.api_client_secret,
-          auto_create: editing.auto_create,
           learner_quota: {
             workspaces: editing.quota.workspaces ?? 0,
             cpu_m: editing.quota.cpu_m ?? 0,
@@ -187,10 +183,6 @@ async function confirmRemove(p: Platform) {
     <FormField :label="t('modules.canvas.apiClientSecret')">
       <Input v-model="editing.api_client_secret" type="password" autocomplete="off" />
     </FormField>
-    <label class="flex items-center justify-between gap-4">
-      <span class="text-[13px] font-medium">{{ t('modules.canvas.autoCreate') }}</span>
-      <Switch v-model="editing.auto_create" />
-    </label>
     <section class="space-y-2">
       <h3 class="text-[13px] font-medium">{{ t('modules.canvas.learnerQuota') }}</h3>
       <p class="text-muted-foreground text-xs">{{ t('modules.canvas.learnerQuotaHint') }}</p>

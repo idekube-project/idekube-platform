@@ -20,13 +20,11 @@ import { useAction } from '@/composables/action'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
 import { cores, dateTime, size } from '@/lib/format'
-import { useLtiSignIn } from './lti'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const id = String(route.params.id)
-const { ready, error: signInError } = useLtiSignIn()
 
 type Activity = Schemas['ActivityOut']
 
@@ -40,7 +38,6 @@ function next(a?: Activity) {
 
 const activity = useQuery({
   ...apiQuery('/v1/canvas/activities/{id}', () => ({ params: { path: { id } } })),
-  enabled: ready,
   // Until the files are taken and the workspace runs.
   refetchInterval: ({ state: { data } }) =>
     data?.state === 'pending' || next(data) === 'wait' ? 3000 : false,
@@ -64,11 +61,11 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
 <template>
   <main class="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-5 p-5">
     <State
-      v-if="signInError || activity.error.value"
+      v-if="activity.error.value"
       :icon="CircleAlert"
       tone="danger"
       :title="t('modules.canvas.openFailed')"
-      :body="errorText(signInError ?? activity.error.value)"
+      :body="errorText(activity.error.value)"
     />
     <div
       v-else-if="!activity.data.value"

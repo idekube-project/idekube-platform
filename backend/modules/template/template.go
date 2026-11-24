@@ -176,6 +176,20 @@ func Usable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID
 	return p, err
 }
 
+// UsableBy lists, as the API shows them, the first templates actor may
+// create workspaces from, for a plugin that has them chosen.
+func UsableBy(ctx context.Context, tx *db.Tx, actor *authz.Principal, limit int32) ([]TemplateOut, error) {
+	rows, err := store.New(tx).ListTemplates(ctx, store.ListTemplatesParams{Scope: "usable", Actor: actor.ID, TeamID: &uuid.Nil, Lim: limit})
+	if err != nil {
+		return nil, err
+	}
+	templates := make([]Template, len(rows))
+	for i, row := range rows {
+		templates[i] = Template(row)
+	}
+	return output(ctx, tx, actor, templates...)
+}
+
 // Latest returns the revision a template now publishes, if it is still in use.
 func Latest(ctx context.Context, tx db.DBTX, id uuid.UUID) (Published, bool, error) {
 	t, err := store.New(tx).GetTemplate(ctx, id)

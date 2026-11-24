@@ -175,6 +175,81 @@ func (q *Queries) Bundled(ctx context.Context, arg BundledParams) error {
 	return err
 }
 
+const connect = `-- name: Connect :one
+INSERT INTO canvas_people (platform_id, subject, user_id, name, email) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (platform_id, subject) DO UPDATE SET name = excluded.name, email = excluded.email
+    WHERE canvas_people.user_id = excluded.user_id
+RETURNING user_id
+`
+
+type ConnectParams struct {
+	PlatformID uuid.UUID
+	Subject    string
+	UserID     uuid.UUID
+	Name       string
+	Email      string
+}
+
+// Connects a person to an account, unless another holds them; it returns
+// the account that does.
+func (q *Queries) Connect(ctx context.Context, arg ConnectParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, connect,
+		arg.PlatformID,
+		arg.Subject,
+		arg.UserID,
+		arg.Name,
+		arg.Email,
+	)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const connectionsOf = `-- name: ConnectionsOf :many
+SELECT c.platform_id, c.subject, c.user_id, c.name, c.email, c.connected_at, p.title AS platform_title, p.base_url FROM canvas_people c JOIN canvas_platforms p ON p.id = c.platform_id
+WHERE c.user_id = $1 ORDER BY c.connected_at
+`
+
+type ConnectionsOfRow struct {
+	PlatformID    uuid.UUID
+	Subject       string
+	UserID        uuid.UUID
+	Name          string
+	Email         string
+	ConnectedAt   time.Time
+	PlatformTitle string
+	BaseURL       string
+}
+
+func (q *Queries) ConnectionsOf(ctx context.Context, userID uuid.UUID) ([]ConnectionsOfRow, error) {
+	rows, err := q.db.Query(ctx, connectionsOf, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConnectionsOfRow
+	for rows.Next() {
+		var i ConnectionsOfRow
+		if err := rows.Scan(
+			&i.PlatformID,
+			&i.Subject,
+			&i.UserID,
+			&i.Name,
+			&i.Email,
+			&i.ConnectedAt,
+			&i.PlatformTitle,
+			&i.BaseURL,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const courseOfTeam = `-- name: CourseOfTeam :one
 SELECT c.platform_id, c.context_id, c.team_id, c.title, c.api_id, p.title AS platform_title FROM canvas_courses c JOIN canvas_platforms p ON p.id = c.platform_id
 WHERE c.team_id = $1
@@ -261,6 +336,40 @@ func (q *Queries) DeletePlatform(ctx context.Context, id uuid.UUID) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const disconnect = `-- name: Disconnect :execrows
+DELETE FROM canvas_people WHERE user_id = $1 AND platform_id = $2 AND subject = $3
+`
+
+type DisconnectParams struct {
+	UserID     uuid.UUID
+	PlatformID uuid.UUID
+	Subject    string
+}
+
+func (q *Queries) Disconnect(ctx context.Context, arg DisconnectParams) (int64, error) {
+	result, err := q.db.Exec(ctx, disconnect, arg.UserID, arg.PlatformID, arg.Subject)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const forgetToken = `-- name: ForgetToken :exec
+DELETE FROM canvas_tokens t WHERE t.user_id = $1 AND t.platform_id = $2
+    AND NOT EXISTS (SELECT 1 FROM canvas_people c WHERE c.user_id = $1 AND c.platform_id = $2)
+`
+
+type ForgetTokenParams struct {
+	UserID     uuid.UUID
+	PlatformID uuid.UUID
+}
+
+// The token of the files of an LMS goes with the last person of it.
+func (q *Queries) ForgetToken(ctx context.Context, arg ForgetTokenParams) error {
+	_, err := q.db.Exec(ctx, forgetToken, arg.UserID, arg.PlatformID)
+	return err
+}
+
 const getActivity = `-- name: GetActivity :one
 SELECT id, team_id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at FROM canvas_activities WHERE id = $1
 `
@@ -310,7 +419,7 @@ func (q *Queries) GetCourse(ctx context.Context, arg GetCourseParams) (CanvasCou
 }
 
 const getPlatform = `-- name: GetPlatform :one
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, auto_create, learner_quota, created_at FROM canvas_platforms WHERE id = $1
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms WHERE id = $1
 `
 
 func (q *Queries) GetPlatform(ctx context.Context, id uuid.UUID) (CanvasPlatform, error) {
@@ -327,7 +436,6 @@ func (q *Queries) GetPlatform(ctx context.Context, id uuid.UUID) (CanvasPlatform
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.AutoCreate,
 		&i.LearnerQuota,
 		&i.CreatedAt,
 	)
@@ -381,7 +489,7 @@ func (q *Queries) ListKeys(ctx context.Context) ([]CanvasKey, error) {
 }
 
 const listPlatforms = `-- name: ListPlatforms :many
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, auto_create, learner_quota, created_at FROM canvas_platforms ORDER BY title
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms ORDER BY title
 `
 
 func (q *Queries) ListPlatforms(ctx context.Context) ([]CanvasPlatform, error) {
@@ -404,7 +512,6 @@ func (q *Queries) ListPlatforms(ctx context.Context) ([]CanvasPlatform, error) {
 			&i.JWKSURL,
 			&i.APIClientID,
 			&i.APIClientSecret,
-			&i.AutoCreate,
 			&i.LearnerQuota,
 			&i.CreatedAt,
 		); err != nil {
@@ -440,8 +547,31 @@ func (q *Queries) LockToken(ctx context.Context, arg LockTokenParams) (CanvasTok
 	return i, err
 }
 
+const personOf = `-- name: PersonOf :one
+SELECT platform_id, subject, user_id, name, email, connected_at FROM canvas_people WHERE platform_id = $1 AND subject = $2
+`
+
+type PersonOfParams struct {
+	PlatformID uuid.UUID
+	Subject    string
+}
+
+func (q *Queries) PersonOf(ctx context.Context, arg PersonOfParams) (CanvasPerson, error) {
+	row := q.db.QueryRow(ctx, personOf, arg.PlatformID, arg.Subject)
+	var i CanvasPerson
+	err := row.Scan(
+		&i.PlatformID,
+		&i.Subject,
+		&i.UserID,
+		&i.Name,
+		&i.Email,
+		&i.ConnectedAt,
+	)
+	return i, err
+}
+
 const platformOf = `-- name: PlatformOf :many
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, auto_create, learner_quota, created_at FROM canvas_platforms WHERE issuer = $1 AND ($2::text = '' OR client_id = $2)
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms WHERE issuer = $1 AND ($2::text = '' OR client_id = $2)
 `
 
 type PlatformOfParams struct {
@@ -471,7 +601,6 @@ func (q *Queries) PlatformOf(ctx context.Context, arg PlatformOfParams) ([]Canva
 			&i.JWKSURL,
 			&i.APIClientID,
 			&i.APIClientSecret,
-			&i.AutoCreate,
 			&i.LearnerQuota,
 			&i.CreatedAt,
 		); err != nil {
@@ -499,7 +628,7 @@ INSERT INTO canvas_platforms (title, issuer, client_id, base_url, auth_url, toke
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (issuer, client_id) DO UPDATE SET
     base_url = excluded.base_url, auth_url = excluded.auth_url, token_url = excluded.token_url, jwks_url = excluded.jwks_url
-RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, auto_create, learner_quota, created_at
+RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at
 `
 
 type SavePlatformParams struct {
@@ -534,7 +663,6 @@ func (q *Queries) SavePlatform(ctx context.Context, arg SavePlatformParams) (Can
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.AutoCreate,
 		&i.LearnerQuota,
 		&i.CreatedAt,
 	)
@@ -602,9 +730,9 @@ func (q *Queries) UpdateCourse(ctx context.Context, arg UpdateCourseParams) erro
 }
 
 const updatePlatform = `-- name: UpdatePlatform :one
-UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4, auto_create = $5, learner_quota = $6
+UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4, learner_quota = $5
 WHERE id = $1
-RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, auto_create, learner_quota, created_at
+RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at
 `
 
 type UpdatePlatformParams struct {
@@ -612,7 +740,6 @@ type UpdatePlatformParams struct {
 	Title           string
 	APIClientID     string
 	APIClientSecret []byte
-	AutoCreate      bool
 	LearnerQuota    json.RawMessage
 }
 
@@ -622,7 +749,6 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 		arg.Title,
 		arg.APIClientID,
 		arg.APIClientSecret,
-		arg.AutoCreate,
 		arg.LearnerQuota,
 	)
 	var i CanvasPlatform
@@ -637,7 +763,6 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.AutoCreate,
 		&i.LearnerQuota,
 		&i.CreatedAt,
 	)

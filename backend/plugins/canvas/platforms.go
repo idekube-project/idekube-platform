@@ -38,7 +38,6 @@ type PlatformOut struct {
 	BaseURL  string    `json:"base_url"`
 	// Whether teachers can pick course files: a developer key for the REST API is set.
 	APIClientID  string     `json:"api_client_id" doc:"The developer key teachers pick course files through; empty when they cannot."`
-	AutoCreate   bool       `json:"auto_create"`
 	LearnerQuota team.Quota `json:"learner_quota" doc:"What each learner adds to their course team's quota."`
 	CreatedAt    time.Time  `json:"created_at"`
 }
@@ -48,7 +47,7 @@ func platformOut(p store.CanvasPlatform) PlatformOut {
 	_ = json.Unmarshal(p.LearnerQuota, &quota)
 	return PlatformOut{
 		ID: p.ID, Title: p.Title, Issuer: p.Issuer, ClientID: p.ClientID, BaseURL: p.BaseURL,
-		APIClientID: p.APIClientID, AutoCreate: p.AutoCreate, LearnerQuota: quota, CreatedAt: p.CreatedAt,
+		APIClientID: p.APIClientID, LearnerQuota: quota, CreatedAt: p.CreatedAt,
 	}
 }
 
@@ -66,7 +65,6 @@ type PlatformUpdate struct {
 	Title           string          `json:"title" minLength:"1" maxLength:"128"`
 	APIClientID     string          `json:"api_client_id" maxLength:"255"`
 	APIClientSecret settings.Secret `json:"api_client_secret"`
-	AutoCreate      bool            `json:"auto_create"`
 	LearnerQuota    team.Quota      `json:"learner_quota"`
 }
 
@@ -172,7 +170,7 @@ func (c *Canvas) platformRoutes(a *api.API) {
 			}
 			row, err = q.UpdatePlatform(ctx, store.UpdatePlatformParams{
 				ID: row.ID, Title: in.Body.Title, APIClientID: in.Body.APIClientID, APIClientSecret: secret,
-				AutoCreate: in.Body.AutoCreate, LearnerQuota: quota,
+				LearnerQuota: quota,
 			})
 			if err != nil {
 				return nil, err

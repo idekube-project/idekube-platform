@@ -2,12 +2,13 @@
 // an administrator registers the platform from Canvas's own pages, a teacher
 // places an activity with course files in a module, and a student lands in a
 // workspace that has them: the first course of accounts.yaml, its first
-// teacher and its first student. CANVAS_SEED names the ids `make
+// teacher and its first student. Neither is signed in by the LMS: each signs
+// in to IDEKube with their own account and connects it at their first launch. CANVAS_SEED names the ids `make
 // minikube.canvas` seeded, canvas.json unless it says.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import type { BrowserContext, Page } from '@playwright/test'
-import { accounts, administrator, person } from '../lib/accounts.ts'
+import { account, accounts, administrator, person } from '../lib/accounts.ts'
 import { baseURL, context } from '../lib/environment'
 import { expect, sleep, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace, kubectl } from '../lib/kube'
@@ -65,6 +66,17 @@ test('a teacher places course files that a student’s workspace receives @canva
     await page.waitForLoadState('networkidle')
     return { context, page }
   }
+  // connectAs signs in to IDEKube on page, which a launch brought there, and
+  // connects who the LMS says they are to that account.
+  const connectAs = async (page: Page, username: string) => {
+    await page.waitForURL((url) => url.pathname === '/login')
+    await page.getByLabel('Username').fill(username)
+    await page.getByLabel('Password').fill(account(username).password)
+    await page.keyboard.press('Enter')
+    await page.waitForURL(/\/lti\/launches\//)
+    await page.getByRole('button', { name: 'Connect and continue' }).click()
+  }
+  // What earlier runs connected went with the registrations above.
   const owner = await inCanvas(canvasAdmin.login, canvasAdmin.password)
   const ours = platform.watch(await owner.context.newPage())
 
@@ -156,6 +168,15 @@ test('a teacher places course files that a student’s workspace receives @canva
       30,
     )
     await frame!.getByText('Place an IDEKube activity').waitFor()
+    // The picker acts as the teacher's account once they connected it, in
+    // a window of IDEKube's own.
+    const [connecting] = await Promise.all([
+      context.waitForEvent('page'),
+      frame!.getByRole('button', { name: 'Connect an IDEKube account' }).click(),
+    ])
+    platform.watch(connecting)
+    await connectAs(connecting, teacher.account!)
+    await connecting.waitForEvent('close')
     await frame!.getByLabel('Title').fill('Lab 1')
     await frame!.getByRole('combobox').first().click()
     await frame!.getByRole('option', { name }).click()
@@ -201,6 +222,7 @@ test('a teacher places course files that a student’s workspace receives @canva
         .click(),
     ])
     platform.watch(tab)
+    await connectAs(tab, student.account!)
     await tab.waitForURL(/\/lti\/activities\//)
     await tab.getByRole('heading', { name: 'Lab 1' }).waitFor()
     await tab.getByText('2 files').waitFor({ timeout: 60_000 })

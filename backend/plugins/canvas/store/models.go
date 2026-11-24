@@ -69,6 +69,15 @@ type CanvasKey struct {
 	CreatedAt  time.Time
 }
 
+type CanvasPerson struct {
+	PlatformID  uuid.UUID
+	Subject     string
+	UserID      uuid.UUID
+	Name        string
+	Email       string
+	ConnectedAt time.Time
+}
+
 type CanvasPlatform struct {
 	ID              uuid.UUID
 	Title           string
@@ -80,7 +89,6 @@ type CanvasPlatform struct {
 	JWKSURL         string
 	APIClientID     string
 	APIClientSecret []byte
-	AutoCreate      bool
 	LearnerQuota    json.RawMessage
 	CreatedAt       time.Time
 }

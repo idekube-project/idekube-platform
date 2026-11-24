@@ -35,14 +35,21 @@ Once per LMS, a teacher allows the platform to read their files, in a window of 
 
 The chosen files are taken when the activity is placed, and kept in the object store as one archive. Together they may weigh `max_files_mb` (the `canvas` settings section, 200 MB by default). Later changes to the course's files do not reach the activity. A teacher who opens the activity can **take the files again**.
 
+## Connecting people
+
+The LMS is not a way to sign in, and it makes no accounts. People sign in to the platform as they always do, and connect who they are on the LMS to their account themselves:
+
+- Someone who opens an activity for the first time lands on a page of the platform, in a tab of its own. They sign in, and **Connect and continue**. The page shows who the LMS says they are, so that they connect themselves and not someone else.
+- A teacher placing an activity for the first time is asked to connect in a window of the platform, from the picker inside the LMS. Once they are connected, the picker acts as their account, but only to place that activity: the LMS's frame never holds a session of the platform.
+
+A person of the LMS is connected to one account at most, and an account may connect people of several LMSs. Each launch then brings the connected account into the course's team, with the role the LMS gives the person now. People see and remove their connections in their profile, under **Canvas**. Removing one keeps them in the courses they joined, and forgets their authorization to read course files.
+
 ## Courses are teams
 
-A course becomes a team the first time a teacher launches the platform from it. The team bears the course's name. Each launch makes the person a member of the team:
+A course becomes a team the first time a connected teacher launches the platform from it, or connects from it. The team bears the course's name. Each launch of a connected person makes their account a member of the team:
 
 - instructors, teaching assistants, content developers and administrators of the course become team admins;
 - everyone else becomes a team member.
-
-People are matched to accounts by their identity on the LMS, never by email: an LMS cannot speak for accounts it did not make. With **Make accounts for people launching for the first time** on, which is the default, someone launching for the first time gets an account named after their email, which signs in only through the LMS. With it off, only people who have launched before are let in.
 
 The team's quota is its own, unless the LMS sets a **quota per learner**. In that case the team may hold that much per member, recomputed at every launch.
 

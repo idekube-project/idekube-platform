@@ -2,6 +2,7 @@ export default {
   title: 'Canvas',
   description:
     'Lets teachers place activities with their course files in Canvas, and any LMS that speaks LTI 1.3, from which students land in a workspace.',
+  tabs: { canvas: 'Canvas' },
   nav: { canvas: 'Canvas' },
   platform: 'LMS',
   files: 'Course files',
@@ -22,7 +23,6 @@ export default {
   apiHint:
     'A developer key of the LMS’s REST API, whose redirect URI is {console}/v1/canvas/oauth/callback: teachers pick course files with it.',
   apiClientSecret: 'Its secret',
-  autoCreate: 'Make accounts for people launching for the first time',
   learnerQuota: 'Quota per learner',
   learnerQuotaHint:
     'A course’s team may hold this much per learner; empty keeps the teams’ own quotas.',
@@ -30,6 +30,30 @@ export default {
   removed: '{title} is removed.',
   removeTitle: 'Remove {title}?',
   removeBody: 'Its courses’ teams stay; their links in the LMS stop working.',
+  connectTitle: 'Connect your {platform} account',
+  connectedTitle: 'Connected',
+  connectWho: '{person} ({email}) opened IDEKube from {course}.',
+  connectBody:
+    'Connect them to your IDEKube account {username}? Their launches from the LMS then bring you to the course here. A connection does not sign anyone in; you can remove it from your profile.',
+  connectedElsewhere:
+    'They are connected to another IDEKube account, not {username}. Sign in as that account, or disconnect them in its profile.',
+  connectedPlacing: 'Go back to {platform} to place the activity.',
+  connect: 'Connect and continue',
+  connectedNow: 'Connected.',
+  switchAccount: 'Sign in as someone else',
+  pickerConnect:
+    'To place activities, {person} connects an IDEKube account first, in a window where you sign in to IDEKube.',
+  connectAccount: 'Connect an IDEKube account',
+  connections: 'LMS connections',
+  connectionsHint:
+    'Who you are on an LMS, connected to this account: launches from it bring you to your courses here. They never sign you in.',
+  noConnections: 'Nothing is connected. You connect the first time you open IDEKube from an LMS.',
+  connectedOn: 'connected {date}',
+  disconnect: 'Disconnect',
+  disconnected: 'Disconnected.',
+  disconnectTitle: 'Disconnect {person} of {platform}?',
+  disconnectBody:
+    'You stay in the courses you joined, and IDEKube no longer reads your course files there. The next launch asks you to connect again.',
   placeTitle: 'Place an IDEKube activity',
   placeHint: 'Students of {course} who open it start a workspace with what you choose here.',
   activityTitle: 'Title',
@@ -51,6 +75,8 @@ export default {
   filesWhere:
     'The files are put in your home directory, under the course’s and the activity’s names, when the workspace first starts.',
   errors: {
+    canvas_not_connected: 'Connect an IDEKube account first.',
+    canvas_connected_elsewhere: 'This person of the LMS is connected to another IDEKube account.',
     course_activity_only: 'In a course, learners start workspaces from its activities.',
     lms_unauthorized: 'Allow IDEKube to read your files on the LMS again.',
     lms_api_unset: 'IDEKube has no developer key for the LMS’s course files.',
@@ -61,13 +87,14 @@ export default {
     lms_course_unknown:
       'The LMS did not say which course this is. Launch IDEKube from the course again.',
     lti_message: 'IDEKube does not handle this kind of launch.',
-    lti_no_account: 'No account is linked to you. Ask an administrator of IDEKube.',
     lti_refused: 'The LMS refused the launch: {message}',
     lti_state:
       'Your browser did not keep the launch. Allow cookies for IDEKube, or open the activity in a new tab.',
     lti_token: 'The LMS’s token is not valid. Launch the activity again.',
   },
   audit: {
+    connect: 'Connected a person of an LMS',
+    disconnect: 'Disconnected a person of an LMS',
     register: 'Registered with an LMS',
     update: 'Changed an LMS registration',
     unregister: 'Unregistered from an LMS',

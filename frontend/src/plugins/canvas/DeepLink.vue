@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { CircleAlert, FileText, KeyRound, LoaderCircle } from 'lucide-vue-next'
+import { CircleAlert, FileText, KeyRound, Link2, LoaderCircle } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -17,23 +17,26 @@ import { workspaceFloor } from '@/composables/resourceForm'
 import { useAction } from '@/composables/action'
 import { errorText } from '@/i18n/errors'
 import { bytes } from '@/lib/format'
-import { useLtiSignIn } from './lti'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const queryClient = useQueryClient()
 const id = String(route.params.id)
-const { ready, error: signInError } = useLtiSignIn()
 
+// The picker's link stands for the teacher, once they connected an account
+// of IDEKube: in a window of its own, where they sign in.
 const session = useQuery({
   ...apiQuery('/v1/canvas/deep-links/{id}', () => ({ params: { path: { id } } })),
-  enabled: ready,
+  refetchInterval: ({ state: { data } }) => (data && !data.connected ? 3000 : false),
 })
+const connected = computed(() => !!session.data.value?.connected)
 const { data: templates } = useQuery({
-  ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
-  select: (page) => page.items.filter((template) => template.published),
-  enabled: ready,
+  ...apiQuery('/v1/canvas/deep-links/{id}/templates', () => ({ params: { path: { id } } })),
+  select: (list) => list.filter((template) => template.published),
+  enabled: connected,
 })
+const connect = () =>
+  window.open(`/lti/launches/${id}`, 'idekube-canvas-connect', 'popup,width=640,height=720')
 const files = useQuery({
   ...apiQuery('/v1/canvas/deep-links/{id}/files', () => ({ params: { path: { id } } })),
   enabled: () => !!session.data.value?.authorized,
@@ -120,11 +123,11 @@ function submit() {
 <template>
   <main class="mx-auto max-w-2xl space-y-5 p-5">
     <State
-      v-if="signInError || session.error.value"
+      v-if="session.error.value"
       :icon="CircleAlert"
       tone="danger"
       :title="t('modules.canvas.placeFailed')"
-      :body="errorText(signInError ?? session.error.value)"
+      :body="errorText(session.error.value)"
     />
     <div
       v-else-if="!session.data.value || placing"
@@ -133,6 +136,15 @@ function submit() {
     >
       <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('common.loading') }}
     </div>
+    <section v-else-if="!connected" class="space-y-4">
+      <header>
+        <h1 class="text-lg font-semibold">{{ t('modules.canvas.placeTitle') }}</h1>
+        <p class="text-muted-foreground">
+          {{ t('modules.canvas.pickerConnect', { person: session.data.value.person }) }}
+        </p>
+      </header>
+      <Button @click="connect"><Link2 />{{ t('modules.canvas.connectAccount') }}</Button>
+    </section>
     <form v-else class="space-y-5" @submit.prevent="submit">
       <header>
         <h1 class="text-lg font-semibold">{{ t('modules.canvas.placeTitle') }}</h1>

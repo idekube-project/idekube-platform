@@ -19,7 +19,7 @@ export type Team = {
   owner: string
   members: Record<string, 'admin' | 'member' | 'viewer'>
 }
-export type Person = { login: string; password: string; name: string }
+export type Person = { login: string; password: string; name: string; account?: string }
 export type Course = {
   code: string
   name: string

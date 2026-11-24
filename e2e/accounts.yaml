@@ -65,6 +65,49 @@ idekube:
       email: val.viewer@example.test
       roles: [user]
 
+    # The platform accounts of the Canvas people, which they connect at
+    # their first launch (canvas.*.account).
+    - username: tess-teacher
+      password: tess-teacher-pass
+      display_name: Tess Teacher
+      email: tess.teacher@example.test
+      roles: [user]
+    - username: theo-teacher
+      password: theo-teacher-pass
+      display_name: Theo Teacher
+      email: theo.teacher@example.test
+      roles: [user]
+    - username: tara-teacher
+      password: tara-teacher-pass
+      display_name: Tara Teacher
+      email: tara.teacher@example.test
+      roles: [user]
+    - username: sam-student
+      password: sam-student-pass
+      display_name: Sam Student
+      email: sam.student@example.test
+      roles: [user]
+    - username: sara-student
+      password: sara-student-pass
+      display_name: Sara Student
+      email: sara.student@example.test
+      roles: [user]
+    - username: seth-student
+      password: seth-student-pass
+      display_name: Seth Student
+      email: seth.student@example.test
+      roles: [user]
+    - username: sofia-student
+      password: sofia-student-pass
+      display_name: Sofia Student
+      email: sofia.student@example.test
+      roles: [user]
+    - username: sid-student
+      password: sid-student-pass
+      display_name: Sid Student
+      email: sid.student@example.test
+      roles: [user]
+
   # Shared teams, each made by its owner; members are the others, by role.
   teams:
     - name: vision-lab
@@ -90,33 +133,42 @@ canvas:
       password: cleo-admin-pass
       name: Cleo Admin
 
+  # account: the platform account each connects at their first launch.
   teachers:
     - login: tess.teacher@example.test
       password: tess-teacher-pass
       name: Tess Teacher
+      account: tess-teacher
     - login: theo.teacher@example.test
       password: theo-teacher-pass
       name: Theo Teacher
+      account: theo-teacher
     - login: tara.teacher@example.test
       password: tara-teacher-pass
       name: Tara Teacher
+      account: tara-teacher
 
   students:
     - login: sam.student@example.test
       password: sam-student-pass
       name: Sam Student
+      account: sam-student
     - login: sara.student@example.test
       password: sara-student-pass
       name: Sara Student
+      account: sara-student
     - login: seth.student@example.test
       password: seth-student-pass
       name: Seth Student
+      account: seth-student
     - login: sofia.student@example.test
       password: sofia-student-pass
       name: Sofia Student
+      account: sofia-student
     - login: sid.student@example.test
       password: sid-student-pass
       name: Sid Student
+      account: sid-student
 
   # Courses list their people by login; the @canvas spec uses the first
   # course, its first teacher and its first student. Files are put in the
