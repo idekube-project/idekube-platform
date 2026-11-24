@@ -1439,6 +1439,7 @@ export default {
     preferences: 'Préférences',
   },
   plugin: {
+    settings: 'Réglages',
     on: 'Activée',
     waiting: 'En attente de ce dont elle dépend',
     toggle: 'Activer ou désactiver {name}',

@@ -1351,6 +1351,7 @@ export default {
     preferences: '偏好设置',
   },
   plugin: {
+    settings: '设置',
     on: '已开启',
     waiting: '等待所依赖的插件开启',
     toggle: '开启或关闭{name}',

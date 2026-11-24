@@ -1412,6 +1412,7 @@ export default {
     preferences: 'Preferences',
   },
   plugin: {
+    settings: 'Settings',
     on: 'On',
     waiting: 'Waiting for what it requires',
     toggle: 'Turn {name} on or off',
