@@ -46,6 +46,8 @@ export default {
   emailOff: 'The administrators send this by email to nobody.',
   saved: 'Preferences saved.',
   webhookTitle: 'Webhook',
+  webhooksOff:
+    'An administrator has not let people have notifications posted to a webhook of their own (Settings → Notifications).',
   webhookHint:
     'Have what reaches your inbox posted to a chat or a service of yours as well. It is tried before it is kept.',
   webhookURL: 'Webhook URL',

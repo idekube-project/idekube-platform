@@ -45,6 +45,7 @@ export default {
   emailOff: '管理员已关闭这类通知的邮件。',
   saved: '偏好已保存。',
   webhookTitle: 'Webhook',
+  webhooksOff: '管理员尚未允许个人设置 webhook（设置 → 通知）。',
   webhookHint: '把收件箱里的通知同时推送到你的聊天群或服务。保存前会先试发一次。',
   webhookURL: 'Webhook 地址',
   webhookURLHint: '必须是公网地址，例如 https://open.feishu.cn/open-apis/bot/v2/hook/…',

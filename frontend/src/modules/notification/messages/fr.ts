@@ -48,6 +48,8 @@ export default {
   emailOff: 'Les administrateurs n’envoient ceci par e-mail à personne.',
   saved: 'Préférences enregistrées.',
   webhookTitle: 'Webhook',
+  webhooksOff:
+    'Un administrateur n’a pas permis à chacun de recevoir ses notifications sur un webhook à soi (Réglages → Notifications).',
   webhookHint:
     'Faites aussi publier ce qui arrive dans votre boîte vers une discussion ou un service à vous. Il est essayé avant d’être gardé.',
   webhookURL: 'URL du webhook',

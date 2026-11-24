@@ -137,6 +137,10 @@ const label = (kind: string) => (te(`${kindKey(kind)}.label`) ? t(`${kindKey(kin
         </div>
       </form>
     </section>
+    <section v-else-if="meta" class="border-border bg-card rounded-xl border p-5">
+      <h2 class="text-base font-semibold">{{ t('modules.notification.webhookTitle') }}</h2>
+      <p class="text-muted-foreground mt-1">{{ t('modules.notification.webhooksOff') }}</p>
+    </section>
 
     <section class="border-border bg-card space-y-4 rounded-xl border p-5">
       <header>
