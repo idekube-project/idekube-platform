@@ -75,7 +75,7 @@ func TransferOut(ctx context.Context, dir string, where Where, client *http.Clie
 // files and symbolic links, with their modes, owners and times. A file it
 // cannot read fails it: an archive is whole or nothing.
 func pack(dir string, out io.Writer) error {
-	z, err := zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	z, err := zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(2))
 	if err != nil {
 		return err
 	}
@@ -125,9 +125,11 @@ func pack(dir string, out io.Writer) error {
 		return err
 	})
 	if err != nil {
+		_ = z.Close()
 		return err
 	}
 	if err := t.Close(); err != nil {
+		_ = z.Close()
 		return err
 	}
 	return z.Close()
@@ -220,7 +222,7 @@ func TransferIn(ctx context.Context, dir string, where Where, client *http.Clien
 // unpack writes a compressed tar into dir, never outside it, whatever its
 // names and links say.
 func unpack(in io.Reader, dir string) error {
-	z, err := zstd.NewReader(in)
+	z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(2))
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,8 +28,9 @@ const (
 	Prefix = "/.idekube"
 	// The gateway adds the workspace's access token to every request it passes
 	// on; the sidecar serves nothing that did not come through it.
-	AccessHeader = "X-Idekube-Container-Access-Token"
-	logTail      = 8 << 10
+	AccessHeader      = "X-Idekube-Container-Access-Token"
+	logTail           = 8 << 10
+	maxConcurrentZips = 2
 )
 
 // Files serves the workspace's volumes and the state of its tasks.
@@ -40,6 +42,21 @@ type Files struct {
 	TasksDir string
 	// The names of the template's tasks.
 	Tasks func() []string
+
+	zipOnce sync.Once
+	zipSem  chan struct{}
+}
+
+func (f *Files) acquireZip(ctx context.Context) bool {
+	f.zipOnce.Do(func() {
+		f.zipSem = make(chan struct{}, maxConcurrentZips)
+	})
+	select {
+	case f.zipSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 type Entry struct {
@@ -260,15 +277,20 @@ func (f *Files) download(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, name, info.ModTime(), file)
 		return
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", disposition(name+".zip"))
-	archive := zip.NewWriter(w)
+	if !f.acquireZip(r.Context()) {
+		http.Error(w, r.Context().Err().Error(), http.StatusRequestTimeout)
+		return
+	}
+	defer func() { <-f.zipSem }()
 	sub, err := root.OpenRoot(rel)
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	defer func() { _ = sub.Close() }()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", disposition(name+".zip"))
+	archive := zip.NewWriter(w)
 	// Once the archive has started, an error can only cut it short.
 	_ = fs.WalkDir(sub.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() {
@@ -321,24 +343,41 @@ func (f *Files) upload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := r.Context().Err(); err != nil {
+		fail(w, err)
+		return
+	}
 	partial := path.Join(path.Dir(rel), ".upload-"+rand.Text())
 	file, err := root.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	renamed := false
+	defer func() {
+		if file != nil {
+			_ = file.Close()
+		}
+		if !renamed {
+			_ = root.Remove(partial)
+		}
+	}()
 	_, err = io.Copy(file, r.Body)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
+	}
+	file = nil
+	if err == nil {
+		err = r.Context().Err()
 	}
 	if err == nil {
 		err = root.Rename(partial, rel)
 	}
 	if err != nil {
-		_ = root.Remove(partial)
 		fail(w, err)
 		return
 	}
+	renamed = true
 	w.WriteHeader(http.StatusNoContent)
 }
 

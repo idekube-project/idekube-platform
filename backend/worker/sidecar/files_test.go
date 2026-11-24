@@ -3,7 +3,9 @@ package sidecar
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type served struct {
@@ -192,5 +195,81 @@ func TestTasksReportTheirState(t *testing.T) {
 	}
 	if tasks[2].State != "pending" {
 		t.Errorf("later: %+v", tasks[2])
+	}
+}
+
+func TestConcurrentZipDownloadsAreBounded(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "dir", "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := &Files{Mounts: []string{home}, Token: "t0ken"}
+	for range maxConcurrentZips {
+		if !files.acquireZip(t.Context()) {
+			t.Fatal("failed to acquire initial zip slot")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, Prefix+"/api/files/content?path="+url.QueryEscape(home+"/dir"), nil)
+	rec := httptest.NewRecorder()
+	files.download(rec, req)
+	if rec.Code != http.StatusRequestTimeout {
+		t.Fatalf("got %d, want %d when zip slots are full", rec.Code, http.StatusRequestTimeout)
+	}
+	for range maxConcurrentZips {
+		<-files.zipSem
+	}
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, Prefix+"/api/files/content?path="+url.QueryEscape(home+"/dir"), nil)
+	rec = httptest.NewRecorder()
+	files.download(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d after releasing zip slots", rec.Code)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestFailedUploadCleansUpPartialFile(t *testing.T) {
+	s := serve(t)
+	target := s.home + "/project/broken.bin"
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, s.server.URL+Prefix+"/api/files/content?"+at(target).Encode(), io.NopCloser(failingReader{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(AccessHeader, "t0ken")
+	// Force chunked body transfer so the handler observes the read error from failingReader.
+	req.ContentLength = -1
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNoContent {
+			t.Fatal("broken upload succeeded")
+		}
+	}
+	// Also verify context cancellation cleans up partial files even if body returns EOF.
+	files := &Files{Mounts: []string{s.home}, Token: "t0ken"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledReq := httptest.NewRequestWithContext(ctx, http.MethodPut, Prefix+"/api/files/content?"+at(target).Encode(), strings.NewReader("partial"))
+	rec := httptest.NewRecorder()
+	files.upload(rec, canceledReq)
+	if rec.Code == http.StatusNoContent {
+		t.Fatal("canceled upload succeeded")
+	}
+
+	entries, err := os.ReadDir(filepath.Join(s.home, "project"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".upload-") || e.Name() == "broken.bin" {
+			t.Errorf("leftover file after failed upload: %s", e.Name())
+		}
 	}
 }

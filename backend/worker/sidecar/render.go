@@ -145,10 +145,11 @@ git_clone() {
 # The agent says where to read the blob, which only a pod of the workspace may ask.
 fetch_blob() {
     local url
-    url=$(curl -fsS --get -H "Authorization: Bearer $IDEKUBE_ACCESS_TOKEN" \
+    url=$(curl -fsS --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 2 \
+        --get -H "Authorization: Bearer $IDEKUBE_ACCESS_TOKEN" \
         --data-urlencode "workspace=$workspace" --data-urlencode "blob=$1" "$agent/v1/sidecar/blobs")
     mkdir -p "$2"
-    curl -fsSL "$url" | tar -xz -C "$2"
+    curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 2 "$url" | tar -xz -C "$2"
 }
 task() {
     local name=$1 init=$2 command=$3

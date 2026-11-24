@@ -224,3 +224,51 @@ func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
 		t.Errorf("the agent was asked %d times; a fetched blob is fetched once", n)
 	}
 }
+
+func TestFetchRetriesTransientErrors(t *testing.T) {
+	var archive bytes.Buffer
+	zipped := gzip.NewWriter(&archive)
+	packed := tar.NewWriter(zipped)
+	content := "ok\n"
+	_ = packed.WriteHeader(&tar.Header{Name: "data.txt", Mode: 0o644, Size: int64(len(content))})
+	_, _ = packed.Write([]byte(content))
+	_ = packed.Close()
+	_ = zipped.Close()
+
+	var attempts atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/sidecar/blobs", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("http://" + r.Host + "/store/blob.tar.gz"))
+	})
+	mux.HandleFunc("GET /store/blob.tar.gz", func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			http.Error(w, "transient", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(archive.Bytes())
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	script := Tasks([]*workerv1.Provision{
+		{Id: "flaky", Dir: "out", Source: &workerv1.Provision_Fetch{Fetch: &workerv1.FetchSource{Blob: "blob.tar.gz"}}},
+	}, nil, server.URL, "w1")
+	for _, flag := range []string{"--connect-timeout 10", "--max-time 120", "--retry 3", "--retry-delay 2"} {
+		if !strings.Contains(script, flag) {
+			t.Errorf("fetch script missing %q", flag)
+		}
+	}
+	home, state := t.TempDir(), t.TempDir()
+	script = strings.ReplaceAll(script, "/run/idekube-tasks", state)
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+	cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "IDEKUBE_ACCESS_TOKEN=t0ken"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(home, "out/data.txt")); string(raw) != "ok\n" {
+		t.Errorf("got %q after retry", raw)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+}

@@ -97,7 +97,13 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	served := http.NewServeMux()
 	files.Routes(API(served, s.Version), served)
 	mux.Handle(Prefix+"/", files.Guard(served))
-	server := &http.Server{Addr: s.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{
+		Addr:              s.Listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
 	listening := make(chan error, 1)
 	go func() { listening <- server.ListenAndServe() }()
 	rotate := time.NewTicker(30 * time.Second)
