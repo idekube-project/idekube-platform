@@ -41,7 +41,7 @@ func roleOut(r store.Role, holders int64) RoleOut {
 }
 
 type RoleCreate struct {
-	Name        string   `json:"name" pattern:"^[a-z][a-z0-9_]{0,31}$"`
+	Name        string   `json:"name" pattern:"^[a-z][a-z0-9_]{0,31}$" patternDescription:"at most 32 lower-case letters, digits and underscores, starting with a letter"`
 	Description string   `json:"description" required:"false" maxLength:"512"`
 	Permissions []string `json:"permissions"`
 }

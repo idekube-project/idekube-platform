@@ -19,8 +19,8 @@ const maxRepositories = 8
 // Clone is a repository a workspace clones into its home when it starts.
 type Clone struct {
 	URL string `json:"url" maxLength:"512" pattern:"^https?://\\S+$" patternDescription:"an http(s) URL"`
-	Ref string `json:"ref,omitempty" maxLength:"255" pattern:"^[^\\s~^:?*\\[\\\\]*$" doc:"A branch or tag; empty takes the default branch."`
-	Dir string `json:"dir,omitempty" maxLength:"255" pattern:"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where in the home directory; empty takes the repository's name."`
+	Ref string `json:"ref,omitempty" maxLength:"255" pattern:"^[^\\s~^:?*\\[\\\\]*$" doc:"A branch or tag; empty takes the default branch." patternDescription:"a branch or tag"`
+	Dir string `json:"dir,omitempty" maxLength:"255" pattern:"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where in the home directory; empty takes the repository's name." patternDescription:"a relative path"`
 }
 
 // dir is where a repository goes: as asked, or under its name.

@@ -416,7 +416,7 @@ type VolumeBatch struct {
 // Mount is a volume as a workspace mounts it.
 type Mount struct {
 	VolumeID  string `json:"volume_id" maxLength:"16"`
-	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256"`
+	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256" patternDescription:"an absolute path without spaces"`
 	ReadOnly  bool   `json:"read_only,omitempty" required:"false" doc:"Mounted read-only, e.g. a dataset several workspaces share."`
 }
 

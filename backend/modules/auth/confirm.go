@@ -44,7 +44,7 @@ type Confirmed struct {
 
 type ConfirmSSO struct {
 	Provider string `json:"provider"`
-	Next     string `json:"next" pattern:"^/([^/].*)?$" doc:"Where the provider sends the browser back to, a path of the UI."`
+	Next     string `json:"next" pattern:"^/([^/].*)?$" doc:"Where the provider sends the browser back to, a path of the UI." patternDescription:"a path of the UI"`
 }
 
 // confirmer is the account of the actor's session, which alone confirms.

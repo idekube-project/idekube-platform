@@ -35,8 +35,8 @@ const (
 var migrations embed.FS
 
 type Settings struct {
-	Primary     string `json:"primary" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's."`
-	PrimaryDark string `json:"primary_dark" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"In the dark theme; empty lightens the light theme's."`
+	Primary     string `json:"primary" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's." patternDescription:"a colour such as #26707f"`
+	PrimaryDark string `json:"primary_dark" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"In the dark theme; empty lightens the light theme's." patternDescription:"a colour such as #26707f"`
 }
 
 var Section = settings.New(Name, "Branding", func() Settings { return Settings{} })

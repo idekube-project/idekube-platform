@@ -178,7 +178,7 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 }
 
 type WorkerCreate struct {
-	Name  string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63"`
+	Name  string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
 	Title string `json:"title" required:"false" maxLength:"128"`
 }
 

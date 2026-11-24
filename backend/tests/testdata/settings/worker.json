@@ -8,6 +8,7 @@
             "description": "What templates name the class by.",
             "maxLength": 63,
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "patternDescription": "lower-case letters, digits and dashes, starting and ending with a letter or digit",
             "title": "Name",
             "type": "string"
           },
@@ -180,6 +181,7 @@
             "description": "What users and templates name the class by.",
             "maxLength": 63,
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "patternDescription": "lower-case letters, digits and dashes, starting and ending with a letter or digit",
             "title": "Name",
             "type": "string"
           },

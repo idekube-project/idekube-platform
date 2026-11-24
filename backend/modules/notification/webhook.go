@@ -52,7 +52,7 @@ var Formats = []string{"json", "slack", "feishu", "dingtalk"}
 // Webhook is one of the platform's: it hears of the notifications of the
 // kinds it asks for, whoever received them, once each.
 type Webhook struct {
-	Name string `json:"name" pattern:"^[a-z0-9][a-z0-9-]*$" maxLength:"64"`
+	Name string `json:"name" pattern:"^[a-z0-9][a-z0-9-]*$" maxLength:"64" patternDescription:"lower-case letters, digits and dashes, starting with a letter or digit"`
 	// Chat services put their token in it.
 	URL    settings.Secret `json:"url" doc:"Where to post, e.g. https://hooks.slack.com/services/..."`
 	Format string          `json:"format" enum:"json,slack,feishu,dingtalk"`

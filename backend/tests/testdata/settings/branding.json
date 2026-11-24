@@ -5,12 +5,14 @@
       "primary": {
         "description": "The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's.",
         "pattern": "^(#[0-9a-fA-F]{6})?$",
+        "patternDescription": "a colour such as #26707f",
         "title": "Primary",
         "type": "string"
       },
       "primary_dark": {
         "description": "In the dark theme; empty lightens the light theme's.",
         "pattern": "^(#[0-9a-fA-F]{6})?$",
+        "patternDescription": "a colour such as #26707f",
         "title": "Primary Dark",
         "type": "string"
       }

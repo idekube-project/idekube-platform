@@ -31,7 +31,7 @@ import (
 
 // Provider is an OpenID Connect or plain OAuth 2.0 identity provider.
 type Provider struct {
-	Name             string          `json:"name" required:"true" pattern:"^[a-z0-9][a-z0-9-]{0,31}$"`
+	Name             string          `json:"name" required:"true" pattern:"^[a-z0-9][a-z0-9-]{0,31}$" patternDescription:"at most 32 lower-case letters, digits and dashes, starting with a letter or digit"`
 	DisplayName      string          `json:"display_name"`
 	ClientID         string          `json:"client_id" required:"true"`
 	ClientSecret     settings.Secret `json:"client_secret" required:"true"`

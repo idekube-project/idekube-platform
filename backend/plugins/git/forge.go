@@ -18,7 +18,7 @@ import (
 
 // Provider is a Git host people connect their account on through OAuth.
 type Provider struct {
-	Name         string          `json:"name" pattern:"^[a-z0-9][a-z0-9-]*$" maxLength:"64"`
+	Name         string          `json:"name" pattern:"^[a-z0-9][a-z0-9-]*$" maxLength:"64" patternDescription:"lower-case letters, digits and dashes, starting with a letter or digit"`
 	Kind         string          `json:"kind" enum:"github,gitlab,gitea"`
 	Title        string          `json:"title" doc:"Shown to people; the name when empty."`
 	BaseURL      string          `json:"base_url" doc:"Where the host is served, e.g. https://github.com or https://gitlab.example.org."`

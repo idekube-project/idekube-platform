@@ -25,7 +25,7 @@ const (
 
 // AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
 type AcceleratorClass struct {
-	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by."`
+	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by." patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
 	Title        string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
 	Resource     string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
 	RuntimeClass string            `json:"runtime_class" advanced:"true" doc:"RuntimeClass the devices need, unless the template names a runtime."`
@@ -42,7 +42,7 @@ type Toleration struct {
 
 // VolumeClass is a kind of storage volumes may be created in.
 type VolumeClass struct {
-	Name         string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What users and templates name the class by."`
+	Name         string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What users and templates name the class by." patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
 	Title        string `json:"title" doc:"Shown to users, e.g. Fast SSD."`
 	StorageClass string `json:"storage_class" doc:"Kubernetes StorageClass of the claims; empty defers to the cluster default."`
 	Expandable   bool   `json:"expandable" doc:"Whether the StorageClass allows volumes to grow."`

@@ -71,7 +71,7 @@ func MFAOf(ctx context.Context, tx db.DBTX, u store.User) (MFA, error) {
 func (m MFA) Enabled() bool { return m.TOTP || m.WebAuthn > 0 }
 
 type UserCreate struct {
-	Username    string               `json:"username" pattern:"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$"`
+	Username    string               `json:"username" pattern:"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$" patternDescription:"at most 64 letters, digits and . _ @ -, starting with a letter or digit"`
 	Password    api.Nullable[string] `json:"password,omitzero" minLength:"8" maxLength:"256"`
 	Email       api.Nullable[string] `json:"email,omitzero" format:"email"`
 	DisplayName string               `json:"display_name" required:"false" maxLength:"128"`
