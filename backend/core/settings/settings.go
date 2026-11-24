@@ -94,6 +94,7 @@ func (s *Section[T]) Read(ctx context.Context, store *Store, q db.DBTX) (T, erro
 // Overlay is the section's value in store with the top-level fields of doc
 // replaced, validated like any layer: e.g. the settings of one worker.
 func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
+	gen := store.generation.Load()
 	current := s.Of(store)
 	if len(doc) == 0 {
 		return current, nil
@@ -102,7 +103,6 @@ func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
 	if err != nil {
 		return current, err
 	}
-	gen := store.generation.Load()
 	key := overlayKey{section: s.name, generation: gen, docJSON: string(docRaw)}
 	if cached, ok := store.overlays.get(key); ok {
 		return cached.(T), nil
