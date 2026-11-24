@@ -4,11 +4,11 @@
 import { chromium, type Page } from '@playwright/test'
 import { baseURL } from '../lib/environment'
 import { expect, test, unique, type Json } from '../lib/fixtures'
-import { gitea } from '../lib/services'
+import { forge as development } from '../lib/services'
 
 test('people sign in through an identity provider, apart from local accounts', async ({ platform, admin }) => {
   const provider = 'forge'
-  const forge = await gitea(platform, `${baseURL()}/v1/auth/oidc/${provider}/callback`)
+  const forge = await development(platform, 'gitea', `${baseURL()}/v1/auth/oidc/${provider}/callback`)
   const before = (await admin.get('/v1/settings')).find((s: Json) => s.name === 'auth').value.providers
   await platform.settings('auth', {
     providers: [

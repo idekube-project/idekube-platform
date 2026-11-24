@@ -36,17 +36,18 @@ export async function mailpit(platform: Platform) {
   }
 }
 
-// gitea is the development forge: a user of its own with a private
-// repository and an OAuth application that sends people back to baseURL.
-export async function gitea(platform: Platform, callback: string) {
-  const host = kubectlIn('get', 'ingress', 'gitea', '-o', 'jsonpath={.spec.rules[0].host}').trim()
+// forge is a development forge, Gitea or Forgejo, which answers the same API
+// and command line: a user of its own with a private repository and an
+// OAuth application that sends people back to callback.
+export async function forge(platform: Platform, name: 'gitea' | 'forgejo', callback: string) {
+  const host = kubectlIn('get', 'ingress', name, '-o', 'jsonpath={.spec.rules[0].host}').trim()
   const url = `http://${host}`
-  kubectlIn('rollout', 'status', 'deploy/gitea', '--timeout=180s')
+  kubectlIn('rollout', 'status', `deploy/${name}`, '--timeout=180s')
   const username = `dev${unique()}`
   const password = `pw-${randomBytes(6).toString('hex')}`
   kubectlIn(
     'exec',
-    'deploy/gitea',
+    `deploy/${name}`,
     '--',
     'gitea',
     'admin',
@@ -61,7 +62,7 @@ export async function gitea(platform: Platform, callback: string) {
     '--must-change-password=false',
   )
   platform.later(async () =>
-    kubectlIn('exec', 'deploy/gitea', '--', 'gitea', 'admin', 'user', 'delete', '--username', username, '--purge'),
+    kubectlIn('exec', `deploy/${name}`, '--', 'gitea', 'admin', 'user', 'delete', '--username', username, '--purge'),
   )
   const api = await request.newContext({
     baseURL: url,

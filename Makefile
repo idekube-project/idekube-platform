@@ -166,7 +166,7 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 minikube.accounts: ## Make the minikube installation hold the test accounts of e2e/accounts.yaml (every e2e run does too)
 	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) node lib/accounts.ts
 
-minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, a Git forge and an object store
+minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, two Git forges and an object store
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
 
 minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin, holding the Canvas accounts of e2e/accounts.yaml (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)

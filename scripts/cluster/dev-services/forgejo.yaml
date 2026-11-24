@@ -1,0 +1,63 @@
+# Forgejo, the Gitea fork, for development at http://forgejo.<node IP>.nip.io:
+# the Git plugin connects to it as a gitea host, as Forgejo answers the same
+# API and OAuth. Its data lives in the pod and is gone with it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: idekube-dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejo
+  namespace: idekube-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: forgejo}
+  template:
+    metadata:
+      labels: {app: forgejo}
+    spec:
+      containers:
+        - name: forgejo
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          ports:
+            - {name: http, containerPort: 3000}
+          env:
+            - {name: FORGEJO__database__DB_TYPE, value: sqlite3}
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__server__ROOT_URL, value: "http://forgejo.192.168.58.2.nip.io/"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__oauth2__ENABLED, value: "true"}
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgejo
+  namespace: idekube-dev
+spec:
+  selector: {app: forgejo}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: forgejo
+  namespace: idekube-dev
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: forgejo.192.168.58.2.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: forgejo, port: {name: http}}

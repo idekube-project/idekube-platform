@@ -2,7 +2,7 @@
 title: Git
 ---
 
-The Git plugin brings repositories into workspaces. People connect their accounts on GitHub, GitLab or Gitea, or keep a token for any Git host; a workspace clones the repositories its template names and those its creator picks; and git in the workspace fetches and pushes with the creator's credentials. Turn it on on the **Plugins** page.
+The Git plugin brings repositories into workspaces. People connect their accounts on GitHub, GitLab or Gitea (Forgejo too, as a `gitea` host), or keep a token for any Git host; a workspace clones the repositories its template names and those its creator picks; and git in the workspace fetches and pushes with the creator's credentials. Turn it on on the **Plugins** page.
 
 ## Providers
 
@@ -20,7 +20,7 @@ settings:
 |---|---|---|
 | `github` | Settings → Developer settings → OAuth Apps. GitHub Enterprise works with its own `base_url`. | `repo` |
 | `gitlab` | User or group settings → Applications, or the admin area for the whole instance. | `read_user`, `read_repository`, `write_repository` |
-| `gitea` | User settings → Applications → OAuth2 applications, as a confidential client. | none: the application may do what the user may |
+| `gitea` (Gitea and Forgejo) | User settings → Applications → OAuth2 applications, as a confidential client. | none: the application may do what the user may |
 
 The platform's external URL must be set, since providers send people back to it. Tokens of providers that make them expire, GitLab and Gitea among them, are renewed before they run out by the job `git.refresh`; a refresh token is spent once, so only one replica renews a given account.
 
