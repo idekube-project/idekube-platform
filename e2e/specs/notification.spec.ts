@@ -1,6 +1,7 @@
 // Notifications, used by an administrator in English and a user in Chinese,
 // with Mailpit as the mail server.
-import { adminPassword, baseURL } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
+import { baseURL } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { mailpit } from '../lib/services'
 import { coderImage } from '../lib/templates'
@@ -10,7 +11,7 @@ test('people hear of what concerns them, in their language', async ({ platform }
   const email = `nia-${unique()}@example.test`
   const nia = await platform.user('nia', { email })
   const title = `Maintenance ${unique()}`
-  const operator = await platform.page('admin', adminPassword())
+  const operator = await platform.page(administrator.username, administrator.password)
   const user = await platform.page(nia.username, nia.password, { locale: 'zh-CN' })
 
   await test.step('the user’s language is remembered', async () => {

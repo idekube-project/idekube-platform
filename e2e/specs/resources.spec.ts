@@ -2,7 +2,7 @@
 // shared memory, in Chinese. Charging by tier is the integration tests' part:
 // minikube has no devices for a workspace to run with.
 import type { Page } from '@playwright/test'
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { kubectlWorkspaces } from '../lib/kube'
 
@@ -58,7 +58,7 @@ resources:
     count: 0
 `)
   const zh = { locale: 'zh-CN' }
-  const operator = await platform.page('admin', adminPassword(), zh)
+  const operator = await platform.page(administrator.username, administrator.password, zh)
   const user = await platform.page(erin.username, erin.password, zh)
   const mine = async (name: string) =>
     (await erin.client.get('/v1/workspaces?limit=50')).items.find((w: { name: string }) => w.name === name)

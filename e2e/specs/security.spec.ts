@@ -3,7 +3,7 @@
 // Chinese.
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, until } from '../lib/fixtures'
 import { kubectl } from '../lib/kube'
 
@@ -17,7 +17,7 @@ const signIn = async (page: Page, username: string, password: string) => {
 test('the platform turns away guesses, robots and floods', async ({ platform, admin }) => {
   const frank = await platform.user('frank')
   const zh = { locale: 'zh-CN' }
-  const operator = await platform.page('admin', adminPassword(), { ...zh, acceptDownloads: true })
+  const operator = await platform.page(administrator.username, administrator.password, { ...zh, acceptDownloads: true })
   const visitor = platform.watch(await (await platform.context(zh)).newPage())
 
   await test.step('pages and the API carry their security headers', async () => {

@@ -1,12 +1,14 @@
 // The Canvas plugin against the development Canvas (`make minikube.canvas`):
 // an administrator registers the platform from Canvas's own pages, a teacher
 // places an activity with course files in a module, and a student lands in a
-// workspace that has them. CANVAS_SEED names what `make minikube.canvas` seeded,
-// canvas.json unless it says.
+// workspace that has them: the first course of accounts.yaml, its first
+// teacher and its first student. CANVAS_SEED names the ids `make
+// minikube.canvas` seeded, canvas.json unless it says.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import type { BrowserContext, Page } from '@playwright/test'
-import { adminPassword, baseURL, context } from '../lib/environment'
+import { accounts, administrator, person } from '../lib/accounts.ts'
+import { baseURL, context } from '../lib/environment'
 import { expect, sleep, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace, kubectl } from '../lib/kube'
 import { coder } from '../lib/templates'
@@ -16,6 +18,13 @@ const psql = (query: string) =>
 
 test('a teacher places course files that a student’s workspace receives @canvas', async ({ platform, admin }) => {
   const seed = JSON.parse(readFileSync(process.env.CANVAS_SEED ?? 'canvas.json', 'utf8'))
+  const course = accounts.canvas.courses[0]!
+  const courseID = seed.courses[course.code]
+  const [canvasAdmin, teacher, student] = [
+    accounts.canvas.admins[0]!,
+    person(course.teachers[0]!),
+    person(course.students[0]!),
+  ]
   const canvas =
     process.env.CANVAS_URL ??
     `https://${execFileSync('kubectl', ['--context', context, '-n', 'idekube-dev', 'get', 'ingress', 'canvas', '-o', 'jsonpath={.spec.rules[0].host}'], { encoding: 'utf8' }).trim()}`
@@ -56,13 +65,13 @@ test('a teacher places course files that a student’s workspace receives @canva
     await page.waitForLoadState('networkidle')
     return { context, page }
   }
-  const owner = await inCanvas('server-owner@test.edulinq.org', 'server-owner')
+  const owner = await inCanvas(canvasAdmin.login, canvasAdmin.password)
   const ours = platform.watch(await owner.context.newPage())
 
   await test.step('an administrator registers the platform from Canvas', async () => {
     await ours.goto('/login')
-    await ours.getByLabel('Username').fill('admin')
-    await ours.getByLabel('Password').fill(adminPassword())
+    await ours.getByLabel('Username').fill(administrator.username)
+    await ours.getByLabel('Password').fill(administrator.password)
     await ours.keyboard.press('Enter')
     await ours.waitForURL((url) => url.pathname === '/')
     await ours.goto('/canvas')
@@ -127,8 +136,8 @@ test('a teacher places course files that a student’s workspace receives @canva
   })
 
   await test.step('a teacher places an activity with course files in a module', async () => {
-    const { context, page } = await inCanvas(seed.teacher, seed.teacher_password)
-    await page.goto(`${canvas}/courses/${seed.course}/modules`)
+    const { context, page } = await inCanvas(teacher.login, teacher.password)
+    await page.goto(`${canvas}/courses/${courseID}/modules`)
     await page.waitForLoadState('networkidle')
     if (!(await page.locator('.context_module:not(#context_module_blank)', { hasText: 'Week 1' }).count())) {
       await page.getByRole('button', { name: 'Create a new Module' }).first().click()
@@ -179,8 +188,8 @@ test('a teacher places course files that a student’s workspace receives @canva
 
   let ws = ''
   await test.step('a student opens the activity and starts a workspace', async () => {
-    const { context, page } = await inCanvas(seed.student, seed.student_password)
-    await page.goto(`${canvas}/courses/${seed.course}/modules`)
+    const { context, page } = await inCanvas(student.login, student.password)
+    await page.goto(`${canvas}/courses/${courseID}/modules`)
     await page.locator('.ig-title', { hasText: 'Lab 1' }).first().click()
     await page.waitForLoadState('networkidle')
     const [tab] = await Promise.all([
@@ -225,7 +234,7 @@ test('a teacher places course files that a student’s workspace receives @canva
   })
 
   await test.step('the course is a team whose quota follows its learners', async () => {
-    const team = psql("select c.team_id from canvas_courses c where c.title = 'Introduction to Programming'")
+    const team = psql(`select c.team_id from canvas_courses c where c.title = '${course.name}'`)
     const members = psql(
       `select string_agg(u.username || ':' || m.role, ',' order by m.role) from team_members m join users u on u.id = m.user_id where m.team_id = '${team}'`,
     )

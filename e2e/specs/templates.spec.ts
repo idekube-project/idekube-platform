@@ -1,7 +1,7 @@
 // Templates, in Chinese: written in the editor with problems located by line,
 // reviewed before anyone runs them, run, and reached over SSH.
 import type { Page } from '@playwright/test'
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { kubectlWorkspaces } from '../lib/kube'
 import { newKey, ssh } from '../lib/ssh'
@@ -42,7 +42,7 @@ x-note: kept as written
 `
   const zh = { locale: 'zh-CN' }
   const author = await platform.page(dana.username, dana.password, zh)
-  const reviewer = await platform.page('admin', adminPassword(), zh)
+  const reviewer = await platform.page(administrator.username, administrator.password, zh)
   let templateId = ''
 
   await test.step('the author starts from an example', async () => {

@@ -1,6 +1,6 @@
 // What workspaces and nodes use: the local worker's agent samples its
 // kubelet every minute, and administrators and the workspace's people see it.
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { coder } from '../lib/templates'
 
@@ -23,7 +23,7 @@ test('what a workspace uses is told, to its person and to administrators', async
   })
 
   await test.step('administrators see the nodes and the workspace among the busiest', async () => {
-    const admin = await platform.page('admin', adminPassword(), { locale: 'en-US' })
+    const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
     await admin.goto('/usage')
     await admin.getByRole('heading', { name: 'Nodes' }).waitFor()
     await admin.getByRole('meter', { name: 'CPU' }).first().waitFor()

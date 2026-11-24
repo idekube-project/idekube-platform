@@ -1,6 +1,7 @@
 // The Branding plugin: an administrator dresses the platform, which every
 // visitor then sees, the sign-in page first; turned off, it looks as before.
-import { adminPassword, baseURL } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
+import { baseURL } from '../lib/environment'
 import { expect, test, until } from '../lib/fixtures'
 
 // An 8×8 PNG, opaque red.
@@ -24,7 +25,7 @@ test('an installation dresses the platform in its own brand', async ({ platform,
         30,
       )
   })
-  const admin = await platform.page('admin', adminPassword(), { locale: 'en-US' })
+  const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
 
   await test.step('the administrator sets a colour and uploads images', async () => {
     await admin.goto('/branding')

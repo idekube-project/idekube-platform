@@ -58,7 +58,16 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 | Mailpit | The mail server of [notifications](../administration/notifications.md). It keeps every email and sends none on. | `kubectl -n idekube-dev port-forward svc/mailpit 8025`, then http://127.0.0.1:8025 |
 | Gitea | A Git host for the [Git](../plugins/git.md) plugin, at `http://gitea.<node IP>.nip.io`. Create its first user with `kubectl -n idekube-dev exec deploy/gitea -- gitea admin user create --admin ...`, then an OAuth2 application to list as a `gitea` provider. Its data is gone with its pod. | http://gitea.192.168.58.2.nip.io |
 | SeaweedFS | The platform's [object store](../administration/storage.md#object-storage), with a bucket `idekube`. Its data is gone with its pod. | `kubectl -n idekube-dev port-forward svc/seaweedfs 8333` |
-| Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. It then makes a course with a teacher, a student and files, and a developer key for its files (`scripts/cluster/canvas.sh seed`), and keeps what it made in `e2e/canvas.json`, which is not committed. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as `server-owner@test.edulinq.org` / `server-owner` |
+| Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. It then makes the people and courses of the [test accounts](#test-accounts) and a developer key for its files (`scripts/cluster/canvas.sh seed`), and keeps the ids of the courses and the key in `e2e/canvas.json`, which is not committed. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as one of the [test accounts](#test-accounts) |
+
+## Test accounts
+
+`e2e/accounts.yaml` lists the accounts to try the installation with, and their passwords, which are for development only:
+
+- on the platform, two administrators (`ada-admin`, a `super_admin`, and `brook-admin`), an operator, a template reviewer, an auditor and four people in two shared teams;
+- on Canvas, two account administrators, three teachers and five students in three courses, some teaching or taking more than one.
+
+`make minikube.accounts` makes the platform hold them, and every `make e2e` does too; `make minikube.canvas` does for Canvas. Both add what is missing and correct what differs, a password only when it no longer signs in, and leave alone what the file does not list. The first time, they make the accounts as the bootstrap administrator; once it has a second factor, give `ADMIN_TOKEN` an API token of an administrator instead. People in Canvas get their platform account when they first launch an activity.
 
 ## Check it end to end
 
@@ -68,7 +77,7 @@ make e2e
 
 The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, devices and volumes, the platform's defenses, and the plugins against the development services. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not. `SPECS=specs/gateway.spec.ts make e2e` runs one spec; `E2E_ALL=1 make e2e` adds those that need more than `make minikube.up`: `@canvas` (`make minikube.canvas`), `@workers` (`make minikube.worker`) and `@failures` (kills pods and containers through the minikube node). The report of the last run is in `e2e/report`.
 
-It finds the installation through `kubectl`: the address from the ingress, the administrator's password from the release secret. To run it against another installation:
+It acts as the first `super_admin` of the [test accounts](#test-accounts), and leaves the bootstrap administrator to people. It finds the installation through `kubectl`: the address from the ingress, the bootstrap administrator's password from the release secret, to make the test accounts the first time. To run it against another installation:
 
 ```shell
 KUBE_CONTEXT=prod KUBE_NAMESPACE=idekube BASE_URL=https://idekube.example.org ADMIN_PASSWORD=... make e2e

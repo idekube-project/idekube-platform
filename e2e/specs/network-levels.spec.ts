@@ -1,7 +1,7 @@
 // Workers tell whether their cluster enforces network policies (local runs
 // Calico, the second worker a network that does not), and rules come in
 // three levels: the platform's, each worker's, then each workspace's.
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { reach } from '../lib/kube'
 import { becomes, mailpitIP, rule, running } from '../lib/network'
@@ -26,7 +26,7 @@ test('rules come from the platform, the worker and the workspace, in that order 
   const web = await running(platform, alice, template, 'web')
   const far = await running(platform, alice, template, 'far', second.worker)
   const mailpit = mailpitIP()
-  const operator = await platform.page('admin', adminPassword())
+  const operator = await platform.page(administrator.username, administrator.password)
   const page = await platform.page(alice.username, alice.password)
   const scopes = () => operator.getByRole('navigation', { name: 'Rules of' })
 

@@ -2,7 +2,7 @@
 // what each member makes, and a volume shared with the team is cloned by a
 // member into one of their own, with what it held. Those who oversee every
 // team see all of it at once.
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { inWorkspace } from '../lib/kube'
 import { coder } from '../lib/templates'
@@ -110,7 +110,7 @@ test('a member joins by invitation and clones a volume shared with the team', as
 })
 
 test('those who oversee every team see all their workspaces at once', async ({ platform }) => {
-  const page = await platform.page('admin', adminPassword(), { locale: 'zh-CN' })
+  const page = await platform.page(administrator.username, administrator.password, { locale: 'zh-CN' })
   await page.goto('/')
   await page.getByRole('button', { name: '切换团队' }).click()
   await page.getByRole('menuitem', { name: '所有团队' }).click()

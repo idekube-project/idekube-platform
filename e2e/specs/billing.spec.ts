@@ -1,12 +1,12 @@
 // Billing in Chinese: an administrator makes a plan that shared teams have by
 // default, a team asks for credits, and the administrator approves.
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, type Json } from '../lib/fixtures'
 
 test('a team has the default plan, asks for credits and is given them', async ({ platform, admin }) => {
   const plan = `Course ${unique()}`
   const owner = await platform.user('pia')
-  const operator = await platform.page('admin', adminPassword(), { locale: 'zh-CN' })
+  const operator = await platform.page(administrator.username, administrator.password, { locale: 'zh-CN' })
   const user = await platform.page(owner.username, owner.password, { locale: 'zh-CN' })
   platform.later(async () => {
     const made = (await admin.get('/v1/plans')).find((p: Json) => p.name === plan)

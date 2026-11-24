@@ -1,7 +1,7 @@
 // The Analysis plugin: sign-ins are counted at once, and the day's counts
 // are downloaded, people named by pseudonyms.
 import { readFileSync } from 'node:fs'
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, until } from '../lib/fixtures'
 
 test('those who study the platform see and export how it is used', async ({ platform }) => {
@@ -16,7 +16,7 @@ test('those who study the platform see and export how it is used', async ({ plat
     60,
   )
 
-  const admin = await platform.page('admin', adminPassword(), { locale: 'en-US' })
+  const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
   await admin.goto('/analysis')
   await admin.getByText('Active people').first().waitFor()
   await admin.getByRole('img', { name: 'Active people' }).waitFor()

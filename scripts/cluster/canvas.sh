@@ -9,8 +9,9 @@
 #   scripts/cluster/canvas.sh seed https://idekube.example.org > canvas.json
 #   scripts/cluster/canvas.sh down
 #
-# seed creates a course with a teacher, a student and files, and a developer key
-# for the REST API whose redirect goes to the platform; it prints what it made.
+# seed makes Canvas hold the people and courses of e2e/accounts.yaml (ACCOUNTS
+# names another file), and a developer key for the REST API whose redirect
+# goes to the platform; it prints the ids of the courses and the key.
 set -euo pipefail
 
 CONTEXT=${CONTEXT:-idekube}
@@ -151,38 +152,67 @@ EOF
 
 seed() {
 	local platform=${1:?the external URL of the platform}
+	local accounts=${ACCOUNTS:-$(dirname "$0")/../../e2e/accounts.yaml}
 	k -n "$DEV" exec -i deploy/canvas -- bash -c 'cd /work/canvas-source && bundle exec rails runner -' <<EOF
+wanted = YAML.safe_load(<<'ACCOUNTS')["canvas"]
+$(cat "$accounts")
+ACCOUNTS
 account = Account.default
-person = lambda do |login, name|
-  user = Pseudonym.active.find_by(unique_id: login)&.user || User.create!(name: name)
-  user.pseudonyms.first || user.pseudonyms.create!(unique_id: login, password: "#{login}-pw1", password_confirmation: "#{login}-pw1", account: account)
-  user.communication_channels.email.first || user.communication_channels.create!(path: login, path_type: "email").confirm!
-  user
+people = {}
+%w[admins teachers students].each do |kind|
+  wanted[kind].each do |p|
+    pseudonym = Pseudonym.active.find_by(unique_id: p["login"])
+    user = pseudonym&.user || User.create!(name: p["name"])
+    user.update!(name: p["name"], short_name: p["name"]) if user.name != p["name"]
+    pseudonym ||= user.pseudonyms.create!(unique_id: p["login"], account: account,
+      password: p["password"], password_confirmation: p["password"])
+    unless pseudonym.valid_arbitrary_credentials?(p["password"])
+      pseudonym.update!(password: p["password"], password_confirmation: p["password"])
+    end
+    user.communication_channels.email.find_by(path: p["login"]) ||
+      user.communication_channels.create!(path: p["login"], path_type: "email").confirm!
+    people[p["login"]] = user
+  end
 end
-teacher = person.call("teacher@example.test", "Tess Teacher")
-student = person.call("student@example.test", "Stu Student")
-course = Course.find_by(course_code: "INTRO-101") || account.courses.create!(name: "Introduction to Programming", course_code: "INTRO-101")
-course.offer! unless course.available?
-course.enroll_teacher(teacher, enrollment_state: "active") unless course.teachers.include?(teacher)
-course.enroll_student(student, enrollment_state: "active") unless course.students.include?(student)
-root = Folder.root_folders(course).first
-labs = root.sub_folders.find_by(name: "labs") || root.sub_folders.create!(name: "labs", context: course)
-{ "README.md" => [root, "# Introduction to Programming\n"], "lab1.py" => [labs, "print('hello from lab 1')\n"] }.each do |name, (folder, text)|
-  next if folder.active_file_attachments.find_by(display_name: name)
-  file = Tempfile.new(name)
-  file.write(text)
-  file.close
-  Attachment.create!(context: course, folder: folder, filename: name, display_name: name,
-    uploaded_data: Rack::Test::UploadedFile.new(file.path, "text/plain", original_filename: name))
+admin = Role.get_built_in_role("AccountAdmin", root_account_id: account.resolved_root_account_id)
+wanted["admins"].each do |p|
+  account.account_users.find_by(user: people[p["login"]]) || account.account_users.create!(user: people[p["login"]], role: admin)
+end
+courses = {}
+wanted["courses"].each do |c|
+  course = Course.find_by(course_code: c["code"]) || account.courses.create!(name: c["name"], course_code: c["code"])
+  course.update!(name: c["name"]) if course.name != c["name"]
+  course.offer! unless course.available?
+  enrolled = { "teachers" => "TeacherEnrollment", "students" => "StudentEnrollment" }.flat_map do |kind, type|
+    c[kind].map do |login|
+      user = people.fetch(login) { raise "course #{c["code"]} names #{login}, who is not one of the #{kind}" }
+      found = course.enrollments.where(type: type, user: user).first ||
+        (kind == "teachers" ? course.enroll_teacher(user, enrollment_state: "active") : course.enroll_student(user, enrollment_state: "active"))
+      found.accept!(true) unless found.active?
+      found.id
+    end
+  end
+  # Who the file no longer names leaves the course.
+  course.enrollments.where(type: %w[TeacherEnrollment StudentEnrollment]).where.not(id: enrolled).each(&:destroy)
+  root = Folder.root_folders(course).first
+  c["files"].each do |path, text|
+    *dirs, name = path.split("/")
+    folder = dirs.reduce(root) { |parent, dir| parent.active_sub_folders.find_by(name: dir) || parent.sub_folders.create!(name: dir, context: course) }
+    next if folder.active_file_attachments.find_by(display_name: name)
+    file = Tempfile.new(name)
+    file.write(text)
+    file.close
+    Attachment.create!(context: course, folder: folder, filename: name, display_name: name,
+      uploaded_data: Rack::Test::UploadedFile.new(file.path, "text/plain", original_filename: name))
+  end
+  courses[c["code"]] = course.id
 end
 key = DeveloperKey.find_by(name: "IDEKube files") || DeveloperKey.create!(name: "IDEKube files", account: account,
   redirect_uris: ["$platform/v1/canvas/oauth/callback"], require_scopes: false)
 key.update!(account: account, workflow_state: "active", redirect_uris: ["$platform/v1/canvas/oauth/callback"])
 binding = DeveloperKeyAccountBinding.find_or_initialize_by(developer_key: key, account: account)
 binding.update!(workflow_state: "on")
-puts({ course: course.id, teacher: "teacher@example.test", teacher_password: "teacher@example.test-pw1",
-  student: "student@example.test", student_password: "student@example.test-pw1",
-  api_client_id: key.global_id.to_s, api_client_secret: key.api_key }.to_json)
+puts({ courses: courses, api_client_id: key.global_id.to_s, api_client_secret: key.api_key }.to_json)
 EOF
 }
 

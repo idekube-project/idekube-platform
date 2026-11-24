@@ -1,14 +1,14 @@
 // The settings page edits a section as a form: numbers in units, a fold for
 // what few need, fields that matter only under another's value, YAML where
 // a form will not do, and a reset where something was set by hand.
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, until, type Json } from '../lib/fixtures'
 
 test('an operator edits settings as a form', async ({ platform, admin }) => {
   const section = async (name: string) => (await admin.get('/v1/settings')).find((s: Json) => s.name === name)
   // Put back as it was, whatever the steps change.
   await platform.settings('workspaces', { idle_timeout_s: (await section('workspaces')).value.idle_timeout_s })
-  const page = await platform.page('admin', adminPassword(), { locale: 'zh-CN' })
+  const page = await platform.page(administrator.username, administrator.password, { locale: 'zh-CN' })
 
   await test.step('a timeout is written in hours', async () => {
     await page.goto('/settings?section=workspaces')

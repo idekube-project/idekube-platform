@@ -5,6 +5,8 @@ import { baseURL } from './lib/environment'
 // they run one at a time.
 export default defineConfig({
   testDir: './specs',
+  // The accounts of accounts.yaml, for the specs that sign in as one of them.
+  globalSetup: './lib/setup.ts',
   outputDir: './results',
   fullyParallel: false,
   workers: 1,

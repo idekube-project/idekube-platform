@@ -128,7 +128,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e
+.PHONY: minikube.network minikube.up minikube.accounts minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -163,12 +163,15 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
 	@echo "open $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
 
+minikube.accounts: ## Make the minikube installation hold the test accounts of e2e/accounts.yaml (every e2e run does too)
+	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) node lib/accounts.ts
+
 minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, a Git forge and an object store
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
 
-minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin, seeded for the @canvas specs (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
+minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin, holding the Canvas accounts of e2e/accounts.yaml (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/canvas.sh up
-	# A course, its people and files, and the key the plugin reads files with: what the specs sign in with.
+	# The people and courses of e2e/accounts.yaml, and the key the plugin reads files with.
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
 		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
 

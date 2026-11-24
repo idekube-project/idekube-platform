@@ -12,7 +12,8 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test'
-import { adminPassword, baseURL } from './environment'
+import { administrator } from './accounts.ts'
+import { baseURL } from './environment'
 
 export { expect }
 
@@ -278,7 +279,10 @@ type Fixtures = { platform: Platform; admin: Client }
 type WorkerFixtures = { adminClient: Client }
 
 export const test = base.extend<Fixtures, WorkerFixtures>({
-  adminClient: [async ({}, use) => use(await Client.signIn('admin', adminPassword())), { scope: 'worker' }],
+  adminClient: [
+    async ({}, use) => use(await Client.signIn(administrator.username, administrator.password)),
+    { scope: 'worker' },
+  ],
   admin: async ({ adminClient }, use) => use(adminClient),
   platform: async ({ adminClient, browser }, use) => {
     const platform = new Platform(adminClient, browser)

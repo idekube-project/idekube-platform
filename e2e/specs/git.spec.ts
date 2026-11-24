@@ -2,7 +2,8 @@
 // OAuth in the browser, a workspace clones a private repository and pushes to
 // it with their credentials, which go once the plugin is off.
 import { chromium } from '@playwright/test'
-import { adminPassword, baseURL } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
+import { baseURL } from '../lib/environment'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace } from '../lib/kube'
 import { gitea } from '../lib/services'
@@ -24,7 +25,7 @@ test('a workspace works on a person’s private repository with their credential
     ],
   })
   await test.step('administrators see the host and the callback to register', async () => {
-    const admin = await platform.page('admin', adminPassword(), { locale: 'en-US' })
+    const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
     await admin.goto('/git')
     await admin.getByText(`${baseURL()}/v1/git/callback`).waitFor()
     await admin.getByRole('row', { name: /Gitea/ }).getByText(forge.url).waitFor()

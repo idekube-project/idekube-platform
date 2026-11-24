@@ -1,0 +1,145 @@
+# The test accounts of the development installation (`make minikube.up`)
+# and of its Canvas (`make minikube.canvas`), for people trying it by hand
+# and for the specs that need someone in particular.
+#
+# `make minikube.accounts`, and every e2e run, make the platform hold what
+# is under `idekube`; `make minikube.canvas` makes Canvas hold what is under
+# `canvas`. Both only add and correct: an account left out of this file is
+# left alone. The passwords are for development installations only, never
+# for one others can reach.
+#
+# Specs make the accounts they change themselves (`platform.user`), with
+# unique names, and delete them afterwards: these stay as they are written.
+
+idekube:
+  # The bootstrap administrator, whose password is the chart's secret:
+  #   kubectl -n idekube get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d
+  bootstrap: admin
+
+  # The suite acts as the first account with super_admin: the bootstrap
+  # administrator is left to people, who may give it a second factor.
+  users:
+    - username: ada-admin
+      password: ada-admin-pass
+      display_name: Ada Admin
+      email: ada.admin@example.test
+      roles: [user, super_admin]
+    - username: brook-admin
+      password: brook-admin-pass
+      display_name: Brook Admin
+      email: brook.admin@example.test
+      roles: [user, admin]
+    - username: otto-operator
+      password: otto-operator-pass
+      display_name: Otto Operator
+      email: otto.operator@example.test
+      roles: [user, operator]
+    - username: rae-reviewer
+      password: rae-reviewer-pass
+      display_name: Rae Reviewer
+      email: rae.reviewer@example.test
+      roles: [user, template_reviewer]
+    - username: abe-auditor
+      password: abe-auditor-pass
+      display_name: Abe Auditor
+      email: abe.auditor@example.test
+      roles: [user, auditor]
+    - username: lena-lead
+      password: lena-lead-pass
+      display_name: Lena Lead
+      email: lena.lead@example.test
+      roles: [user]
+    - username: max-member
+      password: max-member-pass
+      display_name: Max Member
+      email: max.member@example.test
+      roles: [user]
+    - username: nia-member
+      password: nia-member-pass
+      display_name: Nia Member
+      email: nia.member@example.test
+      roles: [user]
+    - username: val-viewer
+      password: val-viewer-pass
+      display_name: Val Viewer
+      email: val.viewer@example.test
+      roles: [user]
+
+  # Shared teams, each made by its owner; members are the others, by role.
+  teams:
+    - name: vision-lab
+      description: A research group sharing GPUs and datasets.
+      owner: lena-lead
+      members:
+        max-member: admin
+        nia-member: member
+        val-viewer: viewer
+    - name: compiler-club
+      description: A student club with a small quota.
+      owner: max-member
+      members:
+        nia-member: member
+
+canvas:
+  # Account administrators. The first comes with the Canvas image.
+  admins:
+    - login: server-owner@test.edulinq.org
+      password: server-owner
+      name: Server Owner
+    - login: cleo.admin@example.test
+      password: cleo-admin-pass
+      name: Cleo Admin
+
+  teachers:
+    - login: tess.teacher@example.test
+      password: tess-teacher-pass
+      name: Tess Teacher
+    - login: theo.teacher@example.test
+      password: theo-teacher-pass
+      name: Theo Teacher
+    - login: tara.teacher@example.test
+      password: tara-teacher-pass
+      name: Tara Teacher
+
+  students:
+    - login: sam.student@example.test
+      password: sam-student-pass
+      name: Sam Student
+    - login: sara.student@example.test
+      password: sara-student-pass
+      name: Sara Student
+    - login: seth.student@example.test
+      password: seth-student-pass
+      name: Seth Student
+    - login: sofia.student@example.test
+      password: sofia-student-pass
+      name: Sofia Student
+    - login: sid.student@example.test
+      password: sid-student-pass
+      name: Sid Student
+
+  # Courses list their people by login; the @canvas spec uses the first
+  # course, its first teacher and its first student. Files are put in the
+  # course's files at the path given.
+  courses:
+    - code: INTRO-101
+      name: Introduction to Programming
+      teachers: [tess.teacher@example.test]
+      students: [sam.student@example.test, sara.student@example.test, seth.student@example.test]
+      files:
+        README.md: "# Introduction to Programming\n"
+        labs/lab1.py: "print('hello from lab 1')\n"
+    - code: DS-201
+      name: Data Structures
+      teachers: [theo.teacher@example.test, tess.teacher@example.test]
+      students: [sara.student@example.test, sofia.student@example.test]
+      files:
+        README.md: "# Data Structures\n"
+        labs/stack.py: "stack = []\n"
+    - code: ML-301
+      name: Machine Learning
+      teachers: [tara.teacher@example.test]
+      students: [seth.student@example.test, sofia.student@example.test, sid.student@example.test]
+      files:
+        README.md: "# Machine Learning\n"
+        notebooks/intro.py: "import math\nprint(math.pi)\n"

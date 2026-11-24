@@ -3,7 +3,7 @@
 // from its drawer, the platform's rules go first, and without isolation it
 // is all lifted. Reachability is tried from inside the pods.
 import { spawnSync } from 'node:child_process'
-import { adminPassword } from '../lib/environment'
+import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace, kubectlWorkspaces, podIP, reach } from '../lib/kube'
 import { becomes, mailpitIP, rule, running } from '../lib/network'
@@ -23,7 +23,7 @@ test('workspaces exchange what the network rules let through', async ({ platform
       .trim()
       .split('\n')
       .filter(Boolean)
-  const operator = await platform.page('admin', adminPassword())
+  const operator = await platform.page(administrator.username, administrator.password)
   const page = await platform.page(alice.username, alice.password)
   const drawer = () => page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
 
