@@ -95,9 +95,14 @@ export default {
     percent: '%',
   },
   nav: {
+    groups: {
+      people: 'People and billing',
+      operations: 'Operations',
+      integrations: 'Integrations',
+      platform: 'Platform',
+    },
     label: 'Navigation',
     toggle: 'Show or hide the navigation',
-    admin: 'Administration',
     workspaces: 'Workspaces',
     volumes: 'Volumes',
     templates: 'Templates',

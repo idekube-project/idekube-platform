@@ -12,7 +12,7 @@ export default defineModule({
       path: 'git',
       name: 'git',
       component: () => import('./Hosts.vue'),
-      meta: { menu: { group: 'admin', icon: GitBranch }, permission: 'settings:write' },
+      meta: { menu: { group: 'integrations', icon: GitBranch }, permission: 'settings:write' },
     },
   ],
   settings: { page: 'git' },

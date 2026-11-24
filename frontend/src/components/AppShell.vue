@@ -41,6 +41,9 @@ const { data: meta } = useQuery(metaQuery)
         <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
       </p>
       <div class="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 lg:px-8">
+        <p v-if="route.meta.hint" class="text-muted-foreground -mt-1 max-w-3xl text-sm">
+          {{ t(route.meta.hint) }}
+        </p>
         <RouterView :key="route.path" />
       </div>
     </SidebarInset>

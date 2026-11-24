@@ -12,7 +12,7 @@ export default defineModule({
       path: 'canvas',
       name: 'canvas',
       component: () => import('./Platforms.vue'),
-      meta: { menu: { group: 'admin', icon: GraduationCap }, permission: 'canvas:manage' },
+      meta: { menu: { group: 'integrations', icon: GraduationCap }, permission: 'canvas:manage' },
     },
   ],
   // The picker opens in the LMS's frame, where IDEKube's session does not

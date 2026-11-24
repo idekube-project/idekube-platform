@@ -168,7 +168,13 @@ function toggle(key: string, checked: boolean) {
             <slot :name="`cell-${column.key}`" :row />
           </TableCell>
           <TableCell v-if="$slots.actions" class="py-2 pr-3 pl-1" @click.stop>
-            <div class="flex items-center justify-end gap-0.5"><slot name="actions" :row /></div>
+            <!-- Out of the way until the row is pointed at or focused, where
+                 there is a pointer to point with. -->
+            <div
+              class="flex items-center justify-end gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-focus-within:opacity-100 pointer-fine:group-hover:opacity-100"
+            >
+              <slot name="actions" :row />
+            </div>
           </TableCell>
         </TableRow>
       </TableBody>

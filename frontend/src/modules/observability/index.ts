@@ -12,7 +12,7 @@ export default defineModule({
       path: 'usage',
       name: 'usage',
       component: () => import('./Usage.vue'),
-      meta: { menu: { group: 'admin', icon: Activity }, permission: 'worker:read' },
+      meta: { menu: { group: 'operations', icon: Activity }, permission: 'worker:read' },
     },
   ],
   slots: {

@@ -12,7 +12,7 @@ export default defineModule({
       name: 'backups',
       component: () => import('./Backups.vue'),
       meta: {
-        menu: { group: 'admin', icon: DatabaseBackup, end: true },
+        menu: { group: 'operations', icon: DatabaseBackup, end: true },
         permission: 'backup:manage',
       },
     },

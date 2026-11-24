@@ -97,9 +97,14 @@ export default {
     percent: '%',
   },
   nav: {
+    groups: {
+      people: 'Personnes et facturation',
+      operations: 'Exploitation',
+      integrations: 'Intégrations',
+      platform: 'Plateforme',
+    },
     label: 'Navigation',
     toggle: 'Afficher ou masquer la navigation',
-    admin: 'Administration',
     workspaces: 'Espaces de travail',
     volumes: 'Volumes',
     templates: 'Modèles',

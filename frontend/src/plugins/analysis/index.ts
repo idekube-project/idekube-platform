@@ -11,7 +11,7 @@ export default defineModule({
       path: 'analysis',
       name: 'analysis',
       component: () => import('./Analysis.vue'),
-      meta: { menu: { group: 'admin', icon: ChartLine }, permission: 'analysis:read' },
+      meta: { menu: { group: 'operations', icon: ChartLine }, permission: 'analysis:read' },
     },
   ],
   messages: { en, zh, fr },

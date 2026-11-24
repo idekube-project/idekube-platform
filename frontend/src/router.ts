@@ -30,13 +30,19 @@ declare module 'vue-router' {
     plugin?: boolean
     /** Message key of the page's title, instead of nav.<nav or name>. */
     title?: string
+    /** Message key of what the page is for, said under its title. */
+    hint?: string
     /**
      * The page's place in the sidebar, shown to whoever holds its
      * permission; one at the end stays after the modules' pages.
      */
-    menu?: { group: 'main' | 'admin'; icon: Component; end?: boolean }
+    menu?: { group: MenuGroup; icon: Component; end?: boolean }
   }
 }
+
+/** The sections of the sidebar: one's own work, then administration's. */
+export const menuGroups = ['main', 'people', 'operations', 'integrations', 'platform'] as const
+export type MenuGroup = (typeof menuGroups)[number]
 
 // A module's pages sit in the shell beside the platform's own.
 const moduleRoutes = modules.flatMap(({ name, plugin, routes }) =>
@@ -117,7 +123,7 @@ export const pages: RouteRecordRaw[] = [
     path: 'users',
     name: 'users',
     component: () => import('./pages/Users.vue'),
-    meta: { menu: { group: 'admin', icon: Users }, permission: 'user:read' },
+    meta: { menu: { group: 'people', icon: Users }, permission: 'user:read' },
   },
   {
     path: 'users/new',
@@ -135,7 +141,7 @@ export const pages: RouteRecordRaw[] = [
     path: 'teams',
     name: 'teams',
     component: () => import('./pages/Teams.vue'),
-    meta: { menu: { group: 'admin', icon: UsersRound }, permission: 'team:read' },
+    meta: { menu: { group: 'people', icon: UsersRound }, permission: 'team:read' },
   },
   {
     path: 'teams/new',
@@ -152,31 +158,39 @@ export const pages: RouteRecordRaw[] = [
     path: 'roles',
     name: 'roles',
     component: () => import('./pages/Roles.vue'),
-    meta: { menu: { group: 'admin', icon: ShieldCheck }, permission: 'role:read' },
+    meta: {
+      menu: { group: 'people', icon: ShieldCheck },
+      permission: 'role:read',
+      hint: 'roles.intro',
+    },
   },
   {
     path: 'billing',
     name: 'billing',
     component: () => import('./pages/Billing.vue'),
-    meta: { menu: { group: 'admin', icon: HandCoins }, permission: 'billing:read' },
+    meta: { menu: { group: 'people', icon: HandCoins }, permission: 'billing:read' },
   },
   {
     path: 'audit',
     name: 'audit',
     component: () => import('./pages/Audit.vue'),
-    meta: { menu: { group: 'admin', icon: ScrollText }, permission: 'audit:read' },
+    meta: { menu: { group: 'operations', icon: ScrollText }, permission: 'audit:read' },
   },
   {
     path: 'jobs',
     name: 'jobs',
     component: () => import('./pages/Jobs.vue'),
-    meta: { menu: { group: 'admin', icon: ListChecks }, permission: 'job:read' },
+    meta: { menu: { group: 'operations', icon: ListChecks }, permission: 'job:read' },
   },
   {
     path: 'workers',
     name: 'workers',
     component: () => import('./pages/Workers.vue'),
-    meta: { menu: { group: 'admin', icon: Server }, permission: 'worker:read' },
+    meta: {
+      menu: { group: 'operations', icon: Server },
+      permission: 'worker:read',
+      hint: 'worker.enrollHint',
+    },
   },
   {
     path: 'workers/:id',
@@ -188,13 +202,13 @@ export const pages: RouteRecordRaw[] = [
     path: 'plugins',
     name: 'plugins',
     component: () => import('./pages/Plugins.vue'),
-    meta: { menu: { group: 'admin', icon: Puzzle, end: true }, permission: 'settings:read' },
+    meta: { menu: { group: 'platform', icon: Puzzle, end: true }, permission: 'settings:read' },
   },
   {
     path: 'settings',
     name: 'settings',
     component: () => import('./pages/Settings.vue'),
-    meta: { menu: { group: 'admin', icon: Settings, end: true }, permission: 'settings:read' },
+    meta: { menu: { group: 'platform', icon: Settings, end: true }, permission: 'settings:read' },
   },
   { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
   {

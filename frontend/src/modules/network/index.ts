@@ -12,7 +12,7 @@ export default defineModule({
       path: 'network',
       name: 'network',
       component: () => import('./Rules.vue'),
-      meta: { menu: { group: 'admin', icon: Network }, permission: 'settings:write' },
+      meta: { menu: { group: 'operations', icon: Network }, permission: 'settings:write' },
     },
   ],
   slots: {

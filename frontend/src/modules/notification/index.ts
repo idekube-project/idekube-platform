@@ -13,7 +13,7 @@ export default defineModule({
       path: 'announcements',
       name: 'announcements',
       component: () => import('./Announcements.vue'),
-      meta: { menu: { group: 'admin', icon: Megaphone }, permission: 'notification:send' },
+      meta: { menu: { group: 'people', icon: Megaphone }, permission: 'notification:send' },
     },
   ],
   slots: { header: defineAsyncComponent(() => import('./Bell.vue')) },

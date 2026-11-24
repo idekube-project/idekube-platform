@@ -95,9 +95,14 @@ export default {
     percent: '%',
   },
   nav: {
+    groups: {
+      people: '人员与计费',
+      operations: '运维',
+      integrations: '集成',
+      platform: '平台',
+    },
     label: '导航',
     toggle: '显示或隐藏导航',
-    admin: '管理',
     workspaces: '工作空间',
     volumes: '存储卷',
     templates: '模板',

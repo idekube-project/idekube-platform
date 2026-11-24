@@ -89,6 +89,9 @@ const statusTone = (value: string) =>
   value === 'active' ? 'soft' : value === 'deleting' ? 'info' : 'muted'
 
 const roleName = (name: string) => (te(`roles.names.${name}`) ? t(`roles.names.${name}`) : name)
+// Everyone holds the default role: it says something only on its own.
+const shownRoles = (user: User) =>
+  user.roles.length > 1 ? user.roles.filter((name) => name !== 'user') : user.roles
 const manageable = (user: User) => user.status !== 'deleting' && user.id !== me.value?.id
 
 const selected = ref<string[]>([])
@@ -292,7 +295,11 @@ const tagSelected = useAction(
     </template>
     <template #cell-role="{ row }">
       <div class="flex flex-wrap gap-1">
-        <Badge v-for="name in row.roles" :key="name" :variant="name === 'user' ? 'muted' : 'soft'">
+        <Badge
+          v-for="name in shownRoles(row)"
+          :key="name"
+          :variant="name === 'user' ? 'muted' : 'soft'"
+        >
           {{ roleName(name) }}
         </Badge>
       </div>

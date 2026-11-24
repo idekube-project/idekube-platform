@@ -13,7 +13,7 @@ export default defineModule({
       path: 'branding',
       name: 'branding',
       component: () => import('./Branding.vue'),
-      meta: { menu: { group: 'admin', icon: Palette }, permission: 'settings:write' },
+      meta: { menu: { group: 'platform', icon: Palette }, permission: 'settings:write' },
     },
   ],
   slots: { logo: defineAsyncComponent(() => import('./Logo.vue')) },

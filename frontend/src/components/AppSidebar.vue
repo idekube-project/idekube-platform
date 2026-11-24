@@ -4,7 +4,7 @@ import { ChevronsUpDown, LogOut, SquareTerminal, UserRound, UserRoundPlus } from
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { pages } from '@/router'
+import { menuGroups, pages } from '@/router'
 import { accounts, activeAccount, logout, park, switchTo } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
@@ -46,14 +46,14 @@ const { setOpenMobile } = useSidebar()
 // modules that are shown, then those that stay at the end; each to whoever
 // holds the permission its route asks for.
 const groups = computed(() =>
-  (['main', 'admin'] as const).map((group) => {
+  menuGroups.map((group) => {
     const shown = pages.filter(
       ({ meta }) =>
         meta?.menu?.group === group &&
         (!meta.permission || can(meta.permission)) &&
         (!meta.plugin || enabled.value.some(({ name }) => name === meta.module)),
     )
-    return [
+    const items = [
       ...shown.filter(({ meta }) => !meta?.menu?.end),
       ...shown.filter(({ meta }) => meta?.menu?.end),
     ].map(({ name, meta }) => ({
@@ -61,6 +61,7 @@ const groups = computed(() =>
       icon: meta!.menu!.icon,
       label: meta!.module ? `modules.${meta!.module}.nav.${String(name)}` : `nav.${String(name)}`,
     }))
+    return { group, items }
   }),
 )
 
@@ -103,11 +104,13 @@ watch(
       </SidebarMenu>
     </SidebarHeader>
     <SidebarContent>
-      <template v-for="(group, index) in groups" :key="index">
-        <SidebarGroup v-if="group.length">
-          <SidebarGroupLabel v-if="index">{{ t('nav.admin') }}</SidebarGroupLabel>
+      <template v-for="{ group, items } in groups" :key="group">
+        <SidebarGroup v-if="items.length" class="py-1">
+          <SidebarGroupLabel v-if="group !== 'main'">{{
+            t(`nav.groups.${group}`)
+          }}</SidebarGroupLabel>
           <SidebarMenu>
-            <SidebarMenuItem v-for="item in group" :key="item.name">
+            <SidebarMenuItem v-for="item in items" :key="item.name">
               <SidebarMenuButton
                 as-child
                 :is-active="(route.meta.nav ?? route.name) === item.name"

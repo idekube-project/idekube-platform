@@ -82,7 +82,6 @@ function submit() {
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('worker.search')" />
-      <p class="text-muted-foreground hidden flex-1 lg:block">{{ t('worker.enrollHint') }}</p>
       <Button v-if="can('worker:manage')" class="ml-auto" @click="enrolling = true">
         <Plus aria-hidden="true" />{{ t('worker.enroll') }}
       </Button>

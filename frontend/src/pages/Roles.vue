@@ -119,7 +119,6 @@ const columns = computed(() => [
     @retry="roles.refetch()"
   >
     <template #toolbar>
-      <p class="text-muted-foreground">{{ t('roles.intro') }}</p>
       <Button v-if="writable" class="ml-auto" @click="edit()">
         <Plus />{{ t('roles.create') }}
       </Button>
