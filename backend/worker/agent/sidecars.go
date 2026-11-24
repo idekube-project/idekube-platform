@@ -20,6 +20,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
 const (
@@ -124,6 +125,12 @@ func (a *Agent) isSidecarOf(id, token, remote string) bool {
 	host, _, err := net.SplitHostPort(remote)
 	if err != nil || id == "" || token == "" {
 		return false
+	}
+	if lookup, ok := a.Cluster.(interface {
+		Route(id string) (gateway.Route, bool, error)
+	}); ok {
+		route, found, err := lookup.Route(id)
+		return err == nil && found && route.Address == host && subtle.ConstantTimeCompare([]byte(route.AccessToken), []byte(token)) == 1
 	}
 	routes, err := a.Cluster.Routes()
 	if err != nil {

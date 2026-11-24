@@ -578,3 +578,179 @@ func TestTheInventoryCountsTheNodesWorkspacesMayRunOn(t *testing.T) {
 		t.Fatalf("got %v", inv)
 	}
 }
+
+func TestApplyVolumeUsesInformerAndSkipsJobLookupWithoutTransfer(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "", Agent{})
+	ctx := t.Context()
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "informer caches vol-v1", func() bool {
+		return driver.Watched() && driver.claim("vol-v1") != nil
+	})
+
+	client.ClearActions()
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard", Existing: true}, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range client.Actions() {
+		if action.Matches("get", "persistentvolumeclaims") {
+			t.Errorf("unexpected direct PVC Get when cached: %v", action)
+		}
+		if action.GetResource().Resource == "jobs" {
+			t.Errorf("unexpected Job API call when no transfer is active: %v", action)
+		}
+	}
+
+	// An existing claim not yet in the informer cache must be verified against
+	// the API server rather than reported as absent.
+	uncached := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: "vol-v2", Namespace: "default",
+	}}
+	if _, err := client.CoreV1().PersistentVolumeClaims("default").Create(ctx, uncached, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v2", SizeMb: 1024, Class: "standard", Existing: true}, 1)
+	if err != nil || seen.Phase == workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("existing claim missing from informer was treated as absent: %v, %v", seen, err)
+	}
+	// A genuinely missing existing claim is still reported absent.
+	seen, err = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "missing", SizeMb: 1024, Class: "standard", Existing: true}, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("missing existing claim got %v, %v", seen, err)
+	}
+}
+
+func TestTransferLifecycleAndCancellationCleanup(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "http://agent:8081", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Sidecar.Image = "sidecar:test"
+	driver.Configure(cfg)
+	ctx := t.Context()
+	claims := client.CoreV1().PersistentVolumeClaims("default")
+	jobs := client.BatchV1().Jobs("default")
+
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	claim, _ := claims.Get(ctx, "vol-v1", metav1.GetOptions{})
+	claim.Status.Phase = corev1.ClaimBound
+	if _, err := claims.UpdateStatus(ctx, claim, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a transfer: creates the job and marks TransferAnnotation.
+	transferring := &workerv1.VolumeSpec{
+		Id: "v1", SizeMb: 1024, Class: "standard",
+		Transfer: &workerv1.Transfer{Id: "t1", Direction: workerv1.TransferDirection_TRANSFER_DIRECTION_OUT},
+	}
+	if seen, err := driver.ApplyVolume(ctx, transferring, 2); err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("start transfer: %v, %v", seen, err)
+	}
+	if _, err := jobs.Get(ctx, "transfer-v1", metav1.GetOptions{}); err != nil {
+		t.Fatalf("transfer job not created: %v", err)
+	}
+	claim, _ = claims.Get(ctx, "vol-v1", metav1.GetOptions{})
+	if claim.Annotations[TransferAnnotation] == "" {
+		t.Fatal("TransferAnnotation not set on claim")
+	}
+
+	// Cancel the transfer (Transfer == nil): deletes the job and clears TransferAnnotation.
+	idle := &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}
+	if seen, err := driver.ApplyVolume(ctx, idle, 3); err != nil || seen.Phase != workerv1.Phase_PHASE_READY {
+		t.Fatalf("cancel transfer: %v, %v", seen, err)
+	}
+	if _, err := jobs.Get(ctx, "transfer-v1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("cancelled transfer job remained: %v", err)
+	}
+	claim, _ = claims.Get(ctx, "vol-v1", metav1.GetOptions{})
+	if claim.Annotations[TransferAnnotation] != "" {
+		t.Fatalf("TransferAnnotation not cleared after cancel: %q", claim.Annotations[TransferAnnotation])
+	}
+
+	// Subsequent applies without a transfer make zero Job API calls.
+	client.ClearActions()
+	if seen, err := driver.ApplyVolume(ctx, idle, 4); err != nil || seen.Phase != workerv1.Phase_PHASE_READY {
+		t.Fatalf("idle apply: %v, %v", seen, err)
+	}
+	for _, action := range client.Actions() {
+		if action.GetResource().Resource == "jobs" {
+			t.Errorf("unexpected Job API call after cancellation cleanup: %v", action)
+		}
+	}
+
+	// Complete a transfer: job succeeds -> TransferredAnnotation set -> job deleted and TransferAnnotation cleared.
+	t2 := &workerv1.VolumeSpec{
+		Id: "v1", SizeMb: 1024, Class: "standard",
+		Transfer: &workerv1.Transfer{Id: "t2", Direction: workerv1.TransferDirection_TRANSFER_DIRECTION_IN},
+	}
+	if _, err := driver.ApplyVolume(ctx, t2, 5); err != nil {
+		t.Fatal(err)
+	}
+	job, err := jobs.Get(ctx, "transfer-v1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Status.Succeeded = 1
+	if _, err := jobs.UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := driver.ApplyVolume(ctx, t2, 5); err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("record completion: %v, %v", seen, err)
+	}
+	if seen, err := driver.ApplyVolume(ctx, t2, 5); err != nil || seen.Phase != workerv1.Phase_PHASE_READY {
+		t.Fatalf("finish transfer: %v, %v", seen, err)
+	}
+	if _, err := jobs.Get(ctx, "transfer-v1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("completed transfer job remained: %v", err)
+	}
+	claim, _ = claims.Get(ctx, "vol-v1", metav1.GetOptions{})
+	if claim.Annotations[TransferAnnotation] != "" {
+		t.Fatalf("TransferAnnotation not cleared after completion: %q", claim.Annotations[TransferAnnotation])
+	}
+}
+
+func TestWatchedAndSingleRouteLookup(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	if driver.Watched() {
+		t.Fatal("Watched reported true before Watch started")
+	}
+	if _, _, err := driver.Route("abc"); err == nil {
+		t.Fatal("Route succeeded before Watch started")
+	}
+	ctx := t.Context()
+	spec := &workerv1.WorkspaceSpec{
+		Id: "abc", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		Host: "abc.ws.example.org", AccessToken: "tok",
+	}
+	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-abc-0", Namespace: "workspaces", Labels: Agent{}.Owned()},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			PodIP:      "10.0.0.5",
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	pod.Labels[WorkspaceLabel] = "abc"
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "single route lookup succeeds", func() bool {
+		if !driver.Watched() {
+			return false
+		}
+		r, found, err := driver.Route("abc")
+		return err == nil && found && r.Address == "10.0.0.5" && r.Ready && r.AccessToken == "tok"
+	})
+	if _, found, err := driver.Route("missing"); err != nil || found {
+		t.Fatalf("missing workspace got found=%v, err=%v", found, err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
 // A command holding a field this release does not know, however deep, is
@@ -233,5 +234,89 @@ func TestALinksCommandsWaitForItsSettings(t *testing.T) {
 	close(ready)
 	if _, err := handle(t.Context(), command); err != nil || len(cluster.removed) != 1 {
 		t.Fatalf("did not run once ready: %v, removed %v", err, cluster.removed)
+	}
+}
+
+type watchedCluster struct {
+	Cluster
+	watched     bool
+	route       gateway.Route
+	found       bool
+	routesCalls int
+	routeCalls  int
+	usageCtxErr error
+	hasDeadline bool
+}
+
+func (w *watchedCluster) Routines() []worker.Routine { return nil }
+func (w *watchedCluster) Features() []worker.Feature { return []worker.Feature{worker.Usage} }
+func (w *watchedCluster) Watched() bool              { return w.watched }
+func (w *watchedCluster) Routes() ([]gateway.Route, error) {
+	w.routesCalls++
+	return nil, nil
+}
+func (w *watchedCluster) Route(string) (gateway.Route, bool, error) {
+	w.routeCalls++
+	return w.route, w.found, nil
+}
+func (w *watchedCluster) Usage(ctx context.Context) (*workerv1.Usage, error) {
+	deadline, ok := ctx.Deadline()
+	w.hasDeadline = ok && time.Until(deadline) <= usageTimeout
+	return nil, errors.New("stop")
+}
+
+func TestReadyAndSidecarLookupAvoidFullRouteScans(t *testing.T) {
+	cluster := &watchedCluster{
+		route: gateway.Route{ID: "ws1", Address: "10.0.0.4", AccessToken: "secret"},
+		found: true,
+	}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	if err := a.Ready(); err == nil {
+		t.Fatal("Ready succeeded before informers synced")
+	}
+	cluster.watched = true
+	if err := a.Ready(); err != nil {
+		t.Fatalf("Ready failed after informers synced: %v", err)
+	}
+	if !a.isSidecarOf("ws1", "secret", "10.0.0.4:54321") {
+		t.Fatal("matching sidecar request was rejected")
+	}
+	if a.isSidecarOf("ws1", "wrong", "10.0.0.4:54321") || a.isSidecarOf("ws1", "secret", "10.0.0.9:54321") {
+		t.Fatal("mismatched sidecar request was accepted")
+	}
+	if cluster.routesCalls != 0 || cluster.routeCalls != 3 {
+		t.Fatalf("routesCalls=%d routeCalls=%d, want 0 and 3", cluster.routesCalls, cluster.routeCalls)
+	}
+}
+
+func TestSendUsageAppliesScrapeTimeout(t *testing.T) {
+	cluster := &watchedCluster{}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	a.leading.Store(true)
+	a.sendUsage(t.Context(), nil)
+	if !cluster.hasDeadline {
+		t.Fatal("Cluster.Usage was called without a bounded timeout")
+	}
+}
+
+func TestNoteSignalsOnlyOnWorkspaceOrInitialSync(t *testing.T) {
+	a := New(Options{Cluster: &pruned{}, Log: slog.Default()})
+	a.note(worker.Ref(worker.Volume, "v1"))
+	select {
+	case <-a.reroute:
+		t.Fatal("volume change woke reroute")
+	default:
+	}
+	a.note(worker.Ref(worker.Workspace, "w1"))
+	select {
+	case <-a.reroute:
+	default:
+		t.Fatal("workspace change did not wake reroute")
+	}
+	a.note()
+	select {
+	case <-a.reroute:
+	default:
+		t.Fatal("initial sync did not wake reroute")
 	}
 }

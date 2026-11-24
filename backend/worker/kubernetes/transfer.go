@@ -117,20 +117,37 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	jobs := client.BatchV1().Jobs(ns)
 	background := metav1.DeletePropagationBackground
 	t := spec.Transfer
+	clearTransfer := func() error {
+		if claim.Annotations[TransferAnnotation] == "" {
+			return nil
+		}
+		patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:null}}}`, TransferAnnotation)
+		_, err := client.CoreV1().PersistentVolumeClaims(ns).Patch(ctx, claim.Name, types.MergePatchType,
+			[]byte(patch), metav1.PatchOptions{FieldManager: fieldManager})
+		return err
+	}
+	if t == nil {
+		// TransferAnnotation is always written before a transfer job is created,
+		// so its absence means no job to clean up.
+		if claim.Annotations[TransferAnnotation] == "" {
+			return nil, nil
+		}
+		if err := ignoreNotFound(jobs.Delete(ctx, transferJobName(spec.Id), metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+			return nil, err
+		}
+		return nil, clearTransfer()
+	}
 	job, err := jobs.Get(ctx, transferJobName(spec.Id), metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	found := err == nil
-	// A job of another transfer, or of none, e.g. one given up on, goes.
-	if found && (t == nil || job.Labels[TransferLabel] != t.Id) {
+	// A job of another transfer goes.
+	if found && job.Labels[TransferLabel] != t.Id {
 		if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
 			return nil, err
 		}
 		found = false
-	}
-	if t == nil {
-		return nil, nil
 	}
 	moving := "archiving"
 	if t.Direction == workerv1.TransferDirection_TRANSFER_DIRECTION_IN {
@@ -138,7 +155,13 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	}
 	if claim.Annotations[TransferredAnnotation] == t.Id {
 		if found {
-			return nil, ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background}))
+			if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+				return nil, err
+			}
+			return nil, clearTransfer()
+		}
+		if err := clearTransfer(); err != nil {
+			return nil, err
 		}
 		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
 	}

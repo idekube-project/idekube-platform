@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -102,6 +103,35 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	return nil
 }
 
+// Watched reports whether the informers of Watch have synced.
+func (d *Driver) Watched() bool {
+	return d.views.Load() != nil
+}
+
+// Route returns the route for one workspace from the synced informers without
+// listing the whole namespace.
+func (d *Driver) Route(id string) (gateway.Route, bool, error) {
+	v := d.views.Load()
+	if v == nil {
+		return gateway.Route{}, false, errors.New("the cluster is not watched yet")
+	}
+	set, err := v.sets.StatefulSets(d.namespace).Get(WorkspaceName(id))
+	if apierrors.IsNotFound(err) {
+		return gateway.Route{}, false, nil
+	}
+	if err != nil {
+		return gateway.Route{}, false, err
+	}
+	if set.Labels[WorkspaceLabel] != id || !d.owned().Matches(labels.Set(set.Labels)) {
+		return gateway.Route{}, false, nil
+	}
+	var live *corev1.Pod
+	if pod, err := v.pods.Pods(d.namespace).Get(set.Name + "-0"); err == nil && livePod(pod) {
+		live = pod
+	}
+	return buildRoute(id, set, live), true, nil
+}
+
 // Routes are the running workspaces as the gateway serves them, from what
 // the informers of Watch know. A workspace without a ready pod has no address.
 func (d *Driver) Routes() ([]gateway.Route, error) {
@@ -122,8 +152,7 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 	// may have by now: only a live one is routed to, a ready one first.
 	live := map[string]*corev1.Pod{}
 	for _, pod := range pods {
-		ended := pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
-		if pod.DeletionTimestamp != nil || ended || pod.Status.PodIP == "" {
+		if !livePod(pod) {
 			continue
 		}
 		id := pod.Labels[WorkspaceLabel]
@@ -131,26 +160,35 @@ func (d *Driver) Routes() ([]gateway.Route, error) {
 			live[id] = pod
 		}
 	}
-	var routes []gateway.Route
+	routes := make([]gateway.Route, 0, len(sets))
 	for _, set := range sets {
 		id := set.Labels[WorkspaceLabel]
 		if id == "" {
 			continue
 		}
-		annotations := set.Annotations
-		port, _ := strconv.ParseUint(annotations[PortAnnotation], 10, 32)
-		route := gateway.Route{
-			ID: id, Host: annotations[HostAnnotation], Port: uint32(port), AccessToken: annotations[TokenAnnotation],
-		}
-		if pod := live[id]; pod != nil {
-			route.Address, route.Ready = pod.Status.PodIP, podReady(pod)
-		}
-		if paths := annotations[PublicPathsAnnotation]; paths != "" {
-			route.PublicPaths = strings.Split(paths, ",")
-		}
-		routes = append(routes, route)
+		routes = append(routes, buildRoute(id, set, live[id]))
 	}
 	return routes, nil
+}
+
+func livePod(pod *corev1.Pod) bool {
+	ended := pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
+	return pod.DeletionTimestamp == nil && !ended && pod.Status.PodIP != ""
+}
+
+func buildRoute(id string, set *appsv1.StatefulSet, pod *corev1.Pod) gateway.Route {
+	annotations := set.Annotations
+	port, _ := strconv.ParseUint(annotations[PortAnnotation], 10, 32)
+	route := gateway.Route{
+		ID: id, Host: annotations[HostAnnotation], Port: uint32(port), AccessToken: annotations[TokenAnnotation],
+	}
+	if pod != nil {
+		route.Address, route.Ready = pod.Status.PodIP, podReady(pod)
+	}
+	if paths := annotations[PublicPathsAnnotation]; paths != "" {
+		route.PublicPaths = strings.Split(paths, ",")
+	}
+	return route
 }
 
 // Sidecars are the sidecars of running workspaces that run, from what the

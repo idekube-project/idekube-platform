@@ -74,8 +74,11 @@ type sampler struct {
 	traffic map[types.UID]counted
 }
 
-// How many nodes are asked at once.
-const usageParallel = 8
+const (
+	// How many nodes are asked at once, and how long each has to answer.
+	usageParallel    = 8
+	nodeUsageTimeout = 10 * time.Second
+)
 
 // Usage samples what the worker's workspaces, the volumes they mount and the
 // nodes they run on use now, from each node's kubelet through the API
@@ -95,8 +98,10 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 			continue
 		}
 		g.Go(func() error {
+			nodeCtx, cancel := context.WithTimeout(ctx, nodeUsageTimeout)
+			defer cancel()
 			raw, err := d.client.CoreV1().RESTClient().Get().
-				AbsPath("/api/v1/nodes", node.Name, "proxy", "stats", "summary").DoRaw(ctx)
+				AbsPath("/api/v1/nodes", node.Name, "proxy", "stats", "summary").DoRaw(nodeCtx)
 			if err != nil {
 				// A node that does not answer is left out of this window.
 				return nil //nolint:nilerr
@@ -109,6 +114,9 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 		})
 	}
 	_ = g.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	d.sample.mu.Lock()
 	defer d.sample.mu.Unlock()

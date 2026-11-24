@@ -33,6 +33,9 @@ import (
 const (
 	fieldManager  = "idekube"
 	namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	// Reconciliations run in batches alongside usage scrapes and watches.
+	clientQPS   = 50
+	clientBurst = 100
 )
 
 // Waiting reasons that do not resolve by waiting.
@@ -46,8 +49,11 @@ var fatal = map[string]bool{
 }
 
 type Driver struct {
-	client    kubernetes.Interface
-	namespace string
+	client kubernetes.Interface
+	// Dedicated client for leader election so lease renewals cannot be starved
+	// by reconciliation bursts or usage scrapes.
+	leadClient kubernetes.Interface
+	namespace  string
 	// Where the sidecars of workspaces reach the agent.
 	agentURL string
 	agent    Agent
@@ -75,11 +81,19 @@ func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.QPS = clientQPS
+	cfg.Burst = clientBurst
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return WithClient(client, namespace, agentURL, agent), nil
+	leadClient, err := kubernetes.NewForConfig(rest.CopyConfig(cfg))
+	if err != nil {
+		return nil, err
+	}
+	d := WithClient(client, namespace, agentURL, agent)
+	d.leadClient = leadClient
+	return d, nil
 }
 
 // WithClient uses a given client, e.g. a fake one, in namespace.
@@ -402,15 +416,15 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
 	claims := client.CoreV1().PersistentVolumeClaims(ns)
-	live, err := claims.Get(ctx, VolumeName(spec.Id), metav1.GetOptions{})
-	found := err == nil
-	switch {
-	case apierrors.IsNotFound(err) && spec.Existing:
+	live, err := d.liveClaim(ctx, spec.Id, spec.Existing)
+	if err != nil {
+		return nil, err
+	}
+	found := live != nil
+	if !found && spec.Existing {
 		// Made again, it would hold nothing, and the data would be lost
 		// without a word.
 		return worker.Seen(workerv1.Phase_PHASE_ABSENT, "the volume's claim is gone from the cluster, and its data with it"), nil
-	case err != nil && !apierrors.IsNotFound(err):
-		return nil, err
 	}
 	desired, err := BuildVolume(spec, d.settings(), ns, d.agent.Owned())
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
@@ -440,6 +454,30 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 		return moving, err
 	}
 	return claimState(claim, spec.SizeMb), nil
+}
+
+// liveClaim returns a volume's claim from the synced informer cache when
+// present; a missing existing claim is verified against the API server so
+// informer lag never reports a volume as lost.
+func (d *Driver) liveClaim(ctx context.Context, id string, existing bool) (*corev1.PersistentVolumeClaim, error) {
+	name := VolumeName(id)
+	if v := d.views.Load(); v != nil {
+		claim, err := v.claims.PersistentVolumeClaims(d.namespace).Get(name)
+		if err == nil {
+			return claim, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		if !existing {
+			return nil, nil
+		}
+	}
+	claim, err := d.client.CoreV1().PersistentVolumeClaims(d.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return claim, err
 }
 
 // requestedOf is what a claim asks to hold, in MiB.

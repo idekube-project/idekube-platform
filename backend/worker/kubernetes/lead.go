@@ -21,9 +21,13 @@ func (d *Driver) Lead(ctx context.Context, identity string, eligible func() bool
 		<-ctx.Done()
 		return
 	}
+	client := d.leadClient
+	if client == nil {
+		client = d.client
+	}
 	lock := &resourcelock.LeaseLock{
 		LeaseMeta:  metav1.ObjectMeta{Name: d.agent.Lease, Namespace: d.agent.Namespace},
-		Client:     d.client.CoordinationV1(),
+		Client:     client.CoordinationV1(),
 		LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
 	}
 	tick := time.NewTicker(standEach)

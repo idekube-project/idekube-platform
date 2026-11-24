@@ -38,10 +38,11 @@ const (
 	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
 	networkRetryEach = 5 * time.Minute
-	// How often the leading agent tells what workspaces use, and how many
-	// of each it tells in a frame.
-	usageEach = time.Minute
-	usagePage = 1000
+	// How often the leading agent tells what workspaces use, how long a
+	// single scrape may take, and how many of each it tells in a frame.
+	usageEach    = time.Minute
+	usageTimeout = 45 * time.Second
+	usagePage    = 1000
 	// How often the agent tells the control plane all the cluster holds.
 	snapshotEach = 10 * time.Minute
 	// Resources per page of a snapshot.
@@ -213,7 +214,11 @@ func (a *Agent) Ready() error {
 	if a.stranded() {
 		return errors.New("the agent has no link to the control plane, which another agent of the worker has")
 	}
-	if _, err := a.Cluster.Routes(); err != nil {
+	if w, ok := a.Cluster.(interface{ Watched() bool }); ok {
+		if !w.Watched() {
+			return errors.New("the cluster is not watched yet")
+		}
+	} else if _, err := a.Cluster.Routes(); err != nil {
 		return err
 	}
 	if a.Gateway != nil && !a.Gateway.Serving() {
@@ -351,7 +356,9 @@ type ref struct{ kind, id string }
 
 // note remembers resources whose objects changed until they are sent.
 func (a *Agent) note(objects ...*workerv1.Object) {
-	a.signal()
+	if len(objects) == 0 || slices.ContainsFunc(objects, func(o *workerv1.Object) bool { return o.Kind == worker.Workspace }) {
+		a.signal()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, o := range objects {
@@ -542,7 +549,9 @@ func (a *Agent) sendUsage(ctx context.Context, conn *link.Conn) {
 	if !a.leading.Load() || !slices.Contains(a.Cluster.Features(), worker.Usage) {
 		return
 	}
-	usage, err := a.Cluster.Usage(ctx)
+	sampleCtx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	usage, err := a.Cluster.Usage(sampleCtx)
 	if err != nil {
 		a.Log.Warn("sampling what workspaces use failed", "error", err)
 		return
