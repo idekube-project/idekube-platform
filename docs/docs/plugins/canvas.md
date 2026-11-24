@@ -2,7 +2,7 @@
 title: Canvas
 ---
 
-The Canvas plugin connects the platform to learning management systems through LTI 1.3: Canvas, and any other LMS that supports LTI 1.3 with deep linking. A teacher places an activity in a course, picking a template, its resources and some of the course's files. A student who opens the activity lands in a workspace of their own that already holds those files. Turn it on on the **Plugins** page.
+The Canvas plugin connects the platform to learning management systems through LTI 1.3: Canvas, and any other LMS that supports LTI 1.3 with deep linking. A teacher places an activity in a course, picking a template, its resources and some of the course's files. A student who opens the activity lands in a workspace of their own that already holds those files. Turn it on on the **Plugins** page; the [quick start](canvas-quick-start.md) shows the first steps in pictures.
 
 The plugin needs the platform's [object store](../administration/storage.md#object-storage), which keeps the course files of activities, and the platform's external URL, which the LMS sends people to.
 
