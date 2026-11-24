@@ -37,6 +37,7 @@ const (
 	// that keeps presenting credentials nobody has seen is held back.
 	missesPerSecond = 10
 	missBurst       = 30
+	maxMissEntries  = 10000
 	askTimeout      = 10 * time.Second
 )
 
@@ -56,15 +57,17 @@ type Authorizer struct {
 	authv3.UnimplementedAuthorizationServer
 	ask Asker
 	// Proxies between the client and Envoy that set X-Forwarded-For.
-	trustedHops int
-	mu          sync.Mutex
-	domain      string
-	externalURL string
-	running     map[string]bool
-	decided     map[string]decision
-	misses      map[string]*rate.Limiter
-	flight      singleflight.Group
-	outcomes    *prometheus.CounterVec
+	trustedHops   int
+	mu            sync.RWMutex
+	domain        string
+	externalURL   string
+	externalHost  string
+	running       map[string]bool
+	decided       map[string]decision
+	misses        map[string]*rate.Limiter
+	lastMissPrune time.Time
+	flight        singleflight.Group
+	outcomes      *prometheus.CounterVec
 }
 
 func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *Authorizer {
@@ -88,9 +91,14 @@ func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
 			running[r.ID] = true
 		}
 	}
+	external := strings.TrimRight(externalURL, "/")
+	var externalHost string
+	if u, err := url.Parse(external); err == nil {
+		externalHost = u.Host
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.domain, a.externalURL, a.running = domain, strings.TrimRight(externalURL, "/"), running
+	a.domain, a.externalURL, a.externalHost, a.running = domain, external, externalHost, running
 }
 
 // Forget drops expired decisions and idle limiters; call it now and then.
@@ -121,11 +129,11 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	request := req.GetAttributes().GetRequest().GetHttp()
 	headers := request.GetHeaders()
 	host, _, _ := strings.Cut(strings.ToLower(request.GetHost()), ":")
-	a.mu.Lock()
-	domain, external := a.domain, a.externalURL
+	a.mu.RLock()
+	domain, external, externalHost := a.domain, a.externalURL, a.externalHost
 	id, ok := strings.CutSuffix(host, "."+domain)
 	running := a.running[id]
-	a.mu.Unlock()
+	a.mu.RUnlock()
 	if !ok || domain == "" || id == "" || strings.Contains(id, ".") {
 		return deny(http.StatusNotFound, nil), "unknown_host", false
 	}
@@ -134,7 +142,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		// The platform shows why, and offers to start it.
 		return deny(http.StatusFound, location(signin)), "not_running", false
 	}
-	if foreign(headers, request.GetPath(), host, external) {
+	if foreign(headers, request.GetPath(), host, externalHost) {
 		return deny(http.StatusForbidden, nil), "foreign_origin", false
 	}
 	in := &workerv1.Authorize{
@@ -146,9 +154,9 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	}
 	key := strings.Join([]string{in.Workspace, in.Ticket, in.Session, in.Token}, "\x00")
 	now := time.Now()
-	a.mu.Lock()
+	a.mu.RLock()
 	known, ok := a.decided[key]
-	a.mu.Unlock()
+	a.mu.RUnlock()
 	cached := ok && !now.After(known.until)
 	if !cached {
 		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), now) {
@@ -202,7 +210,7 @@ func (a *Authorizer) allow(in *workerv1.Authorize, known decision) *authv3.Check
 // serves and WebSocket upgrades, which no browser keeps from crossing
 // sites, answer only the workspace's own pages and the platform's; a
 // request without an Origin is not a browser's.
-func foreign(headers map[string]string, path, host, external string) bool {
+func foreign(headers map[string]string, path, host, externalHost string) bool {
 	origin := headers["origin"]
 	if origin == "" || !strings.HasPrefix(path, sidecarPrefix) && headers["upgrade"] == "" {
 		return false
@@ -211,8 +219,7 @@ func foreign(headers map[string]string, path, host, external string) bool {
 	if err != nil {
 		return true
 	}
-	platform, _ := url.Parse(external)
-	return !strings.EqualFold(from.Hostname(), host) && (platform == nil || !strings.EqualFold(from.Host, platform.Host))
+	return !strings.EqualFold(from.Hostname(), host) && (externalHost == "" || !strings.EqualFold(from.Host, externalHost))
 }
 
 // decide asks the control plane, once for every request waiting on the same
@@ -228,13 +235,32 @@ func (a *Authorizer) decide(ctx context.Context, key string, in *workerv1.Author
 }
 
 func (a *Authorizer) allowMiss(address string, now time.Time) bool {
+	a.mu.RLock()
+	limiter, ok := a.misses[address]
+	a.mu.RUnlock()
+	if ok {
+		return limiter.AllowN(now, 1)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	limiter, ok := a.misses[address]
-	if !ok {
-		limiter = rate.NewLimiter(missesPerSecond, missBurst)
-		a.misses[address] = limiter
+	if limiter, ok := a.misses[address]; ok {
+		return limiter.AllowN(now, 1)
 	}
+	if len(a.misses) >= maxMissEntries {
+		if now.Sub(a.lastMissPrune) >= time.Second {
+			a.lastMissPrune = now
+			for addr, l := range a.misses {
+				if l.TokensAt(now) >= missBurst {
+					delete(a.misses, addr)
+				}
+			}
+		}
+		if len(a.misses) >= maxMissEntries {
+			return false
+		}
+	}
+	limiter = rate.NewLimiter(missesPerSecond, missBurst)
+	a.misses[address] = limiter
 	return limiter.AllowN(now, 1)
 }
 
@@ -260,16 +286,25 @@ func deny(code int, headers []*corev3.HeaderValueOption) *authv3.CheckResponse {
 }
 
 func ticket(path string) string {
-	_, query, _ := strings.Cut(path, "?")
+	_, query, ok := strings.Cut(path, "?")
+	if !ok || !strings.Contains(query, worker.TicketParam) {
+		return ""
+	}
 	values, _ := url.ParseQuery(query)
 	return values.Get(worker.TicketParam)
 }
 
 func cookie(header, name string) string {
-	for _, c := range (&http.Request{Header: http.Header{"Cookie": {header}}}).Cookies() {
-		if c.Name == name {
-			return c.Value
+	for part := range strings.SplitSeq(header, ";") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || strings.TrimSpace(k) != name {
+			continue
 		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = v[1 : len(v)-1]
+		}
+		return v
 	}
 	return ""
 }

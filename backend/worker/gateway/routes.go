@@ -5,8 +5,8 @@ package gateway
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -71,16 +71,44 @@ const (
 // the hash of the routes and of where the platform is, so that the same
 // routes are the same snapshot. The platform's pages may call the sidecars.
 func Snapshot(routes []Route, platform string) (*cache.Snapshot, error) {
-	routes = slices.Clone(routes)
-	slices.SortFunc(routes, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
-	raw, err := json.Marshal(struct {
-		Routes   []Route
-		Platform string
-	}{routes, platform})
-	if err != nil {
-		return nil, err
+	sorted := slices.Clone(routes)
+	slices.SortFunc(sorted, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
+	return buildSnapshot(sorted, snapshotVersion(sorted, platform), platform)
+}
+
+func snapshotVersion(sorted []Route, platform string) string {
+	h := sha256.New()
+	write := func(s string) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(s)))
+		h.Write(n[:])
+		h.Write([]byte(s))
 	}
-	digest := sha256.Sum256(raw)
+	write(platform)
+	for _, r := range sorted {
+		write(r.ID)
+		write(r.Host)
+		write(r.Address)
+		var meta [5]byte
+		if r.Ready {
+			meta[0] = 1
+		}
+		binary.BigEndian.PutUint32(meta[1:], r.Port)
+		h.Write(meta[:])
+		write(r.AccessToken)
+		var np [8]byte
+		binary.BigEndian.PutUint64(np[:], uint64(len(r.PublicPaths)))
+		h.Write(np[:])
+		for _, p := range r.PublicPaths {
+			write(p)
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:8])
+}
+
+func buildSnapshot(routes []Route, version, platform string) (*cache.Snapshot, error) {
 	cors, err := corsPolicy(platform)
 	if err != nil {
 		return nil, err
@@ -114,7 +142,7 @@ func Snapshot(routes []Route, platform string) (*cache.Snapshot, error) {
 			}},
 		}},
 	})
-	return cache.NewSnapshot(hex.EncodeToString(digest[:8]), map[resource.Type][]types.Resource{
+	return cache.NewSnapshot(version, map[resource.Type][]types.Resource{
 		resource.ClusterType: clusters,
 		resource.RouteType:   {config},
 	})

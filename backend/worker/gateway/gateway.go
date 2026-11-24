@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +30,8 @@ const (
 	statsEach = 30 * time.Second
 )
 
+var adminClient = &http.Client{Timeout: 5 * time.Second}
+
 // Gateway serves Envoy its configuration and its authorization decisions.
 type Gateway struct {
 	Authorizer *Authorizer
@@ -35,6 +39,10 @@ type Gateway struct {
 	log        *slog.Logger
 	// Whether xDS and ext_authz are served, for Envoy to have them.
 	serving atomic.Bool
+	// Last applied route snapshot version and domain, to skip identical rebuilds.
+	mu          sync.Mutex
+	lastVersion string
+	lastDomain  string
 }
 
 // Serving tells whether Envoy is served its configuration and checks.
@@ -50,12 +58,29 @@ func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.L
 
 // Serve sets the routes Envoy serves, and the domain and platform they belong to.
 func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes []Route) error {
-	g.Authorizer.Serve(domain, externalURL, routes)
-	snapshot, err := Snapshot(routes, externalURL)
+	sorted := slices.Clone(routes)
+	slices.SortFunc(sorted, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
+	version := snapshotVersion(sorted, externalURL)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if version == g.lastVersion {
+		if domain != g.lastDomain {
+			g.Authorizer.Serve(domain, externalURL, sorted)
+			g.lastDomain = domain
+		}
+		return nil
+	}
+	g.Authorizer.Serve(domain, externalURL, sorted)
+	snapshot, err := buildSnapshot(sorted, version, externalURL)
 	if err != nil {
 		return err
 	}
-	return g.cache.SetSnapshot(ctx, Node, snapshot)
+	if err := g.cache.SetSnapshot(ctx, Node, snapshot); err != nil {
+		return err
+	}
+	g.lastVersion, g.lastDomain = version, domain
+	return nil
 }
 
 // Run serves xDS and ext_authz on Listen until ctx ends.
@@ -139,7 +164,7 @@ func traffic(ctx context.Context) (map[string]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := adminClient.Do(request)
 	if err != nil {
 		return nil, err
 	}

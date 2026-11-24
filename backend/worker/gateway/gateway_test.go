@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/time/rate"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
@@ -313,5 +316,87 @@ func TestRequestsFromOtherSitesAreRefused(t *testing.T) {
 		if code := got(c.path, c.headers); code != c.want {
 			t.Errorf("%s %v: got %d, want %d", c.path, c.headers, code, c.want)
 		}
+	}
+}
+
+func TestServeSkipsUnchangedSnapshots(t *testing.T) {
+	g := New((&answer{allowed: true}).ask, 1, prometheus.NewRegistry(), slog.Default())
+	ctx := t.Context()
+	other := Route{ID: "def", Host: "def.ws.example.org", Address: "10.0.0.8", Ready: true, Port: 80, AccessToken: "t2"}
+
+	if err := g.Serve(ctx, "ws.example.org", "https://idekube.example.org", []Route{running, other}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := g.cache.GetSnapshot(Node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Identical routes in another order skip rebuilding and SetSnapshot.
+	if err := g.Serve(ctx, "ws.example.org", "https://idekube.example.org", []Route{other, running}); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := g.cache.GetSnapshot(Node)
+	if first != second {
+		t.Fatal("Serve rebuilt snapshot for identical routes")
+	}
+	// Changing only domain updates Authorizer without rebuilding Envoy snapshot.
+	if err := g.Serve(ctx, "new.example.org", "https://idekube.example.org", []Route{running, other}); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := g.cache.GetSnapshot(Node)
+	if first != third {
+		t.Fatal("Serve rebuilt Envoy snapshot when only domain changed")
+	}
+	// Changing a route rebuilds the snapshot.
+	changed := other
+	changed.Address = "10.0.0.9"
+	if err := g.Serve(ctx, "new.example.org", "https://idekube.example.org", []Route{running, changed}); err != nil {
+		t.Fatal(err)
+	}
+	fourth, _ := g.cache.GetSnapshot(Node)
+	if fourth == first || fourth.GetVersion(resource.RouteType) == first.GetVersion(resource.RouteType) {
+		t.Fatal("Serve did not rebuild snapshot after route changed")
+	}
+}
+
+func TestCookieAndTicketParsing(t *testing.T) {
+	if got := cookie("a=1; idekube_ws=tok==; b=2", "idekube_ws"); got != "tok==" {
+		t.Errorf("cookie with = padding: got %q", got)
+	}
+	if got := cookie(`other=x; idekube_ws="quoted"`, "idekube_ws"); got != "quoted" {
+		t.Errorf("quoted cookie: got %q", got)
+	}
+	if got := cookie("", "idekube_ws"); got != "" {
+		t.Errorf("empty cookie: got %q", got)
+	}
+	if got := ticket("/coder/?foo=bar"); got != "" {
+		t.Errorf("path without ticket: got %q", got)
+	}
+	if got := ticket("/coder/?foo=1&idekube_ticket=abc%20def"); got != "abc def" {
+		t.Errorf("path with ticket: got %q", got)
+	}
+}
+
+func TestMissLimiterCapsMemoryUnderSpoofedIPs(t *testing.T) {
+	authz := authorizer(&answer{})
+	now := time.Now()
+	authz.mu.Lock()
+	for i := range maxMissEntries {
+		l := rate.NewLimiter(missesPerSecond, missBurst)
+		l.AllowN(now, 1)
+		authz.misses[fmt.Sprintf("10.0.%d.%d", i/256, i%256)] = l
+	}
+	authz.mu.Unlock()
+
+	if authz.allowMiss("203.0.113.1", now) {
+		t.Fatal("new address was admitted while miss map was full of active entries")
+	}
+	if len(authz.misses) > maxMissEntries {
+		t.Fatalf("misses grew past cap: %d", len(authz.misses))
+	}
+	// Once existing entries refill to idle, new addresses reclaim space cleanly.
+	later := now.Add(10 * time.Second)
+	if !authz.allowMiss("203.0.113.2", later) {
+		t.Fatal("new address was not admitted after idle entries could be evicted")
 	}
 }
