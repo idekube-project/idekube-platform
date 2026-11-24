@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Activity, HardDrive } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ApiError } from '@/api/client'
+import { ApiError, api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
+import { Button } from '@/components/ui/button'
 import LineChart from '@/components/common/LineChart.vue'
 import Meter from '@/components/common/Meter.vue'
 import Segmented from '@/components/common/Segmented.vue'
@@ -15,17 +16,49 @@ import { useUsageText } from './text'
 
 type Of = 'cpu' | 'memory' | 'workspaces' | 'network'
 type Span = '1h' | '6h' | '24h' | '7d'
+const HISTORY_BACKOFF = [60_000, 120_000, 300_000] as const
+
 const { t, locale } = useI18n()
 const { cpu, memory, rate } = useUsageText()
 
 const of = ref<Of>('cpu')
 const span = ref<Span>('24h')
+const historyFailures = ref(0)
+watch([of, span], () => (historyFailures.value = 0))
+
 const history = useQuery({
   ...apiQuery('/v1/usage/history', () => ({
     params: { query: { of: of.value, span: span.value } },
   })),
+  queryFn: async ({ signal }) => {
+    try {
+      const data = await unwrap(
+        api.GET('/v1/usage/history', {
+          params: { query: { of: of.value, span: span.value } },
+          signal,
+        }),
+      )
+      historyFailures.value = 0
+      return data
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        historyFailures.value += 1
+      }
+      throw error
+    }
+  },
   retry: false,
-  refetchInterval: 60_000,
+  refetchInterval: ({ state }) => {
+    const err = state.error
+    if (!err) return 60_000
+    if (err instanceof ApiError && err.code === 'prometheus_unset') return false
+    if (err instanceof ApiError && err.code !== 'prometheus_unreachable' && !err.passing) {
+      return false
+    }
+    return HISTORY_BACKOFF[
+      Math.min(Math.max(historyFailures.value - 1, 0), HISTORY_BACKOFF.length - 1)
+    ]
+  },
 })
 const unset = computed(
   () => history.error.value instanceof ApiError && history.error.value.code === 'prometheus_unset',
@@ -80,9 +113,17 @@ const { data: fullest } = useQuery({
         />
       </header>
       <p v-if="unset" class="text-muted-foreground">{{ t('modules.observability.noHistory') }}</p>
-      <p v-else-if="history.error.value" class="text-destructive">
-        {{ errorText(history.error.value) }}
-      </p>
+      <div v-else-if="history.error.value" class="flex flex-wrap items-center gap-3">
+        <p class="text-destructive flex-1">{{ errorText(history.error.value) }}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          :loading="history.isFetching.value"
+          @click="history.refetch()"
+        >
+          {{ t('common.retry') }}
+        </Button>
+      </div>
       <LineChart
         v-else-if="history.data.value?.length"
         :lines="history.data.value.map((s) => ({ name: s.worker, points: s.points }))"

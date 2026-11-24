@@ -38,7 +38,8 @@ export function apiQuery<P extends Gets>(
 ) {
   return queryOptions({
     queryKey: [path, init] as const,
-    queryFn: () => unwrap(api.GET(path, ...([toValue(init)] as never[]))) as Promise<Answer<P>>,
+    queryFn: ({ signal }) =>
+      unwrap(api.GET(path, ...([{ ...toValue(init), signal }] as never[]))) as Promise<Answer<P>>,
   })
 }
 
@@ -78,7 +79,9 @@ export const locationsQuery = queryOptions({
 export const templateCheck = (source: MaybeRefOrGetter<string>) =>
   queryOptions({
     queryKey: ['template-language', 'check', source] as const,
-    queryFn: () =>
-      unwrap(api.POST('/v1/template-language/check', { body: { source: toValue(source) } })),
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.POST('/v1/template-language/check', { body: { source: toValue(source) }, signal }),
+      ),
     staleTime: Infinity,
   })

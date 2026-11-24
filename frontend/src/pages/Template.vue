@@ -18,13 +18,11 @@ import {
   Undo2,
   X,
 } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
-import CodeDiff from '@/components/code/CodeDiff.vue'
-import CodeEditor from '@/components/code/CodeEditor.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -235,6 +233,9 @@ async function confirmRequire(restart: boolean) {
   })
   if (confirmed) require.mutate(restart)
 }
+
+const CodeDiff = defineAsyncComponent(() => import('@/components/code/CodeDiff.vue'))
+const CodeEditor = defineAsyncComponent(() => import('@/components/code/CodeEditor.vue'))
 
 const viewing = ref<Revision>()
 const who = (name?: string | null) => name ?? t('template.someone')

@@ -5,6 +5,7 @@ import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
+import BrandMark from '@/components/BrandMark.vue'
 import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
@@ -22,6 +23,10 @@ const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-
 const { t } = useI18n()
 const { told } = useModules()
 const brand = computed(() => told<Brand>('branding'))
+const broken = reactive<Partial<Record<Image, boolean>>>({})
+watch(brand, (next, prev) => {
+  for (const name of IMAGES) if (next?.[name] !== prev?.[name]) broken[name] = false
+})
 
 // The colours and the site's name, as the settings hold them.
 const { data: stored } = useQuery({
@@ -153,12 +158,14 @@ function picked(name: Image, event: Event) {
             :class="wide(name) ? 'h-16 w-28' : 'size-16'"
           >
             <img
-              v-if="brand?.[name]"
+              v-if="brand?.[name] && !broken[name]"
               :src="brand[name]"
               alt=""
               class="size-full"
               :class="wide(name) ? 'object-cover' : 'object-contain p-1'"
+              @error="broken[name] = true"
             />
+            <BrandMark v-else-if="name === 'logo' && broken[name]" class="size-10" />
             <span v-else class="text-muted-foreground text-xs">{{
               t('modules.branding.default')
             }}</span>

@@ -55,11 +55,14 @@ const jobs = useQuery({
       },
     },
   })),
+  enabled: () => active.value === 'runs',
   placeholderData: keepPreviousData,
   refetchInterval: (state) =>
-    state.state.data?.items.some((job) => job.status === 'queued' || job.status === 'running')
-      ? 3_000
-      : 15_000,
+    active.value !== 'runs'
+      ? false
+      : state.state.data?.items.some((job) => job.status === 'queued' || job.status === 'running')
+        ? 3_000
+        : 15_000,
 })
 const kinds = useQuery({
   ...apiQuery('/v1/job-kinds'),

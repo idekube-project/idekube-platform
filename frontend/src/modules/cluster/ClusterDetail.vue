@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
+import { TRANSITIONAL } from '@/lib/phase'
 
 type Cluster = Schemas['ClusterOut']
 const props = defineProps<{ id: string }>()
@@ -27,7 +28,7 @@ const shown = computed({
 const { data: cluster } = useQuery({
   ...apiQuery('/v1/clusters/{cluster_id}', () => ({ params: { path: { cluster_id: props.id } } })),
   enabled: () => !!props.id,
-  refetchInterval: 3_000,
+  refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
 })
 // The volumes every node mounts, by their names.
 const { data: volumes } = useQuery({

@@ -29,7 +29,6 @@ export function useAction<V = void, R = unknown>(
     },
     onError: (error) => {
       toast.error(errorText(error))
-      return refetch()
     },
   })
 }

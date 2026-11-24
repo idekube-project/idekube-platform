@@ -1,7 +1,9 @@
 import { QueryClient } from '@tanstack/vue-query'
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { ref } from 'vue'
 import { apiQuery, queriesOf } from './query'
+
+afterEach(() => vi.restoreAllMocks())
 
 // Two queries share a key only when they ask the same thing, whatever the
 // page that makes them.
@@ -34,4 +36,29 @@ test('a resource names the queries of its endpoints', () => {
   expect(of('sidecar', 'files', 'abc', '')).toBe(true)
   expect(of('/v1/workers')).toBe(false)
   expect(of('/v1/users/me')).toBe(false)
+})
+
+test('cancelling an apiQuery aborts the underlying fetch signal', async () => {
+  let receivedSignal: AbortSignal | undefined
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    receivedSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    return new Promise((_, reject) => {
+      receivedSignal?.addEventListener('abort', () =>
+        reject(new DOMException('Aborted', 'AbortError')),
+      )
+    })
+  })
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const query = apiQuery('/v1/users', () => ({
+    baseUrl: 'http://localhost',
+    params: { query: { q: 'ada' } },
+  }))
+  const pending = client.fetchQuery(query)
+  await vi.waitFor(() => expect(receivedSignal).toBeDefined())
+  expect(receivedSignal?.aborted).toBe(false)
+
+  await client.cancelQueries({ queryKey: query.queryKey })
+  expect(receivedSignal?.aborted).toBe(true)
+  await expect(pending).rejects.toThrow()
 })

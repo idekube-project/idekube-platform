@@ -26,7 +26,7 @@ async function authFetch(request: Request): Promise<Response> {
     const attempt = request.clone()
     const token = getAccessToken()
     if (token) attempt.headers.set('authorization', `Bearer ${token}`)
-    return fetch(attempt)
+    return fetch(attempt, { signal: request.signal })
   }
   const response = await send()
   const retry = response.status === 401 && !new URL(request.url).pathname.startsWith('/v1/auth/')
