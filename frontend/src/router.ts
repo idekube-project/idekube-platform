@@ -268,11 +268,11 @@ router.beforeEach(async (to) => {
   await restored
   if (to.meta.public) return
   if (!signedIn.value) return { name: 'login', query: { next: to.fullPath } }
-  if (to.meta.plugin) {
-    const meta = await queryClient.ensureQueryData(metaQuery)
-    if (!meta.plugins.includes(to.meta.module!)) return { name: 'workspaces' }
-  }
-  if (!to.meta.permission) return
-  const me = await queryClient.ensureQueryData(meQuery)
-  if (!allows(me.permissions, to.meta.permission)) return { name: 'workspaces' }
+  const [meta, me] = await Promise.all([
+    to.meta.plugin ? queryClient.ensureQueryData(metaQuery) : undefined,
+    to.meta.permission ? queryClient.ensureQueryData(meQuery) : undefined,
+  ])
+  if (meta && !meta.plugins.includes(to.meta.module!)) return { name: 'workspaces' }
+  if (me && to.meta.permission && !allows(me.permissions, to.meta.permission))
+    return { name: 'workspaces' }
 })
