@@ -125,11 +125,18 @@ type Override struct {
 }
 
 type Teams struct {
-	d *module.Deps
+	d         *module.Deps
+	planCache planCache
 }
 
 func New(d *module.Deps, users *user.Users) *Teams {
 	t := &Teams{d: d}
+	if d != nil && d.Bus != nil {
+		d.Bus.Subscribe(plansTopic, func(context.Context) error {
+			t.invalidatePlans()
+			return nil
+		})
+	}
 	users.OnCreate(t.createPersonal)
 	users.OnDelete(t.leaveAll)
 	return t

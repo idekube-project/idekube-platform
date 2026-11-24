@@ -165,11 +165,15 @@ func (c Credit) exhausted() string {
 }
 
 func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit, error) {
-	q := store.New(tx)
 	book, err := t.plans(ctx, tx)
 	if err != nil {
 		return Credit{}, err
 	}
+	return t.creditWith(ctx, tx, book, team)
+}
+
+func (t *Teams) creditWith(ctx context.Context, tx db.DBTX, book plans, team store.Team) (Credit, error) {
+	q := store.New(tx)
 	policy, err := t.policyOf(book, team.PersonalUserID, team.PlanID, team.CreditPolicy)
 	if err != nil {
 		return Credit{}, err
@@ -247,12 +251,25 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			return err
 		}
 		n = len(teams)
+		if n == 0 {
+			return nil
+		}
 		billing := BillingSection.Of(t.d.Settings)
 		now := time.Now()
-		for _, team := range teams {
-			if err := q.SetMetered(ctx, store.SetMeteredParams{ID: team.ID, MeteredAt: now}); err != nil {
+		ids := make([]uuid.UUID, n)
+		for i, team := range teams {
+			ids[i] = team.ID
+		}
+		if err := q.SetMetered(ctx, store.SetMeteredParams{Ids: ids, MeteredAt: now}); err != nil {
+			return err
+		}
+		var book plans
+		if billing.Enforce {
+			if book, err = t.plans(ctx, tx); err != nil {
 				return err
 			}
+		}
+		for _, team := range teams {
 			hours := min(now.Sub(team.MeteredAt), maxMetered).Hours()
 			charged, err := t.d.Ownership.Billable(ctx, tx, team.ID)
 			if err != nil {
@@ -277,23 +294,25 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			if !billing.Enforce || team.Status != "active" {
 				continue
 			}
-			credit, err := t.credit(ctx, tx, team)
+			credit, err := t.creditWith(ctx, tx, book, team)
 			if err != nil {
 				return err
 			}
 			if err := t.fare(ctx, tx, team, credit, float64(total)/milli/hours, billing, now); err != nil {
 				return err
 			}
-			// Suspended is what a team asked to run, whether it runs yet or not.
-			used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
-			if err != nil {
-				return err
-			}
-			if credit.exhausted() != "" && running(used) {
-				if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+			if credit.exhausted() != "" {
+				// Suspended is what a team asked to run, whether it runs yet or not.
+				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+				if err != nil {
 					return err
 				}
-				suspended++
+				if running(used) {
+					if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+						return err
+					}
+					suspended++
+				}
 			}
 		}
 		return nil

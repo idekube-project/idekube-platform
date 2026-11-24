@@ -23,15 +23,19 @@ DELETE FROM teams WHERE id = $1;
 SELECT id FROM teams WHERE status = 'deleting';
 
 -- name: ListTeams :many
-SELECT t.*, m.role AS my_role,
-       (SELECT count(*) FROM team_members c WHERE c.team_id = t.id) AS members
-FROM teams t LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = @actor
-WHERE t.status = 'active'
-  AND (NOT @mine::boolean OR m.user_id IS NOT NULL)
-  AND (@q::text = '' OR t.name ILIKE '%' || @q || '%')
-  AND (@kind::text = '' OR (@kind = 'personal') = (t.personal_user_id IS NOT NULL))
-ORDER BY t.personal_user_id IS NULL, lower(t.name), t.id
-LIMIT @lim OFFSET @off;
+WITH page AS (
+    SELECT t.*, m.role AS my_role
+    FROM teams t LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = @actor
+    WHERE t.status = 'active'
+      AND (NOT @mine::boolean OR m.user_id IS NOT NULL)
+      AND (@q::text = '' OR t.name ILIKE '%' || @q || '%')
+      AND (@kind::text = '' OR (@kind = 'personal') = (t.personal_user_id IS NOT NULL))
+    ORDER BY t.personal_user_id IS NULL, lower(t.name), t.id
+    LIMIT @lim OFFSET @off
+)
+SELECT p.*, (SELECT count(*) FROM team_members c WHERE c.team_id = p.id) AS members
+FROM page p
+ORDER BY p.personal_user_id IS NULL, lower(p.name), p.id;
 
 -- name: CountTeams :one
 SELECT count(*)
@@ -80,7 +84,7 @@ ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 
 LIMIT 1;
 
 -- name: Balance :one
-SELECT coalesce(sum(amount), 0)::bigint FROM credit_ledger WHERE team_id = $1;
+SELECT balance_millis FROM teams WHERE id = $1;
 
 -- name: SpentSince :one
 SELECT coalesce(-sum(amount), 0)::bigint FROM credit_ledger
@@ -117,7 +121,7 @@ LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
 -- name: SetMetered :exec
-UPDATE teams SET metered_at = $2 WHERE id = $1;
+UPDATE teams SET metered_at = @metered_at WHERE id = ANY(@ids::uuid[]);
 
 -- name: ActiveTeamsAfter :many
 SELECT id, personal_user_id, credit_policy, plan_id FROM teams
@@ -132,6 +136,9 @@ ON CONFLICT (team_id, user_id) DO UPDATE SET role = excluded.role WHERE team_mem
 
 -- name: CountMembers :one
 SELECT count(*) FROM team_members WHERE team_id = $1 AND role = $2;
+
+-- name: CountAllMembers :one
+SELECT count(*) FROM team_members WHERE team_id = $1;
 
 -- name: SetTeamQuota :exec
 UPDATE teams SET quota = $2 WHERE id = $1;

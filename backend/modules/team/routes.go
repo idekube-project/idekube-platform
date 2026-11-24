@@ -135,7 +135,7 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	} else if !db.IsNotFound(err) {
 		return nil, err
 	}
-	members, err := q.ListMembers(ctx, team.ID)
+	members, err := q.CountAllMembers(ctx, team.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 		return nil, err
 	}
 	return api.Reply(TeamDetail{
-		TeamOut: teamOut(team, role, int64(len(members))), Usage: usage, Credit: credit,
+		TeamOut: teamOut(team, role, members), Usage: usage, Credit: credit,
 		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan,
 	}), nil
 }

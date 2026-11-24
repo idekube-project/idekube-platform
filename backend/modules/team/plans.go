@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -17,7 +19,12 @@ import (
 
 // BillingManage is the billing administrator's: plans, which team has
 // which, and what teams ask for.
-const BillingManage = "billing:manage"
+const (
+	BillingManage   = "billing:manage"
+	plansTopic      = "team.plans"
+	planCacheTTL    = 30 * time.Second
+	planLoadTimeout = 10 * time.Second
+)
 
 // plans are the plans there are, by id and by the kind of team they are
 // the default of; few, read whole.
@@ -26,16 +33,112 @@ type plans struct {
 	byDefault map[string]*store.TeamPlan
 }
 
-func (t *Teams) plans(ctx context.Context, q db.DBTX) (plans, error) {
-	rows, err := store.New(q).AllPlans(ctx)
-	book := plans{byID: map[uuid.UUID]*store.TeamPlan{}, byDefault: map[string]*store.TeamPlan{}}
+type planCache struct {
+	mu    sync.RWMutex
+	book  plans
+	at    time.Time
+	gen   uint64
+	valid bool
+	group singleflight.Group
+	now   func() time.Time
+	load  func(context.Context, db.DBTX) ([]store.TeamPlan, error)
+}
+
+func (c *planCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (t *Teams) invalidatePlans() {
+	t.planCache.mu.Lock()
+	t.planCache.valid = false
+	t.planCache.gen++
+	t.planCache.mu.Unlock()
+	t.planCache.group.Forget("plans")
+}
+
+func (t *Teams) invalidatePlansOnCommit(tx *db.Tx) {
+	tx.OnCommit(func(context.Context) { t.invalidatePlans() })
+	if t.d != nil && t.d.Bus != nil {
+		tx.OnCommit(t.d.Bus.PublishAfter(plansTopic))
+	}
+}
+
+func buildPlans(rows []store.TeamPlan) plans {
+	book := plans{byID: make(map[uuid.UUID]*store.TeamPlan, len(rows)), byDefault: map[string]*store.TeamPlan{}}
 	for i := range rows {
 		book.byID[rows[i].ID] = &rows[i]
 		if rows[i].DefaultFor != nil {
 			book.byDefault[*rows[i].DefaultFor] = &rows[i]
 		}
 	}
-	return book, err
+	return book
+}
+
+func (t *Teams) plans(ctx context.Context, q db.DBTX) (plans, error) {
+	c := &t.planCache
+	c.mu.RLock()
+	if c.valid && c.clock().Sub(c.at) < planCacheTTL {
+		book := c.book
+		c.mu.RUnlock()
+		return book, nil
+	}
+	c.mu.RUnlock()
+
+	ch := c.group.DoChan("plans", func() (any, error) {
+		c.mu.RLock()
+		if c.valid && c.clock().Sub(c.at) < planCacheTTL {
+			book := c.book
+			c.mu.RUnlock()
+			return book, nil
+		}
+		startGen := c.gen
+		c.mu.RUnlock()
+
+		var (
+			source  = q
+			loadCtx = ctx
+			cancel  context.CancelFunc
+		)
+		if t.d != nil && t.d.Pool != nil {
+			source = t.d.Pool
+			loadCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), planLoadTimeout)
+			defer cancel()
+		}
+
+		loader := c.load
+		if loader == nil {
+			loader = func(ctx context.Context, src db.DBTX) ([]store.TeamPlan, error) {
+				return store.New(src).AllPlans(ctx)
+			}
+		}
+		rows, err := loader(loadCtx, source)
+		if err != nil {
+			return nil, err
+		}
+		book := buildPlans(rows)
+
+		c.mu.Lock()
+		if c.gen == startGen {
+			c.book = book
+			c.at = c.clock()
+			c.valid = true
+		}
+		c.mu.Unlock()
+		return book, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return plans{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return plans{}, res.Err
+		}
+		return res.Val.(plans), nil
+	}
 }
 
 // of is a team's plan: the one it was given, or the default of its kind;
@@ -169,6 +272,7 @@ func (t *Teams) planRoutes(a *api.API) {
 			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_create", row.ID.String(), audit.Detail{"name": row.Name}); err != nil {
 				return nil, err
 			}
+			t.invalidatePlansOnCommit(r.Tx)
 			out, err := planOut(row, 0)
 			return api.Reply(out), err
 		})
@@ -200,6 +304,7 @@ func (t *Teams) planRoutes(a *api.API) {
 			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_update", row.ID.String(), audit.Detail{"name": row.Name}); err != nil {
 				return nil, err
 			}
+			t.invalidatePlansOnCommit(r.Tx)
 			out, err := planOut(row, 0)
 			return api.Reply(out), err
 		})
@@ -219,7 +324,11 @@ func (t *Teams) planRoutes(a *api.API) {
 			if _, err := q.DeletePlan(ctx, in.PlanID); err != nil {
 				return nil, err
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_delete", in.PlanID.String(), audit.Detail{"name": plan.Name})
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_delete", in.PlanID.String(), audit.Detail{"name": plan.Name}); err != nil {
+				return nil, err
+			}
+			t.invalidatePlansOnCommit(r.Tx)
+			return nil, nil
 		})
 
 	assign := op(http.MethodPut, "/v1/teams/{team_id}/plan", "set_team_plan")
