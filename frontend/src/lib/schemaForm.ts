@@ -1,3 +1,4 @@
+import type { Rule } from './rules'
 import type { Unit } from './units'
 
 export interface JsonSchema {
@@ -12,6 +13,9 @@ export interface JsonSchema {
   additionalProperties?: boolean | JsonSchema
   minimum?: number
   maximum?: number
+  pattern?: string
+  minLength?: number
+  maxLength?: number
   $ref?: string
   $defs?: Record<string, JsonSchema>
   // What the backend adds for the form: see core/settings/schema.go.
@@ -53,6 +57,8 @@ export interface Field {
   when?: Record<string, string[]>
   minimum?: number
   maximum?: number
+  // What a string must be.
+  rule: Rule
   // An object's schema, or that of a list's objects, and its name among the $defs.
   schema?: JsonSchema
   def?: string
@@ -137,6 +143,11 @@ export function fields(schema: JsonSchema, root: JsonSchema = schema): Field[] {
       when: property['x-when'],
       minimum: resolved.minimum,
       maximum: resolved.maximum,
+      rule: {
+        pattern: resolved.pattern,
+        minLength: resolved.minLength,
+        maxLength: resolved.maxLength,
+      },
     }
   })
 }

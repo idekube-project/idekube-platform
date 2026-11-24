@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
+import { rules, violation } from './rules'
 import { blank, changes, fields, shown, type JsonSchema } from './schemaForm'
 import { SCALES, scaleOf } from './units'
 
@@ -143,4 +144,14 @@ test('every unit of a setting is known', () => {
     [...schema.matchAll(/"x-unit":\s*"(\w+)"/g)].map(([, unit]) => unit!),
   )
   expect(units.filter((unit) => !(unit in SCALES))).toEqual([])
+})
+
+test('a value is told what is wrong with it under its rule, an empty one nothing', () => {
+  expect(violation('', rules.label)).toBeUndefined()
+  expect(violation('gpu-a100', rules.label)).toBeUndefined()
+  expect(violation('GPU', rules.label)).toMatch(/Lower-case/)
+  expect(violation('a-', rules.label)).toMatch(/Lower-case/)
+  expect(violation('a'.repeat(64), rules.label)).toMatch(/63/)
+  expect(violation('ada.admin@lab', rules.username)).toBeUndefined()
+  expect(violation('/data dir', rules.absolutePath)).toMatch(/absolute/)
 })

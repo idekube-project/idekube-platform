@@ -10,6 +10,8 @@ import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 
@@ -169,12 +171,11 @@ const edit = (variable?: Variable) =>
     @submit="save.mutate()"
   >
     <FormField :label="t('common.name')" :hint="t('variables.nameHint')">
-      <Input
+      <CheckedInput
         v-model="form.name"
         required
         :disabled="form.editing"
-        pattern="[A-Za-z_][A-Za-z0-9_]*"
-        maxlength="128"
+        :rule="rules.variable"
         spellcheck="false"
         class="font-mono"
       />

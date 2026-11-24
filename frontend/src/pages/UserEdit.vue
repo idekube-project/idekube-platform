@@ -13,6 +13,8 @@ import FormField from '@/components/common/FormField.vue'
 import TagsEditor from '@/components/common/TagsEditor.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
@@ -146,7 +148,12 @@ const save = useAction(
     <template v-if="draft">
       <FormSection :title="t('user.account')">
         <FormField v-if="!id" :label="t('user.username')">
-          <Input v-model="draft.username" required maxlength="64" autocomplete="off" />
+          <CheckedInput
+            v-model="draft.username"
+            required
+            :rule="rules.username"
+            autocomplete="off"
+          />
         </FormField>
         <div class="grid gap-4 sm:grid-cols-2">
           <FormField :label="t('user.displayName')">

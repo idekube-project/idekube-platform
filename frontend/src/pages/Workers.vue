@@ -13,6 +13,8 @@ import DataTable from '@/components/common/DataTable.vue'
 import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import SearchInput from '@/components/common/SearchInput.vue'
@@ -126,7 +128,7 @@ function submit() {
     @submit="submit"
   >
     <FormField :label="t('worker.name')">
-      <Input v-model="draft.name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63" />
+      <CheckedInput v-model="draft.name" required :rule="rules.label" />
     </FormField>
     <FormField :label="t('worker.title')">
       <Input v-model="draft.title" maxlength="128" />

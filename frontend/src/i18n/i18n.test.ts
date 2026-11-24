@@ -145,3 +145,25 @@ test('every kind of notification is worded', () => {
     .filter((key) => !worded.has(key))
   expect(unworded).toEqual([])
 })
+
+// Every pattern the API's schemas and its settings ask strings to match is a
+// form the forms tell in words, as they check it while one types.
+test('every pattern is worded', async () => {
+  const { readFile, readdir } = await import('node:fs/promises')
+  const { forms } = await import('@/lib/rules')
+  const patterns = new Set<string>()
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(walk)
+    else if (value && typeof value === 'object')
+      for (const [key, inner] of Object.entries(value))
+        if (key === 'pattern' && typeof inner === 'string') patterns.add(inner)
+        else walk(inner)
+  }
+  walk(JSON.parse(await readFile('../backend/openapi.json', 'utf8')))
+  const golden = '../backend/tests/testdata/settings'
+  for (const file of await readdir(golden))
+    walk(JSON.parse(await readFile(`${golden}/${file}`, 'utf8')))
+  expect([...patterns].filter((pattern) => !forms[pattern])).toEqual([])
+  const words = new Set(keys({ rules: en.form.rules }))
+  expect(Object.values(forms).filter((form) => !words.has(`rules.${form}`))).toEqual([])
+})

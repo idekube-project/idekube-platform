@@ -7,7 +7,8 @@ import { sharedAccess } from '@/composables/volumes'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 
 // What a workspace mounts, row by row, of the volumes it may mount: those
@@ -61,13 +62,15 @@ function add() {
         :placeholder="t('volume.pick')"
         :options="options(row)"
       />
-      <Input
-        v-model="mount.mount_path"
-        required
-        pattern="/\S*"
-        class="order-3 font-mono sm:order-none"
-        :aria-label="t('volume.mountPath')"
-      />
+      <div class="order-3 space-y-1 sm:order-none">
+        <CheckedInput
+          v-model="mount.mount_path"
+          required
+          :rule="rules.absolutePath"
+          class="font-mono"
+          :aria-label="t('volume.mountPath')"
+        />
+      </div>
       <label class="order-4 flex items-center gap-2 text-[13px] sm:order-none">
         <Switch v-model="mount.read_only" :disabled="readOnly(mount.volume_id)" />{{
           t('volume.readOnly')

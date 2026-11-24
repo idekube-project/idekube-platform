@@ -14,6 +14,8 @@ import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 
@@ -190,12 +192,7 @@ async function remove(p: Provider) {
       />
     </FormField>
     <FormField v-if="!editing.was" :label="t('modules.git.name')" :hint="t('modules.git.nameHint')">
-      <Input
-        v-model="editing.provider.name"
-        :placeholder="suggested"
-        pattern="[a-z0-9][a-z0-9\-]*"
-        maxlength="64"
-      />
+      <CheckedInput v-model="editing.provider.name" :placeholder="suggested" :rule="rules.slug" />
     </FormField>
     <FormField :label="t('modules.git.clientID')">
       <Input v-model="editing.provider.client_id" required autocomplete="off" />

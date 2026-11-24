@@ -2,6 +2,7 @@
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import CheckedInput from '@/components/common/CheckedInput.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -117,6 +118,15 @@ function apply() {
             :minimum="column.minimum"
             :aria-label="word(column.key)"
             required
+            :disabled
+            @update:model-value="(v) => put(index, { ...item, [column.key]: v })"
+          />
+          <CheckedInput
+            v-else-if="column.kind === 'string'"
+            :rule="column.rule"
+            :model-value="cell(item, column.key) as string"
+            :aria-label="word(column.key)"
+            :required="column.required"
             :disabled
             @update:model-value="(v) => put(index, { ...item, [column.key]: v })"
           />

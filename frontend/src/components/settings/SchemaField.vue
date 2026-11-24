@@ -2,6 +2,7 @@
 import { RotateCcw } from 'lucide-vue-next'
 import { computed, defineAsyncComponent, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import CheckedInput from '@/components/common/CheckedInput.vue'
 import EntriesEditor from '@/components/common/EntriesEditor.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
@@ -194,9 +195,20 @@ const enumOptions = computed(() => [
       @update:model-value="update"
     />
     <Input
-      v-else-if="field.kind === 'string' || field.kind === 'secret'"
+      v-else-if="field.kind === 'secret'"
       :id
-      :type="field.kind === 'secret' ? 'password' : 'text'"
+      type="password"
+      :model-value="string"
+      :placeholder="scalarText(inherited)"
+      :required="field.required"
+      autocomplete="off"
+      :disabled
+      @update:model-value="update"
+    />
+    <CheckedInput
+      v-else-if="field.kind === 'string'"
+      :id
+      :rule="field.rule"
       :model-value="string"
       :placeholder="scalarText(inherited)"
       :required="field.required"

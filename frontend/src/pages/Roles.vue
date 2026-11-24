@@ -13,6 +13,8 @@ import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
+import CheckedInput from '@/components/common/CheckedInput.vue'
+import { rules } from '@/lib/rules'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
@@ -162,7 +164,7 @@ const columns = computed(() => [
     @submit="save.mutate()"
   >
     <FormField v-if="!form.editing" :label="t('common.name')" :hint="t('roles.nameHint')">
-      <Input v-model="form.name" required pattern="[a-z][a-z0-9_]{0,31}" autocomplete="off" />
+      <CheckedInput v-model="form.name" required :rule="rules.role" autocomplete="off" />
     </FormField>
     <FormField :label="t('common.description')" :hint="t('form.optional')">
       <Input v-model="form.description" maxlength="512" />

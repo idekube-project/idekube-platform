@@ -38,6 +38,25 @@ export default {
     selection: 'Actions groupées',
   },
   form: {
+    tooLong: '{n} caractères au plus.',
+    tooShort: '{n} caractères au moins.',
+    rules: {
+      label:
+        'Lettres minuscules, chiffres et tirets, commençant et finissant par une lettre ou un chiffre.',
+      slug: 'Lettres minuscules, chiffres et tirets, commençant par une lettre ou un chiffre.',
+      role: 'Lettres minuscules, chiffres et tirets bas, commençant par une lettre ; 32 au plus.',
+      username:
+        "Lettres, chiffres et . _ {'@'} -, commençant par une lettre ou un chiffre ; 64 au plus.",
+      variable: 'Lettres, chiffres et tirets bas, ne commençant pas par un chiffre.',
+      absolutePath: 'Un chemin absolu, commençant par / et sans espace.',
+      home: 'Un chemin absolu autre que /.',
+      urlPath: 'Un chemin d’URL commençant par /.',
+      colour: 'Une couleur comme #26707f.',
+      url: 'Une adresse http:// ou https://.',
+      gitRef: 'Une branche ou une étiquette, sans espace ni ~ ^ : ? * [ \\.',
+      relativePath: 'Un chemin relatif de lettres, chiffres et . _ -, ses parties séparées par /.',
+      other: 'Pas dans la forme attendue.',
+    },
     basics: 'Général',
     optional: 'Facultatif',
     discardTitle: 'Abandonner les modifications ?',
