@@ -49,6 +49,9 @@ type ConfirmSSO struct {
 
 // confirmer is the account of the actor's session, which alone confirms.
 func confirmer(ctx context.Context, tx *db.Tx, actor *authz.Principal) (store.User, error) {
+	if actor.Impersonator != nil {
+		return store.User{}, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
+	}
 	if actor.Session == "" {
 		return store.User{}, apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
 	}
@@ -197,13 +200,13 @@ func (a *Auth) confirmRoutes(r *api.API) {
 
 	confirm := op(http.MethodPost, "/v1/auth/confirm", "confirm")
 	confirm.Description = "Confirm who the caller is again, so that for a while the session may make another way in, e.g. an API token."
-	api.Register(r, confirm, api.Authenticated,
+	api.Register(r, confirm, api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body Confirmation }) (*api.Body[Confirmed], error) {
 			done, err := a.confirmWith(ctx, req.Tx, req.Actor, in.Body)
 			return api.Reply(done), err
 		})
 
-	api.Register(r, op(http.MethodPost, "/v1/auth/confirm/webauthn", "start_webauthn_confirmation"), api.Authenticated,
+	api.Register(r, op(http.MethodPost, "/v1/auth/confirm/webauthn", "start_webauthn_confirmation"), api.Personal,
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[map[string]any], error) {
 			options, err := a.webauthnOptions(ctx, req.Tx, req.Actor)
 			return api.Reply(options), err
@@ -211,7 +214,7 @@ func (a *Auth) confirmRoutes(r *api.API) {
 
 	sso := op(http.MethodPost, "/v1/auth/confirm/sso", "start_sso_confirmation")
 	sso.Description = "Start confirming through an identity provider linked to the caller, which is asked to sign them in anew and sends the browser back to next."
-	api.Register(r, sso, api.Authenticated,
+	api.Register(r, sso, api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body ConfirmSSO }) (*linking, error) {
 			u, err := confirmer(ctx, req.Tx, req.Actor)
 			if err != nil {

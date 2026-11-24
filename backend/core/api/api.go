@@ -65,11 +65,15 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 type Access struct {
 	authenticated bool
 	permission    string
+	personal      bool
 }
 
 var (
 	Public        = Access{}
 	Authenticated = Access{authenticated: true}
+	// Personal is what only the account's own person does, e.g. change how
+	// it signs in, which no one acting as it may.
+	Personal = Access{authenticated: true, personal: true}
 )
 
 func Require(permission string) Access {
@@ -189,7 +193,7 @@ func Register[I, O any](a *API, op Op, access Access,
 		r := &Request{Tx: db.Begin(a.pool)}
 		defer r.Tx.Rollback(ctx.Context())
 		if access.authenticated {
-			actor, err := a.principal(ctx.Context(), ctx.Header("Authorization"), access.permission)
+			actor, err := a.principal(ctx.Context(), ctx.Header("Authorization"), access)
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
@@ -211,7 +215,7 @@ func Register[I, O any](a *API, op Op, access Access,
 	})
 }
 
-func (a *API) principal(ctx context.Context, header, permission string) (*authz.Principal, error) {
+func (a *API) principal(ctx context.Context, header string, access Access) (*authz.Principal, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
 		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
@@ -220,8 +224,11 @@ func (a *API) principal(ctx context.Context, header, permission string) (*authz.
 	if err != nil {
 		return nil, err
 	}
-	if permission != "" && !actor.Can(permission) {
-		return nil, apierr.Forbidden("forbidden", "missing permission '%s'", permission)
+	if access.permission != "" && !actor.Can(access.permission) {
+		return nil, apierr.Forbidden("forbidden", "missing permission '%s'", access.permission)
+	}
+	if access.personal && actor.Impersonator != nil {
+		return nil, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
 	}
 	return actor, nil
 }

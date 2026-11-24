@@ -1,6 +1,6 @@
 -- name: ListAuditLogs :many
 SELECT * FROM audit_logs
-WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
+WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR impersonator_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
   AND (@action::text = '' OR action LIKE @action || '%')
   AND (sqlc.narg('since')::timestamptz IS NULL OR at >= sqlc.narg('since'))
   AND (sqlc.narg('until')::timestamptz IS NULL OR at < sqlc.narg('until'))
@@ -9,7 +9,7 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountAuditLogs :one
 SELECT count(*) FROM audit_logs
-WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
+WHERE (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR impersonator_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
   AND (@action::text = '' OR action LIKE @action || '%')
   AND (sqlc.narg('since')::timestamptz IS NULL OR at >= sqlc.narg('since'))
   AND (sqlc.narg('until')::timestamptz IS NULL OR at < sqlc.narg('until'));
@@ -26,7 +26,7 @@ DELETE FROM audit_logs WHERE id IN (
 -- name: ExportAuditLogs :many
 SELECT * FROM audit_logs
 WHERE id > @after
-  AND (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
+  AND (@q::text = '' OR actor_name ILIKE '%' || @q || '%' OR impersonator_name ILIKE '%' || @q || '%' OR target ILIKE '%' || @q || '%')
   AND (@action::text = '' OR action LIKE @action || '%')
   AND (sqlc.narg('since')::timestamptz IS NULL OR at >= sqlc.narg('since'))
   AND (sqlc.narg('until')::timestamptz IS NULL OR at < sqlc.narg('until'))

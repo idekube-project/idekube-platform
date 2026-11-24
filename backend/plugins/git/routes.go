@@ -74,7 +74,7 @@ func (g *Git) routes(a *api.API) {
 
 	add := api.Created(op(http.MethodPost, "/v1/git/accounts", "add_git_token"))
 	add.Description = "Keep a token for a Git host. Workspaces of the caller's personal team use it from then on."
-	api.Register(a, add, api.Authenticated,
+	api.Register(a, add, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body TokenIn }) (*api.Body[AccountOut], error) {
 			host, err := hostOf(in.Body.URL)
 			if err != nil {
@@ -90,7 +90,7 @@ func (g *Git) routes(a *api.API) {
 			return api.Reply(accountOut(saved)), g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.connect", host, nil)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			AccountID uuid.UUID `path:"account_id"`
 		},
@@ -111,7 +111,7 @@ func (g *Git) routes(a *api.API) {
 	connect := op(http.MethodPost, "/v1/git/providers/{name}/connect", "connect_git_provider")
 	connect.Description = "Start connecting the caller's account on a provider: send the browser to the returned URL. " +
 		"The provider sends it back to /v1/git/callback, which returns to the profile."
-	api.Register(a, connect, api.Authenticated,
+	api.Register(a, connect, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			Name string `path:"name"`
 		},

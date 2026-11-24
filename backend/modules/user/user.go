@@ -41,7 +41,9 @@ const (
 	Write     = "user:write"
 	RoleRead  = "role:read"
 	RoleWrite = "role:write"
-	pattern   = `^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`
+	// Act as another account, which those who hold it see as theirs.
+	Impersonate = "user:impersonate"
+	pattern     = `^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`
 	// Local accounts sign in with a password; others through their provider.
 	Local = "local"
 )
@@ -142,20 +144,35 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 	if err != nil {
 		return nil, invalid
 	}
-	rows, err := queries.Bearer(ctx, id)
+	p, err := PrincipalOf(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	p.Session = claims.Session
+	if act := claims.Actor; act != nil {
+		by, err := uuid.Parse(act.Subject)
+		if err != nil {
+			return nil, invalid
+		}
+		p.Impersonator = &authz.Impersonator{ID: by, Username: act.Username, Until: time.Unix(act.Until, 0)}
+	}
+	return p, nil
+}
+
+// PrincipalOf is who an active account is, with what it may do.
+func PrincipalOf(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, error) {
+	rows, err := store.New(q).Bearer(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 || rows[0].User.Status != "active" {
-		return nil, inactive
+		return nil, apierr.Unauthorized("account_inactive", "account is not active")
 	}
 	grants := make([]holding, len(rows))
 	for i, row := range rows {
 		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
 	}
-	p := principal(rows[0].User, grants)
-	p.Session = claims.Session
-	return p, nil
+	return principal(rows[0].User, grants), nil
 }
 
 // Sessions are the sign-in sessions of every account.
@@ -499,6 +516,7 @@ var permissions = []authz.Permission{
 	{Name: Write, Description: "Create, change, disable and delete accounts whose roles you hold."},
 	{Name: RoleRead, Description: "See the roles and what they grant."},
 	{Name: RoleWrite, Description: "Create, change and delete custom roles within your own permissions."},
+	{Name: Impersonate, Description: "Act as an account that holds no permission you do not, for an hour, recorded as you."},
 }
 
 func (u *Users) Module() *module.Module {

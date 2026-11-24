@@ -12,7 +12,7 @@ import (
 
 const countAuditLogs = `-- name: CountAuditLogs :one
 SELECT count(*) FROM audit_logs
-WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
+WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR impersonator_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
   AND ($2::text = '' OR action LIKE $2 || '%')
   AND ($3::timestamptz IS NULL OR at >= $3)
   AND ($4::timestamptz IS NULL OR at < $4)
@@ -38,9 +38,9 @@ func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) 
 }
 
 const exportAuditLogs = `-- name: ExportAuditLogs :many
-SELECT id, at, actor_id, actor_name, action, target, ip, detail FROM audit_logs
+SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name FROM audit_logs
 WHERE id > $1
-  AND ($2::text = '' OR actor_name ILIKE '%' || $2 || '%' OR target ILIKE '%' || $2 || '%')
+  AND ($2::text = '' OR actor_name ILIKE '%' || $2 || '%' OR impersonator_name ILIKE '%' || $2 || '%' OR target ILIKE '%' || $2 || '%')
   AND ($3::text = '' OR action LIKE $3 || '%')
   AND ($4::timestamptz IS NULL OR at >= $4)
   AND ($5::timestamptz IS NULL OR at < $5)
@@ -82,6 +82,8 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 			&i.Target,
 			&i.IP,
 			&i.Detail,
+			&i.ImpersonatorID,
+			&i.ImpersonatorName,
 		); err != nil {
 			return nil, err
 		}
@@ -94,8 +96,8 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many
-SELECT id, at, actor_id, actor_name, action, target, ip, detail FROM audit_logs
-WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
+SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name FROM audit_logs
+WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR impersonator_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
   AND ($2::text = '' OR action LIKE $2 || '%')
   AND ($3::timestamptz IS NULL OR at >= $3)
   AND ($4::timestamptz IS NULL OR at < $4)
@@ -137,6 +139,8 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 			&i.Target,
 			&i.IP,
 			&i.Detail,
+			&i.ImpersonatorID,
+			&i.ImpersonatorName,
 		); err != nil {
 			return nil, err
 		}

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -106,8 +107,18 @@ type Principal struct {
 	Username string
 	Roles    []string
 	// The sign-in session the request belongs to; empty for an API token.
-	Session     string
-	permissions map[string]bool
+	Session string
+	// Who acts as the account, if someone does.
+	Impersonator *Impersonator
+	permissions  map[string]bool
+}
+
+// Impersonator is someone acting as another account, with its permissions,
+// until a time; what they do is recorded as theirs too.
+type Impersonator struct {
+	ID       uuid.UUID
+	Username string
+	Until    time.Time
 }
 
 // NewPrincipal resolves roles to permissions; custom holds the permissions

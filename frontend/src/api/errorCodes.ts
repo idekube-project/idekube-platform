@@ -19,6 +19,8 @@ export const errorCodes = [
   'forbidden',
   'idle_limit_too_long',
   'idle_timeout_too_long',
+  'impersonating',
+  'impersonation_beyond',
   'insufficient_credit',
   'internal_error',
   'invalid',

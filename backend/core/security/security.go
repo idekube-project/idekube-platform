@@ -231,11 +231,21 @@ type Claims struct {
 	Session string
 	// When it expires, read from a token; Encode takes a lifetime instead.
 	Expires time.Time
+	// Who acts as the subject, if someone does: RFC 8693's act claim.
+	Actor *Actor
+}
+
+// Actor is someone acting as a token's subject, until a time.
+type Actor struct {
+	Subject  string `json:"sub"`
+	Username string `json:"name"`
+	Until    int64  `json:"until"`
 }
 
 type claims struct {
 	jwt.RegisteredClaims
 	Session string `json:"sid,omitempty"`
+	Actor   *Actor `json:"act,omitempty"`
 }
 
 func (s *Signer) Encode(audience, subject string, ttl time.Duration) string {
@@ -249,7 +259,7 @@ func (s *Signer) EncodeClaims(audience string, c Claims, ttl time.Duration) stri
 			Audience: jwt.ClaimStrings{audience}, Subject: c.Subject,
 			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
-		Session: c.Session,
+		Session: c.Session, Actor: c.Actor,
 	})
 	k := s.current()
 	token.Header["kid"] = hex.EncodeToString([]byte(k.id))
@@ -288,5 +298,5 @@ func (s *Signer) DecodeClaims(audience, token string) (Claims, error) {
 	if err != nil {
 		return Claims{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
 	}
-	return Claims{Subject: parsed.Subject, Session: parsed.Session, Expires: parsed.ExpiresAt.Time}, nil
+	return Claims{Subject: parsed.Subject, Session: parsed.Session, Expires: parsed.ExpiresAt.Time, Actor: parsed.Actor}, nil
 }

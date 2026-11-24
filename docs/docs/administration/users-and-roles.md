@@ -25,6 +25,7 @@ Authorization is by permission: routes never check a role. Every module declares
 | Permission | Allows |
 |---|---|
 | `user:read`, `user:write` | See accounts; create, change, disable and delete them. |
+| `user:impersonate` | [Act as an account](#acting-as-an-account) that holds no permission one does not. Only `super_admin` holds it unless a custom role grants it. |
 | `role:read`, `role:write` | See roles; create, change and delete custom roles. |
 | `team:create` | Create shared teams, up to `teams.max_owned_teams`. |
 | `team:read`, `team:manage` | See every team; act as an owner of every team and set quotas and credit policies. |
@@ -74,6 +75,16 @@ Deleting a custom role takes it from every account that held it.
 - **Nobody hands out more than they hold.** An actor may assign a role, or write a custom role, only if it holds every permission the role grants, and may change or delete an account only if it holds every permission that account has. An `admin` therefore cannot touch a `super_admin` or create one.
 - Nobody can change their own roles or status, or delete themselves.
 - Resources the caller may not see are reported as `404`, not `403`.
+
+## Acting as an account
+
+To see what someone sees, or to fix what only they can reach, a holder of `user:impersonate` acts as their account: **Act as this account** on the Users page, or `POST /v1/users/{user_id}/impersonate`, which answers with a session's tokens.
+
+- It asks the actor to [confirm who they are](../using/account.md#confirming-it-is-you) first, and only for an active account that holds no permission the actor does not hold. An `admin` given the permission still cannot act as a `super_admin`.
+- The session lasts an hour, however often it is refreshed, and ends earlier at a refresh once the actor loses the permission or any of the account's permissions, or is disabled.
+- It never does what only the account's person may: confirm who they are, make API tokens, add SSH keys, change their profile, password or second factors, link identity providers or Git and LMS accounts, or end sessions (`impersonating`).
+- The person is not told, but the impersonation is recorded (`auth.impersonate`), and so is everything done during it: as done by the account, with the actor in the record's `impersonator_name`, which the audit log shows as *actor as account*.
+- The browser keeps the actor's own session aside: **Stop acting as them**, in the banner shown on every page meanwhile, ends the impersonation and comes back to it.
 
 ## Signing in with a password when single sign-on is enforced
 

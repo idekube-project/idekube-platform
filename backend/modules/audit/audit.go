@@ -28,14 +28,17 @@ type Settings struct {
 var Section = settings.New("audit", "Audit", func() Settings { return Settings{RetentionDays: 180} })
 
 type AuditLogOut struct {
-	ID        int64        `json:"id"`
-	At        time.Time    `json:"at"`
-	ActorID   *uuid.UUID   `json:"actor_id"`
-	ActorName string       `json:"actor_name"`
-	Action    audit.Action `json:"action"`
-	Target    string       `json:"target"`
-	IP        string       `json:"ip"`
-	Detail    audit.Detail `json:"detail"`
+	ID        int64      `json:"id"`
+	At        time.Time  `json:"at"`
+	ActorID   *uuid.UUID `json:"actor_id"`
+	ActorName string     `json:"actor_name"`
+	// Who acted as the actor, when someone impersonated them.
+	ImpersonatorID   *uuid.UUID   `json:"impersonator_id"`
+	ImpersonatorName string       `json:"impersonator_name"`
+	Action           audit.Action `json:"action"`
+	Target           string       `json:"target"`
+	IP               string       `json:"ip"`
+	Detail           audit.Detail `json:"detail"`
 }
 
 type listInput struct {
@@ -87,6 +90,7 @@ func out(row store.AuditLog) (AuditLogOut, error) {
 	err := json.Unmarshal(row.Detail, &detail)
 	return AuditLogOut{
 		ID: row.ID, At: row.At, ActorID: row.ActorID, ActorName: row.ActorName,
+		ImpersonatorID: row.ImpersonatorID, ImpersonatorName: row.ImpersonatorName,
 		Action: audit.Action(row.Action), Target: row.Target, IP: row.IP, Detail: detail,
 	}, err
 }

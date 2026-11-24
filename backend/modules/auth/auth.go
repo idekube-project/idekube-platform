@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -132,17 +133,22 @@ func (a *Auth) issue(ctx context.Context, u store.User, session, method string) 
 	if err != nil {
 		return Tokens{}, err
 	}
-	return a.tokens(u, session, refresh), nil
+	return a.tokens(u, session, refresh, nil), nil
 }
 
-func (a *Auth) tokens(u store.User, session, refresh string) Tokens {
-	cfg := Section.Of(a.d.Settings)
+// tokens are a session's; one in which someone acts as the account expires
+// no later than it ends.
+func (a *Auth) tokens(u store.User, session, refresh string, by *security.Actor) Tokens {
+	ttl := time.Duration(Section.Of(a.d.Settings).AccessTokenTTLS) * time.Second
+	if by != nil {
+		ttl = min(ttl, time.Until(time.Unix(by.Until, 0)))
+	}
 	return Tokens{
-		AccessToken: a.d.Signer.EncodeClaims(user.Access, security.Claims{Subject: u.ID.String(), Session: session},
-			time.Duration(cfg.AccessTokenTTLS)*time.Second),
+		AccessToken: a.d.Signer.EncodeClaims(user.Access,
+			security.Claims{Subject: u.ID.String(), Session: session, Actor: by}, ttl),
 		RefreshToken: refresh,
 		TokenType:    "bearer",
-		ExpiresIn:    cfg.AccessTokenTTLS,
+		ExpiresIn:    int(ttl.Seconds()),
 	}
 }
 
@@ -306,7 +312,20 @@ func (a *Auth) routes(r *api.API) {
 				}
 				return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
 			}
-			return api.Reply(a.tokens(u, rotated.Session, rotated.Refresh)), nil
+			// Whoever acts as the account must still be allowed to.
+			if by := rotated.Impersonator; by != nil {
+				err := a.mayImpersonate(ctx, req.Tx, by, u.ID)
+				if refused := (*apierr.Error)(nil); errors.As(err, &refused) {
+					if _, err := sessions.Revoke(ctx, u.ID, rotated.Session); err != nil {
+						return nil, err
+					}
+					return nil, apierr.Unauthorized("invalid_token", "invalid or expired refresh token")
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
+			return api.Reply(a.tokens(u, rotated.Session, rotated.Refresh, rotated.Impersonator)), nil
 		})
 
 	api.Register(r, op(http.MethodPost, "/v1/auth/logout", "logout"), api.Public,
@@ -364,6 +383,7 @@ func (a *Auth) routes(r *api.API) {
 	a.identityRoutes(r)
 	a.confirmRoutes(r)
 	a.resetRoutes(r)
+	a.impersonateRoutes(r)
 }
 
 func (a *Auth) Module() *module.Module {
@@ -372,6 +392,7 @@ func (a *Auth) Module() *module.Module {
 		Actions: []string{
 			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
 			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink", "auth.confirm", "user.password_reset",
+			"auth.impersonate",
 		},
 		Events:  []string{resetKind},
 		Notices: []notice.Kind{resetNotice},

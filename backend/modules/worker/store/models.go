@@ -12,14 +12,16 @@ import (
 )
 
 type AuditLog struct {
-	ID        int64
-	At        time.Time
-	ActorID   *uuid.UUID
-	ActorName string
-	Action    string
-	Target    string
-	IP        string
-	Detail    json.RawMessage
+	ID               int64
+	At               time.Time
+	ActorID          *uuid.UUID
+	ActorName        string
+	Action           string
+	Target           string
+	IP               string
+	Detail           json.RawMessage
+	ImpersonatorID   *uuid.UUID
+	ImpersonatorName string
 }
 
 type Event struct {

@@ -508,7 +508,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 
 	setup := me(http.MethodPost, "/v1/users/me/mfa/totp", "start_my_totp")
 	setup.Description = "Start setting up TOTP; confirm with a code within 10 minutes."
-	api.Register(r, setup, api.Authenticated,
+	api.Register(r, setup, api.Personal,
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[TOTPSetup], error) {
 			u, err := self(ctx, req)
 			if err != nil {
@@ -527,7 +527,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			return api.Reply(TOTPSetup{Secret: key.Secret(), URI: key.URL()}), nil
 		})
 
-	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/confirm", "confirm_my_totp"), api.Authenticated,
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/confirm", "confirm_my_totp"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body TOTPConfirm }) (*api.Body[RecoveryCodes], error) {
 			u, err := user.Get(ctx, req.Tx, req.Actor.ID, true)
 			if err != nil {
@@ -570,7 +570,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				audit.Detail{"method": "totp"})
 		})
 
-	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/remove", "remove_my_totp"), api.Authenticated,
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/remove", "remove_my_totp"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body Reauth }) (*api.Body[MFAState], error) {
 			u, err := self(ctx, req)
 			if err != nil {
@@ -592,7 +592,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			return a.mfaState(ctx, req.Tx, u)
 		})
 
-	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/recovery-codes", "renew_my_recovery_codes"), api.Authenticated,
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/recovery-codes", "renew_my_recovery_codes"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body Reauth }) (*api.Body[RecoveryCodes], error) {
 			u, err := self(ctx, req)
 			if err != nil {
@@ -615,7 +615,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_recovery_renew", u.ID.String(), nil)
 		})
 
-	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/options", "webauthn_register_options"), api.Authenticated,
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/options", "webauthn_register_options"), api.Personal,
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[map[string]any], error) {
 			u, err := self(ctx, req)
 			if err != nil {
@@ -648,7 +648,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			return api.Reply(options), err
 		})
 
-	api.Register(r, api.Created(me(http.MethodPost, "/v1/users/me/mfa/webauthn", "register_my_webauthn")), api.Authenticated,
+	api.Register(r, api.Created(me(http.MethodPost, "/v1/users/me/mfa/webauthn", "register_my_webauthn")), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body WebAuthnRegistration }) (*api.Body[RecoveryCodes], error) {
 			u, err := self(ctx, req)
 			if err != nil {
@@ -697,7 +697,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				audit.Detail{"method": "webauthn", "name": in.Body.Name})
 		})
 
-	api.Register(r, me(http.MethodPatch, "/v1/users/me/mfa/webauthn/{key_id}", "rename_my_webauthn"), api.Authenticated,
+	api.Register(r, me(http.MethodPatch, "/v1/users/me/mfa/webauthn/{key_id}", "rename_my_webauthn"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct {
 			KeyPath
 			Body KeyRename
@@ -714,7 +714,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			return nil, err
 		})
 
-	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/{key_id}/remove", "remove_my_webauthn"), api.Authenticated,
+	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/{key_id}/remove", "remove_my_webauthn"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct {
 			KeyPath
 			Body Reauth

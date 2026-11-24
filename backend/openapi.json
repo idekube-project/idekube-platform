@@ -602,6 +602,7 @@
           "analysis.export",
           "audit.export",
           "auth.confirm",
+          "auth.impersonate",
           "auth.login",
           "auth.login_failed",
           "auth.mfa_failed",
@@ -743,6 +744,15 @@
             "format": "int64",
             "type": "integer"
           },
+          "impersonator_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "impersonator_name": {
+            "type": "string"
+          },
           "ip": {
             "type": "string"
           },
@@ -755,6 +765,8 @@
           "at",
           "actor_id",
           "actor_name",
+          "impersonator_id",
+          "impersonator_name",
           "action",
           "target",
           "ip",
@@ -1897,6 +1909,28 @@
         ],
         "type": "object"
       },
+      "ImpersonatorOut": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "until": {
+            "description": "When the session ends.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "until"
+        ],
+        "type": "object"
+      },
       "Inventory": {
         "additionalProperties": false,
         "properties": {
@@ -2754,6 +2788,10 @@
           "id": {
             "type": "string"
           },
+          "impersonator": {
+            "$ref": "#/components/schemas/ImpersonatorOut",
+            "description": "Who acts as the account in this session; null when its own person does."
+          },
           "last_login_at": {
             "format": "date-time",
             "type": [
@@ -2814,6 +2852,7 @@
           "has_password",
           "mfa",
           "locale",
+          "impersonator",
           "id",
           "username",
           "email",
@@ -3875,6 +3914,7 @@
           "template:manage",
           "template:read",
           "template:review",
+          "user:impersonate",
           "user:read",
           "user:write",
           "worker:manage",
@@ -17731,6 +17771,57 @@
         },
         "tags": [
           "account"
+        ]
+      }
+    },
+    "/v1/users/{user_id}/impersonate": {
+      "post": {
+        "description": "Sign in as an account, for an hour, after confirming who you are. What is done in the session is recorded as done by the account and by you.",
+        "operationId": "impersonate_user",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tokens"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
         ]
       }
     },

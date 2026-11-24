@@ -53,17 +53,20 @@ func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err != nil {
 		return err
 	}
-	var actorID *uuid.UUID
-	actorName := "system"
+	var actorID, impersonatorID *uuid.UUID
+	actorName, impersonatorName := "system", ""
 	if actor != nil {
 		actorID, actorName = &actor.ID, actor.Username
+		if by := actor.Impersonator; by != nil {
+			impersonatorID, impersonatorName = &by.ID, by.Username
+		}
 	}
 	var id int64
 	var at time.Time
 	err = tx.QueryRow(ctx, `
-		INSERT INTO audit_logs (actor_id, actor_name, action, target, ip, detail)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, at`,
-		actorID, actorName, action, text.Clip(target, 128), api.ClientIP(ctx), raw).Scan(&id, &at)
+		INSERT INTO audit_logs (actor_id, actor_name, impersonator_id, impersonator_name, action, target, ip, detail)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, at`,
+		actorID, actorName, impersonatorID, impersonatorName, action, text.Clip(target, 128), api.ClientIP(ctx), raw).Scan(&id, &at)
 	if err != nil {
 		return err
 	}

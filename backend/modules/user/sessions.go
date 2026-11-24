@@ -50,6 +50,9 @@ type stored struct {
 	Session
 	Refresh string `json:"refresh"`
 	Version int64  `json:"version"`
+	// Who acts as the account in the session, and until when it lasts,
+	// whatever the refresh tokens' lifetime.
+	Impersonator *security.Actor `json:"impersonator,omitempty"`
 }
 
 type grant struct {
@@ -80,7 +83,9 @@ if not grant.rotated then
   local meta = cjson.decode(stored)
   meta.refresh, meta.ip, meta.user_agent, meta.seen_at = ARGV[3], ARGV[4], ARGV[5], ARGV[6]
   redis.call('HSET', KEYS[3], grant.session, cjson.encode(meta))
-  redis.call('EXPIRE', KEYS[3], ARGV[2])
+  if redis.call('TTL', KEYS[3]) < tonumber(ARGV[2]) then
+    redis.call('EXPIRE', KEYS[3], ARGV[2])
+  end
 end
 return raw
 `)
@@ -109,19 +114,35 @@ func (s *Sessions) Issue(ctx context.Context, user uuid.UUID, version int64, ses
 	} else if previous, err := s.get(ctx, user, session); err != nil {
 		return "", "", err
 	} else if previous != nil {
-		meta.Method, meta.CreatedAt = previous.Method, previous.CreatedAt
+		meta.Method, meta.CreatedAt, meta.Impersonator = previous.Method, previous.CreatedAt, previous.Impersonator
 	}
-	meta.SeenAt, meta.IP, meta.UserAgent = now, api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256)
+	return s.store(ctx, user, meta, ttl)
+}
+
+// Impersonate starts a session of an account for someone who acts as it
+// until a time, at which it ends.
+func (s *Sessions) Impersonate(ctx context.Context, user uuid.UUID, version int64, by security.Actor) (string, string, error) {
+	meta := stored{
+		Session: Session{ID: security.Token(12), Method: "impersonation", CreatedAt: time.Now().UTC()},
+		Version: version, Impersonator: &by,
+	}
+	return s.store(ctx, user, meta, time.Until(time.Unix(by.Until, 0)))
+}
+
+func (s *Sessions) store(ctx context.Context, user uuid.UUID, meta stored, ttl time.Duration) (string, string, error) {
+	meta.SeenAt, meta.IP, meta.UserAgent = time.Now().UTC(), api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256)
 	token := security.Token(32)
 	meta.Refresh = hex.EncodeToString(security.Digest(token))
 	value, _ := json.Marshal(grant{User: user.String(), Session: meta.ID})
 	raw, _ := json.Marshal(meta)
 	c := s.client
 	seconds := int64(ttl.Seconds())
+	// The account's sessions live as long as the longest of them.
 	for _, err := range c.DoMulti(ctx,
 		c.B().Set().Key(s.refreshKey(meta.Refresh)).Value(string(value)).ExSeconds(seconds).Build(),
 		c.B().Hset().Key(s.sessionsKey(user)).FieldValue().FieldValue(meta.ID, string(raw)).Build(),
-		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Build(),
+		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Nx().Build(),
+		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Gt().Build(),
 	) {
 		if err.Error() != nil {
 			return "", "", err.Error()
@@ -147,6 +168,8 @@ type Rotated struct {
 	Refresh string
 	// The account's credentials version the session was made at.
 	Version int64
+	// Who acts as the account in the session, if someone does.
+	Impersonator *security.Actor
 }
 
 // Rotate trades a refresh token for its successor, for ttl. It returns false
@@ -155,6 +178,17 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 	g, ok, err := s.grant(ctx, token)
 	if !ok || err != nil {
 		return Rotated{}, false, err
+	}
+	meta, err := s.get(ctx, g.user, g.Session)
+	if meta == nil || err != nil {
+		return Rotated{}, false, err
+	}
+	// An impersonation ends when it does, however often it is refreshed.
+	if meta.Impersonator != nil {
+		ttl = min(ttl, time.Until(time.Unix(meta.Impersonator.Until, 0)))
+		if ttl < time.Second {
+			return Rotated{}, false, nil
+		}
 	}
 	next := s.signer.Derive("refresh", token)
 	digest := hex.EncodeToString(security.Digest(next))
@@ -170,11 +204,7 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 	if err != nil {
 		return Rotated{}, false, err
 	}
-	meta, err := s.get(ctx, g.user, g.Session)
-	if meta == nil || err != nil {
-		return Rotated{}, false, err
-	}
-	return Rotated{User: g.user, Session: g.Session, Refresh: next, Version: meta.Version}, true, nil
+	return Rotated{User: g.user, Session: g.Session, Refresh: next, Version: meta.Version, Impersonator: meta.Impersonator}, true, nil
 }
 
 // restamp moves a session to a credentials version, if it is still there.
@@ -330,6 +360,9 @@ func (s *Sessions) ConfirmedUntil(ctx context.Context, session string) (time.Tim
 // account proved again who it is within ConfirmedFor: what an API token
 // or a stolen session could not do then is make another way in.
 func (u *Users) Confirmed(ctx context.Context, actor *authz.Principal) error {
+	if actor.Impersonator != nil {
+		return apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
+	}
 	if actor.Session == "" {
 		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
 	}

@@ -177,7 +177,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return api.Reply(sessions), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/sessions/{session_id}", "revoke_my_session"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/sessions/{session_id}", "revoke_my_session"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *SessionPath) (*struct{}, error) {
 			found, err := u.Sessions().Revoke(ctx, r.Actor.ID, in.SessionID)
 			if err == nil && !found {
@@ -188,7 +188,7 @@ func (u *Users) accountRoutes(a *api.API) {
 
 	others := op(http.MethodDelete, "/v1/users/me/sessions", "revoke_my_other_sessions")
 	others.Description = "Sign out everywhere but here."
-	api.Register(a, others, api.Authenticated,
+	api.Register(a, others, api.Personal,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*struct{}, error) {
 			if err := u.Sessions().RevokeAll(ctx, r.Actor.ID, r.Actor.Session); err != nil {
 				return nil, err
@@ -224,7 +224,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/tokens", "create_my_token")), api.Authenticated,
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/tokens", "create_my_token")), api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body APITokenCreate }) (*api.Body[APITokenCreated], error) {
 			if err := u.Confirmed(ctx, r.Actor); err != nil {
 				return nil, err
@@ -257,7 +257,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return api.Reply(APITokenCreated{APIToken: tokenOut(row), Token: token}), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/tokens/{token_id}", "delete_my_token"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/tokens/{token_id}", "delete_my_token"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *TokenPath) (*struct{}, error) {
 			n, err := store.New(r.Tx).DeleteAPIToken(ctx, store.DeleteAPITokenParams{ID: in.TokenID, UserID: r.Actor.ID})
 			if err == nil && n == 0 {
@@ -279,7 +279,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/ssh-keys", "add_my_ssh_key")), api.Authenticated,
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/ssh-keys", "add_my_ssh_key")), api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body SSHKeyCreate }) (*api.Body[SSHKey], error) {
 			if err := u.Confirmed(ctx, r.Actor); err != nil {
 				return nil, err
@@ -320,7 +320,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return api.Reply(keyOut(row)), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/ssh-keys/{key_id}", "delete_my_ssh_key"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/ssh-keys/{key_id}", "delete_my_ssh_key"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *KeyPath) (*struct{}, error) {
 			n, err := store.New(r.Tx).DeleteSSHKey(ctx, store.DeleteSSHKeyParams{ID: in.KeyID, UserID: r.Actor.ID})
 			if err == nil && n == 0 {
@@ -383,5 +383,5 @@ func (u *Users) setAvatar(ctx context.Context, r *api.Request, image []byte) (*a
 	if user.AvatarVersion, err = q.BumpAvatar(ctx, store.BumpAvatarParams{ID: user.ID, Present: image != nil}); err != nil {
 		return nil, err
 	}
-	return me(ctx, r.Tx, user)
+	return me(ctx, r.Tx, r.Actor, user)
 }

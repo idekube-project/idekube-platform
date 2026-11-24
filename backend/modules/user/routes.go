@@ -47,6 +47,14 @@ type Me struct {
 	HasPassword bool     `json:"has_password"`
 	MFA         MFA      `json:"mfa"`
 	Locale      string   `json:"locale" doc:"The language the account reads the platform in; empty until its browser tells."`
+	// Who acts as the account, when someone does.
+	Impersonator *ImpersonatorOut `json:"impersonator" doc:"Who acts as the account in this session; null when its own person does."`
+}
+
+type ImpersonatorOut struct {
+	ID       uuid.UUID `json:"id"`
+	Username string    `json:"username"`
+	Until    time.Time `json:"until" doc:"When the session ends."`
 }
 
 // MFA is which second factors an account has.
@@ -165,7 +173,7 @@ func one(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (
 	return api.Reply(o[0]), nil
 }
 
-func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
+func me(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*api.Body[Me], error) {
 	o, err := outs(ctx, tx, &authz.Principal{}, u)
 	if err != nil {
 		return nil, err
@@ -178,10 +186,14 @@ func me(ctx context.Context, tx *db.Tx, u store.User) (*api.Body[Me], error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.Reply(Me{
+	me := Me{
 		UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil, MFA: mfa,
 		Locale: u.Locale,
-	}), nil
+	}
+	if by := actor.Impersonator; by != nil {
+		me.Impersonator = &ImpersonatorOut{ID: by.ID, Username: by.Username, Until: by.Until}
+	}
+	return api.Reply(me), nil
 }
 
 // SignIn is how an account fares at signing in.
@@ -211,10 +223,10 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return me(ctx, r.Tx, user)
+			return me(ctx, r.Tx, r.Actor, user)
 		})
 
-	api.Register(a, op(http.MethodPatch, "/v1/users/me", "update_me"), api.Authenticated,
+	api.Register(a, op(http.MethodPatch, "/v1/users/me", "update_me"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body MeUpdate }) (*api.Body[Me], error) {
 			// Locked, as an administrator's changes are: what is saved is
 			// the row as it is, not as it was before one of theirs.
@@ -280,7 +292,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return me(ctx, r.Tx, updated)
+			return me(ctx, r.Tx, r.Actor, updated)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/users", "list_users"), api.Require(Read),
