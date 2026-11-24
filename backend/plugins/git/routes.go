@@ -166,7 +166,7 @@ func (g *Git) routes(a *api.API) {
 			Q       string    `query:"q" maxLength:"100"`
 		},
 		) (*api.Body[[]Repository], error) {
-			account, err := store.New(r.Tx).GetAccount(ctx, store.GetAccountParams{ID: in.Account, UserID: r.Actor.ID})
+			account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.Account, UserID: r.Actor.ID})
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "no such account")
 			}
