@@ -18,7 +18,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/valkey-io/valkey-go"
@@ -71,37 +73,64 @@ var Section = settings.New("security", "Security", func() Settings {
 	}
 })
 
-// ClientIP is the address of the client that sent r: the first address not
-// of a trusted proxy, walking back from the peer through X-Forwarded-For.
-func (g *Guard) ClientIP(r *http.Request) string {
-	return clientIP(r, Section.Of(g.store))
+type trustedCache struct {
+	raw      []string
+	prefixes []netip.Prefix
 }
 
-func clientIP(r *http.Request, cfg Settings) string {
-	trusted := make([]netip.Prefix, 0, len(cfg.TrustedProxies))
-	for _, network := range cfg.TrustedProxies {
+func parsePrefixes(raw []string) []netip.Prefix {
+	trusted := make([]netip.Prefix, 0, len(raw))
+	for _, network := range raw {
 		if prefix, err := netip.ParsePrefix(network); err == nil {
 			trusted = append(trusted, prefix)
 		}
 	}
-	isTrusted := func(addr string) bool {
-		ip, err := netip.ParseAddr(strings.TrimSpace(addr))
-		if err != nil {
-			return false
-		}
-		ip = ip.Unmap()
-		for _, prefix := range trusted {
-			if prefix.Contains(ip) {
-				return true
-			}
-		}
+	return trusted
+}
+
+func (g *Guard) trustedPrefixes(raw []string) []netip.Prefix {
+	if c := g.trusted.Load(); c != nil && slices.Equal(c.raw, raw) {
+		return c.prefixes
+	}
+	prefixes := parsePrefixes(raw)
+	g.trusted.Store(&trustedCache{
+		raw:      slices.Clone(raw),
+		prefixes: prefixes,
+	})
+	return prefixes
+}
+
+// ClientIP is the address of the client that sent r: the first address not
+// of a trusted proxy, walking back from the peer through X-Forwarded-For.
+func (g *Guard) ClientIP(r *http.Request) string {
+	cfg := Section.Of(g.store)
+	return clientIPWith(r, cfg, g.trustedPrefixes(cfg.TrustedProxies))
+}
+
+func clientIP(r *http.Request, cfg Settings) string {
+	return clientIPWith(r, cfg, parsePrefixes(cfg.TrustedProxies))
+}
+
+func isTrustedAddr(addr string, trusted []netip.Prefix) bool {
+	ip, err := netip.ParseAddr(strings.TrimSpace(addr))
+	if err != nil {
 		return false
 	}
+	ip = ip.Unmap()
+	for _, prefix := range trusted {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		peer = r.RemoteAddr
 	}
-	if !isTrusted(peer) {
+	if !isTrustedAddr(peer, trusted) {
 		return peer
 	}
 	if cfg.ClientIPHeader != "" {
@@ -109,11 +138,20 @@ func clientIP(r *http.Request, cfg Settings) string {
 			return client
 		}
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	values := r.Header.Values("X-Forwarded-For")
 	client := peer
-	for i := len(hops) - 1; i >= 0 && isTrusted(client); i-- {
-		if hop := strings.TrimSpace(hops[i]); hop != "" {
-			client = hop
+	for i := len(values) - 1; i >= 0 && isTrustedAddr(client, trusted); i-- {
+		rest := values[i]
+		for rest != "" && isTrustedAddr(client, trusted) {
+			var part string
+			if comma := strings.LastIndexByte(rest, ','); comma >= 0 {
+				part, rest = rest[comma+1:], rest[:comma]
+			} else {
+				part, rest = rest, ""
+			}
+			if hop := strings.TrimSpace(part); hop != "" {
+				client = hop
+			}
 		}
 	}
 	return client
@@ -123,6 +161,7 @@ func clientIP(r *http.Request, cfg Settings) string {
 type Guard struct {
 	limiter valkeylimiter.RateLimiterClient
 	store   *settings.Store
+	trusted atomic.Pointer[trustedCache]
 	// Where Turnstile tokens are verified; replaced in tests.
 	TurnstileURL string
 	HTTP         *http.Client
@@ -172,24 +211,31 @@ func (g *Guard) Limit(r *http.Request, client string) *apierr.Error {
 		return nil
 	}
 	cfg := Section.Of(g.store)
-	keys := []struct {
+	var checks [2]struct {
 		key  string
 		rate int
-	}{{"address:" + client, cfg.AddressRequests}}
-	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && token != "" {
-		keys = append(keys, struct {
-			key  string
-			rate int
-		}{"token:" + digest(token), cfg.CredentialRequests})
+	}
+	n := 0
+	if cfg.AddressRequests > 0 {
+		checks[n].key = "address:" + client
+		checks[n].rate = cfg.AddressRequests
+		n++
+	}
+	if cfg.CredentialRequests > 0 {
+		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && token != "" {
+			checks[n].key = "token:" + digest(token)
+			checks[n].rate = cfg.CredentialRequests
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
 	}
 	// A limiter slower than this is as good as away.
 	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
 	defer cancel()
-	for _, k := range keys {
-		if k.rate == 0 {
-			continue
-		}
-		result, err := g.limiter.Allow(ctx, k.key, valkeylimiter.WithCustomRateLimit(k.rate, time.Minute),
+	for i := range n {
+		result, err := g.limiter.Allow(ctx, checks[i].key, valkeylimiter.WithCustomRateLimit(checks[i].rate, time.Minute),
 			valkeylimiter.WithAlgorithm(valkeylimiter.AlgorithmGCRA))
 		if err != nil {
 			g.log.ErrorContext(r.Context(), "rate limiter unavailable", "error", err)
