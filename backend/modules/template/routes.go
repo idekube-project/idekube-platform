@@ -2,7 +2,6 @@ package template
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -76,9 +75,20 @@ func output(ctx context.Context, tx *db.Tx, actor *authz.Principal, rows ...Temp
 	for _, r := range current {
 		revisions[r.TemplateID] = append(revisions[r.TemplateID], Revision(r))
 	}
+	levels := map[uuid.UUID]team.Level{}
+	levelOf := func(teamID uuid.UUID) (team.Level, error) {
+		if level, ok := levels[teamID]; ok {
+			return level, nil
+		}
+		level, err := team.LevelOf(ctx, tx, actor, teamID)
+		if err == nil {
+			levels[teamID] = level
+		}
+		return level, err
+	}
 	out := make([]TemplateOut, len(rows))
 	for i, t := range rows {
-		seen, err := viewOf(ctx, tx, actor, t)
+		seen, err := viewWith(actor, t, levelOf)
 		if err != nil {
 			return nil, err
 		}
@@ -97,11 +107,11 @@ func output(ctx context.Context, tx *db.Tx, actor *authz.Principal, rows ...Temp
 				o.Open = &shown
 			}
 		}
-		err = mayWrite(ctx, tx, actor, t)
-		if _, refused := errors.AsType[*apierr.Error](err); err != nil && !refused {
+		writable, err := writableWith(actor, t, levelOf)
+		if err != nil {
 			return nil, err
 		}
-		o.Writable = err == nil
+		o.Writable = writable
 		out[i] = o
 	}
 	return out, nil

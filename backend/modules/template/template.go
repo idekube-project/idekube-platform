@@ -73,14 +73,14 @@ const (
 	inside
 )
 
-func viewOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template) (view, error) {
+func viewWith(actor *authz.Principal, t Template, levelOf func(uuid.UUID) (team.Level, error)) (view, error) {
 	if actor.Can(Read) || actor.Can(Review) || actor.Can(Manage) {
 		return inside, nil
 	}
 	level := team.None
 	if t.TeamID != nil {
 		var err error
-		if level, err = team.LevelOf(ctx, tx, actor, *t.TeamID); err != nil {
+		if level, err = levelOf(*t.TeamID); err != nil {
 			return hidden, err
 		}
 	}
@@ -92,6 +92,12 @@ func viewOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template) 
 		return catalog, nil
 	}
 	return hidden, nil
+}
+
+func viewOf(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template) (view, error) {
+	return viewWith(actor, t, func(teamID uuid.UUID) (team.Level, error) {
+		return team.LevelOf(ctx, tx, actor, teamID)
+	})
 }
 
 func notFound() error { return apierr.NotFound("not_found", "template not found") }
@@ -110,6 +116,21 @@ func get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, a
 		err = notFound()
 	}
 	return t, err
+}
+
+func writableWith(actor *authz.Principal, t Template, levelOf func(uuid.UUID) (team.Level, error)) (bool, error) {
+	switch {
+	case actor.Can(Manage):
+		return true, nil
+	case !actor.Can(Author) || t.TeamID == nil:
+		return false, nil
+	}
+	level, err := levelOf(*t.TeamID)
+	if err != nil {
+		return false, err
+	}
+	own := t.CreatedBy != nil && *t.CreatedBy == actor.ID
+	return level >= team.Admin || level == team.Member && own, nil
 }
 
 // mayWrite checks that actor may change a template: its creator in its
