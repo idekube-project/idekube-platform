@@ -3,6 +3,7 @@ package network
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -42,7 +43,11 @@ func TestPoliciesMatchTheGoldenFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := protojson.MarshalOptions{Multiline: true, Indent: "  "}.Marshal(compile(c.Admin, c.Own, "t1"))
+			compiled, err := compile(c.Admin, c.Own, "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := protojson.MarshalOptions{Multiline: true, Indent: "  "}.Marshal(compiled)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +149,10 @@ func TestIngressIsWhatTheFirstRuleThatDecidesSays(t *testing.T) {
 				Workspace: []string{"", "w2", "w3"}[r.IntN(3)],
 			})
 		}
-		policy := compile(admin, own, "t1")
+		policy, err := compile(admin, own, "t1")
+		if err != nil {
+			t.Fatal(err)
+		}
 		for peer := range team {
 			for _, protocol := range []string{"tcp", "udp", "icmp"} {
 				for _, port := range ports {
@@ -200,7 +208,10 @@ func TestEgressIsWhatTheFirstRuleThatDecidesSays(t *testing.T) {
 		for range r.IntN(5) {
 			admin = append(admin, randomRule(r, "egress", blocks))
 		}
-		policy := compile(admin, nil, "t1")
+		policy, err := compile(admin, nil, "t1")
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, address := range addresses {
 			addr := netip.MustParseAddr(address)
 			for _, protocol := range []string{"tcp", "udp", "icmp"} {
@@ -232,10 +243,13 @@ func TestEgressIsWhatTheFirstRuleThatDecidesSays(t *testing.T) {
 }
 
 func TestExceptionsLieWithinTheirBlock(t *testing.T) {
-	policy := compile([]Rule{
+	policy, err := compile([]Rule{
 		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "10.0.0.0/8"},
 		{Direction: "egress", Action: "allow", Protocol: "tcp", Ports: "443", Peer: "10.0.0.0/7"},
 	}, nil, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, rule := range policy.Egress {
 		for _, peer := range rule.Peers {
 			b := peer.GetAddresses()
@@ -246,5 +260,117 @@ func TestExceptionsLieWithinTheirBlock(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+type bitSet [128]uint64
+
+func (m bitSet) minus(o bitSet) bitSet {
+	for i := range m {
+		m[i] &^= o[i]
+	}
+	return m
+}
+
+func (m bitSet) and(o bitSet) bitSet {
+	for i := range m {
+		m[i] &= o[i]
+	}
+	return m
+}
+
+func (m bitSet) empty() bool {
+	for _, w := range m {
+		if w != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAllowedComplexityGuard(t *testing.T) {
+	const bits = 13
+	decisions := make([]decision[bitSet], bits)
+	for i := range bits {
+		var mask bitSet
+		for x := range 1 << bits {
+			if x&(1<<i) != 0 {
+				mask[x>>6] |= 1 << (x & 63)
+			}
+		}
+		decisions[i] = decision[bitSet]{
+			allow: true,
+			cell: cell[bitSet]{
+				peers:   mask,
+				traffic: traffic{tcp: spans{{uint32(1 + i), uint32(1000 + i)}}},
+			},
+		}
+	}
+	if _, err := allowed(decisions); err == nil {
+		t.Fatal("expected allowed() to reject exponential cell splitting")
+	}
+}
+
+func TestCompileComplexityGuardAndValidation(t *testing.T) {
+	nested := func(n int) []Rule {
+		rules := make([]Rule, n)
+		for i := range n {
+			rules[i] = Rule{
+				Direction: "egress",
+				Action:    "allow",
+				Protocol:  "tcp",
+				Ports:     fmt.Sprintf("%d-%d", 1000+i, 2000+i),
+				Peer:      netip.PrefixFrom(netip.MustParseAddr("2001:db8::"), 128-i).String(),
+			}
+		}
+		return rules
+	}
+
+	// 20 nested rules produce 210 cells, well within the cap.
+	valid := nested(20)
+	if err := (Settings{Isolation: true, Rules: valid}).Validate(); err != nil {
+		t.Fatalf("unexpected validation error for 20 rules: %v", err)
+	}
+
+	// 65 nested IPv6 prefixes with overlapping ports produce 65*66/2 = 2145 > 2048 cells.
+	tooMany := nested(65)
+	if _, err := compile(tooMany, nil, "t1"); err == nil {
+		t.Fatal("expected compile() to reject rule set exceeding maxCompiledCells")
+	}
+	if err := (Settings{Isolation: true, Rules: tooMany}).Validate(); err == nil {
+		t.Fatal("expected Settings.Validate() to reject rule set exceeding maxCompiledCells")
+	}
+}
+
+func TestIDsLargeSets(t *testing.T) {
+	var a, b []string
+	for i := range 20 {
+		a = append(a, fmt.Sprintf("w-%02d", i))
+	}
+	for i := 5; i < 18; i++ {
+		b = append(b, fmt.Sprintf("w-%02d", i))
+	}
+
+	gotWithout := without(a, b)
+	wantWithout := []string{"w-00", "w-01", "w-02", "w-03", "w-04", "w-18", "w-19"}
+	if !slices.Equal(gotWithout, wantWithout) {
+		t.Fatalf("without = %v, want %v", gotWithout, wantWithout)
+	}
+
+	finA := ids{list: a}
+	finB := ids{list: b}
+	cofB := ids{cofinite: true, list: b}
+
+	if got := finA.and(finB); got.cofinite || len(got.list) != 13 {
+		t.Fatalf("finA.and(finB) = %+v, want 13 items", got)
+	}
+	if got := finA.minus(cofB); got.cofinite || len(got.list) != 13 {
+		t.Fatalf("finA.minus(cofB) = %+v, want 13 items", got)
+	}
+	if got := finA.minus(finB); got.cofinite || !slices.Equal(got.list, wantWithout) {
+		t.Fatalf("finA.minus(finB) = %+v, want %v", got, wantWithout)
+	}
+	if got := cofB.and(finA); got.cofinite || !slices.Equal(got.list, wantWithout) {
+		t.Fatalf("cofB.and(finA) = %+v, want %v", got, wantWithout)
 	}
 }

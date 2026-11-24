@@ -65,6 +65,9 @@ func checked(rules []Rule) error {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
+	if _, err := compile(rules, nil, ""); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -197,7 +200,11 @@ func (n *Network) spec(ctx context.Context, q db.DBTX, ws workspace.Seen, spec *
 	for i, r := range own {
 		allows[i] = Allow{Protocol: r.Protocol, Ports: r.Ports, Workspace: deref(r.PeerWorkspaceID)}
 	}
-	spec.Network = compile(slices.Concat(cfg.Rules, ofWorker), allows, ws.Team.String())
+	policy, err := compile(slices.Concat(cfg.Rules, ofWorker), allows, ws.Team.String())
+	if err != nil {
+		return err
+	}
+	spec.Network = policy
 	for _, peers := range n.peers {
 		ids, err := peers(ctx, q, ws)
 		if err != nil {

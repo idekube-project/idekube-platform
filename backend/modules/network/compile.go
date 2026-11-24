@@ -6,6 +6,7 @@ import (
 
 	"go4.org/netipx"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
@@ -110,9 +111,39 @@ type ids struct {
 	list     []string
 }
 
-func without(a, b []string) []string {
-	return slices.DeleteFunc(slices.Clone(a), func(id string) bool { return slices.Contains(b, id) })
+func filterIDs(a, b []string, keep bool) []string {
+	if len(a) == 0 {
+		return nil
+	}
+	if len(b) == 0 {
+		if keep {
+			return nil
+		}
+		return slices.Clone(a)
+	}
+	contains := func(id string) bool { return slices.Contains(b, id) }
+	if len(b) > 8 {
+		set := make(map[string]struct{}, len(b))
+		for _, id := range b {
+			set[id] = struct{}{}
+		}
+		contains = func(id string) bool {
+			_, ok := set[id]
+			return ok
+		}
+	}
+	out := make([]string, 0, len(a))
+	for _, id := range a {
+		if contains(id) == keep {
+			out = append(out, id)
+		}
+	}
+	return out
 }
+
+func without(a, b []string) []string { return filterIDs(a, b, false) }
+
+func intersect(a, b []string) []string { return filterIDs(a, b, true) }
 
 func union(a, b []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(a), b...))))
@@ -125,7 +156,7 @@ func (s ids) minus(o ids) ids {
 	case s.cofinite:
 		return ids{cofinite: true, list: union(s.list, o.list)}
 	case o.cofinite:
-		return ids{list: slices.DeleteFunc(slices.Clone(s.list), func(id string) bool { return !slices.Contains(o.list, id) })}
+		return ids{list: intersect(s.list, o.list)}
 	}
 	return ids{list: without(s.list, o.list)}
 }
@@ -139,7 +170,7 @@ func (s ids) and(o ids) ids {
 	case o.cofinite:
 		return ids{list: without(s.list, o.list)}
 	}
-	return ids{list: slices.DeleteFunc(slices.Clone(s.list), func(id string) bool { return !slices.Contains(o.list, id) })}
+	return ids{list: intersect(s.list, o.list)}
 }
 
 func (s ids) empty() bool { return !s.cofinite && len(s.list) == 0 }
@@ -262,30 +293,43 @@ type decision[P set[P]] struct {
 	cell[P]
 }
 
+// maxCompiledCells caps cell splitting in allowed() against exponential O(2^N)
+// blowup from overlapping rules.
+const maxCompiledCells = 2048
+
 // allowed is what decisions allow, read in order.
-func allowed[P set[P]](decisions []decision[P]) []cell[P] {
+func allowed[P set[P]](decisions []decision[P]) ([]cell[P], error) {
 	var out, decided []cell[P]
 	for _, d := range decisions {
-		fresh := []cell[P]{d.cell}
-		for _, taken := range decided {
-			var left []cell[P]
-			for _, c := range fresh {
-				left = append(left, c.minus(taken)...)
-			}
-			fresh = left
-		}
 		if d.allow {
+			fresh := []cell[P]{d.cell}
+			for _, taken := range decided {
+				var left []cell[P]
+				for _, c := range fresh {
+					left = append(left, c.minus(taken)...)
+					if len(out)+len(left) > maxCompiledCells {
+						return nil, apierr.Invalid("network rules exceed maximum compiled complexity (%d cells)", maxCompiledCells)
+					}
+				}
+				fresh = left
+				if len(fresh) == 0 {
+					break
+				}
+			}
+			if len(out)+len(fresh) > maxCompiledCells {
+				return nil, apierr.Invalid("network rules exceed maximum compiled complexity (%d cells)", maxCompiledCells)
+			}
 			out = append(out, fresh...)
 		}
 		decided = append(decided, d.cell)
 	}
-	return out
+	return out, nil
 }
 
 // compile is the network of a workspace of team, given the administrators'
 // rules and then its own: nothing reaches it that they do not allow, and it
 // reaches all they do not deny.
-func compile(admin []Rule, own []Allow, team string) *workerv1.NetworkPolicy {
+func compile(admin []Rule, own []Allow, team string) (*workerv1.NetworkPolicy, error) {
 	var in []decision[workspaces]
 	var out []decision[addresses]
 	for _, r := range admin {
@@ -306,18 +350,26 @@ func compile(admin []Rule, own []Allow, team string) *workerv1.NetworkPolicy {
 	}
 	out = append(out, decision[addresses]{true, cell[addresses]{peers: block(anywhere...), traffic: all}})
 
+	ingress, err := allowed(in)
+	if err != nil {
+		return nil, err
+	}
+	egress, err := allowed(out)
+	if err != nil {
+		return nil, err
+	}
 	policy := &workerv1.NetworkPolicy{}
-	for _, c := range allowed(in) {
+	for _, c := range ingress {
 		if ports, ok := c.traffic.ports(); ok {
 			policy.Ingress = append(policy.Ingress, &workerv1.NetworkRule{Peers: c.peers.peers(team), Ports: ports})
 		}
 	}
-	for _, c := range allowed(out) {
+	for _, c := range egress {
 		if ports, ok := c.traffic.ports(); ok {
 			policy.Egress = append(policy.Egress, &workerv1.NetworkRule{Peers: c.peers.peers(), Ports: ports})
 		}
 	}
-	return policy
+	return policy, nil
 }
 
 // from are the workspaces an administrators' ingress rule names: every

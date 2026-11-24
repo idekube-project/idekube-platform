@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -92,6 +93,7 @@ func (n *Network) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws
 	if err := q.ClearRules(ctx, ws.Workspace.ID); err != nil {
 		return err
 	}
+	allows := make([]Allow, len(rules))
 	for i, rule := range rules {
 		field := fmt.Sprintf("rules[%d]", i)
 		if err := protocolPorts(rule.Protocol, rule.Ports); err != nil {
@@ -101,10 +103,20 @@ func (n *Network) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws
 		if err != nil {
 			return err
 		}
+		allows[i] = Allow{Protocol: rule.Protocol, Ports: rule.Ports, Workspace: deref(peer)}
 		if err := q.AddRule(ctx, store.AddRuleParams{
 			WorkspaceID: ws.Workspace.ID, Position: int32(i), Protocol: rule.Protocol, Ports: rule.Ports,
 			PeerWorkspaceID: peer, Note: rule.Note,
 		}); err != nil {
+			return err
+		}
+	}
+	if cfg := Section.Of(n.d.Settings); cfg.Isolation {
+		ofWorker, err := workerRules(ctx, tx, ws.Workspace.WorkerID)
+		if err != nil {
+			return err
+		}
+		if _, err := compile(slices.Concat(cfg.Rules, ofWorker), allows, ws.Workspace.TeamID.String()); err != nil {
 			return err
 		}
 	}
@@ -176,6 +188,11 @@ func (n *Network) routes(a *api.API) {
 		) (*api.Body[[]Rule], error) {
 			if err := checked(in.Body.Rules); err != nil {
 				return nil, apierr.Invalid("%v", err)
+			}
+			if cfg := Section.Of(n.d.Settings); cfg.Isolation {
+				if _, err := compile(slices.Concat(cfg.Rules, in.Body.Rules), nil, ""); err != nil {
+					return nil, err
+				}
 			}
 			raw, err := json.Marshal(in.Body.Rules)
 			if err != nil {
