@@ -167,7 +167,7 @@ spec:
           {{- $registry := .Values.global.imageRegistry | default .Values.gateway.image.registry }}
           image: {{ printf "%s/%s:%s" $registry .Values.gateway.image.repository .Values.gateway.image.tag }}
           imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
-          args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart", "--log-level", "warn"]
+          args: ["-c", "/etc/envoy/envoy.yaml", "--disable-hot-restart", "--log-level", "warn", "--concurrency", "{{ .Values.gateway.concurrency }}"]
           # Endpoints and ingresses stop sending it requests meanwhile.
           lifecycle:
             preStop:

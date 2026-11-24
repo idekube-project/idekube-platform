@@ -43,10 +43,12 @@ gateway:
     repository: envoyproxy/envoy
     tag: distroless-v1.40.2
     pullPolicy: IfNotPresent
+  # Worker threads Envoy spawns; bounded so high-core nodes do not exhaust pod memory.
+  concurrency: 2
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 100m
+      memory: 128Mi
   service:
     # LoadBalancer or NodePort to reach the gateway without an ingress controller.
     type: ClusterIP
@@ -87,8 +89,8 @@ agent:
   logLevel: INFO
   resources:
     requests:
-      cpu: 20m
-      memory: 64Mi
+      cpu: 50m
+      memory: 128Mi
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []

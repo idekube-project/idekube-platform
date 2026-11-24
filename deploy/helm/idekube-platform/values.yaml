@@ -13,11 +13,13 @@ apiserver:
   # Every replica serves the API, reconciles and runs background jobs. Use 2
   # or more for high availability.
   replicas: 1
+  # Maximum PostgreSQL connections per apiserver replica.
+  poolMaxConns: 20
   logLevel: INFO
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
+      memory: 512Mi
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
@@ -53,7 +55,10 @@ ingress:
   className: nginx
   # Where users reach the platform.
   host: idekube.example.org
-  annotations: {}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
   tls:
     enabled: false
     secretName: ""
@@ -117,6 +122,8 @@ postgresql:
   # admin.password, when the chart is rendered without access to the cluster
   # (helm template, some GitOps tools): generated values cannot be read back there.
   password: ""
+  # Keep above apiserver.replicas * apiserver.poolMaxConns.
+  maxConnections: 200
   image:
     registry: docker.io
     repository: library/postgres

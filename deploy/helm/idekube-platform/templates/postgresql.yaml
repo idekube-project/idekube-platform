@@ -32,6 +32,7 @@ spec:
       containers:
         - name: postgresql
           image: {{ include "idekube.image" (dict "root" . "image" .Values.postgresql.image) }}
+          args: ["-c", "max_connections={{ int .Values.postgresql.maxConnections }}"]
           env:
             - name: POSTGRES_USER
               value: idekube
