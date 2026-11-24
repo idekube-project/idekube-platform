@@ -7,7 +7,7 @@ import type { paths } from './schema'
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5_000,
+      staleTime: 10_000,
       // What may pass is asked again, e.g. while replicas roll over; a
       // refusal is not.
       retry: (count, error) => (!(error instanceof ApiError) || error.passing) && count < 3,
