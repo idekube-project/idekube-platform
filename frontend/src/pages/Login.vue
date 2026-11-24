@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
 import { Input } from '@/components/ui/input'
 import { errorText } from '@/i18n/errors'
+import { brandOf, mark } from '@/lib/brands'
 import { safeNext } from '@/router'
 
 const { t, te } = useI18n()
@@ -223,8 +224,13 @@ const providerUrl = (name: string) =>
         v-for="provider in meta.auth.providers"
         :key="provider.name"
         :href="providerUrl(provider.name)"
-        class="border-input bg-card hover:bg-accent flex h-9 items-center justify-center rounded-md border"
+        class="border-input bg-card hover:bg-accent flex h-9 items-center justify-center gap-2 rounded-md border text-sm font-medium transition-colors"
       >
+        <component
+          :is="mark(brandOf(provider.display_name, provider.name)!)"
+          v-if="brandOf(provider.display_name, provider.name)"
+          class="size-4"
+        />
         {{ t('auth.continueWith', { provider: provider.display_name || provider.name }) }}
       </a>
     </div>

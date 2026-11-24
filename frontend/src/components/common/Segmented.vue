@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import type { Component } from 'vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 const model = defineModel<string>({ required: true })
-defineProps<{ options: { value: string; label: string }[]; label: string }>()
+defineProps<{
+  options: { value: string; label: string; icon?: Component }[]
+  label: string
+}>()
 </script>
 
 <!-- One choice of a few, all in sight. -->
@@ -21,7 +25,7 @@ defineProps<{ options: { value: string; label: string }[]; label: string }>()
       :value="option.value"
       class="data-[state=on]:bg-primary/10 data-[state=on]:text-primary px-3"
     >
-      {{ option.label }}
+      <component :is="option.icon" v-if="option.icon" />{{ option.label }}
     </ToggleGroupItem>
   </ToggleGroup>
 </template>

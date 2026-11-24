@@ -16,6 +16,7 @@ import { useModules } from '@/composables/modules'
 import { toast } from '@/composables/toast'
 import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
+import { brandOf, mark } from '@/lib/brands'
 import { dateTime } from '@/lib/format'
 
 type Account = Schemas['AccountOut']
@@ -26,6 +27,11 @@ interface Provider {
   kind: string
 }
 
+// A host's mark, by what it is called, else by its kind.
+const markOf = (p: { title: string; kind: string }) => {
+  const brand = brandOf(p.title, p.kind)
+  return brand ? mark(brand) : GitBranch
+}
 const { t, locale } = useI18n()
 const { told } = useModules()
 const providers = () => told<{ providers: Provider[] }>('git')?.providers ?? []
@@ -114,7 +120,11 @@ async function confirmRemove(account: Account) {
           :key="provider.name"
           class="flex items-center gap-3 py-2.5"
         >
-          <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+          <component
+            :is="markOf(provider)"
+            class="text-muted-foreground size-4 shrink-0"
+            aria-hidden="true"
+          />
           <div class="min-w-0 flex-1">
             <p class="font-medium">{{ provider.title }}</p>
             <p class="text-muted-foreground truncate text-xs">

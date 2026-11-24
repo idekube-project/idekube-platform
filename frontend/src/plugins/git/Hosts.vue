@@ -11,10 +11,11 @@ import DataTable from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
+import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
 import { Input } from '@/components/ui/input'
 import CheckedInput from '@/components/common/CheckedInput.vue'
+import { brandOf, mark } from '@/lib/brands'
 import { rules } from '@/lib/rules'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
@@ -149,7 +150,15 @@ async function remove(p: Provider) {
         <p class="font-medium">{{ row.title || row.name }}</p>
         <p class="text-muted-foreground font-mono text-xs">{{ row.base_url }}</p>
       </template>
-      <template #cell-kind="{ row }">{{ t(`modules.git.kinds.${row.kind}`) }}</template>
+      <template #cell-kind="{ row }">
+        <span class="inline-flex items-center gap-2">
+          <component
+            :is="mark(brandOf(row.title, row.kind) ?? row.kind)"
+            class="text-muted-foreground size-4"
+          />
+          {{ t(`modules.git.kinds.${row.kind}`) }}
+        </span>
+      </template>
       <template #cell-client="{ row }">
         <span class="font-mono text-xs">{{ row.client_id }}</span>
       </template>
@@ -175,9 +184,12 @@ async function remove(p: Provider) {
     @submit="submit"
   >
     <FormField :label="t('modules.git.kind')">
-      <OptionSelect
+      <Segmented
         :model-value="editing.provider.kind"
-        :options="KINDS.map((k) => ({ value: k, label: t(`modules.git.kinds.${k}`) }))"
+        :label="t('modules.git.kind')"
+        :options="
+          KINDS.map((k) => ({ value: k, label: t(`modules.git.kinds.${k}`), icon: mark(k) }))
+        "
         @update:model-value="pickKind"
       />
     </FormField>
