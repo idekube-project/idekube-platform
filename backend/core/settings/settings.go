@@ -8,10 +8,12 @@
 package settings
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"sigs.k8s.io/yaml"
@@ -95,6 +98,15 @@ func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
 	if len(doc) == 0 {
 		return current, nil
 	}
+	docRaw, err := json.Marshal(doc)
+	if err != nil {
+		return current, err
+	}
+	gen := store.generation.Load()
+	key := overlayKey{section: s.name, generation: gen, docJSON: string(docRaw)}
+	if cached, ok := store.overlays.get(key); ok {
+		return cached.(T), nil
+	}
 	raw, err := json.Marshal(current)
 	if err != nil {
 		return current, err
@@ -106,6 +118,9 @@ func (s *Section[T]) Overlay(store *Store, doc Doc) (T, error) {
 	value, err := s.decode(merge(base, doc))
 	if err != nil {
 		return current, err
+	}
+	if store.generation.Load() == gen {
+		store.overlays.put(key, value)
 	}
 	return value.(T), nil
 }
@@ -165,6 +180,74 @@ type Description struct {
 	Overridden []string
 }
 
+const maxOverlayEntries = 256
+
+type deploymentCache struct {
+	valid   bool
+	modTime time.Time
+	size    int64
+	docs    map[string]Doc
+}
+
+type overlayKey struct {
+	section    string
+	generation uint64
+	docJSON    string
+}
+
+type overlayEntry struct {
+	key   overlayKey
+	value any
+}
+
+type overlayCache struct {
+	mu      sync.Mutex
+	entries map[overlayKey]*list.Element
+	order   *list.List
+}
+
+func (c *overlayCache) get(key overlayKey) (any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	elem, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	c.order.MoveToFront(elem)
+	return elem.Value.(overlayEntry).value, true
+}
+
+func (c *overlayCache) put(key overlayKey, value any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[overlayKey]*list.Element)
+		c.order = list.New()
+	}
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		elem.Value = overlayEntry{key: key, value: value}
+		return
+	}
+	if c.order.Len() >= maxOverlayEntries {
+		back := c.order.Back()
+		c.order.Remove(back)
+		delete(c.entries, back.Value.(overlayEntry).key)
+	}
+	elem := c.order.PushFront(overlayEntry{key: key, value: value})
+	c.entries[key] = elem
+}
+
+func (c *overlayCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.order = nil
+}
+
 // Store owns the registered sections, their layers and their values.
 type Store struct {
 	pool     *pgxpool.Pool
@@ -175,8 +258,12 @@ type Store struct {
 	values map[string]*atomic.Value
 	hooks  map[string][]Hook
 	// One reload at a time, and what the last one found invalid.
-	reloading sync.Mutex
-	problems  atomic.Pointer[map[string]string]
+	reloading  sync.Mutex
+	generation atomic.Uint64
+	overlays   overlayCache
+	deployMu   sync.RWMutex
+	deploy     deploymentCache
+	problems   atomic.Pointer[map[string]string]
 	// The fields each section's overrides set, as the last reload read them.
 	overridden atomic.Pointer[map[string][]string]
 	log        *slog.Logger
@@ -222,20 +309,61 @@ func (s *Store) OnUpdate(name string, hook Hook) {
 }
 
 func (s *Store) deployment() (map[string]Doc, error) {
-	docs := map[string]Doc{}
 	if s.file == "" {
-		return docs, nil
+		return map[string]Doc{}, nil
 	}
-	raw, err := os.ReadFile(s.file)
+	info, err := os.Stat(s.file)
 	if errors.Is(err, os.ErrNotExist) {
-		return docs, nil
+		s.deployMu.RLock()
+		cached := s.deploy.valid
+		s.deployMu.RUnlock()
+		if cached {
+			s.deployMu.Lock()
+			s.deploy = deploymentCache{}
+			s.deployMu.Unlock()
+		}
+		return map[string]Doc{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	modTime, size := info.ModTime(), info.Size()
+	s.deployMu.RLock()
+	if s.deploy.valid && s.deploy.size == size && s.deploy.modTime.Equal(modTime) {
+		docs := s.deploy.docs
+		s.deployMu.RUnlock()
+		return docs, nil
+	}
+	s.deployMu.RUnlock()
+
+	s.deployMu.Lock()
+	defer s.deployMu.Unlock()
+	f, err := os.Open(s.file)
+	if errors.Is(err, os.ErrNotExist) {
+		s.deploy = deploymentCache{}
+		return map[string]Doc{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err = f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	modTime, size = info.ModTime(), info.Size()
+	if s.deploy.valid && s.deploy.size == size && s.deploy.modTime.Equal(modTime) {
+		return s.deploy.docs, nil
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	docs := map[string]Doc{}
 	if err := yaml.Unmarshal(raw, &docs); err != nil {
 		return nil, fmt.Errorf("settings file %s: %w", s.file, err)
 	}
+	s.deploy = deploymentCache{valid: true, modTime: modTime, size: size, docs: docs}
 	return docs, nil
 }
 
@@ -279,6 +407,7 @@ func (s *Store) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var name string
 		var value Doc
@@ -290,6 +419,11 @@ func (s *Store) Reload(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	s.apply(deployed, overrides)
+	return nil
+}
+
+func (s *Store) apply(deployed, overrides map[string]Doc) {
 	problems := map[string]string{}
 	for _, section := range s.sections {
 		value, err := section.decode(merge(deployed[section.Name()], overrides[section.Name()]))
@@ -310,7 +444,8 @@ func (s *Store) Reload(ctx context.Context) error {
 		overridden[name] = slices.Sorted(maps.Keys(doc))
 	}
 	s.overridden.Store(&overridden)
-	return nil
+	s.generation.Add(1)
+	s.overlays.clear()
 }
 
 func describe(section Entry, value any) Description {
