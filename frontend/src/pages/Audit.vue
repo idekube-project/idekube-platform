@@ -129,7 +129,12 @@ function resetFilters() {
         {{ dateTime(row.at, locale) }}
       </time>
     </template>
-    <template #cell-actor="{ row }">{{ row.actor_name || t('audit.system') }}</template>
+    <template #cell-actor="{ row }">
+      <template v-if="row.impersonator_name">
+        {{ t('audit.actingFor', { by: row.impersonator_name, actor: row.actor_name }) }}
+      </template>
+      <template v-else>{{ row.actor_name || t('audit.system') }}</template>
+    </template>
     <template #cell-action="{ row }">
       <p class="font-medium">{{ actionLabel(row.action) }}</p>
       <p class="text-muted-foreground font-mono text-xs break-all md:hidden">

@@ -8,7 +8,8 @@ import { CircleAlert, KeyRound, Megaphone } from 'lucide-vue-next'
 import { computed, reactive, ref, useTemplateRef, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { setTokens, signedIn } from '@/api/auth'
+import { accounts, setTokens, signedIn, switchTo } from '@/api/auth'
+import Avatar from '@/components/profile/Avatar.vue'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import AuthShell from '@/components/AuthShell.vue'
@@ -98,6 +99,9 @@ const error = computed(() => {
   return te(`errors.${code}`) ? t(`errors.${code}`) : t('auth.providerFailed', { code })
 })
 
+// The accounts signed in in this browser, waiting to be switched back to.
+const waiting = computed(() => accounts.value.filter((a) => a.refresh))
+
 const providerUrl = (name: string) =>
   `/v1/auth/oidc/${encodeURIComponent(name)}/login?next=${encodeURIComponent(next.value)}`
 </script>
@@ -111,6 +115,22 @@ const providerUrl = (name: string) =>
       <Megaphone class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span class="whitespace-pre-line">{{ meta.system.announcement }}</span>
     </p>
+    <section v-if="waiting.length && !challenge" class="mt-5 space-y-2">
+      <h2 class="text-muted-foreground text-xs font-medium">{{ t('auth.accounts.continue') }}</h2>
+      <button
+        v-for="a in waiting"
+        :key="a.id"
+        type="button"
+        class="border-input bg-card hover:bg-accent flex w-full items-center gap-3 rounded-md border px-3 py-2 text-left transition-colors"
+        @click="switchTo(a.id, next)"
+      >
+        <Avatar :name="a.username" :url="a.avatar" />
+        <span class="grid min-w-0 leading-tight">
+          <span class="truncate text-sm font-medium">{{ a.name }}</span>
+          <span class="text-muted-foreground truncate text-xs">@{{ a.username }}</span>
+        </span>
+      </button>
+    </section>
     <p
       v-if="error"
       role="alert"

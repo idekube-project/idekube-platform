@@ -5,7 +5,7 @@ import { ConfigProvider } from 'reka-ui'
 import { watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { signedIn } from './api/auth'
+import { remember, signedIn } from './api/auth'
 import { api } from './api/client'
 import { meQuery, metaQuery } from './api/query'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
@@ -38,10 +38,13 @@ watchEffect(() => {
 // the language their browser last read it in.
 const { data: me } = useQuery({ ...meQuery, enabled: signedIn })
 watch([() => me.value?.locale, locale], async ([remembered, reading]) => {
-  if (remembered === undefined || remembered === reading) return
+  if (remembered === undefined || remembered === reading || me.value?.impersonator) return
   const { data } = await api.PATCH('/v1/users/me', { body: { locale: reading } })
   if (data) queryClient.setQueryData(meQuery.queryKey, data)
 })
+
+// The browser keeps the accounts it is signed in as, to switch among them.
+watch(me, (value) => value && remember(value))
 
 watch(signedIn, (value) => {
   if (value) return

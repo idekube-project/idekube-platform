@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { ChevronsUpDown, LogOut, SquareTerminal, UserRound } from 'lucide-vue-next'
+import { ChevronsUpDown, LogOut, SquareTerminal, UserRound, UserRoundPlus } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { pages } from '@/router'
-import { logout } from '@/api/auth'
+import { accounts, activeAccount, logout, park, switchTo } from '@/api/auth'
 import { metaQuery } from '@/api/query'
-import ActionMenu from '@/components/common/ActionMenu.vue'
 import Avatar from '@/components/profile/Avatar.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
 import TeamSwitcher from '@/components/TeamSwitcher.vue'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Sidebar,
   SidebarContent,
@@ -57,10 +64,15 @@ const groups = computed(() =>
   }),
 )
 
-const userItems = computed(() => [
-  { label: t('nav.profile'), icon: UserRound, select: () => router.push({ name: 'profile' }) },
-  { label: t('auth.signOut'), icon: LogOut, select: logout },
-])
+// The other accounts signed in in this browser, to switch to.
+const others = computed(() =>
+  accounts.value.filter((a) => a.id !== activeAccount.value && a.refresh),
+)
+// Signing in as one more sets the account in use aside, to switch back to.
+function addAccount() {
+  park()
+  router.push({ name: 'login', query: { next: route.fullPath } })
+}
 
 // On a phone the sidebar is a sheet over the page, gone once a page is chosen.
 watch(
@@ -115,15 +127,43 @@ watch(
     <SidebarFooter>
       <SidebarMenu>
         <SidebarMenuItem>
-          <ActionMenu :items="userItems" align="start">
-            <SidebarMenuButton size="lg">
-              <Avatar :name="me?.username ?? ''" :url="me?.avatar_url" />
-              <span class="min-w-0 flex-1 truncate font-medium">
-                {{ me?.display_name || me?.username }}
-              </span>
-              <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
-            </SidebarMenuButton>
-          </ActionMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <SidebarMenuButton size="lg" class="data-[state=open]:bg-sidebar-accent">
+                <Avatar :name="me?.username ?? ''" :url="me?.avatar_url" />
+                <span class="grid min-w-0 flex-1 leading-tight">
+                  <span class="truncate font-medium">{{ me?.display_name || me?.username }}</span>
+                  <span class="text-muted-foreground truncate text-xs">@{{ me?.username }}</span>
+                </span>
+                <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
+              </SidebarMenuButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="top" class="min-w-60">
+              <DropdownMenuItem @select="router.push({ name: 'profile' })">
+                <UserRound aria-hidden="true" />{{ t('nav.profile') }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <template v-if="others.length">
+                <DropdownMenuLabel class="text-muted-foreground text-xs font-normal">
+                  {{ t('auth.accounts.switch') }}
+                </DropdownMenuLabel>
+                <DropdownMenuItem v-for="a in others" :key="a.id" @select="switchTo(a.id)">
+                  <Avatar :name="a.username" :url="a.avatar" />
+                  <span class="grid min-w-0 leading-tight">
+                    <span class="truncate">{{ a.name }}</span>
+                    <span class="text-muted-foreground truncate text-xs">@{{ a.username }}</span>
+                  </span>
+                </DropdownMenuItem>
+              </template>
+              <DropdownMenuItem @select="addAccount">
+                <UserRoundPlus aria-hidden="true" />{{ t('auth.accounts.add') }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem @select="logout">
+                <LogOut aria-hidden="true" />{{ t('auth.signOut') }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </SidebarMenuItem>
       </SidebarMenu>
     </SidebarFooter>

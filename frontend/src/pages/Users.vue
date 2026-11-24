@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Ban, CircleCheck, Megaphone, Pencil, Plus, Tag, Trash2, Users } from 'lucide-vue-next'
+import {
+  Ban,
+  CircleCheck,
+  Megaphone,
+  Pencil,
+  Plus,
+  Tag,
+  Trash2,
+  Users,
+  VenetianMask,
+} from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
@@ -20,6 +30,7 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useImpersonation } from '@/composables/impersonation'
 import { useMe } from '@/composables/me'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { relativeTime } from '@/lib/format'
@@ -30,6 +41,14 @@ type BatchAction = Schemas['UserBatch']['action']
 const { t, te, locale } = useI18n()
 const { me, can } = useMe()
 const writable = computed(() => can('user:write'))
+const { actAs } = useImpersonation()
+// Acting as someone is for whoever may, as an account other than theirs
+// that is active; the platform checks the rest.
+const actable = (user: User) =>
+  can('user:impersonate') &&
+  user.status === 'active' &&
+  user.id !== me.value?.id &&
+  !me.value?.impersonator
 const { data: roles } = useQuery(rolesQuery)
 
 const q = useFilter('q')
@@ -286,15 +305,22 @@ const tagSelected = useAction(
         {{ row.last_login_at ? relativeTime(row.last_login_at, locale) : t('user.neverLoggedIn') }}
       </span>
     </template>
-    <template v-if="writable" #actions="{ row }">
+    <template v-if="writable || can('user:impersonate')" #actions="{ row }">
+      <IconButton v-if="actable(row)" :label="t('impersonation.start')" @click="actAs(row)">
+        <VenetianMask />
+      </IconButton>
       <IconButton
+        v-if="writable"
         :as="RouterLink"
         :to="{ name: 'user-edit', params: { id: row.id } }"
         :label="t('common.edit')"
       >
         <Pencil />
       </IconButton>
-      <IconButton v-if="manageable(row)" :label="t('common.delete')" @click="remove([row.id])"
+      <IconButton
+        v-if="writable && manageable(row)"
+        :label="t('common.delete')"
+        @click="remove([row.id])"
         ><Trash2
       /></IconButton>
     </template>

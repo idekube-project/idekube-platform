@@ -186,6 +186,11 @@ export default {
   },
   theme: { label: 'Theme', system: 'System', light: 'Light', dark: 'Dark' },
   auth: {
+    accounts: {
+      switch: 'Switch to',
+      add: 'Sign in to another account',
+      continue: 'Continue as',
+    },
     secondFactor: 'Confirm it is you with your second factor.',
     usePasskey: 'Use a passkey or security key',
     totpCode: 'Code from your authenticator app',
@@ -627,6 +632,7 @@ export default {
     unblocked: '{name} may sign in again',
   },
   audit: {
+    actingFor: '{by} as {actor}',
     search: 'Search actor or target',
     time: 'Time',
     actor: 'Actor',
@@ -663,6 +669,7 @@ export default {
       },
       role: { create: 'Created role', update: 'Updated role', delete: 'Deleted role' },
       auth: {
+        impersonate: 'Acted as an account',
         login: 'Signed in',
         login_failed: 'Sign-in failed',
         mfa_failed: 'Second factor failed',
@@ -1609,7 +1616,16 @@ export default {
     failed: 'Failed',
     noOutput: 'No output yet.',
   },
+  impersonation: {
+    title: 'Act as {user}?',
+    body: 'For an hour you see and do what they may, except change how they sign in. Everything you do is recorded as done by you on their behalf. You come back to your own account when you stop.',
+    start: 'Act as this account',
+    stop: 'Stop acting as them',
+    acting: 'You, {by}, are acting as {user} until {until}. What you do is recorded as yours.',
+  },
   errors: {
+    impersonating: 'Only the account’s own person may do this, not someone acting as them.',
+    impersonation_beyond: 'That account holds permissions you do not, so you cannot act as it.',
     plugin_disabled: 'This plugin is turned off.',
     object_storage_unset: 'No object store is set: set one under Settings → Object storage.',
     object_storage_unreachable: 'The object store does not answer.',

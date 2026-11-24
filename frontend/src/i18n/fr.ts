@@ -193,6 +193,11 @@ export default {
   },
   theme: { label: 'Thème', system: 'Système', light: 'Clair', dark: 'Sombre' },
   auth: {
+    accounts: {
+      switch: 'Passer à',
+      add: 'Se connecter à un autre compte',
+      continue: 'Continuer en tant que',
+    },
     secondFactor: "Confirmez qu'il s'agit bien de vous avec votre second facteur.",
     usePasskey: "Utiliser une clé d'accès ou de sécurité",
     totpCode: "Code de votre application d'authentification",
@@ -641,6 +646,7 @@ export default {
     unblocked: '{name} peut se reconnecter',
   },
   audit: {
+    actingFor: '{by} pour {actor}',
     search: 'Rechercher un acteur ou une cible',
     time: 'Date',
     actor: 'Acteur',
@@ -677,6 +683,7 @@ export default {
       },
       role: { create: 'Rôle créé', update: 'Rôle modifié', delete: 'Rôle supprimé' },
       auth: {
+        impersonate: 'A agi en tant qu’un compte',
         login: 'Connexion',
         login_failed: 'Échec de connexion',
         mfa_failed: 'Échec du second facteur',
@@ -1642,7 +1649,19 @@ export default {
     failed: 'Échouée',
     noOutput: 'Pas encore de sortie.',
   },
+  impersonation: {
+    title: 'Agir en tant que {user} ?',
+    body: 'Pendant une heure, vous voyez et faites ce qu’il peut, sauf changer sa façon de se connecter. Tout ce que vous faites est enregistré comme fait par vous en son nom. Vous revenez à votre compte en arrêtant.',
+    start: 'Agir en tant que ce compte',
+    stop: 'Arrêter d’agir en son nom',
+    acting:
+      'Vous, {by}, agissez en tant que {user} jusqu’à {until}. Ce que vous faites est enregistré à votre nom.',
+  },
   errors: {
+    impersonating:
+      'Seule la personne du compte peut faire cela, pas quelqu’un qui agit en son nom.',
+    impersonation_beyond:
+      'Ce compte détient des permissions que vous n’avez pas : vous ne pouvez pas agir en son nom.',
     plugin_disabled: 'Cette extension est désactivée.',
     object_storage_unset:
       'Aucun stockage objet n’est défini : définissez-en un dans Réglages → Stockage objet.',

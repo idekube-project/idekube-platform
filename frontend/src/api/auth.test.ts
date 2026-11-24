@@ -1,5 +1,16 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import { clearTokens, getAccessToken, refresh, setTokens, signedIn } from './auth'
+import {
+  accounts,
+  clearTokens,
+  getAccessToken,
+  logout,
+  park,
+  refresh,
+  remember,
+  setTokens,
+  signedIn,
+  switchTo,
+} from './auth'
 
 const tokens = (n: number) => ({
   access_token: `access-${n}`,
@@ -11,9 +22,23 @@ const tokens = (n: number) => ({
 const respond = (status: number, body: unknown) =>
   Promise.resolve(new Response(JSON.stringify(body), { status }))
 
+const me = (id: string, impersonator?: string) =>
+  ({
+    id,
+    username: id,
+    display_name: '',
+    avatar_url: null,
+    impersonator: impersonator ? { id: impersonator, username: impersonator, until: '' } : null,
+  }) as unknown as Parameters<typeof remember>[0]
+
+const assign = vi.fn()
+
 beforeEach(() => {
+  localStorage.clear()
   clearTokens()
   vi.restoreAllMocks()
+  assign.mockReset()
+  vi.stubGlobal('location', { ...window.location, assign })
 })
 
 test('concurrent refreshes share one rotation', async () => {
@@ -107,4 +132,42 @@ test('another tab signing out signs this one out', () => {
 
   expect(signedIn.value).toBe(false)
   expect(getAccessToken()).toBeNull()
+})
+
+test('accounts set aside wait with their sessions, to be switched back to', () => {
+  setTokens(tokens(1))
+  remember(me('ada'))
+  park()
+  expect(signedIn.value).toBe(false)
+  setTokens(tokens(2))
+  remember(me('bob'))
+
+  expect(accounts.value.map((a) => [a.id, a.refresh])).toEqual([
+    ['ada', 'refresh-1'],
+    ['bob', undefined],
+  ])
+
+  switchTo('ada', '/workspaces')
+  expect(localStorage.getItem('idekube.refresh')).toBe('refresh-1')
+  expect(localStorage.getItem('idekube.account')).toBe('ada')
+  expect(accounts.value.find((a) => a.id === 'bob')?.refresh).toBe('refresh-2')
+  expect(assign).toHaveBeenCalledWith('/workspaces')
+})
+
+test('signing out of an impersonation comes back to whoever acted', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(() => respond(200, {}))
+  setTokens(tokens(1))
+  remember(me('ada'))
+  park()
+  setTokens(tokens(2))
+  remember(me('cleo'))
+  park()
+  setTokens(tokens(3))
+  remember(me('bob', 'cleo'))
+
+  await logout()
+
+  expect(localStorage.getItem('idekube.account')).toBe('cleo')
+  expect(localStorage.getItem('idekube.refresh')).toBe('refresh-2')
+  expect(accounts.value.map((a) => a.id)).toEqual(['ada', 'cleo'])
 })

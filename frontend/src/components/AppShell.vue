@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { metaQuery } from '@/api/query'
 import AppSidebar from '@/components/AppSidebar.vue'
+import ImpersonationBanner from '@/components/ImpersonationBanner.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
 import PreferenceMenus from '@/components/PreferenceMenus.vue'
 import { Separator } from '@/components/ui/separator'
@@ -31,6 +32,7 @@ const { data: meta } = useQuery(metaQuery)
         <ModuleSlot name="header" />
         <PreferenceMenus />
       </header>
+      <ImpersonationBanner />
       <p
         v-if="meta?.system.announcement"
         class="bg-info/10 text-info flex items-start gap-2.5 border-b px-4 py-2.5 lg:px-6"

@@ -179,6 +179,11 @@ export default {
   },
   theme: { label: '主题', system: '跟随系统', light: '浅色', dark: '深色' },
   auth: {
+    accounts: {
+      switch: '切换到',
+      add: '登录其他账号',
+      continue: '继续使用',
+    },
     secondFactor: '请用第二验证因素确认是你本人。',
     usePasskey: '使用通行密钥或安全密钥',
     totpCode: '验证器应用中的验证码',
@@ -586,6 +591,7 @@ export default {
     unblocked: '{name} 已可以重新登录',
   },
   audit: {
+    actingFor: '{by} 代 {actor}',
     search: '搜索操作者或对象',
     time: '时间',
     actor: '操作者',
@@ -622,6 +628,7 @@ export default {
       },
       role: { create: '创建角色', update: '修改角色', delete: '删除角色' },
       auth: {
+        impersonate: '以他人身份操作',
         login: '登录',
         login_failed: '登录失败',
         mfa_failed: '第二验证因素失败',
@@ -1541,7 +1548,16 @@ export default {
     failed: '失败',
     noOutput: '还没有输出。',
   },
+  impersonation: {
+    title: '以 {user} 的身份操作？',
+    body: '接下来一小时内，你能看到和操作对方权限范围内的一切，但不能修改对方的登录方式。你的所有操作都会记录为由你代对方完成。结束后回到你自己的账号。',
+    start: '以此账号身份操作',
+    stop: '结束模拟',
+    acting: '你（{by}）正在以 {user} 的身份操作，至 {until} 结束。所有操作都会记录在你名下。',
+  },
   errors: {
+    impersonating: '只有账号本人可以执行此操作，模拟登录时不可以。',
+    impersonation_beyond: '该账号拥有你没有的权限，你不能以它的身份操作。',
     plugin_disabled: '该插件已关闭。',
     object_storage_unset: '尚未设置对象存储，请在 设置 → 对象存储 中设置。',
     object_storage_unreachable: '对象存储没有应答。',
