@@ -33,13 +33,12 @@ test('workspaces outlive the replicas and agents that serve them @failures', asy
   await open()
 
   await test.step('losing a control-plane replica keeps the editor and the reconciler going', async () => {
-    // The replica that holds the agent's link.
-    const holder = ['idekube-apiserver-0', 'idekube-apiserver-1'].find((pod) => {
-      const events = kubectl('logs', pod, '-c', 'apiserver')
-        .split('\n')
-        .filter((l) => /"agent (dis)?connected".*"worker":"local"/.test(l))
-      return /"agent connected"/.test(events.at(-1) ?? '')
-    })
+    // A replica that holds a link of the local worker's agents, as the
+    // platform tells: logs of a long-running replica no longer go back to
+    // when the agent connected.
+    const holder: string | undefined = (await platform.worker('local')).agents.find(
+      (agent: { connected: boolean; replica: string }) => agent.connected,
+    )?.replica
     expect(holder, 'a replica that holds the link').toBeTruthy()
     kubectl('delete', 'pod', holder!, '--wait=false')
     await until('the agent linked again', () => /connected to the control plane/.test(agentLog()), 90)
