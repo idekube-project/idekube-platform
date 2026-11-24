@@ -43,9 +43,10 @@ const (
 	Topic = "jobs"
 	// Published when a running job is cancelled, for its replica to stop it.
 	CheckTopic = "jobs.check"
-	Poll       = 2 * time.Second
+	Poll       = 10 * time.Second
 	Lease      = 30 * time.Second
 
+	pruneInterval   = time.Minute
 	defaultAttempts = 5
 	defaultTimeout  = 10 * time.Minute
 	firstBackoff    = 10 * time.Second
@@ -135,6 +136,12 @@ type Runner struct {
 	// are handed back to the queue.
 	Grace time.Duration
 	log   *slog.Logger
+
+	schedMu        sync.Mutex
+	syncedOff      []string
+	offSynced      bool
+	lastPrune      time.Time
+	syncedPeriodic []string
 }
 
 func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, worker string) *Runner {
@@ -192,13 +199,31 @@ func (r *Runner) prune(ctx context.Context) error {
 			off = append(off, name)
 		}
 	}
+	slices.Sort(off)
 	if len(off) == 0 {
+		r.schedMu.Lock()
+		r.syncedOff = nil
+		r.offSynced = true
+		r.schedMu.Unlock()
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `
+	r.schedMu.Lock()
+	need := !r.offSynced || !slices.Equal(r.syncedOff, off) || time.Since(r.lastPrune) >= pruneInterval
+	r.schedMu.Unlock()
+	if !need {
+		return nil
+	}
+	if _, err := r.pool.Exec(ctx, `
 		UPDATE jobs SET status = 'failed', error = 'its plugin was turned off', finished_at = now()
-		WHERE status = 'queued' AND kind = ANY($1)`, off)
-	return err
+		WHERE status = 'queued' AND kind = ANY($1)`, off); err != nil {
+		return err
+	}
+	r.schedMu.Lock()
+	r.syncedOff = off
+	r.offSynced = true
+	r.lastPrune = time.Now()
+	r.schedMu.Unlock()
+	return nil
 }
 
 // Enqueue adds a job in the caller's transaction, so that it exists exactly
@@ -258,14 +283,36 @@ func (r *Runner) Schedule(ctx context.Context) error {
 		}
 	}
 	if len(periodic) == 0 {
+		r.schedMu.Lock()
+		r.syncedPeriodic = nil
+		r.schedMu.Unlock()
 		return nil
 	}
-	return db.In(ctx, r.pool, func(tx *db.Tx) error {
-		names := slices.Collect(maps.Keys(periodic))
-		if _, err := tx.Exec(ctx, `
+	names := slices.Sorted(maps.Keys(periodic))
+	r.schedMu.Lock()
+	needSync := !slices.Equal(r.syncedPeriodic, names)
+	r.schedMu.Unlock()
+	if needSync {
+		if _, err := r.pool.Exec(ctx, `
 			INSERT INTO job_schedules (kind) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, names); err != nil {
 			return err
 		}
+		r.schedMu.Lock()
+		r.syncedPeriodic = names
+		r.schedMu.Unlock()
+	}
+	var anyDue bool
+	if err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM job_schedules
+			WHERE kind = ANY($1) AND enabled AND next_run_at <= now()
+		)`, names).Scan(&anyDue); err != nil {
+		return err
+	}
+	if !anyDue {
+		return nil
+	}
+	return db.In(ctx, r.pool, func(tx *db.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT kind, interval_s FROM job_schedules
 			WHERE kind = ANY($1) AND enabled AND next_run_at <= now()
@@ -316,18 +363,23 @@ type claim struct {
 // Claim leases up to n jobs that are due, or whose lease expired. A keyed
 // job waits while another of its key runs.
 func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
+	names := r.names()
+	if len(names) == 0 {
+		return nil, nil
+	}
 	rows, err := r.pool.Query(ctx, `
 		UPDATE jobs SET status = 'running', attempts = attempts + 1, worker = $3, error = '',
 			lease_until = now() + make_interval(secs => $4), started_at = now()
 		WHERE id IN (
 			SELECT j.id FROM jobs j
 			WHERE j.kind = ANY($1) AND (
-				j.status = 'queued' AND j.run_at <= now()
-					AND (j.key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.status = 'running'))
-				OR j.status = 'running' AND j.lease_until < now())
+				(j.status = 'queued' AND j.run_at <= now()
+					AND (j.key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.status = 'running')))
+				OR (j.status = 'running' AND j.lease_until < now())
+			)
 			ORDER BY j.run_at LIMIT $2 FOR UPDATE SKIP LOCKED
 		)
-		RETURNING id, kind, payload, attempts, max_attempts`, r.names(), n, r.worker, Lease.Seconds())
+		RETURNING id, kind, payload, attempts, max_attempts`, names, n, r.worker, Lease.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +391,9 @@ func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 
 // Renew extends the leases of running jobs; a cancelled job is no longer held.
 func (r *Runner) Renew(ctx context.Context, held []claim) ([]claim, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
 	ids, attempts := make([]int64, len(held)), make([]int32, len(held))
 	for i, c := range held {
 		ids[i], attempts[i] = c.ID, c.Attempt
@@ -351,11 +406,21 @@ func (r *Runner) Renew(ctx context.Context, held []claim) ([]claim, error) {
 	if err != nil {
 		return nil, err
 	}
-	still, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
+	still := make(map[int64]struct{}, len(held))
+	var id int64
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		still[id] = struct{}{}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(held), func(c claim) bool { return !slices.Contains(still, c.ID) }), nil
+	kept := make([]claim, 0, len(still))
+	for _, c := range held {
+		if _, ok := still[c.ID]; ok {
+			kept = append(kept, c)
+		}
+	}
+	return kept, nil
 }
 
 // superseded is what a job that would be queued again ends with when a job

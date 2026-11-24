@@ -86,7 +86,7 @@ type Loop[T any] struct {
 func New[T any](name string, queue Queue[T], slots func() int, lease time.Duration, timeout func(T) time.Duration) *Loop[T] {
 	return &Loop[T]{
 		Name: name, Queue: queue, Slots: slots, Lease: lease, Timeout: timeout,
-		Poll: 2 * time.Second, Grace: 15 * time.Second,
+		Poll: 10 * time.Second, Grace: 15 * time.Second,
 		wake: make(chan struct{}, 1), check: make(chan struct{}, 1), log: logging.For(name),
 	}
 }

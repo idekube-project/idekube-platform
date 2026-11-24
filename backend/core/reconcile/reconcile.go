@@ -33,7 +33,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -166,14 +165,18 @@ func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
 }
 
 func tokens(rows []*Claimed) (ids []string, claims []int32) {
-	for _, c := range rows {
-		ids, claims = append(ids, c.ID), append(claims, c.Claims)
+	ids, claims = make([]string, len(rows)), make([]int32, len(rows))
+	for i, c := range rows {
+		ids[i], claims[i] = c.ID, c.Claims
 	}
 	return ids, claims
 }
 
 // Renew extends the leases of rows being handled.
 func (r *Reconciler) Renew(ctx context.Context, held []*Claimed) ([]*Claimed, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
 	ids, claims := tokens(held)
 	table := pgx.Identifier{r.Table}.Sanitize()
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
@@ -184,11 +187,21 @@ func (r *Reconciler) Renew(ctx context.Context, held []*Claimed) ([]*Claimed, er
 	if err != nil {
 		return nil, err
 	}
-	still, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	still := make(map[string]struct{}, len(held))
+	var id string
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		still[id] = struct{}{}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(held), func(c *Claimed) bool { return !slices.Contains(still, c.ID) }), nil
+	kept := make([]*Claimed, 0, len(still))
+	for _, c := range held {
+		if _, ok := still[c.ID]; ok {
+			kept = append(kept, c)
+		}
+	}
+	return kept, nil
 }
 
 // Release lets rows a stopping replica cut short go, due at once.
