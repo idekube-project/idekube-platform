@@ -1,6 +1,5 @@
 import type { Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
-import type { Locale } from '@/i18n'
 
 /**
  * Where a module's components appear in the platform's pages.
@@ -67,7 +66,6 @@ export interface ModuleDefinition {
   paint?: (told: never) => Paint | undefined
   /** Tabs of the profile page. */
   profileTabs?: ModuleTab[]
-  messages?: Partial<Record<Locale, Record<string, unknown>>>
 }
 
 export const defineModule = (module: ModuleDefinition) => module

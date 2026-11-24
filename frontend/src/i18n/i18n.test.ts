@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { errorCodes, errorFamilies } from '@/api/errorCodes'
 import { auditActionValues, notificationKindValues } from '@/api/schema'
 import { modules as definitions } from '@/modules'
@@ -166,4 +166,40 @@ test('every pattern is worded', async () => {
   expect([...patterns].filter((pattern) => !forms[pattern])).toEqual([])
   const words = new Set(keys({ rules: en.form.rules }))
   expect(Object.values(forms).filter((form) => !words.has(`rules.${form}`))).toEqual([])
+})
+
+test('loadLocale loads only the active locale and merges module messages on demand', async () => {
+  vi.resetModules()
+  const { i18n, loadLocale, locale } = await import('./index')
+  expect(i18n.global.availableLocales).toEqual([])
+
+  expect(await loadLocale('zh')).toBe('zh')
+  expect(i18n.global.locale.value).toBe('zh')
+  expect(locale.value).toBe('zh')
+  expect(document.documentElement.lang).toBe('zh')
+  expect(i18n.global.availableLocales).toEqual(['zh'])
+  expect(i18n.global.t('common.save')).toBe(zh.common.save)
+  expect(i18n.global.te('modules.git.nav.git')).toBe(true)
+
+  expect(await loadLocale('fr')).toBe('fr')
+  expect(i18n.global.locale.value).toBe('fr')
+  expect(i18n.global.availableLocales).toEqual(['fr', 'zh'])
+  expect(i18n.global.t('common.save')).toBe(fr.common.save)
+})
+
+test('loadLocale falls back to English when loading a locale fails', async () => {
+  vi.resetModules()
+  vi.doMock('./fr', () => {
+    throw new Error('chunk failed')
+  })
+  try {
+    const { i18n, loadLocale, locale } = await import('./index')
+    expect(await loadLocale('fr')).toBe('en')
+    expect(i18n.global.locale.value).toBe('en')
+    expect(locale.value).toBe('en')
+    expect(i18n.global.t('common.save')).toBe(en.common.save)
+  } finally {
+    vi.doUnmock('./fr')
+    vi.resetModules()
+  }
 })

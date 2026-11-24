@@ -1,8 +1,29 @@
+const numberFormatters = new Map<string, Intl.NumberFormat>()
+const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>()
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function cached<T>(cache: Map<string, T>, key: string, create: () => T): T {
+  let formatter = cache.get(key)
+  if (!formatter) {
+    formatter = create()
+    cache.set(key, formatter)
+  }
+  return formatter
+}
+
 export const number = (value: number, locale: string, digits = 1) =>
-  new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(value)
+  cached(
+    numberFormatters,
+    `${locale}\0digits:${digits}`,
+    () => new Intl.NumberFormat(locale, { maximumFractionDigits: digits }),
+  ).format(value)
 
 const withUnit = (value: number, unit: string, locale: string) =>
-  new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(value)
+  cached(
+    numberFormatters,
+    `${locale}\0unit:${unit}`,
+    () => new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }),
+  ).format(value)
 
 export const cores = (cpu_m: number, locale = 'en') => number(cpu_m / 1000, locale, 2)
 
@@ -54,19 +75,21 @@ export function relativeTime(iso: string, locale = 'en', now = Date.now()): stri
     'second',
     1,
   ]
-  return new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' }).format(
-    Math.trunc(seconds / length),
-    unit,
-  )
+  return cached(
+    relativeFormatters,
+    `${locale}\0short`,
+    () => new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' }),
+  ).format(Math.trunc(seconds / length), unit)
 }
 
 export const dateTime = (iso: string, locale = 'en') =>
-  new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(
-    new Date(iso),
-  )
+  cached(
+    dateTimeFormatters,
+    `${locale}\0medium`,
+    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }),
+  ).format(new Date(iso))
 
-export const credits = (value: number, locale = 'en') =>
-  new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)
+export const credits = (value: number, locale = 'en') => number(value, locale, 2)
 
 export const mbToGb = (mb: number) => Math.round((mb / 1024) * 100) / 100
 export const gbToMb = (gb: number) => Math.round(gb * 1024)

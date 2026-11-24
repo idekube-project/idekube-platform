@@ -20,3 +20,26 @@ export const modules: (ModuleDefinition & { plugin: boolean })[] = [
     true,
   ),
 ]
+
+export type ModuleMessages = Record<string, unknown> & {
+  errors?: Record<string, unknown>
+  phase?: Record<string, unknown>
+  notices?: Record<string, unknown>
+}
+
+const messageLoaders = import.meta.glob<ModuleMessages>(
+  ['./*/messages/*.ts', '../plugins/*/messages/*.ts'],
+  { import: 'default' },
+)
+
+/** Loads only the active locale's messages across all modules and plugins. */
+export async function loadModuleMessages(locale: string): Promise<Record<string, ModuleMessages>> {
+  const entries = await Promise.all(
+    Object.entries(messageLoaders).flatMap(([path, load]) => {
+      const match = path.match(/\/([^/]+)\/messages\/(\w+)\.ts$/)
+      if (!match || match[2] !== locale) return []
+      return [load().then((own) => [match[1]!, own] as const)]
+    }),
+  )
+  return Object.fromEntries(entries)
+}

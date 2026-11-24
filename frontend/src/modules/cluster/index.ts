@@ -1,9 +1,6 @@
 import { Boxes } from 'lucide-vue-next'
 import { defineAsyncComponent } from 'vue'
 import { defineModule } from '@/modules/types'
-import en from './messages/en'
-import fr from './messages/fr'
-import zh from './messages/zh'
 
 export default defineModule({
   name: 'cluster',
@@ -32,5 +29,4 @@ export default defineModule({
     'workspace.detail': defineAsyncComponent(() => import('./NodeSection.vue')),
   },
   settings: { group: 'resources' },
-  messages: { en, zh, fr },
 })

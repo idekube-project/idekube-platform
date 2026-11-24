@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { expect, test } from 'vitest'
-import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
+import { beforeAll, expect, test, vi } from 'vitest'
+import { loadLocale } from '@/i18n'
+import { cores, dateTime, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
 import { rules, violation } from './rules'
 import { blank, changes, fields, shown, type JsonSchema } from './schemaForm'
@@ -146,6 +147,8 @@ test('every unit of a setting is known', () => {
   expect(units.filter((unit) => !(unit in SCALES))).toEqual([])
 })
 
+beforeAll(() => loadLocale('en'))
+
 test('a value is told what is wrong with it under its rule, an empty one nothing', () => {
   expect(violation('', rules.label)).toBeUndefined()
   expect(violation('gpu-a100', rules.label)).toBeUndefined()
@@ -154,4 +157,31 @@ test('a value is told what is wrong with it under its rule, an empty one nothing
   expect(violation('a'.repeat(64), rules.label)).toMatch(/63/)
   expect(violation('ada.admin@lab', rules.username)).toBeUndefined()
   expect(violation('/data dir', rules.absolutePath)).toMatch(/absolute/)
+})
+
+test('Intl formatters are cached per locale and options', () => {
+  const numberSpy = vi.spyOn(Intl, 'NumberFormat')
+  const dateSpy = vi.spyOn(Intl, 'DateTimeFormat')
+  const relativeSpy = vi.spyOn(Intl, 'RelativeTimeFormat')
+  try {
+    const now = Date.parse('2026-01-02T00:00:00Z')
+    // Warm the cache once for an isolated locale tag so counts are deterministic.
+    cores(1000, 'en-GB')
+    dateTime('2026-01-02T00:00:00Z', 'en-GB')
+    relativeTime('2026-01-01T22:00:00Z', 'en-GB', now)
+    numberSpy.mockClear()
+    dateSpy.mockClear()
+    relativeSpy.mockClear()
+
+    cores(2500, 'en-GB')
+    dateTime('2026-01-03T00:00:00Z', 'en-GB')
+    relativeTime('2026-01-01T20:00:00Z', 'en-GB', now)
+    expect(numberSpy).not.toHaveBeenCalled()
+    expect(dateSpy).not.toHaveBeenCalled()
+    expect(relativeSpy).not.toHaveBeenCalled()
+  } finally {
+    numberSpy.mockRestore()
+    dateSpy.mockRestore()
+    relativeSpy.mockRestore()
+  }
 })

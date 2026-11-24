@@ -1,9 +1,6 @@
 import { GraduationCap } from 'lucide-vue-next'
 import { defineAsyncComponent } from 'vue'
 import { defineModule } from '@/modules/types'
-import en from './messages/en'
-import fr from './messages/fr'
-import zh from './messages/zh'
 
 export default defineModule({
   name: 'canvas',
@@ -33,5 +30,4 @@ export default defineModule({
   profileTabs: [
     { value: 'canvas', component: defineAsyncComponent(() => import('./Connections.vue')) },
   ],
-  messages: { en, zh, fr },
 })
