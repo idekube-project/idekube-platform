@@ -81,20 +81,23 @@ func (q *fifo) each(ctx context.Context, f func(*workerv1.Frame)) {
 	}
 }
 
+type entry struct {
+	frame *workerv1.Frame
+	size  int
+	owned bool
+	seen  map[[2]string]struct{}
+}
+
 type lane struct {
-	frames []*workerv1.Frame
-	sizes  []int
-	bytes  int
+	entries []entry
+	bytes   int
 }
 
 func (l *lane) add(frame *workerv1.Frame, max int) error {
 	size := proto.Size(frame)
 	if notice(frame) {
-		for i, waiting := range l.frames {
-			if merged, ok := merge(waiting, frame); ok {
-				size := proto.Size(merged)
-				l.bytes += size - l.sizes[i]
-				l.frames[i], l.sizes[i] = merged, size
+		for i := range l.entries {
+			if l.mergeAt(i, frame, size) {
 				return nil
 			}
 		}
@@ -102,68 +105,135 @@ func (l *lane) add(frame *workerv1.Frame, max int) error {
 	if max > 0 && l.bytes+size > max {
 		return ErrBusy
 	}
-	l.frames = append(l.frames, frame)
-	l.sizes = append(l.sizes, size)
+	l.entries = append(l.entries, entry{frame: frame, size: size})
 	l.bytes += size
 	return nil
 }
 
 func (l *lane) take() (*workerv1.Frame, bool) {
-	if len(l.frames) == 0 {
+	if len(l.entries) == 0 {
 		return nil, false
 	}
-	frame := l.frames[0]
-	l.bytes -= l.sizes[0]
-	l.frames, l.sizes = l.frames[1:], l.sizes[1:]
-	return frame, true
+	e := l.entries[0]
+	l.bytes -= e.size
+	l.entries[0] = entry{}
+	l.entries = l.entries[1:]
+	if len(l.entries) == 0 {
+		l.entries = nil
+	}
+	return e.frame, true
 }
 
 func notice(frame *workerv1.Frame) bool {
 	return frame.Id == 0 && frame.ReplyTo == 0 && frame.Cancel == 0
 }
 
-// merge folds a notice into one of the same kind still waiting, when what
-// it tells is a state, of which the latest is all that matters, or adds up.
-func merge(waiting, next *workerv1.Frame) (*workerv1.Frame, bool) {
-	if !notice(waiting) {
-		return nil, false
+// mergeAt folds next into the waiting notice at index i when what it tells
+// is a state, of which the latest is all that matters, or adds up.
+func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
+	e := &l.entries[i]
+	if !notice(e.frame) {
+		return false
 	}
 	switch body := next.Body.(type) {
 	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions, *workerv1.Frame_Health:
-		if kind(waiting) == kind(next) {
-			return next, true
+		if kind(e.frame) == kind(next) {
+			l.bytes += nextSize - e.size
+			*e = entry{frame: next, size: nextSize}
+			return true
 		}
 	case *workerv1.Frame_Activity:
-		if earlier := waiting.GetActivity(); earlier != nil {
-			bytes := maps.Clone(earlier.Bytes)
-			if bytes == nil {
-				bytes = map[string]uint64{}
-			}
-			for id, n := range body.Activity.Bytes {
-				bytes[id] += n
-			}
-			return &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: bytes}}}, true
+		earlier := e.frame.GetActivity()
+		if earlier == nil {
+			return false
 		}
+		var dst map[string]uint64
+		if !e.owned {
+			dst = maps.Clone(earlier.Bytes)
+			if dst == nil {
+				dst = make(map[string]uint64, len(body.Activity.Bytes))
+			}
+			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: dst}}}
+			e.owned = true
+		} else {
+			dst = earlier.Bytes
+			if dst == nil {
+				dst = make(map[string]uint64, len(body.Activity.Bytes))
+				earlier.Bytes = dst
+			}
+		}
+		for id, n := range body.Activity.Bytes {
+			dst[id] += n
+		}
+		size := proto.Size(e.frame)
+		l.bytes += size - e.size
+		e.size = size
+		return true
 	case *workerv1.Frame_Logs:
-		if earlier := waiting.GetLogs(); earlier != nil {
-			return &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
-				Lines: append(append([]*workerv1.LogLine{}, earlier.Lines...), body.Logs.Lines...), Dropped: earlier.Dropped + body.Logs.Dropped,
-			}}}, true
+		earlier := e.frame.GetLogs()
+		if earlier == nil {
+			return false
 		}
+		if !e.owned {
+			lines := make([]*workerv1.LogLine, len(earlier.Lines), len(earlier.Lines)+len(body.Logs.Lines))
+			copy(lines, earlier.Lines)
+			lines = append(lines, body.Logs.Lines...)
+			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+				Lines: lines, Dropped: earlier.Dropped + body.Logs.Dropped,
+			}}}
+			e.owned = true
+			size := proto.Size(e.frame)
+			l.bytes += size - e.size
+			e.size = size
+			return true
+		}
+		earlier.Lines = append(earlier.Lines, body.Logs.Lines...)
+		earlier.Dropped += body.Logs.Dropped
+		delta := proto.Size(&workerv1.Logs{Lines: body.Logs.Lines})
+		e.size += delta
+		l.bytes += delta
+		return true
 	case *workerv1.Frame_Changed:
-		if earlier := waiting.GetChanged(); earlier != nil {
-			objects := append([]*workerv1.Object{}, earlier.Objects...)
-			seen := make(map[[2]string]bool, len(objects))
+		earlier := e.frame.GetChanged()
+		if earlier == nil {
+			return false
+		}
+		if !e.owned {
+			objects := make([]*workerv1.Object, len(earlier.Objects), len(earlier.Objects)+len(body.Changed.Objects))
+			copy(objects, earlier.Objects)
+			seen := make(map[[2]string]struct{}, len(objects)+len(body.Changed.Objects))
 			for _, o := range objects {
-				seen[[2]string{o.Kind, o.Id}] = true
+				seen[[2]string{o.Kind, o.Id}] = struct{}{}
 			}
 			for _, o := range body.Changed.Objects {
-				if !seen[[2]string{o.Kind, o.Id}] {
+				key := [2]string{o.Kind, o.Id}
+				if _, ok := seen[key]; !ok {
+					seen[key] = struct{}{}
 					objects = append(objects, o)
 				}
 			}
-			return &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}, true
+			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}
+			e.owned = true
+			e.seen = seen
+			size := proto.Size(e.frame)
+			l.bytes += size - e.size
+			e.size = size
+			return true
 		}
+		before := len(earlier.Objects)
+		for _, o := range body.Changed.Objects {
+			key := [2]string{o.Kind, o.Id}
+			if _, ok := e.seen[key]; !ok {
+				e.seen[key] = struct{}{}
+				earlier.Objects = append(earlier.Objects, o)
+			}
+		}
+		if added := earlier.Objects[before:]; len(added) > 0 {
+			delta := proto.Size(&workerv1.Changed{Objects: added})
+			e.size += delta
+			l.bytes += delta
+		}
+		return true
 	}
-	return nil, false
+	return false
 }

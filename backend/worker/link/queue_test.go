@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -103,4 +104,74 @@ func TestEachStopsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	q.each(ctx, func(*workerv1.Frame) { t.Error("handed a frame after its context ended") })
+}
+
+func TestLogsAndChangedBurstMergeWithoutMutatingCallers(t *testing.T) {
+	q := newFIFO(MaxQueued)
+	firstLogs := &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+		Lines: []*workerv1.LogLine{{Message: "line-0"}}, Dropped: 1,
+	}}}
+	firstChanged := &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "w-0"}},
+	}}}
+	if err := q.push(firstLogs, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.push(firstChanged, false); err != nil {
+		t.Fatal(err)
+	}
+	const n = 2000
+	for i := 1; i < n; i++ {
+		id := strconv.Itoa(i)
+		if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+			Lines: []*workerv1.LogLine{{Message: "line-" + id}}, Dropped: 1,
+		}}}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+			Objects: []*workerv1.Object{
+				{Kind: "workspace", Id: "w-0"},
+				{Kind: "workspace", Id: "w-" + id},
+			},
+		}}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(firstLogs.GetLogs().GetLines()) != 1 || len(firstChanged.GetChanged().GetObjects()) != 1 {
+		t.Fatal("merging mutated the caller's original frame")
+	}
+	frames := drain(q)
+	if len(frames) != 2 {
+		t.Fatalf("got %d frames, want 2", len(frames))
+	}
+	logs := frames[0].GetLogs()
+	if len(logs.GetLines()) != n || logs.GetDropped() != n || logs.GetLines()[n-1].GetMessage() != "line-1999" {
+		t.Fatalf("merged logs: len=%d dropped=%d", len(logs.GetLines()), logs.GetDropped())
+	}
+	changed := frames[1].GetChanged().GetObjects()
+	if len(changed) != n || changed[0].GetId() != "w-0" || changed[n-1].GetId() != "w-1999" {
+		t.Fatalf("merged changed: len=%d", len(changed))
+	}
+	if q.rest.bytes != 0 || cap(q.rest.entries) != 0 {
+		t.Fatalf("lane not reset after drain: bytes=%d cap=%d", q.rest.bytes, cap(q.rest.entries))
+	}
+}
+
+func TestLaneTakeResetsBackingSliceAfterSpike(t *testing.T) {
+	q := newFIFO(MaxQueued)
+	for i := range 256 {
+		if err := q.push(command(strconv.Itoa(i)), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cap(q.rest.entries) < 256 {
+		t.Fatalf("unexpected cap %d", cap(q.rest.entries))
+	}
+	frames := drain(q)
+	if len(frames) != 256 {
+		t.Fatalf("got %d frames", len(frames))
+	}
+	if q.rest.bytes != 0 || len(q.rest.entries) != 0 || cap(q.rest.entries) != 0 {
+		t.Fatalf("lane retained spike backing array: bytes=%d len=%d cap=%d", q.rest.bytes, len(q.rest.entries), cap(q.rest.entries))
+	}
 }
