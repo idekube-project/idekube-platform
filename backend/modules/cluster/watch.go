@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -34,6 +36,30 @@ func stopping(c store.WatchedRow, idle time.Duration, now time.Time) string {
 	return ""
 }
 
+func shorterDuration(timeoutS int32, maxIdle time.Duration) time.Duration {
+	d := time.Duration(timeoutS) * time.Second
+	if d == 0 || maxIdle != 0 && maxIdle < d {
+		return maxIdle
+	}
+	return d
+}
+
+func idleCache(lookup func(uuid.UUID) (time.Duration, error)) func(uuid.UUID, int32) (time.Duration, error) {
+	maxByTeam := map[uuid.UUID]time.Duration{}
+	return func(teamID uuid.UUID, timeoutS int32) (time.Duration, error) {
+		maxIdle, ok := maxByTeam[teamID]
+		if !ok {
+			var err error
+			maxIdle, err = lookup(teamID)
+			if err != nil {
+				return 0, err
+			}
+			maxByTeam[teamID] = maxIdle
+		}
+		return shorterDuration(timeoutS, maxIdle), nil
+	}
+}
+
 // watch stops whole the clusters whose nodes did not all get to run in time,
 // that nobody used for their idle timeout, or that lost a node to the
 // platform, each in a transaction of its own; and forgets those whose nodes
@@ -44,9 +70,12 @@ func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 	if err != nil {
 		return err
 	}
+	idleFor := idleCache(func(teamID uuid.UUID) (time.Duration, error) {
+		return c.workspaces.IdleAfter(ctx, c.d.Pool, teamID, 0)
+	})
 	var errs []error
 	for _, w := range watched {
-		idle, err := c.workspaces.IdleAfter(ctx, c.d.Pool, w.TeamID, w.IdleTimeoutS)
+		idle, err := idleFor(w.TeamID, w.IdleTimeoutS)
 		if err != nil {
 			errs = append(errs, err)
 			continue
