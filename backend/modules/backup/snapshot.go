@@ -89,7 +89,11 @@ func Take(ctx context.Context, pool *pgxpool.Pool, w io.Writer) (Manifest, error
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}()
 	// However big, the copy takes as long as it takes.
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
 		return Manifest{}, err
@@ -179,7 +183,11 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	if err != nil {
 		return m, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}()
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
 		return m, err
 	}
