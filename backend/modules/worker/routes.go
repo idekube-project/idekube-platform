@@ -240,30 +240,45 @@ func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
 	if err != nil {
 		return nil, err
 	}
+	byWorker := make(map[uuid.UUID][]store.ListAgentsRow, len(rows))
+	for _, a := range agents {
+		byWorker[a.WorkerAgent.WorkerID] = append(byWorker[a.WorkerAgent.WorkerID], a)
+	}
 	out := make([]listed, len(rows))
 	for i, row := range rows {
 		ws := loads[worker.Workspace][row.Worker.ID]
 		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running, load: ws,
-			volumes: loads[worker.Volume][row.Worker.ID].Count}
-		for _, a := range agents {
-			if a.WorkerAgent.WorkerID == row.Worker.ID {
-				out[i].agents = append(out[i].agents, a)
-			}
-		}
+			volumes: loads[worker.Volume][row.Worker.ID].Count, agents: byWorker[row.Worker.ID]}
 	}
 	return out, nil
 }
 
 func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (listed, error) {
-	rows, err := w.list(ctx, tx)
+	q := store.New(tx)
+	row, err := q.FindWorker(ctx, id)
+	if db.IsNotFound(err) {
+		return listed{}, apierr.NotFound("not_found", "worker not found")
+	}
 	if err != nil {
 		return listed{}, err
 	}
-	i := slices.IndexFunc(rows, func(r listed) bool { return r.Worker.ID == id })
-	if i < 0 {
-		return listed{}, apierr.NotFound("not_found", "worker not found")
+	loads, err := w.loadsOf(ctx, tx, id)
+	if err != nil {
+		return listed{}, err
 	}
-	return rows[i], nil
+	agentRows, err := q.ListWorkerAgents(ctx, id)
+	if err != nil {
+		return listed{}, err
+	}
+	agents := make([]store.ListAgentsRow, len(agentRows))
+	for i, a := range agentRows {
+		agents[i] = store.ListAgentsRow(a)
+	}
+	ws := loads[worker.Workspace]
+	return listed{
+		ListWorkersRow: store.ListWorkersRow(row), workspaces: ws.Count, running: ws.Running,
+		volumes: loads[worker.Volume].Count, agents: agents, load: ws,
+	}, nil
 }
 
 // LogLine is a line an agent of the worker logged, the latest first.
@@ -475,6 +490,7 @@ func (w *Workers) routes(a *api.API) {
 			if _, err := q.Resume(ctx, row.ID); err != nil {
 				return nil, err
 			}
+			r.Tx.OnCommit(func(context.Context) { w.invalidateState() })
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.resume", row.ID.String(),
 				audit.Detail{"name": row.Name, "reason": row.MaintenanceReason, "epoch": epoch}); err != nil {
@@ -527,7 +543,9 @@ func (w *Workers) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}/removing", "list_worker_removing"), api.Require(Read),
 		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[[]Held], error) {
-			if _, err := w.find(ctx, r.Tx, in.WorkerID); err != nil {
+			if _, err := store.New(r.Tx).GetWorker(ctx, in.WorkerID); db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			} else if err != nil {
 				return nil, err
 			}
 			out := []Held{}
@@ -554,16 +572,14 @@ func (w *Workers) routes(a *api.API) {
 			}
 		},
 		) (*struct{}, error) {
-			if _, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID); db.IsNotFound(err) {
+			row, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID)
+			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "worker not found")
-			} else if err != nil {
-				return nil, err
 			}
-			row, err := w.find(ctx, r.Tx, in.WorkerID)
 			if err != nil {
 				return nil, err
 			}
-			if row.Worker.SeenAt != nil && time.Since(*row.Worker.SeenAt) < silentFor {
+			if row.SeenAt != nil && time.Since(*row.SeenAt) < silentFor {
 				return nil, apierr.Conflict("worker_heard",
 					"the worker was heard from in the last %s: it removes what is deleted on its own", silentFor)
 			}

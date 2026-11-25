@@ -110,8 +110,9 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 			}
 			return out, err
 		},
-		Forget: w.forget,
-		Load:   w.loads,
+		Forget:  w.forget,
+		Load:    w.loads,
+		LoadOne: w.loadOne,
 	})
 	workers.Serve(fleet, w.sidecar)
 	workers.Serve(fleet, w.blob)
@@ -183,6 +184,23 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 		load := out[row.WorkerID]
 		load.Devices[row.Accelerator] = row.Devices
 		out[row.WorkerID] = load
+	}
+	return out, err
+}
+
+// loadOne is what the workspaces of a single worker hold.
+func (s *Workspaces) loadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
+	q2 := store.New(q)
+	row, err := q2.WorkerLoad(ctx, id)
+	if err != nil {
+		return workers.Load{}, err
+	}
+	out := workers.Load{
+		Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
+	}
+	devices, err := q2.WorkerDevicesOn(ctx, id)
+	for _, d := range devices {
+		out.Devices[d.Accelerator] = d.Devices
 	}
 	return out, err
 }

@@ -77,7 +77,13 @@ type Workers struct {
 	// What agents ask of this replica at once, across their links: half the
 	// database's connections, the others left to the API.
 	asking chan struct{}
+	// Cached worker_state row to avoid querying it on every agent heartbeat.
+	stateMu    sync.Mutex
+	stateCache store.StateRow
+	stateAt    time.Time
 }
+
+const stateTTL = 10 * time.Second
 
 func New(d *module.Deps) *Workers {
 	ctx, stop := context.WithCancel(context.Background())
@@ -96,8 +102,37 @@ func New(d *module.Deps) *Workers {
 	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)
+		d.Bus.Subscribe(RevisionsTopic, w.nudgeRevisions)
 	}
 	return w
+}
+
+func (w *Workers) state(ctx context.Context) (store.StateRow, error) {
+	w.stateMu.Lock()
+	if !w.stateAt.IsZero() && time.Since(w.stateAt) < stateTTL {
+		row := w.stateCache
+		w.stateMu.Unlock()
+		return row, nil
+	}
+	w.stateMu.Unlock()
+	return w.freshState(ctx)
+}
+
+func (w *Workers) freshState(ctx context.Context) (store.StateRow, error) {
+	row, err := store.New(w.d.Pool).State(ctx)
+	if err != nil {
+		return store.StateRow{}, err
+	}
+	w.stateMu.Lock()
+	w.stateCache, w.stateAt = row, time.Now()
+	w.stateMu.Unlock()
+	return row, nil
+}
+
+func (w *Workers) invalidateState() {
+	w.stateMu.Lock()
+	w.stateAt = time.Time{}
+	w.stateMu.Unlock()
 }
 
 // askers is how many requests of agents a replica serves at once: half its
@@ -357,11 +392,11 @@ func (w *Workers) assess(ctx context.Context, id uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		loads, err := w.loads(ctx, tx)
+		running, err := w.loadOf(ctx, tx, worker.Workspace, id)
 		if err != nil {
 			return err
 		}
-		lacks := shortfall(cfg, inv, loads[worker.Workspace][id])
+		lacks := shortfall(cfg, inv, running)
 		changed, err := store.New(tx).SetShortfall(ctx, store.SetShortfallParams{ID: id, Shortfall: lacks})
 		if err != nil || len(changed) == 0 || lacks == "" {
 			return err
@@ -405,13 +440,17 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not offered by the worker", unmet)
 	}
 	if len(need.Features) > 0 {
-		features, err := w.features(ctx, q)
+		agentFeatures, err := store.New(q).WorkerAgentFeatures(ctx, id)
 		if err != nil {
 			return cfg, err
 		}
-		if lacks := need.lacks(features, id); lacks != "" {
-			return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_outdated",
-				"the worker's agents do not have %s; upgrade them", lacks)
+		if agentFeatures.Connected {
+			for _, f := range need.Features {
+				if !slices.Contains(agentFeatures.Features, f.String()) {
+					return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_outdated",
+						"the worker's agents do not have %s; upgrade them", f.String())
+				}
+			}
 		}
 	}
 	if need.Volume {
@@ -421,11 +460,11 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	if err != nil {
 		return cfg, err
 	}
-	loads, err := w.loads(ctx, q)
+	running, err := w.loadOf(ctx, q, worker.Workspace, id)
 	if err != nil {
 		return cfg, err
 	}
-	if lacks := need.room(cfg, inv, loads[worker.Workspace][id]); lacks != "" {
+	if lacks := need.room(cfg, inv, running); lacks != "" {
 		return cfg, apierr.Conflict("worker_full", "the worker has no %s now", lacks)
 	}
 	return cfg, nil
@@ -583,6 +622,9 @@ func (w *Workers) Module() *module.Module {
 
 func (w *Workers) advanceEpoch(ctx context.Context, _ *jobs.Job) error {
 	_, err := store.New(w.d.Pool).AdvanceEpoch(ctx)
+	if err == nil {
+		w.invalidateState()
+	}
 	return err
 }
 

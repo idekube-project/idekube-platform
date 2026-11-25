@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -120,4 +121,18 @@ type revisionsRead struct {
 	digest store.RevisionsDigestRow
 	at     time.Time
 	told   *workerv1.Revisions
+}
+
+// NudgeRevisions wakes agent sessions across replicas once q commits (or now
+// if q is not a transaction) so they check for revised sidecar configurations.
+func (s *Workspaces) NudgeRevisions(q db.DBTX) {
+	publish := func(context.Context) { s.workers.NudgeRevisions() }
+	if s.d.Bus != nil {
+		publish = s.d.Bus.PublishAfter(workers.RevisionsTopic)
+	}
+	if tx, ok := q.(*db.Tx); ok {
+		tx.OnCommit(publish)
+		return
+	}
+	publish(context.Background())
 }

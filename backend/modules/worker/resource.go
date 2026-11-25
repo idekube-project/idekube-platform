@@ -32,6 +32,8 @@ type Resource struct {
 	Forget func(ctx context.Context, tx *db.Tx, actor *authz.Principal, worker uuid.UUID, id string) error
 	// Load is what the rows of each worker hold.
 	Load func(ctx context.Context, q db.DBTX) (map[uuid.UUID]Load, error)
+	// LoadOne is what the rows of one worker hold; optional, falls back to Load.
+	LoadOne func(ctx context.Context, q db.DBTX, worker uuid.UUID) (Load, error)
 }
 
 // Held is a row of a worker, as an administrator sees it.
@@ -132,6 +134,43 @@ func (w *Workers) loads(ctx context.Context, q db.DBTX) (map[string]map[uuid.UUI
 	out := map[string]map[uuid.UUID]Load{}
 	for _, r := range w.resources {
 		load, err := r.Load(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		out[r.Kind] = load
+	}
+	return out, nil
+}
+
+// loadOf is what one worker holds of one kind.
+func (w *Workers) loadOf(ctx context.Context, q db.DBTX, kind string, id uuid.UUID) (Load, error) {
+	r, ok := w.resource(kind)
+	if !ok {
+		return Load{}, nil
+	}
+	if r.LoadOne != nil {
+		return r.LoadOne(ctx, q, id)
+	}
+	all, err := r.Load(ctx, q)
+	if err != nil {
+		return Load{}, err
+	}
+	return all[id], nil
+}
+
+// loadsOf is what one worker holds, by kind.
+func (w *Workers) loadsOf(ctx context.Context, q db.DBTX, id uuid.UUID) (map[string]Load, error) {
+	out := make(map[string]Load, len(w.resources))
+	for _, r := range w.resources {
+		var load Load
+		var err error
+		if r.LoadOne != nil {
+			load, err = r.LoadOne(ctx, q, id)
+		} else {
+			var all map[uuid.UUID]Load
+			all, err = r.Load(ctx, q)
+			load = all[id]
+		}
 		if err != nil {
 			return nil, err
 		}

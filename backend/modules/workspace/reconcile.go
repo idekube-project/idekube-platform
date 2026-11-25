@@ -158,6 +158,9 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 // per start, whatever the phase does in between: a crash loop goes from
 // failed to starting and back.
 func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) error {
+	if to == "running" {
+		s.NudgeRevisions(tx)
+	}
 	if to != "running" && to != "failed" {
 		return nil
 	}

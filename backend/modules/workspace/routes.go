@@ -259,11 +259,14 @@ func (s *Workspaces) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			total, err := q.CountWorkspaces(ctx, store.CountWorkspacesParams{
-				Member: filter.Member, TeamID: filter.TeamID, TemplateID: filter.TemplateID, Phase: filter.Phase, Q: filter.Q,
-			})
-			if err != nil {
-				return nil, err
+			total := int64(len(rows))
+			if in.Offset > 0 || int32(len(rows)) >= in.Limit {
+				total, err = q.CountWorkspaces(ctx, store.CountWorkspacesParams{
+					Member: filter.Member, TeamID: filter.TeamID, TemplateID: filter.TemplateID, Phase: filter.Phase, Q: filter.Q,
+				})
+				if err != nil {
+					return nil, err
+				}
 			}
 			listed := make([]Workspace, len(rows))
 			for i, row := range rows {

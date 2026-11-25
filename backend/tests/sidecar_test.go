@@ -89,6 +89,14 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 			t.Error("the sidecar failed:", err)
 		}
 	}()
+	e.eventually("the sidecar listens", func() bool {
+		conn, err := new(net.Dialer).DialContext(e.ctx, "tcp", address)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
 	remote.sidecarRuns(worker.SidecarTarget{Workspace: id, Address: address, Token: e.sidecarToken(id), AccessToken: token, Container: "c1"})
 	read := func(name string) string {
 		raw, _ := os.ReadFile(filepath.Join(dir, name))

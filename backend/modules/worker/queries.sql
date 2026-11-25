@@ -6,6 +6,11 @@ RETURNING *;
 -- name: GetWorker :one
 SELECT * FROM workers WHERE id = @id;
 
+-- name: FindWorker :one
+SELECT sqlc.embed(w), worker_online(w.seen_at) AS online
+FROM workers w
+WHERE w.id = @id;
+
 -- name: LockWorker :one
 SELECT * FROM workers WHERE id = @id FOR UPDATE;
 
@@ -101,12 +106,25 @@ FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
 WHERE a.disconnected_at IS NULL AND worker_online(a.seen_at)
 GROUP BY a.worker_id;
 
+-- name: WorkerAgentFeatures :one
+SELECT coalesce(array_agg(DISTINCT f.feature) FILTER (WHERE f.feature IS NOT NULL), '{}')::text[] AS features,
+       (count(a.instance) > 0)::boolean AS connected
+FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
+WHERE a.worker_id = @worker_id AND a.disconnected_at IS NULL AND worker_online(a.seen_at);
+
 -- name: ListAgents :many
 SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
 FROM worker_agents a
 -- An agent replaced by a rollout is of no interest for long.
 WHERE worker_online(a.seen_at) OR greatest(a.seen_at, a.last_error_at) > now() - interval '1 hour'
 ORDER BY a.worker_id, a.instance;
+
+-- name: ListWorkerAgents :many
+SELECT sqlc.embed(a), (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+FROM worker_agents a
+WHERE a.worker_id = @worker_id
+  AND (worker_online(a.seen_at) OR greatest(a.seen_at, a.last_error_at) > now() - interval '1 hour')
+ORDER BY a.instance;
 
 -- name: State :one
 SELECT installation_id, epoch FROM worker_state;

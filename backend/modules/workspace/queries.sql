@@ -105,9 +105,11 @@ SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL;
 -- name: ListRunningWorkspaces :many
 SELECT id FROM workspaces WHERE team_id = $1 AND deleted_at IS NULL AND desired = 'running';
 
--- name: RecordActivity :exec
-UPDATE workspaces SET last_active_at = greatest(last_active_at, to_timestamp(@seen::bigint))
-WHERE id = @id;
+-- name: RecordActivities :exec
+UPDATE workspaces w
+SET last_active_at = greatest(w.last_active_at, to_timestamp(a.seen))
+FROM (SELECT unnest(@ids::text[]) AS id, unnest(@seen::bigint[]) AS seen) AS a
+WHERE w.id = a.id AND w.last_active_at < to_timestamp(a.seen);
 
 -- name: LockIdle :many
 -- A workspace is stopped after its own idle timeout or its team's most,
@@ -161,6 +163,20 @@ SELECT worker_id, accelerator, sum(gpu)::bigint AS devices
 FROM workspaces
 WHERE deleted_at IS NULL AND desired = 'running' AND gpu > 0
 GROUP BY worker_id, accelerator;
+
+-- name: WorkerLoad :one
+SELECT count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
+    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
+    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+FROM workspaces
+WHERE worker_id = @worker_id AND deleted_at IS NULL;
+
+-- name: WorkerDevicesOn :many
+SELECT accelerator, sum(gpu)::bigint AS devices
+FROM workspaces
+WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
+GROUP BY accelerator;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.

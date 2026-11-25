@@ -33,10 +33,13 @@ import (
 
 const (
 	// Bus topic: a worker changed, so its sessions look at it again now.
-	topic     = "workers"
-	heartbeat = 30 * time.Second
-	// How often a session looks for revised sidecar configurations.
-	revisionsEach = 3 * time.Second
+	topic = "workers"
+	// RevisionsTopic is published when sidecar revisions may have changed,
+	// waking sessions to tell their agents now.
+	RevisionsTopic = "worker.revisions"
+	heartbeat      = 30 * time.Second
+	// Fallback poll for revised sidecar configurations in case a bus hint is lost.
+	revisionsEach = 30 * time.Second
 )
 
 // session is one agent's link to this replica.
@@ -50,6 +53,7 @@ type session struct {
 	instance string
 	digest   []byte
 	check    chan struct{}
+	tellCh   chan struct{}
 	log      *slog.Logger
 	mu       sync.Mutex
 	greeted  bool
@@ -108,7 +112,8 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := &session{
-		workers: w, worker: row.ID, name: row.Name, digest: security.Digest(token), check: make(chan struct{}, 1), id: uuid.New(),
+		workers: w, worker: row.ID, name: row.Name, digest: security.Digest(token),
+		check: make(chan struct{}, 1), tellCh: make(chan struct{}, 1), id: uuid.New(),
 		told: map[int]proto.Message{},
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
@@ -161,6 +166,8 @@ func (s *session) watch() {
 			err = s.whenGreeted(s.beat)
 		case <-s.check:
 			err = s.whenGreeted(s.beat)
+		case <-s.tellCh:
+			err = s.whenGreeted(s.tell)
 		case <-revisions.C:
 			err = s.whenGreeted(s.tell)
 		}
@@ -232,7 +239,7 @@ func (s *session) beat(ctx context.Context) error {
 	if err := s.resume(ctx, row); err != nil {
 		return err
 	}
-	configure, err := s.configure(ctx, row)
+	configure, err := s.configure(ctx, row, false)
 	if err != nil {
 		return err
 	}
@@ -255,7 +262,7 @@ func (s *session) resume(ctx context.Context, row store.Worker) error {
 	if !due {
 		return nil
 	}
-	state, err := store.New(s.workers.d.Pool).State(ctx)
+	state, err := s.workers.freshState(ctx)
 	if err != nil {
 		return err
 	}
@@ -273,12 +280,17 @@ func (s *session) resume(ctx context.Context, row store.Worker) error {
 // configure is what the agent is told of its worker and the installation:
 // the worker's settings, where the platform is, the installation's epoch,
 // and whether an administrator put the worker in maintenance.
-func (s *session) configure(ctx context.Context, row store.Worker) (*workerv1.Configure, error) {
+func (s *session) configure(ctx context.Context, row store.Worker, fresh bool) (*workerv1.Configure, error) {
 	raw, err := s.workers.settingsOf(row)
 	if err != nil {
 		return nil, err
 	}
-	state, err := store.New(s.workers.d.Pool).State(ctx)
+	var state store.StateRow
+	if fresh {
+		state, err = s.workers.freshState(ctx)
+	} else {
+		state, err = s.workers.state(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +478,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err != nil {
 		return nil, err
 	}
-	configure, err := s.configure(ctx, row)
+	configure, err := s.configure(ctx, row, true)
 	if err != nil {
 		return nil, err
 	}
@@ -491,6 +503,10 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
 	s.replace(ctx)
+	select {
+	case s.tellCh <- struct{}{}:
+	default:
+	}
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: configure}}, nil
 }
@@ -691,6 +707,7 @@ func (s *session) digested(ctx context.Context, brief *workerv1.Digest) (*worker
 
 // recheck has every session look at its worker now; see topic.
 func (w *Workers) recheck(context.Context) error {
+	w.invalidateState()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for s := range w.sessions {
@@ -699,6 +716,24 @@ func (w *Workers) recheck(context.Context) error {
 		default:
 		}
 	}
+	return nil
+}
+
+// NudgeRevisions wakes every session on this replica to check for revised
+// sidecar configurations now.
+func (w *Workers) NudgeRevisions() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for s := range w.sessions {
+		select {
+		case s.tellCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (w *Workers) nudgeRevisions(context.Context) error {
+	w.NudgeRevisions()
 	return nil
 }
 

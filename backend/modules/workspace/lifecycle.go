@@ -55,6 +55,7 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	if err := save(ctx, tx, *w); err != nil {
 		return err
 	}
+	s.NudgeRevisions(tx)
 	return reconcile.Request(ctx, tx, table, w.ID, s.d.Bus.PublishAfter(reconcile.Topic))
 }
 
@@ -622,13 +623,15 @@ func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) e
 
 // Active records when workspaces were last seen in use.
 func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.Time) error {
-	q := store.New(tx)
-	for id, seen := range at {
-		if err := q.RecordActivity(ctx, store.RecordActivityParams{Seen: seen.Unix(), ID: id}); err != nil {
-			return err
-		}
+	if len(at) == 0 {
+		return nil
 	}
-	return nil
+	ids := slices.Sorted(maps.Keys(at))
+	seen := make([]int64, len(ids))
+	for i, id := range ids {
+		seen[i] = at[id].Unix()
+	}
+	return store.New(tx).RecordActivities(ctx, store.RecordActivitiesParams{Ids: ids, Seen: seen})
 }
 
 // StopIdle stops the workspaces left idle for longer than their timeout,

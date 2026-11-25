@@ -137,6 +137,7 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			v.workspaces.NudgeRevisions(r.Tx)
 			err = v.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_set", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
@@ -150,6 +151,7 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			v.workspaces.NudgeRevisions(r.Tx)
 			return nil, v.d.Audit.Record(ctx, r.Tx, r.Actor, "user.variable_delete", r.Actor.ID.String(), audit.Detail{"name": in.Name})
 		})
 
@@ -224,6 +226,7 @@ func (v *Variables) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err != nil {
 		return VariableOut{}, err
 	}
+	v.workspaces.NudgeRevisions(tx)
 	err = v.d.Audit.Record(ctx, tx, actor, "workspace.variable_set", workspaceID, audit.Detail{"name": name})
 	return VariableOut{Name: row.Name, Value: value, UpdatedAt: row.UpdatedAt}, err
 }
@@ -239,6 +242,7 @@ func (v *Variables) Unset(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err != nil {
 		return err
 	}
+	v.workspaces.NudgeRevisions(tx)
 	return v.d.Audit.Record(ctx, tx, actor, "workspace.variable_delete", workspaceID, audit.Detail{"name": name})
 }
 

@@ -260,6 +260,48 @@ func (q *Queries) EnterMaintenance(ctx context.Context, arg EnterMaintenancePara
 	return err
 }
 
+const findWorker = `-- name: FindWorker :one
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, worker_online(w.seen_at) AS online
+FROM workers w
+WHERE w.id = $1
+`
+
+type FindWorkerRow struct {
+	Worker Worker
+	Online bool
+}
+
+func (q *Queries) FindWorker(ctx context.Context, id uuid.UUID) (FindWorkerRow, error) {
+	row := q.db.QueryRow(ctx, findWorker, id)
+	var i FindWorkerRow
+	err := row.Scan(
+		&i.Worker.ID,
+		&i.Worker.Name,
+		&i.Worker.Title,
+		&i.Worker.State,
+		&i.Worker.Weight,
+		&i.Worker.TokenDigest,
+		&i.Worker.TokenPrefix,
+		&i.Worker.Overrides,
+		&i.Worker.Domain,
+		&i.Worker.Scheme,
+		&i.Worker.AgentVersion,
+		&i.Worker.Inventory,
+		&i.Worker.SeenAt,
+		&i.Worker.CreatedAt,
+		&i.Worker.UpdatedAt,
+		&i.Worker.MaintenanceReason,
+		&i.Worker.ResumedAt,
+		&i.Worker.PreviousTokenDigest,
+		&i.Worker.PreviousTokenUntil,
+		&i.Worker.Strangers,
+		&i.Worker.OfflineToldAt,
+		&i.Worker.Shortfall,
+		&i.Online,
+	)
+	return i, err
+}
+
 const getWorker = `-- name: GetWorker :one
 SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall FROM workers WHERE id = $1
 `
@@ -495,6 +537,59 @@ func (q *Queries) ListLogs(ctx context.Context, arg ListLogsParams) ([]ListLogsR
 			&i.At,
 			&i.Level,
 			&i.Message,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkerAgents = `-- name: ListWorkerAgents :many
+SELECT a.worker_id, a.instance, a.session, a.replica, a.version, a.protocol, a.boot, a.connected_at, a.seen_at, a.disconnected_at, a.last_error, a.last_error_at, a.maintenance, a.unready, a.synced_at, a.features, a.leads, a.leaving, (a.disconnected_at IS NULL AND worker_online(a.seen_at))::boolean AS connected
+FROM worker_agents a
+WHERE a.worker_id = $1
+  AND (worker_online(a.seen_at) OR greatest(a.seen_at, a.last_error_at) > now() - interval '1 hour')
+ORDER BY a.instance
+`
+
+type ListWorkerAgentsRow struct {
+	WorkerAgent WorkerAgent
+	Connected   bool
+}
+
+func (q *Queries) ListWorkerAgents(ctx context.Context, workerID uuid.UUID) ([]ListWorkerAgentsRow, error) {
+	rows, err := q.db.Query(ctx, listWorkerAgents, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkerAgentsRow
+	for rows.Next() {
+		var i ListWorkerAgentsRow
+		if err := rows.Scan(
+			&i.WorkerAgent.WorkerID,
+			&i.WorkerAgent.Instance,
+			&i.WorkerAgent.Session,
+			&i.WorkerAgent.Replica,
+			&i.WorkerAgent.Version,
+			&i.WorkerAgent.Protocol,
+			&i.WorkerAgent.Boot,
+			&i.WorkerAgent.ConnectedAt,
+			&i.WorkerAgent.SeenAt,
+			&i.WorkerAgent.DisconnectedAt,
+			&i.WorkerAgent.LastError,
+			&i.WorkerAgent.LastErrorAt,
+			&i.WorkerAgent.Maintenance,
+			&i.WorkerAgent.Unready,
+			&i.WorkerAgent.SyncedAt,
+			&i.WorkerAgent.Features,
+			&i.WorkerAgent.Leads,
+			&i.WorkerAgent.Leaving,
+			&i.Connected,
 		); err != nil {
 			return nil, err
 		}
@@ -938,6 +1033,25 @@ func (q *Queries) UpdateWorker(ctx context.Context, arg UpdateWorkerParams) (Wor
 		&i.OfflineToldAt,
 		&i.Shortfall,
 	)
+	return i, err
+}
+
+const workerAgentFeatures = `-- name: WorkerAgentFeatures :one
+SELECT coalesce(array_agg(DISTINCT f.feature) FILTER (WHERE f.feature IS NOT NULL), '{}')::text[] AS features,
+       (count(a.instance) > 0)::boolean AS connected
+FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
+WHERE a.worker_id = $1 AND a.disconnected_at IS NULL AND worker_online(a.seen_at)
+`
+
+type WorkerAgentFeaturesRow struct {
+	Features  []string
+	Connected bool
+}
+
+func (q *Queries) WorkerAgentFeatures(ctx context.Context, workerID uuid.UUID) (WorkerAgentFeaturesRow, error) {
+	row := q.db.QueryRow(ctx, workerAgentFeatures, workerID)
+	var i WorkerAgentFeaturesRow
+	err := row.Scan(&i.Features, &i.Connected)
 	return i, err
 }
 

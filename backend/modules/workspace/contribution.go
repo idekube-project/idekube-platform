@@ -283,19 +283,28 @@ func (s *Workspaces) managers(ctx context.Context, q db.DBTX, ids []string) (map
 
 // described is how workspaces are shown, with what the contributions add.
 func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace) ([]WorkspaceOut, error) {
+	if len(rows) == 0 {
+		return []WorkspaceOut{}, nil
+	}
 	described := make([]WorkspaceOut, len(rows))
 	ids := make([]string, len(rows))
+	sidecars := map[uuid.UUID]string{}
 	for i, ws := range rows {
 		o, err := out(ws)
 		if err != nil {
 			return nil, err
 		}
 		if ws.Workspace.Desired == "running" {
-			cfg, err := s.workers.Effective(ws.Worker.Overrides)
-			if err != nil {
-				return nil, err
+			image, ok := sidecars[ws.Worker.ID]
+			if !ok {
+				cfg, err := s.workers.Effective(ws.Worker.Overrides)
+				if err != nil {
+					return nil, err
+				}
+				image = workers.SidecarImage(cfg.Sidecar.Image)
+				sidecars[ws.Worker.ID] = image
 			}
-			o.SidecarOutdated = ws.Workspace.SidecarImage != workers.SidecarImage(cfg.Sidecar.Image)
+			o.SidecarOutdated = ws.Workspace.SidecarImage != image
 		}
 		described[i], ids[i] = o, ws.Workspace.ID
 	}
@@ -368,6 +377,9 @@ func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool
 	}
 	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE desired = 'running'`)
+	if err == nil {
+		s.NudgeRevisions(tx)
+	}
 	return err
 }
 
@@ -413,6 +425,9 @@ func (s *Workspaces) Find(ctx context.Context, tx *db.Tx, actor *authz.Principal
 func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) error {
 	_, err := q.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE created_by = $1 AND team_id = (SELECT id FROM teams WHERE personal_user_id = $1)`, creator)
+	if err == nil {
+		s.NudgeRevisions(q)
+	}
 	return err
 }
 
@@ -422,6 +437,9 @@ func (s *Workspaces) Revise(ctx context.Context, q db.DBTX, creator uuid.UUID) e
 func (s *Workspaces) Reconfigure(ctx context.Context, q db.DBTX, ids []string) error {
 	_, err := q.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
 		WHERE id = ANY($1)`, ids)
+	if err == nil {
+		s.NudgeRevisions(q)
+	}
 	return err
 }
 
