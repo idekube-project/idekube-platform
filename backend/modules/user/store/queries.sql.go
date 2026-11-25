@@ -14,7 +14,8 @@ import (
 )
 
 const aPITokenOwner = `-- name: APITokenOwner :many
-SELECT t.id AS token_id, t.last_used_at AS token_used_at, u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, u.credentials_version, u.source,
+SELECT t.id AS token_id, t.expires_at AS token_expires_at, t.last_used_at AS token_used_at,
+       u.id AS user_id, u.username, u.status,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
      LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
@@ -23,12 +24,15 @@ ORDER BY r.name
 `
 
 type APITokenOwnerRow struct {
-	TokenID     uuid.UUID
-	TokenUsedAt *time.Time
-	User        User
-	Role        *string
-	Builtin     *bool
-	Permissions []string
+	TokenID        uuid.UUID
+	TokenExpiresAt *time.Time
+	TokenUsedAt    *time.Time
+	UserID         uuid.UUID
+	Username       string
+	Status         string
+	Role           *string
+	Builtin        *bool
+	Permissions    []string
 }
 
 // The account a token is of with the roles it holds, one row per role, or
@@ -44,23 +48,11 @@ func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) ([]APITok
 		var i APITokenOwnerRow
 		if err := rows.Scan(
 			&i.TokenID,
+			&i.TokenExpiresAt,
 			&i.TokenUsedAt,
-			&i.User.ID,
-			&i.User.Username,
-			&i.User.Email,
-			&i.User.DisplayName,
-			&i.User.PasswordHash,
-			&i.User.Status,
-			&i.User.LastLoginAt,
-			&i.User.CreatedAt,
-			&i.User.UpdatedAt,
-			&i.User.TotpSecret,
-			&i.User.AvatarVersion,
-			&i.User.Locale,
-			&i.User.Tags,
-			&i.User.Note,
-			&i.User.CredentialsVersion,
-			&i.User.Source,
+			&i.UserID,
+			&i.Username,
+			&i.Status,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -90,14 +82,16 @@ func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 }
 
 const bearer = `-- name: Bearer :many
-SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.status, u.last_login_at, u.created_at, u.updated_at, u.totp_secret, u.avatar_version, u.locale, u.tags, u.note, u.credentials_version, u.source, r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.status, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name
 `
 
 type BearerRow struct {
-	User        User
+	ID          uuid.UUID
+	Username    string
+	Status      string
 	Role        *string
 	Builtin     *bool
 	Permissions []string
@@ -114,22 +108,9 @@ func (q *Queries) Bearer(ctx context.Context, id uuid.UUID) ([]BearerRow, error)
 	for rows.Next() {
 		var i BearerRow
 		if err := rows.Scan(
-			&i.User.ID,
-			&i.User.Username,
-			&i.User.Email,
-			&i.User.DisplayName,
-			&i.User.PasswordHash,
-			&i.User.Status,
-			&i.User.LastLoginAt,
-			&i.User.CreatedAt,
-			&i.User.UpdatedAt,
-			&i.User.TotpSecret,
-			&i.User.AvatarVersion,
-			&i.User.Locale,
-			&i.User.Tags,
-			&i.User.Note,
-			&i.User.CredentialsVersion,
-			&i.User.Source,
+			&i.ID,
+			&i.Username,
+			&i.Status,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -1245,6 +1226,27 @@ WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 mi
 
 func (q *Queries) TouchAPIToken(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, touchAPIToken, id)
+	return err
+}
+
+const touchAPITokens = `-- name: TouchAPITokens :exec
+UPDATE api_tokens t
+SET last_used_at = v.used_at
+FROM (
+    SELECT a.id, b.used_at
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS a(id, ord)
+    JOIN unnest($2::timestamptz[]) WITH ORDINALITY AS b(used_at, ord) USING (ord)
+) AS v
+WHERE t.id = v.id AND (t.last_used_at IS NULL OR t.last_used_at < v.used_at)
+`
+
+type TouchAPITokensParams struct {
+	Ids    []uuid.UUID
+	UsedAt []time.Time
+}
+
+func (q *Queries) TouchAPITokens(ctx context.Context, arg TouchAPITokensParams) error {
+	_, err := q.db.Exec(ctx, touchAPITokens, arg.Ids, arg.UsedAt)
 	return err
 }
 

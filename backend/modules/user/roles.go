@@ -186,6 +186,7 @@ func (u *Users) roleRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			u.notifyAuthzAll(r.Tx)
 			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "role.update", role.Name, audit.Detail{"permissions": role.Permissions})
 			return api.Reply(roleOut(role, 0)), err
 		})
@@ -199,6 +200,7 @@ func (u *Users) roleRoutes(a *api.API) {
 			if err := store.New(r.Tx).DeleteRole(ctx, role.Name); err != nil {
 				return nil, err
 			}
+			u.notifyAuthzAll(r.Tx)
 			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "role.delete", role.Name, nil)
 		})
 }

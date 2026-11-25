@@ -268,6 +268,7 @@ func (u *Users) routes(a *api.API) {
 					return nil, err
 				}
 				user.CredentialsVersion = version
+				u.notifyAuthz(r.Tx, user.ID)
 				r.Tx.OnCommit(func(ctx context.Context) {
 					sessions := u.Sessions()
 					err := sessions.Keep(ctx, user.ID, r.Actor.Session, version)

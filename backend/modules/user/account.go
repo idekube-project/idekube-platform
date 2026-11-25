@@ -217,11 +217,24 @@ func (u *Users) accountRoutes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/users/me/tokens", "list_my_tokens"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]APIToken], error) {
 			rows, err := store.New(r.Tx).ListAPITokens(ctx, r.Actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			ids := make([]uuid.UUID, len(rows))
+			for i, row := range rows {
+				ids[i] = row.ID
+			}
+			buffered := u.bufferedTokenUsage(ctx, ids)
 			out := make([]APIToken, len(rows))
 			for i, row := range rows {
-				out[i] = tokenOut(row)
+				item := tokenOut(row)
+				if usedAt, ok := buffered[row.ID]; ok && (item.LastUsedAt == nil || usedAt.After(*item.LastUsedAt)) {
+					t := usedAt
+					item.LastUsedAt = &t
+				}
+				out[i] = item
 			}
-			return api.Reply(out), err
+			return api.Reply(out), nil
 		})
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/users/me/tokens", "create_my_token")), api.Personal,
@@ -266,6 +279,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			u.notifyAuthz(r.Tx, r.Actor.ID)
 			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.token_delete", r.Actor.ID.String(), nil)
 		})
 

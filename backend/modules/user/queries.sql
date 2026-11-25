@@ -116,7 +116,8 @@ RETURNING *;
 -- name: APITokenOwner :many
 -- The account a token is of with the roles it holds, one row per role, or
 -- one without a role when it holds none: a request is one round trip.
-SELECT t.id AS token_id, t.last_used_at AS token_used_at, sqlc.embed(u),
+SELECT t.id AS token_id, t.expires_at AS token_expires_at, t.last_used_at AS token_used_at,
+       u.id AS user_id, u.username, u.status,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
      LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
@@ -125,7 +126,7 @@ ORDER BY r.name;
 
 -- name: Bearer :many
 -- An account with the roles it holds, as APITokenOwner.
-SELECT sqlc.embed(u), r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.status, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name;
@@ -133,6 +134,16 @@ ORDER BY r.name;
 -- name: TouchAPIToken :exec
 UPDATE api_tokens SET last_used_at = now()
 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');
+
+-- name: TouchAPITokens :exec
+UPDATE api_tokens t
+SET last_used_at = v.used_at
+FROM (
+    SELECT a.id, b.used_at
+    FROM unnest(@ids::uuid[]) WITH ORDINALITY AS a(id, ord)
+    JOIN unnest(@used_at::timestamptz[]) WITH ORDINALITY AS b(used_at, ord) USING (ord)
+) AS v
+WHERE t.id = v.id AND (t.last_used_at IS NULL OR t.last_used_at < v.used_at);
 
 -- name: ListAPITokens :many
 SELECT * FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC;

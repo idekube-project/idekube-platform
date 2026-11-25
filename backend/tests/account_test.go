@@ -18,6 +18,8 @@ import (
 
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
 
 // raw sends a body that is not JSON and returns the response with its bytes.
@@ -164,8 +166,21 @@ func TestAPITokensActForTheirOwner(t *testing.T) {
 	if _, ok := listed[0].(map[string]any)["token"]; ok {
 		t.Fatal("the token is shown again")
 	}
+	e.run("user.flush_token_usage")
+	var persisted *time.Time
+	e.scan(&persisted, "SELECT last_used_at FROM api_tokens WHERE id = $1", created.get("id"))
+	if persisted == nil {
+		t.Fatal("flushed token usage was not persisted")
+	}
 
 	e.exec("UPDATE api_tokens SET expires_at = now() - interval '1 second'")
+	expect(t, e.app.Deps.Bus.Publish(e.ctx, user.AuthzTopic), nil)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if e.GET("/v1/users/me", h).status == 401 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	expect(t, e.GET("/v1/users/me", h).status, 401)
 	e.exec("UPDATE api_tokens SET expires_at = NULL")
 	expect(t, e.DELETE("/v1/users/me/tokens/"+created.get("id").(string), alice).status, http.StatusNoContent)

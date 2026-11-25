@@ -12,12 +12,14 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -56,12 +58,38 @@ type Hook func(ctx context.Context, tx *db.Tx, user store.User) error
 
 type Users struct {
 	d        *module.Deps
+	cache    *authCache
 	created  []Hook
 	deleting []Hook
 }
 
 func New(d *module.Deps) *Users {
-	return &Users{d: d}
+	u := &Users{d: d, cache: newAuthCache(authCacheTTL, authCacheMax)}
+	if d != nil && d.Bus != nil {
+		d.Bus.Subscribe(AuthzTopic, func(context.Context) error {
+			u.cache.invalidateAll()
+			return nil
+		})
+	}
+	return u
+}
+
+func (u *Users) notifyAuthz(tx *db.Tx, id uuid.UUID) {
+	tx.OnCommit(func(ctx context.Context) {
+		u.cache.invalidateUser(id)
+		if u.d != nil && u.d.Bus != nil {
+			u.d.Bus.PublishAfter(AuthzTopic)(ctx)
+		}
+	})
+}
+
+func (u *Users) notifyAuthzAll(tx *db.Tx) {
+	tx.OnCommit(func(ctx context.Context) {
+		u.cache.invalidateAll()
+		if u.d != nil && u.d.Bus != nil {
+			u.d.Bus.PublishAfter(AuthzTopic)(ctx)
+		}
+	})
 }
 
 // OnCreate runs hook whenever an account is created; at assembly only.
@@ -92,6 +120,10 @@ type holding struct {
 }
 
 func principal(u store.User, grants []holding) *authz.Principal {
+	return principalOf(u.ID, u.Username, grants)
+}
+
+func principalOf(id uuid.UUID, username string, grants []holding) *authz.Principal {
 	roles := []string{}
 	custom := map[string][]string{}
 	for _, g := range grants {
@@ -103,38 +135,130 @@ func principal(u store.User, grants []holding) *authz.Principal {
 			custom[*g.role] = g.permissions
 		}
 	}
-	return authz.NewPrincipal(u.ID, u.Username, roles, custom)
+	return authz.NewPrincipal(id, username, roles, custom)
+}
+
+const apiTokenUsedKey = "api_token_used"
+
+// Deletes the token-usage entries that still hold what was read, so that newer
+// usage recorded meanwhile survives.
+var forgetTokenUsed = valkey.NewLuaScript(`
+for i = 1, #ARGV, 2 do
+  if redis.call('HGET', KEYS[1], ARGV[i]) == ARGV[i + 1] then
+    redis.call('HDEL', KEYS[1], ARGV[i])
+  end
+end
+return 0`)
+
+func (u *Users) touchAPIToken(ctx context.Context, q db.DBTX, tokenID uuid.UUID, now time.Time) error {
+	if u.d == nil || u.d.Bus == nil {
+		return store.New(q).TouchAPIToken(ctx, tokenID)
+	}
+	client := u.d.Bus.Client
+	ts := strconv.FormatInt(now.Unix(), 10)
+	if err := client.Do(ctx, client.B().Hset().Key(u.d.Bus.Key(apiTokenUsedKey)).FieldValue().
+		FieldValue(tokenID.String(), ts).Build()).Error(); err != nil {
+		return store.New(q).TouchAPIToken(ctx, tokenID)
+	}
+	return nil
+}
+
+func (u *Users) bufferedTokenUsage(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]time.Time {
+	if len(ids) == 0 || u.d == nil || u.d.Bus == nil {
+		return nil
+	}
+	fields := make([]string, len(ids))
+	for i, id := range ids {
+		fields[i] = id.String()
+	}
+	elems, err := u.d.Bus.Client.Do(ctx,
+		u.d.Bus.Client.B().Hmget().Key(u.d.Bus.Key(apiTokenUsedKey)).Field(fields...).Build(),
+	).ToArray()
+	if err != nil {
+		return nil
+	}
+	out := make(map[uuid.UUID]time.Time, len(ids))
+	for i, elem := range elems {
+		if i >= len(ids) {
+			break
+		}
+		raw, err := elem.ToString()
+		if err != nil || raw == "" {
+			continue
+		}
+		if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			out[ids[i]] = time.Unix(seconds, 0).UTC()
+		}
+	}
+	return out
+}
+
+// FlushTokenUsage writes buffered API token last-used timestamps to PostgreSQL in a single batch.
+func (u *Users) FlushTokenUsage(ctx context.Context, job *jobs.Job) error {
+	if u.d == nil || u.d.Bus == nil {
+		job.Result = map[string]int{"flushed": 0}
+		return nil
+	}
+	client := u.d.Bus.Client
+	key := u.d.Bus.Key(apiTokenUsedKey)
+	seen, err := client.Do(ctx, client.B().Hgetall().Key(key).Build()).AsStrMap()
+	if err != nil {
+		return err
+	}
+	if len(seen) == 0 {
+		job.Result = map[string]int{"flushed": 0}
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(seen))
+	usedAt := make([]time.Time, 0, len(seen))
+	for rawID, rawUnix := range seen {
+		id, err := uuid.Parse(rawID)
+		if err != nil {
+			continue
+		}
+		seconds, err := strconv.ParseInt(rawUnix, 10, 64)
+		if err != nil {
+			continue
+		}
+		ids = append(ids, id)
+		usedAt = append(usedAt, time.Unix(seconds, 0).UTC())
+	}
+	if len(ids) > 0 {
+		if err := store.New(u.d.Pool).TouchAPITokens(ctx, store.TouchAPITokensParams{
+			Ids:    ids,
+			UsedAt: usedAt,
+		}); err != nil {
+			return err
+		}
+	}
+	job.Result = map[string]int{"flushed": len(ids)}
+	args := make([]string, 0, 2*len(seen))
+	for id, at := range seen {
+		args = append(args, id, at)
+	}
+	return forgetTokenUsed.Exec(ctx, client, []string{key}, args).Error()
 }
 
 // Authenticate resolves an access token, or an API token, to an active
-// account, in one query and, for an API token not used for a minute, one
-// more to note its use.
+// account, serving warm principals from cache and buffering API token usage in
+// Valkey.
 func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error) {
 	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
-	inactive := apierr.Unauthorized("account_inactive", "account is not active")
-	queries := store.New(q)
 	if strings.HasPrefix(token, TokenPrefix) {
-		rows, err := queries.APITokenOwner(ctx, security.Digest(token))
+		var digest [32]byte
+		copy(digest[:], security.Digest(token))
+		entry, err := u.cache.loadToken(ctx, q, digest)
 		if err != nil {
 			return nil, err
 		}
-		if len(rows) == 0 {
-			return nil, invalid
-		}
-		first := rows[0]
-		if first.User.Status != "active" {
-			return nil, inactive
-		}
-		if first.TokenUsedAt == nil || time.Since(*first.TokenUsedAt) > time.Minute {
-			if err := queries.TouchAPIToken(ctx, first.TokenID); err != nil {
+		now := u.cache.now().UTC()
+		if entry.usedAt == nil || now.Sub(*entry.usedAt) > time.Minute {
+			if err := u.touchAPIToken(ctx, q, entry.tokenID, now); err != nil {
 				return nil, err
 			}
+			u.cache.markTokenUsed(digest, now)
 		}
-		grants := make([]holding, len(rows))
-		for i, row := range rows {
-			grants[i] = holding{row.Role, row.Builtin, row.Permissions}
-		}
-		return principal(first.User, grants), nil
+		return entry.principal, nil
 	}
 	claims, err := u.d.Signer.DecodeClaims(Access, token)
 	if err != nil {
@@ -144,7 +268,7 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 	if err != nil {
 		return nil, invalid
 	}
-	p, err := PrincipalOf(ctx, q, id)
+	p, err := u.cache.loadUser(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -165,14 +289,14 @@ func PrincipalOf(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 || rows[0].User.Status != "active" {
+	if len(rows) == 0 || rows[0].Status != "active" {
 		return nil, apierr.Unauthorized("account_inactive", "account is not active")
 	}
 	grants := make([]holding, len(rows))
 	for i, row := range rows {
 		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
 	}
-	return principal(rows[0].User, grants), nil
+	return principalOf(rows[0].ID, rows[0].Username, grants), nil
 }
 
 // Sessions are the sign-in sessions of every account.
@@ -324,6 +448,7 @@ func (u *Users) Reset(ctx context.Context, tx *db.Tx, id uuid.UUID, version int6
 	if user.CredentialsVersion, err = store.New(tx).SignOut(ctx, user.ID); err != nil {
 		return user, err
 	}
+	u.notifyAuthz(tx, user.ID)
 	tx.OnCommit(func(ctx context.Context) {
 		if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
 			slog.ErrorContext(ctx, "signing an account out failed", "logger", "user", "error", err)
@@ -415,6 +540,9 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	if err != nil {
 		return user, err
 	}
+	if in.Roles != nil || in.Status != nil || in.Password != nil || user.Status != "active" {
+		u.notifyAuthz(tx, user.ID)
+	}
 	return updated, u.d.Audit.Record(ctx, tx, actor, "user.update", user.ID.String(),
 		audit.Detail{"username": updated.Username, "fields": in.fields()})
 }
@@ -431,6 +559,7 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	if _, err := save(ctx, tx, user); err != nil {
 		return err
 	}
+	u.notifyAuthz(tx, user.ID)
 	for _, hook := range u.deleting {
 		if err := hook(ctx, tx, user); err != nil {
 			return err
@@ -534,6 +663,7 @@ func (u *Users) Module() *module.Module {
 		},
 		Jobs: []jobs.Kind{
 			{Name: "user.collect_deleted", Every: 30 * time.Second, Run: u.CollectDeleted},
+			{Name: "user.flush_token_usage", Every: time.Minute, Run: u.FlushTokenUsage},
 			{Name: "user.prune_tokens", Every: 24 * time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
 				pruned, err := store.New(u.d.Pool).PruneTokens(ctx)
 				job.Result = map[string]int64{"pruned": pruned}
