@@ -15,16 +15,28 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+)
+
+const (
+	// How long an actor's GET/HEAD requests stay on the primary pool after a
+	// committed write when a separate read replica pool is configured.
+	readAfterWriteTTL     = 2 * time.Second
+	readAfterWriteTimeout = 500 * time.Millisecond
 )
 
 func init() {
@@ -100,17 +112,23 @@ type API struct {
 	huma.API
 	Mux *http.ServeMux
 	*shared
-	gate func() error
+	gate     func() error
+	onMutate []func(context.Context)
 }
 
 type shared struct {
 	pool     *pgxpool.Pool
+	readPool atomic.Pointer[pgxpool.Pool]
+	bus      *bus.Bus
+	rawTTL   time.Duration
+	sticky   stickyWrites
 	settings *settings.Store
 	errors   *apierr.Errors
 	// The permissions operations require, for assembly to check that some
 	// module declares each.
 	required     map[string]bool
 	authenticate Authenticator
+	afterCommit  []func(context.Context)
 	log          *slog.Logger
 	requests     *slog.Logger
 }
@@ -122,13 +140,36 @@ func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, version
 	config.OpenAPIPath = "/openapi"
 	config.SchemasPath = ""
 	mux := http.NewServeMux()
-	return &API{
-		API: humago.New(mux, config), Mux: mux,
-		shared: &shared{
-			pool: pool, settings: store, errors: errs, required: map[string]bool{},
-			log: logging.For("api"), requests: logging.For("access"),
-		},
+	s := &shared{
+		pool: pool, rawTTL: readAfterWriteTTL, settings: store, errors: errs, required: map[string]bool{},
+		log: logging.For("api"), requests: logging.For("access"),
 	}
+	s.readPool.Store(pool)
+	return &API{API: humago.New(mux, config), Mux: mux, shared: s}
+}
+
+// SetReadPool configures the pool read-only GET/HEAD operations read from.
+// Passing nil resets it to the primary pool.
+func (a *API) SetReadPool(pool *pgxpool.Pool) {
+	if pool == nil {
+		pool = a.pool
+	}
+	a.readPool.Store(pool)
+}
+
+// ReadPool returns the pool configured for read-only requests (primary when
+// no separate read replica is set).
+func (a *API) ReadPool() *pgxpool.Pool {
+	if rp := a.readPool.Load(); rp != nil {
+		return rp
+	}
+	return a.pool
+}
+
+// SetBus attaches the Valkey bus used for cross-replica read-after-write
+// primary stickiness when a separate read replica is configured.
+func (a *API) SetBus(b *bus.Bus) {
+	a.bus = b
 }
 
 // Gated is a view of the API whose operations answer what gate returns
@@ -137,6 +178,20 @@ func (a *API) Gated(gate func() error) *API {
 	view := *a
 	view.gate = gate
 	return &view
+}
+
+// OnMutate is a view of the API that runs fn after any non-GET/HEAD operation
+// registered through it commits.
+func (a *API) OnMutate(fn func(context.Context)) *API {
+	view := *a
+	view.onMutate = append(slices.Clone(a.onMutate), fn)
+	return &view
+}
+
+// AfterCommit registers a callback invoked after any operation commits a
+// mutating request or a primary transaction.
+func (a *API) AfterCommit(fn func(context.Context)) {
+	a.afterCommit = append(a.afterCommit, fn)
 }
 
 // HandleFunc serves a route outside of Huma, e.g. a form post or a
@@ -182,7 +237,9 @@ func Register[I, O any](a *API, op Op, access Access,
 	if access.permission != "" {
 		a.required[access.permission] = true
 	}
+	isRead := op.Method == http.MethodGet || op.Method == http.MethodHead
 	gate := a.gate
+	onMutate := slices.Clone(a.onMutate)
 	op.Middlewares = append(op.Middlewares, func(ctx huma.Context, next func(huma.Context)) {
 		if gate != nil {
 			if err := gate(); err != nil {
@@ -190,29 +247,132 @@ func Register[I, O any](a *API, op Op, access Access,
 				return
 			}
 		}
-		r := &Request{Tx: db.Begin(a.pool)}
-		defer r.Tx.Rollback(ctx.Context())
+		var actor *authz.Principal
 		if access.authenticated {
-			actor, err := a.principal(ctx.Context(), ctx.Header("Authorization"), access)
+			var err error
+			actor, err = a.principal(ctx.Context(), ctx.Header("Authorization"), access)
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
 			}
-			r.Actor = actor
 		}
+		var tx *db.Tx
+		if isRead {
+			tx = db.BeginRead(a.pool, a.readPoolFor(ctx.Context(), actor))
+		} else {
+			tx = db.Begin(a.pool)
+		}
+		r := &Request{Tx: tx, Actor: actor}
+		defer r.Tx.Rollback(ctx.Context())
 		next(huma.WithValue(ctx, requestKey{}, r))
 	})
 	huma.Register(a.API, op, func(ctx context.Context, in *I) (*O, error) {
 		r := ctx.Value(requestKey{}).(*Request)
 		out, err := handler(ctx, r, in)
+		wrote := r.Tx.Active()
 		if err == nil {
 			err = r.Tx.Commit(ctx)
 		}
 		if err != nil {
 			return nil, a.fail(ctx, err)
 		}
+		if (!isRead || wrote) && r.Actor != nil {
+			a.markWrite(ctx, r.Actor.ID)
+		}
+		if !isRead {
+			for _, fn := range onMutate {
+				fn(context.WithoutCancel(ctx))
+			}
+		}
+		if !isRead || wrote {
+			for _, fn := range a.afterCommit {
+				fn(context.WithoutCancel(ctx))
+			}
+		}
 		return out, nil
 	})
+}
+
+func (a *API) readPoolFor(ctx context.Context, actor *authz.Principal) *pgxpool.Pool {
+	rp := a.ReadPool()
+	if rp == nil || rp == a.pool {
+		return a.pool
+	}
+	if actor != nil && a.recentlyWrote(ctx, actor.ID) {
+		return a.pool
+	}
+	return rp
+}
+
+func (a *API) markWrite(ctx context.Context, actorID uuid.UUID) {
+	rp := a.ReadPool()
+	if rp == nil || rp == a.pool {
+		return
+	}
+	ttl := a.rawTTL
+	if a.bus != nil {
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readAfterWriteTimeout)
+		defer cancel()
+		err := a.bus.Client.Do(wctx, a.bus.Client.B().Set().Key(a.bus.Key("raw", actorID.String())).Value("1").Px(ttl).Build()).Error()
+		if err == nil {
+			return
+		}
+	}
+	a.sticky.mark(actorID, ttl)
+}
+
+func (a *API) recentlyWrote(ctx context.Context, actorID uuid.UUID) bool {
+	if a.sticky.has(actorID) {
+		return true
+	}
+	if a.bus == nil {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(ctx, readAfterWriteTimeout)
+	defer cancel()
+	n, err := a.bus.Client.Do(rctx, a.bus.Client.B().Exists().Key(a.bus.Key("raw", actorID.String())).Build()).AsInt64()
+	if err != nil {
+		// Fail safe to primary so replica lag cannot violate read-your-own-writes
+		// while Valkey is unreachable.
+		return true
+	}
+	return n > 0
+}
+
+type stickyWrites struct {
+	mu      sync.Mutex
+	entries map[uuid.UUID]time.Time
+}
+
+func (s *stickyWrites) mark(id uuid.UUID, ttl time.Duration) {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries == nil {
+		s.entries = map[uuid.UUID]time.Time{}
+	} else if len(s.entries) > 1024 {
+		for k, exp := range s.entries {
+			if !now.Before(exp) {
+				delete(s.entries, k)
+			}
+		}
+	}
+	s.entries[id] = now.Add(ttl)
+}
+
+func (s *stickyWrites) has(id uuid.UUID) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.entries[id]
+	if !ok {
+		return false
+	}
+	if !now.Before(exp) {
+		delete(s.entries, id)
+		return false
+	}
+	return true
 }
 
 func (a *API) principal(ctx context.Context, header string, access Access) (*authz.Principal, error) {
