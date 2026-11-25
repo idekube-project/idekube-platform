@@ -49,18 +49,24 @@ const (
 	drainTimeout = 25 * time.Second
 	// How long the modules may take to end what they hold.
 	stopTimeout = 5 * time.Second
+	metaTopic   = "meta"
+	// Topic published by modules/worker when worker capabilities change.
+	workersTopic = "workers"
 )
 
 type App struct {
-	Config      config.Config
-	Deps        *module.Deps
-	Modules     []*module.Module
-	API         *api.API
-	Reconcilers []*reconcile.Reconciler
-	Jobs        *jobs.Runner
-	metrics     *metrics.Metrics
-	ready       atomic.Bool
-	log         *slog.Logger
+	Config          config.Config
+	Deps            *module.Deps
+	ReadPool        *pgxpool.Pool
+	Modules         []*module.Module
+	API             *api.API
+	Reconcilers     []*reconcile.Reconciler
+	Jobs            *jobs.Runner
+	metrics         *metrics.Metrics
+	ready           atomic.Bool
+	log             *slog.Logger
+	metaCache       *metaCache
+	settingsChanged atomic.Bool
 }
 
 // Connect opens the database pool and the Valkey client.
@@ -80,10 +86,18 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 // Assemble builds the modules and wires what they contribute. It does no
 // I/O, so it also serves to describe the API without any backing service.
 func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
-	app := &App{Config: cfg, metrics: metrics.New(), log: logging.For("app")}
+	app := &App{Config: cfg, ReadPool: pool, metrics: metrics.New(), log: logging.For("app")}
 	store := settings.NewStore(pool, cfg.SettingsFile)
+	var publishSettings func(context.Context)
 	if b != nil {
-		store.Publish = b.PublishAfter(settings.Topic)
+		publishSettings = b.PublishAfter(settings.Topic)
+	}
+	store.Publish = func(ctx context.Context) {
+		app.settingsChanged.Store(true)
+		app.invalidateMeta()
+		if publishSettings != nil {
+			publishSettings(ctx)
+		}
 	}
 	errs := apierr.NewErrors()
 	app.Jobs = jobs.New(pool, store, errs, cfg.Replica)
@@ -186,18 +200,47 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		return !ok || plugins.On(owner)
 	}
 	app.API = api.New(pool, store, errs, config.Version)
+	app.API.SetBus(b)
+	app.API.AfterCommit(func(context.Context) {
+		if app.settingsChanged.Swap(false) {
+			app.invalidateMeta()
+		}
+	})
 	for _, m := range app.Modules {
 		if m.Routes == nil {
 			continue
 		}
 		routes := app.API
 		if m.Plugin != nil {
-			routes = app.API.Gated(plugins.Gate(m.Name))
+			routes = routes.Gated(plugins.Gate(m.Name))
+			if m.Public != nil {
+				routes = routes.OnMutate(func(ctx context.Context) {
+					app.invalidateMeta()
+					if b != nil {
+						b.PublishAfter(metaTopic)(ctx)
+					}
+				})
+			}
 		}
 		m.Routes(routes)
 	}
 	if b != nil {
-		b.Subscribe(settings.Topic, store.Reload)
+		b.Subscribe(settings.Topic, func(ctx context.Context) error {
+			var err error
+			if pool != nil {
+				err = store.Reload(ctx)
+			}
+			app.invalidateMeta()
+			return err
+		})
+		b.Subscribe(workersTopic, func(context.Context) error {
+			app.invalidateMeta()
+			return nil
+		})
+		b.Subscribe(metaTopic, func(context.Context) error {
+			app.invalidateMeta()
+			return nil
+		})
 		for _, r := range app.Reconcilers {
 			b.Subscribe(reconcile.Topic, r.Wake)
 		}
@@ -370,11 +413,33 @@ func (app *App) refresh(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(settingsRefresh):
-			if err := app.Deps.Settings.Reload(ctx); err != nil && ctx.Err() == nil {
-				app.log.Error("reloading settings failed", "error", err)
+			if err := app.Deps.Settings.Reload(ctx); err != nil {
+				if ctx.Err() == nil {
+					app.log.Error("reloading settings failed", "error", err)
+				}
+			} else {
+				app.invalidateMeta()
 			}
 		}
 	}
+}
+
+// WithReadPool configures a separate read-replica pool for read-only API
+// requests and /v1/meta. Passing nil falls back to the primary pool.
+func (app *App) WithReadPool(pool *pgxpool.Pool) *App {
+	if pool == nil {
+		pool = app.Deps.Pool
+	}
+	app.ReadPool = pool
+	app.API.SetReadPool(pool)
+	return app
+}
+
+func (app *App) readPool() *pgxpool.Pool {
+	if app.ReadPool != nil {
+		return app.ReadPool
+	}
+	return app.Deps.Pool
 }
 
 // Migrations are the modules' own migrations, in module order.
@@ -404,6 +469,9 @@ func (app *App) Setup(ctx context.Context) error {
 func (app *App) Close() {
 	if app.Deps.Bus != nil {
 		app.Deps.Bus.Close()
+	}
+	if app.ReadPool != nil && app.ReadPool != app.Deps.Pool {
+		app.ReadPool.Close()
 	}
 	if app.Deps.Pool != nil {
 		app.Deps.Pool.Close()

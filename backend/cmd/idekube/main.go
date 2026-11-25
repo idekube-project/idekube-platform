@@ -14,8 +14,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
@@ -85,9 +88,26 @@ func serve(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	var readPool *pgxpool.Pool
+	if cfg.DatabaseReadURL != "" {
+		readPool, err = db.OpenRead(ctx, cfg.DatabaseReadURL)
+		if err != nil {
+			b.Close()
+			pool.Close()
+			return err
+		}
+	}
 	a, err := app.Assemble(cfg, pool, b, build)
 	if err != nil {
+		if readPool != nil {
+			readPool.Close()
+		}
+		b.Close()
+		pool.Close()
 		return err
+	}
+	if readPool != nil {
+		a.WithReadPool(readPool)
 	}
 	defer a.Close()
 	return a.Serve(ctx)
