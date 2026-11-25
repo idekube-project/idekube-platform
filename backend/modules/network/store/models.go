@@ -149,6 +149,7 @@ type Team struct {
 	ExhaustedAt    *time.Time
 	MemberQuota    json.RawMessage
 	PlanID         *uuid.UUID
+	BalanceMillis  int64
 }
 
 type TeamInvitation struct {
