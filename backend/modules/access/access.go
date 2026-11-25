@@ -26,6 +26,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
@@ -54,6 +55,7 @@ func Audience(id string) string { return "ws:" + id }
 type Access struct {
 	d          *module.Deps
 	workspaces *workspace.Workspaces
+	principals *user.PrincipalCache
 	// What the gateways were told.
 	authorizations *prometheus.CounterVec
 }
@@ -64,6 +66,9 @@ func New(d *module.Deps, workspaces *workspace.Workspaces, fleet *workers.Worker
 			Name: "idekube_workspace_authorizations_total",
 			Help: "Requests to workspaces the control plane decided about, for the gateways",
 		}, []string{"result"}),
+	}
+	if d != nil && d.Bus != nil {
+		a.principals = user.NewPrincipalCache(d.Bus)
 	}
 	d.Metrics.MustRegister(a.authorizations)
 	workers.Serve(fleet, a.authorize)
@@ -130,37 +135,7 @@ func (a *Access) sweep(ctx context.Context, job *jobs.Job) error {
 // query string, which is traded for a session cookie scoped to that
 // workspace's host. Any one credential that admits the request is enough.
 func (a *Access) authorize(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error) {
-	denied := &workerv1.Authorized{}
-	var out *workerv1.Authorized
-	err := db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
-		ws, err := a.workspaces.Get(ctx, tx, in.Workspace)
-		if db.IsNotFound(err) || err == nil && (ws.Workspace.WorkerID != worker || ws.Workspace.DeletedAt != nil) {
-			out = denied
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		for _, credential := range []string{in.Ticket, in.Session, in.Token} {
-			if credential == "" {
-				continue
-			}
-			held, ok, err := a.admits(ctx, tx, ws, credential)
-			if err != nil || !ok {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			out = &workerv1.Authorized{Allowed: true, ExpiresAt: held.expires.UnixMilli()}
-			if credential == in.Ticket {
-				out.SetCookie = a.session(ws, held.account).String()
-			}
-			return nil
-		}
-		out = denied
-		return nil
-	})
+	out, err := a.decide(ctx, worker, in)
 	result := "denied"
 	switch {
 	case err != nil:
@@ -172,6 +147,53 @@ func (a *Access) authorize(ctx context.Context, worker uuid.UUID, in *workerv1.A
 	return out, err
 }
 
+type candidate struct {
+	held     held
+	isTicket bool
+}
+
+func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error) {
+	denied := &workerv1.Authorized{}
+	// Verify token signatures before touching the database so forged or
+	// expired gateway requests cost no queries.
+	var candidates [3]candidate
+	n := 0
+	for i, credential := range [3]string{in.Ticket, in.Session, in.Token} {
+		if credential == "" {
+			continue
+		}
+		if h, ok := a.holder(in.Workspace, credential); ok {
+			candidates[n] = candidate{held: h, isTicket: i == 0}
+			n++
+		}
+	}
+	if n == 0 {
+		return denied, nil
+	}
+	ws, err := a.workspaces.Get(ctx, a.d.Pool, in.Workspace)
+	if db.IsNotFound(err) || err == nil && (ws.Workspace.WorkerID != worker || ws.Workspace.DeletedAt != nil) {
+		return denied, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range candidates[:n] {
+		ok, err := a.admits(ctx, ws, c.held.account)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		out := &workerv1.Authorized{Allowed: true, ExpiresAt: c.held.expires.UnixMilli()}
+		if c.isTicket {
+			out.SetCookie = a.session(ws, c.held.account).String()
+		}
+		return out, nil
+	}
+	return denied, nil
+}
+
 // held is whom a token of a workspace was issued to, and until when.
 type held struct {
 	account uuid.UUID
@@ -180,8 +202,8 @@ type held struct {
 
 // holder is whom a token of the workspace was issued to; a token that is
 // forged, expired or for another workspace has none.
-func (a *Access) holder(ws workspace.Workspace, token string) (held, bool) {
-	claims, err := a.d.Signer.DecodeClaims(Audience(ws.Workspace.ID), token)
+func (a *Access) holder(workspaceID, token string) (held, bool) {
+	claims, err := a.d.Signer.DecodeClaims(Audience(workspaceID), token)
 	if err != nil {
 		return held{}, false
 	}
@@ -189,29 +211,33 @@ func (a *Access) holder(ws workspace.Workspace, token string) (held, bool) {
 	return held{account: id, expires: claims.Expires}, err == nil
 }
 
-// admits tells whether a token is a live session of someone who may still
-// open the workspace, and whose it is.
-func (a *Access) admits(ctx context.Context, tx *db.Tx, ws workspace.Workspace, token string) (held, bool, error) {
-	h, ok := a.holder(ws, token)
-	if !ok {
-		return h, false, nil
+// admits tells whether an account is active and still allowed to open the
+// workspace. It reads autocommit on the pool with no transaction.
+func (a *Access) admits(ctx context.Context, ws workspace.Workspace, account uuid.UUID) (bool, error) {
+	var (
+		principal *authz.Principal
+		err       error
+	)
+	if a.principals != nil {
+		principal, err = a.principals.Get(ctx, a.d.Pool, account)
+	} else {
+		principal, err = user.PrincipalOf(ctx, a.d.Pool, account)
 	}
-	account, err := user.Get(ctx, tx, h.account, false)
-	if _, gone := errors.AsType[*apierr.Error](err); gone || err == nil && account.Status != "active" {
-		return h, false, nil
+	if _, gone := errors.AsType[*apierr.Error](err); gone {
+		return false, nil
 	}
 	if err != nil {
-		return h, false, err
+		return false, err
 	}
-	principal, err := user.Principal(ctx, tx, account)
+	if principal.Can(workspace.Manage) || principal.Can(team.Manage) {
+		return true, nil
+	}
+	level, err := team.LevelIn(ctx, a.d.Pool, ws.Workspace.TeamID, principal.ID)
 	if err != nil {
-		return h, false, err
+		return false, err
 	}
-	err = a.workspaces.MayOpen(ctx, tx, principal, ws)
-	if _, refused := errors.AsType[*apierr.Error](err); refused {
-		return h, false, nil
-	}
-	return h, err == nil, err
+	own := ws.Workspace.CreatedBy != nil && *ws.Workspace.CreatedBy == principal.ID
+	return level >= team.Admin || level == team.Member && own, nil
 }
 
 // session is the cookie a ticket is traded for.
