@@ -20,6 +20,10 @@ The team switcher at the top of the sidebar picks the team the Workspaces and Vo
 - Anyone may leave a team, except its last owner.
 - A personal team has no other members. It goes when its account is deleted.
 
+The **Members** tab of a team's page lists its members; its admins invite others, change roles and remove members there.
+
+![The members of a team](img/team-members.png)
+
 ## Member quota
 
 A team's admins may say on its **Settings** tab how much each member may make in it, so that no one member takes all of the team's quota: workspaces, CPU and memory of what runs, storage and GPUs, each optional. On the Members tab they may give one member limits of their own, which take the place of the team's. What a member made is counted against them however it got there, and a workspace an admin starts counts against whoever made it. Admins and owners are not limited, and neither is a personal team. Past their share, what a member asks for is refused with `member_quota_exceeded.<dimension>`, as the team's own quota refuses with `quota_exceeded.<dimension>`.

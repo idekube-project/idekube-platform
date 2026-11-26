@@ -4,6 +4,10 @@ title: Volumes
 
 A volume is a persistent disk. Its content survives stopping, restarting and resizing the workspace it is mounted in.
 
+The **Volumes** page lists the volumes of the team chosen in the sidebar, home volumes included, and under **Shared with the team** those other teams share with it.
+
+![The Volumes page](img/volumes.png)
+
 ## Home volumes
 
 When a template defines a home path, each workspace created from it gets a home volume mounted there. It is named after the workspace, sized by the template and in the default class unless you chose otherwise, and deleted together with the workspace.

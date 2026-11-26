@@ -4,7 +4,9 @@ title: Workers
 
 A **worker** is where workspaces run: a Kubernetes cluster, or a namespace of one, with an **agent** installed in it. The agent dials the control plane and keeps a WebSocket open to it, so a worker may sit in another network, behind a firewall or NAT, as long as it reaches the control plane's URL. How it works is described in [Workers, agents and the link](../architecture/worker.md).
 
-The platform's chart installs one worker in its own cluster, named `local`. The Workers page under Administration lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
+The platform's chart installs one worker in its own cluster, named `local`. The **Workers** page, under Operations, lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
+
+![The Workers page](img/workers.png)
 
 ## Enroll a worker
 

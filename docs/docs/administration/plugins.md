@@ -6,7 +6,9 @@ Plugins connect the platform to what an installation may not have: a Git host, a
 
 ## Turning plugins on and off
 
-The **Plugins** page, under Administration, lists the plugins of the release, what each requires and the settings sections it adds. Turning one on or off takes `settings:write` and reaches every replica at once, without a restart. The change is audited as `plugin.enable` or `plugin.disable`.
+The **Plugins** page, under Platform, lists the plugins of the release, what each requires and the settings sections it adds. Turning one on or off takes `settings:write` and reaches every replica at once, without a restart. The change is audited as `plugin.enable` or `plugin.disable`.
+
+![The Plugins page](img/plugins.png)
 
 - A plugin that requires others turns on only after them, and they turn off only after it. A plugin turned on runs only while everything it requires is on.
 - A plugin may refuse to turn off while it still manages something; the page says why.

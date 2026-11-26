@@ -18,6 +18,10 @@ Layers are merged per top-level field of a section. Overriding `teams.personal_q
 
 An override stays until it is removed: send `null` for a field to drop its override and return to the deployment value.
 
+The **Settings** page, under Platform, edits each section as a form, or as YAML.
+
+![The Settings page](img/settings.png)
+
 Example of the chart's `settings:` value:
 
 ```yaml title="values.yaml"

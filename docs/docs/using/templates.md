@@ -4,6 +4,10 @@ title: Writing templates
 
 A template describes what a workspace runs. It is a short YAML document in the IDEKube template language, written in one of your teams and reviewed before anyone can run it.
 
+The **Templates** page lists under **Catalog** the templates you may create workspaces from, and under **In this team** those of the team chosen in the sidebar, drafts included.
+
+![The Templates page](img/templates.png)
+
 ```yaml
 name: VS Code
 description: VS Code with Miniconda in the browser.

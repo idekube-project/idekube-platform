@@ -4,6 +4,8 @@ title: Your account
 
 Open **Profile** from the menu at the bottom of the sidebar.
 
+![The Profile page](img/profile.png)
+
 ## Account
 
 Set your display name, email address and photo. A photo is cropped to a square and stored as a 256-pixel PNG; PNG, JPEG, GIF and WebP up to 4 MiB are accepted.

@@ -4,9 +4,13 @@ title: Workspaces
 
 A workspace is your development environment: a container created from a template, with its own URL and a home volume that survives restarts.
 
+The **Workspaces** page lists the workspaces of the team chosen in the sidebar, under what the team uses of its quota.
+
+![The Workspaces page](img/workspaces.png)
+
 ## Create
 
-Choose a template and a name. Optionally override the template's defaults:
+Choose **Create workspace**, a template and a name. Optionally override the template's defaults:
 
 - CPU (millicores), memory (MiB), and the number of GPUs or NPUs and their class (tier): the classes the template names, or any the worker offers when it names none;
 - the size of `/dev/shm`, which is memory and counts against the memory limit;
@@ -16,7 +20,9 @@ Choose a template and a name. Optionally override the template's defaults:
 - the idle timeout;
 - whether to start it immediately (the default).
 
-The request is checked against your [quota](../administration/quotas.md). It belongs to the team chosen in the sidebar, whose current usage is shown in the UI and returned by `GET /v1/teams/{team_id}`.
+The request is checked against your [quota](../administration/quotas.md). It belongs to the team chosen in the sidebar, whose current usage is shown in the UI and returned by `GET /v1/teams/{team_id}`. The form shows what the team would use once the workspace is created.
+
+![Creating a workspace](img/workspace-create.png)
 
 Inside the workspace, `IDEKUBE_WORKSPACE_ID` and `IDEKUBE_USER` are set in the environment. CPU and memory are hard limits.
 
