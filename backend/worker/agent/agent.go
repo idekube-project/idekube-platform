@@ -113,9 +113,9 @@ type Options struct {
 	Peers string
 	// How long the agent goes on serving once told to stop: what Envoy, in
 	// its pod, still serves needs its checks and its link meanwhile.
-	Drain time.Duration
-	HTTP     *http.Client
-	Cluster  Cluster
+	Drain   time.Duration
+	HTTP    *http.Client
+	Cluster Cluster
 	// Serves the worker's workspaces; none in tests.
 	Gateway *gateway.Gateway
 	// Told of what goes over the link; nil in tests.
