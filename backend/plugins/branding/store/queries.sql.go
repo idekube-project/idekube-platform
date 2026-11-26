@@ -61,12 +61,13 @@ func (q *Queries) SetImage(ctx context.Context, arg SetImageParams) error {
 }
 
 const versions = `-- name: Versions :many
-SELECT name, digest FROM branding_images
+SELECT name, content_type, digest FROM branding_images
 `
 
 type VersionsRow struct {
-	Name   string
-	Digest string
+	Name        string
+	ContentType string
+	Digest      string
 }
 
 func (q *Queries) Versions(ctx context.Context) ([]VersionsRow, error) {
@@ -78,7 +79,7 @@ func (q *Queries) Versions(ctx context.Context) ([]VersionsRow, error) {
 	var items []VersionsRow
 	for rows.Next() {
 		var i VersionsRow
-		if err := rows.Scan(&i.Name, &i.Digest); err != nil {
+		if err := rows.Scan(&i.Name, &i.ContentType, &i.Digest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

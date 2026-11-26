@@ -448,7 +448,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description An image of the branding. Public, since the sign-in page shows it; the path the UI is told carries its version, so it is cached for good. */
+        /** @description An image of the branding. Public, since the sign-in page shows it; versioned requests (?v=<digest>) are cached immutably and support ETag/304 and cross-origin CDN delivery. */
         get: operations["get_branding_image"];
         /** @description Upload the logo (512 KiB at most), the favicon (256 KiB) or the sign-in backdrop (4 MiB): a PNG, JPEG, GIF, WebP, SVG or ICO image. */
         put: operations["set_branding_image"];
@@ -4195,6 +4195,8 @@ export interface components {
                 /** @description Behind every page once signed in, veiled in the theme's background. */
                 background: string;
                 favicon: string;
+                /** @description MIME type of the uploaded favicon, e.g. image/svg+xml. */
+                favicon_type?: string;
                 login_background: string;
                 logo: string;
                 primary: string;
@@ -4572,6 +4574,8 @@ export interface components {
             /** @description Behind every page once signed in, veiled in the theme's background. */
             background: string;
             favicon: string;
+            /** @description MIME type of the uploaded favicon, e.g. image/svg+xml. */
+            favicon_type?: string;
             login_background: string;
             logo: string;
             primary: string;
@@ -7016,8 +7020,13 @@ export interface operations {
     };
     get_branding_image: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Content hash version from /v1/meta; matching values receive immutable caching. */
+                v?: string;
+            };
+            header?: {
+                "If-None-Match"?: string;
+            };
             path: {
                 name: "logo" | "favicon" | "login_background" | "background";
             };
@@ -7028,9 +7037,13 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Access-Control-Allow-Origin"?: string;
                     "Cache-Control"?: string;
                     "Content-Security-Policy"?: string;
                     "Content-Type"?: string;
+                    "Cross-Origin-Resource-Policy"?: string;
+                    ETag?: string;
+                    Vary?: string;
                     "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };

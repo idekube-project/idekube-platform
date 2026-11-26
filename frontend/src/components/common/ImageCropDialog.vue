@@ -3,6 +3,7 @@ import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconButton from '@/components/common/IconButton.vue'
+import Segmented from '@/components/common/Segmented.vue'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -19,32 +20,65 @@ import {
   clampOffset,
   cropImageStyle,
   exportCroppedImage,
+  formatBytes,
+  parseSvgDimensions,
+  sourceCropRect,
+  targetOutputDimensions,
+  viewportDimensions,
   zoomAroundCenter,
+  type AspectPreset,
   type CropState,
+  type ExportedImage,
 } from '@/lib/imageCrop'
 
-const BOX_SIZE = 256
+const SQUARE_BOX = 256
+const BACKDROP_MAX_W = 448
+const BACKDROP_MAX_H = 252
 
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{
-  file: File | null
-  title: string
-  description?: string
-  outputSize?: number
-  maxBytes?: number
-  allowOriginal?: boolean
-  loading?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    file: File | null
+    title: string
+    description?: string
+    mode?: 'square' | 'backdrop'
+    aspectPresets?: AspectPreset[]
+    defaultAspect?: string
+    outputSize?: number
+    maxWidth?: number
+    maxHeight?: number
+    maxBytes?: number
+    preferLossless?: boolean
+    filename?: string
+    allowOriginal?: boolean
+    loading?: boolean
+  }>(),
+  {
+    mode: 'square',
+    outputSize: 512,
+    maxBytes: 512 * 1024,
+    preferLossless: true,
+    filename: 'image',
+  },
+)
 const emit = defineEmits<{ save: [file: File] }>()
 
 const { t } = useI18n()
 const imgEl = useTemplateRef<HTMLImageElement>('imgEl')
+const viewportEl = useTemplateRef<HTMLElement>('viewportEl')
 
 const objectUrl = ref('')
 const natural = reactive({ width: 0, height: 0 })
 const state = reactive<CropState>({ ...DEFAULT_CROP })
+const selectedAspect = ref('')
 const error = ref('')
 const exporting = ref(false)
+const estimating = ref(false)
+const estimated = ref<{ key: string; result: ExportedImage } | null>(null)
+
+let loadSeq = 0
+let estimateSeq = 0
+let estimateTimer: ReturnType<typeof setTimeout> | undefined
 
 const isSvg = computed(
   () =>
@@ -55,10 +89,82 @@ const ready = computed(() => natural.width > 0 && natural.height > 0 && !error.v
 const isDefault = computed(
   () => state.zoom === DEFAULT_CROP.zoom && state.offsetX === 0 && state.offsetY === 0,
 )
+const activePreset = computed(
+  () => props.aspectPresets?.find((p) => p.id === selectedAspect.value) ?? props.aspectPresets?.[0],
+)
+const activeAspect = computed(() => {
+  if (props.mode !== 'backdrop') return 1
+  if (activePreset.value?.ratio) return activePreset.value.ratio
+  if (natural.width > 0 && natural.height > 0) return natural.width / natural.height
+  return 16 / 9
+})
+const viewport = computed(() =>
+  props.mode === 'backdrop'
+    ? viewportDimensions(activeAspect.value, BACKDROP_MAX_W, BACKDROP_MAX_H)
+    : { width: SQUARE_BOX, height: SQUARE_BOX },
+)
 const style = computed(() =>
-  ready.value ? cropImageStyle(natural.width, natural.height, BOX_SIZE, state) : undefined,
+  ready.value ? cropImageStyle(natural.width, natural.height, viewport.value, state) : undefined,
 )
 const zoomPercent = computed(() => `${Math.round(state.zoom * 100)}%`)
+
+const exportOptions = computed(() =>
+  props.mode === 'backdrop'
+    ? {
+        maxWidth: props.maxWidth ?? 2560,
+        maxHeight: props.maxHeight ?? 1440,
+        maxBytes: props.maxBytes,
+        preferLossless: props.preferLossless,
+        filename: props.filename,
+      }
+    : {
+        outputSize: props.outputSize,
+        maxBytes: props.maxBytes,
+        preferLossless: props.preferLossless,
+        filename: props.filename,
+      },
+)
+
+const targetDimensions = computed(() => {
+  if (!ready.value) return null
+  const rect = sourceCropRect(natural.width, natural.height, viewport.value, state)
+  return targetOutputDimensions(rect, exportOptions.value)
+})
+
+const cropKey = computed(() =>
+  [
+    props.file?.name ?? '',
+    props.file?.size ?? 0,
+    props.mode,
+    selectedAspect.value,
+    Math.round(state.zoom * 1000),
+    Math.round(state.offsetX * 10),
+    Math.round(state.offsetY * 10),
+  ].join(':'),
+)
+
+const currentEstimate = computed(() =>
+  estimated.value && estimated.value.key === cropKey.value ? estimated.value.result : null,
+)
+const canUploadOriginal = computed(
+  () => !!props.allowOriginal && isSvg.value && !!props.file && props.file.size <= props.maxBytes,
+)
+const svgTooLarge = computed(
+  () => !!props.allowOriginal && isSvg.value && !!props.file && props.file.size > props.maxBytes,
+)
+
+const FORMAT_LABELS: Record<string, string> = {
+  'image/png': 'PNG',
+  'image/webp': 'WebP',
+  'image/jpeg': 'JPEG',
+}
+
+function clearEstimateTimer() {
+  if (estimateTimer !== undefined) {
+    clearTimeout(estimateTimer)
+    estimateTimer = undefined
+  }
+}
 
 function revoke() {
   if (objectUrl.value) {
@@ -71,13 +177,48 @@ function resetCrop() {
   Object.assign(state, DEFAULT_CROP)
 }
 
+function scheduleEstimate() {
+  clearEstimateTimer()
+  if (!open.value || !ready.value || dragging) return
+  const key = cropKey.value
+  if (estimated.value?.key === key) {
+    estimating.value = false
+    return
+  }
+  estimating.value = true
+  const seq = ++estimateSeq
+  estimateTimer = setTimeout(async () => {
+    if (!open.value || !ready.value || !imgEl.value || seq !== estimateSeq) return
+    try {
+      const result = await exportCroppedImage(
+        imgEl.value,
+        { ...state },
+        viewport.value,
+        exportOptions.value,
+      )
+      if (seq === estimateSeq && open.value) {
+        estimated.value = { key, result }
+      }
+    } catch {
+      if (seq === estimateSeq) estimated.value = null
+    } finally {
+      if (seq === estimateSeq) estimating.value = false
+    }
+  }, 250)
+}
+
 watch(
-  [open, () => props.file],
-  ([isOpen, file]) => {
+  [open, () => props.file, () => props.defaultAspect, () => props.aspectPresets],
+  ([isOpen, file, defaultAspect, presets]) => {
+    clearEstimateTimer()
+    estimateSeq++
+    estimating.value = false
+    estimated.value = null
     revoke()
     natural.width = 0
     natural.height = 0
     error.value = ''
+    selectedAspect.value = defaultAspect || presets?.[0]?.id || ''
     resetCrop()
     if (isOpen && file) {
       objectUrl.value = URL.createObjectURL(file)
@@ -86,14 +227,39 @@ watch(
   { immediate: true },
 )
 
-onBeforeUnmount(revoke)
+watch(selectedAspect, () => {
+  if (!ready.value) return
+  resetCrop()
+  scheduleEstimate()
+})
 
-function onLoad(event: Event) {
+watch([ready, cropKey], () => {
+  if (ready.value) scheduleEstimate()
+})
+
+onBeforeUnmount(() => {
+  clearEstimateTimer()
+  revoke()
+})
+
+async function onLoad(event: Event) {
   const el = event.target as HTMLImageElement
-  natural.width = el.naturalWidth || 512
-  natural.height = el.naturalHeight || 512
+  const seq = ++loadSeq
+  let w = el.naturalWidth
+  let h = el.naturalHeight
+  if ((!w || !h) && isSvg.value && props.file) {
+    const parsed = parseSvgDimensions(await props.file.text())
+    if (seq !== loadSeq) return
+    if (parsed) {
+      w = parsed.width
+      h = parsed.height
+    }
+  }
+  natural.width = w || 512
+  natural.height = h || 512
   error.value = ''
   resetCrop()
+  scheduleEstimate()
 }
 
 function onError() {
@@ -102,7 +268,7 @@ function onError() {
 
 function setZoom(next: number) {
   if (!ready.value) return
-  Object.assign(state, zoomAroundCenter(state, next, natural.width, natural.height, BOX_SIZE))
+  Object.assign(state, zoomAroundCenter(state, next, natural.width, natural.height, viewport.value))
 }
 
 function onZoomInput(event: Event) {
@@ -121,27 +287,31 @@ let dragStartX = 0
 let dragStartY = 0
 let originX = 0
 let originY = 0
+let dragScale = 1
 
 function onPointerDown(event: PointerEvent) {
   if (!ready.value || (event.button !== 0 && event.pointerType === 'mouse')) return
   const target = event.currentTarget as HTMLElement
   target.setPointerCapture(event.pointerId)
+  clearEstimateTimer()
   dragging = true
   dragPointer = event.pointerId
   dragStartX = event.clientX
   dragStartY = event.clientY
   originX = state.offsetX
   originY = state.offsetY
+  const rect = viewportEl.value?.getBoundingClientRect()
+  dragScale = rect && rect.width > 0 ? viewport.value.width / rect.width : 1
 }
 
 function onPointerMove(event: PointerEvent) {
   if (!dragging || event.pointerId !== dragPointer || !ready.value) return
   const clamped = clampOffset(
-    originX + (event.clientX - dragStartX),
-    originY + (event.clientY - dragStartY),
+    originX + (event.clientX - dragStartX) * dragScale,
+    originY + (event.clientY - dragStartY) * dragScale,
     natural.width,
     natural.height,
-    BOX_SIZE,
+    viewport.value,
     state.zoom,
   )
   state.offsetX = clamped.offsetX
@@ -152,6 +322,7 @@ function onPointerUp(event: PointerEvent) {
   if (event.pointerId !== dragPointer) return
   dragging = false
   dragPointer = -1
+  scheduleEstimate()
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -166,7 +337,7 @@ function onKeydown(event: KeyboardEvent) {
         state.offsetY,
         natural.width,
         natural.height,
-        BOX_SIZE,
+        viewport.value,
         state.zoom,
       ),
     )
@@ -179,7 +350,7 @@ function onKeydown(event: KeyboardEvent) {
         state.offsetY,
         natural.width,
         natural.height,
-        BOX_SIZE,
+        viewport.value,
         state.zoom,
       ),
     )
@@ -192,7 +363,7 @@ function onKeydown(event: KeyboardEvent) {
         state.offsetY - pan,
         natural.width,
         natural.height,
-        BOX_SIZE,
+        viewport.value,
         state.zoom,
       ),
     )
@@ -205,7 +376,7 @@ function onKeydown(event: KeyboardEvent) {
         state.offsetY + pan,
         natural.width,
         natural.height,
-        BOX_SIZE,
+        viewport.value,
         state.zoom,
       ),
     )
@@ -223,17 +394,23 @@ function onKeydown(event: KeyboardEvent) {
 
 async function confirmCrop() {
   if (!ready.value || !imgEl.value) return
+  clearEstimateTimer()
+  estimateSeq++
+  estimating.value = false
+  if (currentEstimate.value) {
+    emit('save', currentEstimate.value.file)
+    return
+  }
   exporting.value = true
   error.value = ''
   try {
     const cropped = await exportCroppedImage(
       imgEl.value,
       state,
-      BOX_SIZE,
-      props.outputSize ?? 512,
-      props.maxBytes ?? 512 * 1024,
+      viewport.value,
+      exportOptions.value,
     )
-    emit('save', cropped)
+    emit('save', cropped.file)
   } catch {
     error.value = t('crop.exportFailed')
   } finally {
@@ -242,13 +419,21 @@ async function confirmCrop() {
 }
 
 function uploadOriginal() {
-  if (props.file) emit('save', props.file)
+  if (!props.file) return
+  const out =
+    isSvg.value && props.file.type !== 'image/svg+xml'
+      ? new File([props.file], props.file.name, { type: 'image/svg+xml' })
+      : props.file
+  emit('save', out)
 }
 </script>
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="sm:max-w-lg" :aria-describedby="description ? undefined : ''">
+    <DialogContent
+      :class="mode === 'backdrop' ? 'sm:max-w-2xl' : 'sm:max-w-lg'"
+      :aria-describedby="description ? undefined : ''"
+    >
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>
@@ -263,13 +448,33 @@ function uploadOriginal() {
           {{ error }}
         </p>
 
-        <div class="flex flex-col items-center gap-5 sm:flex-row sm:items-start">
-          <div class="space-y-2">
+        <div
+          v-if="mode === 'backdrop' && aspectPresets?.length"
+          class="flex flex-wrap items-center justify-between gap-2"
+        >
+          <span class="text-muted-foreground text-xs font-medium">{{ t('crop.aspect') }}</span>
+          <Segmented
+            v-model="selectedAspect"
+            :label="t('crop.aspect')"
+            :options="aspectPresets.map((p) => ({ value: p.id, label: p.label }))"
+          />
+        </div>
+
+        <div
+          class="flex flex-col items-center gap-5"
+          :class="mode === 'square' ? 'sm:flex-row sm:items-start' : ''"
+        >
+          <div class="flex max-w-full flex-col items-center space-y-2">
             <div
+              ref="viewportEl"
               role="application"
               tabindex="0"
               :aria-label="t('crop.dragHint')"
-              class="border-border bg-muted focus-visible:ring-ring relative size-64 shrink-0 cursor-grab touch-none overflow-hidden rounded-xl border select-none focus-visible:ring-2 focus-visible:outline-none active:cursor-grabbing"
+              :style="{
+                width: `${viewport.width}px`,
+                aspectRatio: `${viewport.width} / ${viewport.height}`,
+              }"
+              class="border-border bg-muted focus-visible:ring-ring relative max-w-full shrink-0 cursor-grab touch-none overflow-hidden rounded-xl border select-none focus-visible:ring-2 focus-visible:outline-none active:cursor-grabbing"
               @pointerdown="onPointerDown"
               @pointermove="onPointerMove"
               @pointerup="onPointerUp"
@@ -308,7 +513,7 @@ function uploadOriginal() {
             <p class="text-muted-foreground text-center text-xs">{{ t('crop.dragHint') }}</p>
           </div>
 
-          <div v-if="ready" class="flex flex-row gap-4 sm:flex-col">
+          <div v-if="mode === 'square' && ready" class="flex flex-row gap-4 sm:flex-col">
             <p class="text-muted-foreground hidden text-xs font-medium sm:block">
               {{ t('crop.preview') }}
             </p>
@@ -386,7 +591,43 @@ function uploadOriginal() {
           </Button>
         </div>
 
-        <p v-if="allowOriginal && isSvg" class="text-muted-foreground text-xs">
+        <div
+          v-if="ready && file"
+          class="bg-muted/50 text-muted-foreground flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs tabular-nums"
+        >
+          <span>
+            {{
+              t('crop.originalInfo', {
+                width: Math.round(natural.width),
+                height: Math.round(natural.height),
+                size: formatBytes(file.size),
+              })
+            }}
+          </span>
+          <span v-if="currentEstimate" class="text-foreground font-medium">
+            {{
+              t('crop.outputInfo', {
+                width: currentEstimate.width,
+                height: currentEstimate.height,
+                format: FORMAT_LABELS[currentEstimate.file.type] ?? currentEstimate.file.type,
+                size: formatBytes(currentEstimate.file.size),
+              })
+            }}
+          </span>
+          <span v-else-if="targetDimensions">
+            {{
+              t('crop.outputTarget', {
+                width: targetDimensions.width,
+                height: targetDimensions.height,
+              })
+            }}
+          </span>
+        </div>
+
+        <p v-if="svgTooLarge" class="text-warning text-xs">
+          {{ t('crop.svgTooLarge', { limit: formatBytes(maxBytes) }) }}
+        </p>
+        <p v-else-if="canUploadOriginal" class="text-muted-foreground text-xs">
           {{ t('crop.svgHint') }}
         </p>
       </div>
@@ -394,7 +635,7 @@ function uploadOriginal() {
       <DialogFooter class="gap-2 pt-2">
         <Button variant="outline" @click="open = false">{{ t('common.cancel') }}</Button>
         <Button
-          v-if="allowOriginal && isSvg"
+          v-if="canUploadOriginal"
           variant="outline"
           :loading="loading"
           @click="uploadOriginal"

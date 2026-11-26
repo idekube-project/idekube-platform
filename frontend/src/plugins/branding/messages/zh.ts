@@ -23,26 +23,50 @@ export default {
     background: '应用背景',
   },
   imageHint: {
-    logo: '正方形，显示在侧边栏和登录页；不超过 512 KiB。',
-    favicon: '浏览器标签页上的图标；不超过 256 KiB。',
-    login_background: '铺满登录页的背景；不超过 4 MiB。',
-    background: '登录后铺在每个页面后面，叠一层主题底色以保证文字清晰；不超过 4 MiB。',
+    logo: '正方形，显示在侧边栏和登录页；支持 SVG 矢量图或不超过 512 KiB 的位图。',
+    favicon: '浏览器标签页上的图标；支持 SVG 矢量图、ICO 或不超过 256 KiB 的位图。',
+    login_background: '铺满登录页的背景；大图会在浏览器内裁剪并自动压缩至 4 MiB 以内。',
+    background:
+      '登录后铺在每个页面后面，叠一层主题底色以保证文字清晰；大图会在浏览器内裁剪并自动压缩至 4 MiB 以内。',
   },
   default: '默认',
   upload: '上传',
   uploaded: '图片已保存。',
+  fileTooLarge: '该图片超过浏览器端 {max} 限制。',
   crop: '裁剪',
   cropLogoTitle: '缩放与裁剪 Logo',
-  cropLogoHint: '拖动调整位置并缩放以适配正方形画框，保存为清晰的 512×512 图片。',
+  cropLogoHint: '拖动调整位置并缩放以适配正方形画框，保存为清晰的 512×512 图片，或直接上传 SVG。',
+  cropFaviconTitle: '缩放与裁剪网站图标',
+  cropFaviconHint:
+    '拖动调整位置并缩放以适配正方形标签图标，自动压缩至 256 KiB 以内，或直接上传 SVG/ICO。',
+  cropBackdropTitle: '调整{name}',
+  cropBackdropHint: '选择画面比例，拖动构图并缩放，导出时自动压缩至 4 MiB 以内。',
   resetImage: '恢复默认',
   resetImageTitle: '恢复默认{name}？',
   resetImageBody: '已上传的图片将被移除，恢复为平台默认样式。',
   siteNameReset: '平台名称已恢复默认。',
   remove: '移除图片',
   removed: '图片已移除。',
+  cdn: 'CDN 加速分发',
+  cdnHint: '通过 CDN 域名分发品牌图片，配合内容哈希强缓存与跨域头加速加载。',
+  cdnUrl: 'CDN 加速域名',
+  cdnUrlHint:
+    '可选的 http:// 或 https:// 前缀（如 https://cdn.example.com）；留空则由平台源站直接提供。',
+  cdnReset: 'CDN 域名已恢复默认。',
   audit: { image_set: '设置品牌图片', image_delete: '移除品牌图片' },
   settings: {
     sections: { branding: '品牌' },
-    fields: { branding: { primary: '主色', primary_dark: '夜间主色' } },
+    fields: {
+      branding: {
+        primary: '主色',
+        primary_dark: '夜间主色',
+        cdn_url: 'CDN 加速域名',
+      },
+    },
+    hints: {
+      branding: {
+        cdn_url: '可选的品牌图片 CDN 地址（如 https://cdn.example.com）；留空则由平台源站提供。',
+      },
+    },
   },
 }

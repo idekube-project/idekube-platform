@@ -1,5 +1,5 @@
 -- name: Versions :many
-SELECT name, digest FROM branding_images;
+SELECT name, content_type, digest FROM branding_images;
 
 -- name: Image :one
 SELECT * FROM branding_images WHERE name = $1;

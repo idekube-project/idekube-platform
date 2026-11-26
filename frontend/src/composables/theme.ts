@@ -63,7 +63,9 @@ export function paint(by: Paint | undefined, inDark: boolean) {
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (icon) {
     icon.href = by?.favicon || DEFAULT_ICON
-    icon.type = by?.favicon ? '' : 'image/svg+xml'
+    const type = by?.favicon ? (by.faviconType ?? '') : 'image/svg+xml'
+    if (type) icon.type = type
+    else icon.removeAttribute('type')
   }
   try {
     if (by) localStorage.setItem(PAINTED, JSON.stringify(by))

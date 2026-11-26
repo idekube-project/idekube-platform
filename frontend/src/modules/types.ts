@@ -37,6 +37,7 @@ export interface Paint {
   light: Record<string, string>
   dark: Record<string, string>
   favicon?: string
+  faviconType?: string
 }
 
 export interface ModuleTab {

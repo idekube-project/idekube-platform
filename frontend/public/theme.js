@@ -14,7 +14,8 @@
       if (painted.favicon) {
         const icon = document.querySelector('link[rel="icon"]')
         icon.href = painted.favicon
-        icon.removeAttribute('type')
+        if (painted.faviconType) icon.type = painted.faviconType
+        else icon.removeAttribute('type')
       }
     }
   } catch {

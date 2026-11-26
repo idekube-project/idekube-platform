@@ -14,14 +14,19 @@ import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useModules } from '@/composables/modules'
+import { toast } from '@/composables/toast'
+import { MAX_SOURCE_BYTES, formatBytes, type AspectPreset } from '@/lib/imageCrop'
 import { foreground, lightened, type Brand } from './brand'
 
 type Image = 'logo' | 'favicon' | 'login_background' | 'background'
 const IMAGES: Image[] = ['logo', 'favicon', 'login_background', 'background']
 // Backdrops are shown as they cover a page; the others whole.
 const wide = (name: Image) => name === 'login_background' || name === 'background'
-const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon'
+const ACCEPT_ICON =
+  '.svg,image/svg+xml,image/png,image/webp,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,.ico'
+const ACCEPT_BACKDROP = 'image/png,image/jpeg,image/webp,image/gif,.svg,image/svg+xml'
 const DEFAULT_SITE_NAME = 'IDEKube'
+const CDN_PLACEHOLDER = 'https://cdn.example.com'
 const ICO_TYPES = new Set(['image/x-icon', 'image/vnd.microsoft.icon'])
 
 const { t } = useI18n()
@@ -32,22 +37,30 @@ watch(brand, (next, prev) => {
   for (const name of IMAGES) if (next?.[name] !== prev?.[name]) broken[name] = false
 })
 
-// The colours and the site's name, as the settings hold them.
+// The colours, CDN origin and site name, as the settings hold them.
 const { data: stored } = useQuery({
   ...apiQuery('/v1/settings'),
   select: (all) => {
     const section = (name: string) => all.find((s) => s.name === name)
-    const branding = (section('branding')?.value ?? {}) as { primary: string; primary_dark: string }
+    const brandingSection = section('branding')
+    const branding = (brandingSection?.value ?? {}) as {
+      primary: string
+      primary_dark: string
+      cdn_url: string
+    }
     const platform = section('platform')
     return {
-      ...branding,
+      primary: branding.primary ?? '',
+      primary_dark: branding.primary_dark ?? '',
+      cdn_url: branding.cdn_url ?? '',
+      cdn_url_overridden: brandingSection?.overridden?.includes('cdn_url') ?? false,
       site_name:
         (platform?.value as { site_name: string } | undefined)?.site_name ?? DEFAULT_SITE_NAME,
       site_name_overridden: platform?.overridden?.includes('site_name') ?? false,
     }
   },
 })
-const form = reactive({ site_name: '', primary: '', primary_dark: '' })
+const form = reactive({ site_name: '', primary: '', primary_dark: '', cdn_url: '' })
 watch(
   stored,
   (s) =>
@@ -56,6 +69,7 @@ watch(
       site_name: s.site_name,
       primary: s.primary,
       primary_dark: s.primary_dark,
+      cdn_url: s.cdn_url,
     }),
   { immediate: true },
 )
@@ -64,44 +78,147 @@ const dirty = computed(
     !!stored.value &&
     (['site_name', 'primary', 'primary_dark'] as const).some((k) => form[k] !== stored.value![k]),
 )
+const cdnDirty = computed(
+  () => !!stored.value && form.cdn_url.trim().replace(/\/+$/, '') !== stored.value.cdn_url,
+)
 const canResetSiteName = computed(
   () => form.site_name !== DEFAULT_SITE_NAME || !!stored.value?.site_name_overridden,
 )
+const canResetCdn = computed(() => !!form.cdn_url || !!stored.value?.cdn_url_overridden)
+
 // What a colour picker shows for an empty colour: the one in use.
 const shown = (key: 'primary' | 'primary_dark') =>
   form[key] ||
   (key === 'primary_dark' && form.primary ? lightened(form.primary) : '') ||
   (key === 'primary' ? '#26707f' : '#4fb3c4')
 
+const patchSetting = (name: string, body: object) =>
+  unwrap(api.PATCH('/v1/settings/{name}', { params: { path: { name } }, body: body as never }))
+
 const save = useAction(
   async () => {
-    const patch = (name: string, body: object) =>
-      unwrap(api.PATCH('/v1/settings/{name}', { params: { path: { name } }, body: body as never }))
-    await patch('branding', { primary: form.primary, primary_dark: form.primary_dark })
+    await patchSetting('branding', { primary: form.primary, primary_dark: form.primary_dark })
     if (form.site_name !== stored.value?.site_name)
-      await patch('platform', { site_name: form.site_name })
+      await patchSetting('platform', { site_name: form.site_name })
   },
   { invalidate: ['settings', 'meta'], success: () => t('modules.branding.saved') },
 )
 
-const resetSite = useAction(
-  () =>
-    unwrap(
-      api.PATCH('/v1/settings/{name}', {
-        params: { path: { name: 'platform' } },
-        body: { site_name: null } as never,
-      }),
-    ),
-  { invalidate: ['settings', 'meta'], success: () => t('modules.branding.siteNameReset') },
+const saveCdn = useAction(
+  () => patchSetting('branding', { cdn_url: form.cdn_url.trim().replace(/\/+$/, '') }),
+  { invalidate: ['settings', 'meta'], success: () => t('modules.branding.saved') },
 )
+
+const resetCdnAction = useAction(() => patchSetting('branding', { cdn_url: null }), {
+  invalidate: ['settings', 'meta'],
+  success: () => t('modules.branding.cdnReset'),
+})
+function resetCdn() {
+  if (stored.value?.cdn_url_overridden) resetCdnAction.mutate()
+  else form.cdn_url = ''
+}
+
+const resetSite = useAction(() => patchSetting('platform', { site_name: null }), {
+  invalidate: ['settings', 'meta'],
+  success: () => t('modules.branding.siteNameReset'),
+})
 function resetSiteName() {
   if (stored.value?.site_name_overridden) resetSite.mutate()
   else form.site_name = DEFAULT_SITE_NAME
 }
 
 const cropping = ref(false)
+const cropTarget = ref<Image>('logo')
 const cropFile = ref<File | null>(null)
+const loadingImage = ref<Image | null>(null)
 const removing = ref<Image | null>(null)
+
+const backdropPresets = computed<AspectPreset[]>(() => [
+  { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '16:10', label: '16:10', ratio: 16 / 10 },
+  { id: '4:3', label: '4:3', ratio: 4 / 3 },
+  { id: 'original', label: t('crop.aspectOriginal') },
+])
+
+const cropConfig = computed(() => {
+  switch (cropTarget.value) {
+    case 'favicon':
+      return {
+        title: t('modules.branding.cropFaviconTitle'),
+        description: t('modules.branding.cropFaviconHint'),
+        mode: 'square' as const,
+        outputSize: 256,
+        maxWidth: undefined,
+        maxHeight: undefined,
+        maxBytes: 256 * 1024,
+        preferLossless: true,
+        allowOriginal: true,
+        aspectPresets: undefined,
+        defaultAspect: undefined,
+        filename: 'favicon',
+      }
+    case 'login_background':
+    case 'background':
+      return {
+        title: t('modules.branding.cropBackdropTitle', {
+          name: t(`modules.branding.image.${cropTarget.value}`),
+        }),
+        description: t('modules.branding.cropBackdropHint'),
+        mode: 'backdrop' as const,
+        outputSize: undefined,
+        maxWidth: 2560,
+        maxHeight: 1440,
+        maxBytes: 4 * 1024 * 1024,
+        preferLossless: false,
+        allowOriginal: true,
+        aspectPresets: backdropPresets.value,
+        defaultAspect: '16:9',
+        filename: cropTarget.value.replace('_', '-'),
+      }
+    default:
+      return {
+        title: t('modules.branding.cropLogoTitle'),
+        description: t('modules.branding.cropLogoHint'),
+        mode: 'square' as const,
+        outputSize: 512,
+        maxWidth: undefined,
+        maxHeight: undefined,
+        maxBytes: 512 * 1024,
+        preferLossless: true,
+        allowOriginal: true,
+        aspectPresets: undefined,
+        defaultAspect: undefined,
+        filename: 'logo',
+      }
+  }
+})
+
+function contentTypeOf(file: File): string {
+  if (file.type) return file.type
+  const lower = file.name.toLowerCase()
+  if (lower.endsWith('.svg')) return 'image/svg+xml'
+  if (lower.endsWith('.ico')) return 'image/x-icon'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  return 'image/png'
+}
+
+function isIco(file: File): boolean {
+  return ICO_TYPES.has(file.type) || file.name.toLowerCase().endsWith('.ico')
+}
+
+function isSvg(file: File): boolean {
+  return file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg')
+}
+
+function canAdjust(name: Image): boolean {
+  if (!brand.value?.[name] || broken[name]) return false
+  if (name === 'favicon' && brand.value.favicon_type && ICO_TYPES.has(brand.value.favicon_type)) {
+    return false
+  }
+  return true
+}
 
 const upload = useAction(
   ({ name, file }: { name: Image; file: File }) =>
@@ -110,7 +227,7 @@ const upload = useAction(
         params: { path: { name } },
         body: file as never,
         bodySerializer: (body) => body as never,
-        headers: { 'content-type': file.type || 'image/png' },
+        headers: { 'content-type': contentTypeOf(file) },
       }),
     ),
   {
@@ -134,37 +251,52 @@ const remove = useAction(
   },
 )
 
-function isIco(file: File): boolean {
-  return ICO_TYPES.has(file.type) || file.name.toLowerCase().endsWith('.ico')
-}
-
 function picked(name: Image, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  if (name === 'logo' && !isIco(file)) {
-    cropFile.value = file
-    cropping.value = true
+  if (file.size > MAX_SOURCE_BYTES) {
+    toast.error(t('modules.branding.fileTooLarge', { max: formatBytes(MAX_SOURCE_BYTES) }))
     return
   }
-  upload.mutate({ name, file })
+  // ICO files cannot be edited on canvas; SVG favicons within 256 KiB upload directly as crisp vectors.
+  if (isIco(file) || (name === 'favicon' && isSvg(file) && file.size <= 256 * 1024)) {
+    upload.mutate({ name, file })
+    return
+  }
+  cropTarget.value = name
+  cropFile.value = file
+  cropping.value = true
 }
 
-const loadLogo = useAction(
-  async () => {
+const EXT_FOR_MIME: Record<string, string> = {
+  'image/svg+xml': 'svg',
+  'image/webp': 'webp',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/png': 'png',
+}
+
+// Always load via the same-origin API route so canvas re-cropping never trips
+// cross-origin restrictions when branding images are distributed via a CDN.
+const loadImage = useAction(
+  async (name: Image) => {
+    loadingImage.value = name
     const blob = (await unwrap(
       api.GET('/v1/branding/images/{name}', {
-        params: { path: { name: 'logo' } },
+        params: { path: { name } },
         parseAs: 'blob',
         cache: 'no-cache',
       }),
     )) as unknown as Blob
-    const ext = blob.type === 'image/svg+xml' ? 'svg' : 'png'
-    cropFile.value = new File([blob], `logo.${ext}`, { type: blob.type || 'image/png' })
+    const type = blob.type || 'image/png'
+    const ext = EXT_FOR_MIME[type] ?? 'png'
+    cropTarget.value = name
+    cropFile.value = new File([blob], `${name}.${ext}`, { type })
     cropping.value = true
   },
-  { invalidate: [] },
+  { invalidate: [], done: () => (loadingImage.value = null) },
 )
 
 async function confirmResetImage(name: Image) {
@@ -283,18 +415,18 @@ async function confirmResetImage(name: Image) {
                 <input
                   type="file"
                   class="sr-only"
-                  :accept="ACCEPT"
+                  :accept="wide(name) ? ACCEPT_BACKDROP : ACCEPT_ICON"
                   :aria-label="t(`modules.branding.image.${name}`)"
                   @change="picked(name, $event)"
                 />
               </label>
             </Button>
             <Button
-              v-if="name === 'logo' && brand?.logo && !broken.logo"
+              v-if="canAdjust(name)"
               variant="outline"
               size="sm"
-              :loading="loadLogo.isPending.value"
-              @click="loadLogo.mutate()"
+              :loading="loadingImage === name && loadImage.isPending.value"
+              @click="loadImage.mutate(name)"
             >
               <Crop />{{ t('modules.branding.crop') }}
             </Button>
@@ -312,16 +444,56 @@ async function confirmResetImage(name: Image) {
       </ul>
     </section>
 
+    <form
+      class="border-border bg-card space-y-4 rounded-xl border p-5"
+      @submit.prevent="saveCdn.mutate()"
+    >
+      <header>
+        <h2 class="text-base font-semibold">{{ t('modules.branding.cdn') }}</h2>
+        <p class="text-muted-foreground">{{ t('modules.branding.cdnHint') }}</p>
+      </header>
+      <FormField :label="t('modules.branding.cdnUrl')" :hint="t('modules.branding.cdnUrlHint')">
+        <div class="flex items-center gap-2">
+          <Input
+            v-model="form.cdn_url"
+            type="url"
+            class="font-mono"
+            :placeholder="CDN_PLACEHOLDER"
+          />
+          <IconButton
+            v-if="canResetCdn"
+            :label="t('modules.branding.reset')"
+            :disabled="resetCdnAction.isPending.value"
+            @click="resetCdn"
+          >
+            <RotateCcw />
+          </IconButton>
+        </div>
+      </FormField>
+      <div class="flex justify-end">
+        <Button type="submit" :disabled="!cdnDirty" :loading="saveCdn.isPending.value">
+          {{ t('common.save') }}
+        </Button>
+      </div>
+    </form>
+
     <ImageCropDialog
       v-model:open="cropping"
       :file="cropFile"
-      :title="t('modules.branding.cropLogoTitle')"
-      :description="t('modules.branding.cropLogoHint')"
-      :output-size="512"
-      :max-bytes="512 * 1024"
-      allow-original
+      :title="cropConfig.title"
+      :description="cropConfig.description"
+      :mode="cropConfig.mode"
+      :aspect-presets="cropConfig.aspectPresets"
+      :default-aspect="cropConfig.defaultAspect"
+      :output-size="cropConfig.outputSize"
+      :max-width="cropConfig.maxWidth"
+      :max-height="cropConfig.maxHeight"
+      :max-bytes="cropConfig.maxBytes"
+      :prefer-lossless="cropConfig.preferLossless"
+      :filename="cropConfig.filename"
+      :allow-original="cropConfig.allowOriginal"
       :loading="upload.isPending.value"
-      @save="(file) => upload.mutate({ name: 'logo', file })"
+      @save="(file) => upload.mutate({ name: cropTarget, file })"
     />
   </div>
 </template>

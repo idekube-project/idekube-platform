@@ -2,6 +2,11 @@
   "name": "branding",
   "schema": {
     "properties": {
+      "cdn_url": {
+        "description": "Optional CDN origin URL for branding images, e.g. https://cdn.example.com; empty serves from the platform origin.",
+        "title": "Cdn Url",
+        "type": "string"
+      },
       "primary": {
         "description": "The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's.",
         "pattern": "^(#[0-9a-fA-F]{6})?$",
@@ -21,11 +26,13 @@
     "type": "object",
     "x-order": [
       "primary",
-      "primary_dark"
+      "primary_dark",
+      "cdn_url"
     ]
   },
   "title": "Branding",
   "value": {
+    "cdn_url": "",
     "primary": "",
     "primary_dark": ""
   }

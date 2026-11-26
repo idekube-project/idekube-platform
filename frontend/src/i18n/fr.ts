@@ -279,9 +279,16 @@ export default {
     square: 'Carré',
     compact: 'Barre latérale',
     circle: 'Rond',
+    aspect: 'Format',
+    aspectOriginal: 'Original',
+    originalInfo: 'Source : {width}×{height} · {size}',
+    outputInfo: 'Sortie : {width}×{height} · {format} · {size}',
+    outputTarget: 'Sortie : {width}×{height} · estimation…',
     uploadOriginal: 'Téléverser le SVG original',
     svgHint:
-      'Enregistrer exporte une image 512×512 recadrée, ou téléversez directement le SVG original.',
+      'Enregistrer exporte une image matricielle recadrée, ou téléversez directement le SVG original.',
+    svgTooLarge:
+      'Le SVG original dépasse la limite de {limit} ; enregistrez un recadrage ou simplifiez le SVG.',
     loadFailed: 'Impossible de lire cette image.',
     exportFailed: 'Impossible d’exporter l’image recadrée.',
   },

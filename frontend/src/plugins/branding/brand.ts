@@ -6,6 +6,7 @@ export interface Brand {
   primary_dark: string
   logo: string
   favicon: string
+  favicon_type?: string
   login_background: string
   background: string
 }
@@ -34,6 +35,14 @@ export function lightened(hex: string): string {
   return `#${mix(1)}${mix(3)}${mix(5)}`
 }
 
+/** Resolves the MIME type to advertise on <link rel="icon"> for a brand favicon. */
+export function faviconTypeOf(brand: Pick<Brand, 'favicon' | 'favicon_type'>): string | undefined {
+  if (brand.favicon_type) return brand.favicon_type
+  const path = brand.favicon.split(/[?#]/, 1)[0]?.toLowerCase() ?? ''
+  if (path.endsWith('.svg')) return 'image/svg+xml'
+  return undefined
+}
+
 // What the brand sets on <html> in one theme.
 function properties(brand: Brand, colour: string): Record<string, string> {
   const out: Record<string, string> = {}
@@ -53,9 +62,11 @@ function properties(brand: Brand, colour: string): Record<string, string> {
 /** How the brand paints the pages. */
 export function paint(brand: Brand | undefined): Paint | undefined {
   if (!brand) return undefined
+  const favicon = brand.favicon || undefined
   return {
     light: properties(brand, brand.primary),
     dark: properties(brand, brand.primary_dark || (brand.primary && lightened(brand.primary))),
-    favicon: brand.favicon || undefined,
+    favicon,
+    faviconType: favicon ? faviconTypeOf(brand) : undefined,
   }
 }

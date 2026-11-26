@@ -3676,6 +3676,10 @@
               "favicon": {
                 "type": "string"
               },
+              "favicon_type": {
+                "description": "MIME type of the uploaded favicon, e.g. image/svg+xml.",
+                "type": "string"
+              },
               "login_background": {
                 "type": "string"
               },
@@ -4992,6 +4996,10 @@
             "type": "string"
           },
           "favicon": {
+            "type": "string"
+          },
+          "favicon_type": {
+            "description": "MIME type of the uploaded favicon, e.g. image/svg+xml.",
             "type": "string"
           },
           "login_background": {
@@ -10570,7 +10578,7 @@
         ]
       },
       "get": {
-        "description": "An image of the branding. Public, since the sign-in page shows it; the path the UI is told carries its version, so it is cached for good.",
+        "description": "An image of the branding. Public, since the sign-in page shows it; versioned requests (?v=<digest>) are cached immutably and support ETag/304 and cross-origin CDN delivery.",
         "operationId": "get_branding_image",
         "parameters": [
           {
@@ -10584,6 +10592,23 @@
                 "login_background",
                 "background"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Content hash version from /v1/meta; matching values receive immutable caching.",
+            "explode": false,
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "description": "Content hash version from /v1/meta; matching values receive immutable caching.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
               "type": "string"
             }
           }
@@ -10600,6 +10625,11 @@
             },
             "description": "OK",
             "headers": {
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Cache-Control": {
                 "schema": {
                   "type": "string"
@@ -10611,6 +10641,21 @@
                 }
               },
               "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
                 "schema": {
                   "type": "string"
                 }
