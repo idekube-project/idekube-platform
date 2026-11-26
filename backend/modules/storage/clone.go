@@ -31,6 +31,18 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err != nil {
 		return source, err
 	}
+	if err := team.Authorize(ctx, tx, actor, source.TeamID, source.CreatedBy, true, override); err != nil {
+		shared := false
+		if source.Shared {
+			shared, err = store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+			if err != nil {
+				return source, err
+			}
+		}
+		if !shared {
+			return source, apierr.Forbidden("forbidden", "you may not clone this volume")
+		}
+	}
 	switch {
 	case source.DeletedAt != nil:
 		return source, apierr.NotFound("not_found", "volume %s not found", id)

@@ -455,6 +455,15 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	e.reconcile()
 	expect(t, e.driver.volume(id).GetCloneOf(), "")
 	expect(t, num(e.GET("/v1/teams/"+lab, bob).get("usage", "used", "storage_mb")), 2048)
+
+	// Unshared private volumes in a shared team cannot be cloned by other members or read-only roles.
+	priv := e.POST("/v1/volumes", alice, map[string]any{"name": "alice-private", "team_id": lab, "size_mb": 1024}).get("id").(string)
+	e.workspace(alice, template, map[string]any{"team_id": lab, "volumes": []any{map[string]any{"volume_id": priv, "mount_path": "/priv"}}})
+	e.reconcile()
+	expect(t, e.POST("/v1/volumes/"+priv+"/clone", bob, map[string]any{"name": "exfil"}).status, http.StatusForbidden)
+	e.POST("/v1/users", e.admin(), map[string]any{"username": "mon", "password": "mon-password", "roles": []string{"user", "monitor"}})
+	mon := e.login("mon", "mon-password")
+	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
 }
 
 // Where workspaces are limited, each sends and receives at most what the
