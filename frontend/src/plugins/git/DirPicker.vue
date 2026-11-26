@@ -125,10 +125,10 @@ const subPlaceholder = computed(() => {
 </script>
 
 <template>
-  <div class="flex min-w-0 gap-1.5">
+  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 sm:grid-cols-[11rem_minmax(0,1fr)]">
     <OptionSelect
       :model-value="mount"
-      class="w-36 shrink-0"
+      class="min-w-0"
       :aria-label="t('modules.git.mountPoint')"
       :disabled
       :options
@@ -136,7 +136,7 @@ const subPlaceholder = computed(() => {
     />
     <Input
       :model-value="sub"
-      class="min-w-0 flex-1 font-mono text-xs"
+      class="min-w-0 font-mono text-xs"
       :disabled
       :placeholder="subPlaceholder"
       :aria-label="t('modules.git.dir')"

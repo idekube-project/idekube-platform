@@ -219,7 +219,7 @@ function removeClone(index: number) {
           class="border-border space-y-2 rounded-lg border p-2.5"
           @submit.prevent="saveEdit(index)"
         >
-          <div class="grid gap-2 sm:grid-cols-[1fr_8rem]">
+          <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem]">
             <Input
               v-model="editDraft.url"
               type="url"
@@ -233,18 +233,13 @@ function removeClone(index: number) {
               :aria-label="t('modules.git.ref')"
             />
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <DirPicker
-              v-model="editDraft.dir"
-              class="min-w-0 flex-1"
-              :mounts="mountOptions"
-              :repo-url="editDraft.url"
-            />
-            <Button type="submit" size="sm" :loading="save.isPending.value">
-              <Check />{{ t('common.save') }}
-            </Button>
+          <DirPicker v-model="editDraft.dir" :mounts="mountOptions" :repo-url="editDraft.url" />
+          <div class="flex items-center justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" @click="editingIndex = null">
               <X />{{ t('common.cancel') }}
+            </Button>
+            <Button type="submit" size="sm" :loading="save.isPending.value">
+              <Check />{{ t('common.save') }}
             </Button>
           </div>
         </form>
@@ -315,7 +310,7 @@ function removeClone(index: number) {
         }}</RouterLink>
       </p>
       <form class="space-y-2" @submit.prevent="addClone(manual)">
-        <div class="grid gap-2 sm:grid-cols-[1fr_8rem]">
+        <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem]">
           <Input
             v-model="manual.url"
             type="url"
@@ -329,14 +324,9 @@ function removeClone(index: number) {
             :aria-label="t('modules.git.ref')"
           />
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <DirPicker
-            v-model="manual.dir"
-            class="min-w-0 flex-1"
-            :mounts="mountOptions"
-            :repo-url="manual.url"
-          />
-          <Button type="submit" variant="outline" :loading="save.isPending.value">
+        <DirPicker v-model="manual.dir" :mounts="mountOptions" :repo-url="manual.url" />
+        <div class="flex justify-end">
+          <Button type="submit" variant="outline" size="sm" :loading="save.isPending.value">
             <Plus />{{ t('modules.git.add') }}
           </Button>
         </div>

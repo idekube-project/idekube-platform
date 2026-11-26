@@ -11,7 +11,7 @@
       "./mcp/...",
       "./modules/mcp/..."
     ],
-    "frontend": ["src/api/query.test.ts", "src/i18n/i18n.test.ts", "src/lib/"]
+    "frontend": ["src/api/query.test.ts", "src/components/", "src/i18n/i18n.test.ts", "src/lib/"]
   },
   "auth": {
     "description": "Users, sessions, MFA, OIDC, impersonation, password reset, brute-force defenses, access control",
