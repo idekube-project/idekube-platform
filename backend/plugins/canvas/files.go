@@ -384,11 +384,23 @@ func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io
 	if _, err := apiGet(ctx, p.BaseURL+"/api/v1/files/"+url.PathEscape(id), token, &file); err != nil {
 		return nil, 0, err
 	}
+	baseParsed, err := url.Parse(p.BaseURL)
+	if err != nil {
+		return nil, 0, err
+	}
+	fileParsed, err := url.Parse(file.URL)
+	if err != nil || (fileParsed.Scheme != "http" && fileParsed.Scheme != "https") {
+		return nil, 0, fmt.Errorf("file %s: invalid download URL", id)
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
+	// Attach the LMS OAuth token only when downloading from the LMS origin itself;
+	// pre-signed object storage / CDN URLs carry their own signature and must not see it.
+	if strings.EqualFold(fileParsed.Scheme, baseParsed.Scheme) && strings.EqualFold(fileParsed.Host, baseParsed.Host) {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, 0, err

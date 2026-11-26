@@ -117,3 +117,15 @@ DELETE FROM canvas_people WHERE user_id = $1 AND platform_id = $2 AND subject = 
 -- The token of the files of an LMS goes with the last person of it.
 DELETE FROM canvas_tokens t WHERE t.user_id = $1 AND t.platform_id = $2
     AND NOT EXISTS (SELECT 1 FROM canvas_people c WHERE c.user_id = $1 AND c.platform_id = $2);
+
+-- name: EnrollInCourse :one
+INSERT INTO canvas_enrollments (platform_id, context_id, subject, user_id, teaches)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (platform_id, context_id, subject) DO UPDATE
+    SET teaches = excluded.teaches
+    WHERE canvas_enrollments.user_id = excluded.user_id
+RETURNING user_id;
+
+-- name: CountCourseLearners :one
+SELECT count(*)::bigint FROM canvas_enrollments
+WHERE platform_id = $1 AND context_id = $2 AND NOT teaches;

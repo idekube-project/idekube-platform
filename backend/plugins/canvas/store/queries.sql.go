@@ -250,6 +250,23 @@ func (q *Queries) ConnectionsOf(ctx context.Context, userID uuid.UUID) ([]Connec
 	return items, nil
 }
 
+const countCourseLearners = `-- name: CountCourseLearners :one
+SELECT count(*)::bigint FROM canvas_enrollments
+WHERE platform_id = $1 AND context_id = $2 AND NOT teaches
+`
+
+type CountCourseLearnersParams struct {
+	PlatformID uuid.UUID
+	ContextID  string
+}
+
+func (q *Queries) CountCourseLearners(ctx context.Context, arg CountCourseLearnersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countCourseLearners, arg.PlatformID, arg.ContextID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const courseOfTeam = `-- name: CourseOfTeam :one
 SELECT c.platform_id, c.context_id, c.team_id, c.title, c.api_id, p.title AS platform_title FROM canvas_courses c JOIN canvas_platforms p ON p.id = c.platform_id
 WHERE c.team_id = $1
@@ -352,6 +369,36 @@ func (q *Queries) Disconnect(ctx context.Context, arg DisconnectParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const enrollInCourse = `-- name: EnrollInCourse :one
+INSERT INTO canvas_enrollments (platform_id, context_id, subject, user_id, teaches)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (platform_id, context_id, subject) DO UPDATE
+    SET teaches = excluded.teaches
+    WHERE canvas_enrollments.user_id = excluded.user_id
+RETURNING user_id
+`
+
+type EnrollInCourseParams struct {
+	PlatformID uuid.UUID
+	ContextID  string
+	Subject    string
+	UserID     uuid.UUID
+	Teaches    bool
+}
+
+func (q *Queries) EnrollInCourse(ctx context.Context, arg EnrollInCourseParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, enrollInCourse,
+		arg.PlatformID,
+		arg.ContextID,
+		arg.Subject,
+		arg.UserID,
+		arg.Teaches,
+	)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const forgetToken = `-- name: ForgetToken :exec

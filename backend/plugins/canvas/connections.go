@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -81,9 +82,16 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 			ID string `path:"id"`
 		},
 		) (*api.Body[LaunchOut], error) {
+			if r.Actor.Session == "" {
+				return nil, apierr.Forbidden("forbidden", "sign in to connect an LMS account; an API token cannot")
+			}
 			l, p, out, err := c.launchFor(ctx, r.Tx, r.Actor.ID, in.ID)
 			if err != nil {
 				return nil, err
+			}
+			if l.ClaimedBy != nil && *l.ClaimedBy != r.Actor.ID {
+				return nil, apierr.Conflict("canvas_connected_elsewhere",
+					"%s is connected to another account: sign in as it, or disconnect them there", out.Person)
 			}
 			switch out.Connected {
 			case "another":
@@ -107,7 +115,17 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 				}
 				out.Connected, out.Activity = "you", l.Activity
 			}
-			return api.Reply(out), c.admit(ctx, r.Tx, p, l, r.Actor.ID)
+			if err := c.admit(ctx, r.Tx, p, l, r.Actor.ID); err != nil {
+				return nil, err
+			}
+			actorID := r.Actor.ID
+			l.ClaimedBy = &actorID
+			kept, _ := json.Marshal(l)
+			valkeyClient := c.d.Bus.Client
+			r.Tx.OnCommit(func(cctx context.Context) {
+				_ = valkeyClient.Do(cctx, valkeyClient.B().Set().Key(c.launchedKey(in.ID)).Value(string(kept)).Keepttl().Build())
+			})
+			return api.Reply(out), nil
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/canvas/connections", "list_canvas_connections"), api.Authenticated,
@@ -132,6 +150,9 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 			Subject    string    `path:"subject"`
 		},
 		) (*struct{}, error) {
+			if r.Actor.Session == "" {
+				return nil, apierr.Forbidden("forbidden", "sign in to disconnect an LMS account; an API token cannot")
+			}
 			q := store.New(r.Tx)
 			n, err := q.Disconnect(ctx, store.DisconnectParams{UserID: r.Actor.ID, PlatformID: in.PlatformID, Subject: in.Subject})
 			if err == nil && n == 0 {

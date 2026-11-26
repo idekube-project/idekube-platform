@@ -43,6 +43,14 @@ func (e *env) lms() *lms {
 	}
 	l := &lms{key: key}
 	files := map[string]string{"11": "# Intro\n", "12": "print('lab 1')\n"}
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(files[strings.TrimPrefix(r.URL.Path, "/signed/")]))
+	}))
+	e.t.Cleanup(cdn.Close)
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -107,6 +115,14 @@ func (e *env) lms() *lms {
 	mux.HandleFunc("GET /api/v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if authorized(w, r) {
 			id := r.PathValue("id")
+			if id == "12" {
+				reply(w, map[string]any{"url": cdn.URL + "/signed/12", "size": len(files["12"])})
+				return
+			}
+			if id == "big" {
+				reply(w, map[string]any{"url": cdn.URL + "/signed/12", "size": 2 << 20})
+				return
+			}
 			reply(w, map[string]any{"url": l.URL + "/files/" + id + "/download", "size": len(files[id])})
 		}
 	})
@@ -391,6 +407,27 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	expect(t, e.DELETE("/v1/canvas/connections/"+connections.get(0, "platform_id").(string)+"/"+student.sub, asStudent).status, http.StatusNoContent)
 	expect(t, e.GET("/v1/canvas/launches/"+id, asStudent).get("connected").(string), "none")
 	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusOK)
+
+	// Another platform account cannot claim a spent launch ID or hijack an already-enrolled LMS student's quota slot.
+	outsider := e.user("outsider")
+	expect(t, e.POST("/v1/canvas/launches/"+id+"/connect", outsider, nil).get("code").(string), "canvas_connected_elsewhere")
+	freshID := e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
+	expect(t, e.POST("/v1/canvas/launches/"+freshID+"/connect", outsider, nil).get("code").(string), "canvas_connected_elsewhere")
+	expect(t, e.GET("/v1/teams/"+team, asStudent).get("usage", "quota", "workspaces").(json.Number).String(), "1")
+
+	// Underreporting file size in the placement payload cannot bypass MaxFilesMB during bundling.
+	expect(t, e.PATCH("/v1/settings/canvas", e.admin(), map[string]any{"max_files_mb": 1}).status, http.StatusOK)
+	oversizeDL := e.landed(e.launch(l, teacher, "LtiDeepLinkingRequest", map[string]any{"canvas_course_id": "42"}, nil), "/lti/deep-link/")
+	oversizePlaced := e.POST("/v1/canvas/deep-links/"+oversizeDL, nil, map[string]any{
+		"title": "Oversize Lab", "template_id": template, "cpu_m": 500, "memory_mb": 1024,
+		"files": []map[string]any{{"id": "big", "path": "big.bin", "size": 0}},
+	})
+	expect(t, oversizePlaced.status, http.StatusOK, oversizePlaced.body)
+	oversizeClaims := jwt.MapClaims{}
+	_, _, _ = jwt.NewParser().ParseUnverified(oversizePlaced.get("jwt").(string), oversizeClaims)
+	oversizeActivity := oversizeClaims["https://purl.imsglobal.org/spec/lti-dl/claim/content_items"].([]any)[0].(map[string]any)["custom"].(map[string]any)["activity"].(string)
+	e.work()
+	expect(t, e.GET("/v1/canvas/activities/"+oversizeActivity, asTeacher).get("state").(string), "failed")
 }
 
 func TestPlugins_CanvasLaunchTakenOnlyAsSigned(t *testing.T) {

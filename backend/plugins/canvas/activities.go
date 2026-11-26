@@ -405,11 +405,15 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 	if err := json.Unmarshal(a.Files, &chosen); err != nil {
 		return apierr.Permanent(err)
 	}
+	limit := int64(Section.Of(c.d.Settings).MaxFilesMB) << 20
 	var total int64
 	for _, f := range chosen {
+		if f.Size < 0 {
+			return apierr.Permanent(fmt.Errorf("file %s has a negative size", f.ID))
+		}
 		total += f.Size
 	}
-	if limit := int64(Section.Of(c.d.Settings).MaxFilesMB) << 20; total > limit {
+	if total > limit {
 		return apierr.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", total>>20, limit>>20))
 	}
 	token := ""
@@ -424,7 +428,7 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 	name := fmt.Sprintf("canvas/activities/%s/%d.tar.gz", a.ID, time.Now().UnixNano())
 	reader, writer := io.Pipe()
 	written := &counter{}
-	go func() { writer.CloseWithError(pack(ctx, p, token, chosen, io.MultiWriter(writer, written))) }()
+	go func() { writer.CloseWithError(pack(ctx, p, token, chosen, limit, io.MultiWriter(writer, written))) }()
 	if err := c.d.Objects.Put(ctx, name, reader); err != nil {
 		_ = reader.CloseWithError(err)
 		return err
@@ -448,14 +452,24 @@ func (c *counter) Write(p []byte) (int, error) {
 }
 
 // pack writes files as a tar.gz archive, under their paths in the course.
-func pack(ctx context.Context, p store.CanvasPlatform, token string, chosen []File, to io.Writer) error {
+func pack(ctx context.Context, p store.CanvasPlatform, token string, chosen []File, maxBytes int64, to io.Writer) error {
 	zipped := gzip.NewWriter(to)
 	archive := tar.NewWriter(zipped)
+	var actualTotal int64
 	for _, f := range chosen {
 		name := path.Clean("/" + f.Path)[1:]
 		body, size, err := download(ctx, p, f.ID, token)
 		if err != nil {
 			return err
+		}
+		if size < 0 {
+			_ = body.Close()
+			return apierr.Permanent(fmt.Errorf("file %s reported negative size %d", f.ID, size))
+		}
+		actualTotal += size
+		if actualTotal > maxBytes {
+			_ = body.Close()
+			return apierr.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", actualTotal>>20, maxBytes>>20))
 		}
 		err = archive.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: size, ModTime: time.Now()})
 		if err == nil {

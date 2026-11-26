@@ -65,6 +65,15 @@ type CanvasCourse struct {
 	APIID      string
 }
 
+type CanvasEnrollment struct {
+	PlatformID uuid.UUID
+	ContextID  string
+	Subject    string
+	UserID     uuid.UUID
+	Teaches    bool
+	EnrolledAt time.Time
+}
+
 type CanvasKey struct {
 	Kid        string
 	PrivateKey []byte

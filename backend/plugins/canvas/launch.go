@@ -68,9 +68,10 @@ type Launch struct {
 	// Opening an activity.
 	Activity *uuid.UUID `json:"activity,omitempty"`
 	// Placing one: where to answer the LMS.
-	ReturnURL  string `json:"return_url,omitempty"`
-	Data       string `json:"data,omitempty"`
-	Deployment string `json:"deployment"`
+	ReturnURL  string     `json:"return_url,omitempty"`
+	Data       string     `json:"data,omitempty"`
+	Deployment string     `json:"deployment"`
+	ClaimedBy  *uuid.UUID `json:"claimed_by,omitempty"`
 }
 
 func (c *Canvas) launchKey(state string) string { return c.d.Bus.Key("canvas", "launch", state) }
@@ -262,6 +263,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if err != nil {
 			return err
 		}
+		l.ClaimedBy = &person.UserID
 		return c.admit(ctx, tx, p, l, person.UserID)
 	})
 	if err != nil {
@@ -338,6 +340,16 @@ func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, 
 	if err != nil {
 		return course, err
 	}
+	enrolled, err := q.EnrollInCourse(ctx, store.EnrollInCourseParams{
+		PlatformID: p.ID, ContextID: l.Context, Subject: l.Subject, UserID: account, Teaches: l.Teaches,
+	})
+	if db.IsNotFound(err) || err == nil && enrolled != account {
+		return course, apierr.Conflict("canvas_connected_elsewhere",
+			"this LMS participant has already joined the course under another account")
+	}
+	if err != nil {
+		return course, err
+	}
 	role := "member"
 	if l.Teaches {
 		role = "admin"
@@ -345,17 +357,19 @@ func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, 
 	if err := c.p.Teams.Join(ctx, tx, locked.ID, account, role); err != nil {
 		return course, err
 	}
-	return course, c.scale(ctx, tx, p, locked.ID)
+	return course, c.scale(ctx, tx, p, course)
 }
 
 // scale makes a course's quota what its learners add, when the platform says.
-func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, id uuid.UUID) error {
+func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, course store.CanvasCourse) error {
 	// What a platform kept before a dimension was added is that dimension's default.
 	each := team.DefaultQuota()
 	if err := json.Unmarshal(p.LearnerQuota, &each); err != nil || each.Workspaces == 0 {
 		return err
 	}
-	learners, err := c.p.Teams.Members(ctx, tx, id, "member")
+	learners, err := store.New(tx).CountCourseLearners(ctx, store.CountCourseLearnersParams{
+		PlatformID: p.ID, ContextID: course.ContextID,
+	})
 	if err != nil {
 		return err
 	}
@@ -368,7 +382,7 @@ func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, i
 	for class, devices := range each.Accelerators {
 		quota.Accelerators[class] = devices * n
 	}
-	return c.p.Teams.SetQuota(ctx, tx, id, quota)
+	return c.p.Teams.SetQuota(ctx, tx, course.TeamID, quota)
 }
 
 func cmpOr(values ...string) string {
