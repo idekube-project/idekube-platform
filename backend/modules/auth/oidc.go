@@ -92,7 +92,7 @@ func (a *Auth) oauth(ctx context.Context, p Provider, external string) (*oauth2.
 	return &oauth2.Config{
 		ClientID:     p.ClientID,
 		ClientSecret: string(p.ClientSecret),
-		Endpoint:     oauth2.Endpoint{AuthURL: authorize, TokenURL: token, AuthStyle: oauth2.AuthStyleInParams},
+		Endpoint:     oauth2.Endpoint{AuthURL: authorize, TokenURL: token, AuthStyle: oauth2.AuthStyleAutoDetect},
 		RedirectURL:  callbackURL(external, p),
 		Scopes:       p.Scopes,
 	}, userinfo, nil

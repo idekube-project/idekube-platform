@@ -184,3 +184,64 @@ func TestAuth_FailedSignInLeavesNothingBehind(t *testing.T) {
 	expect(t, identities, 1)
 	expect(t, accounts, 1)
 }
+
+func TestAuth_OIDCTokenEndpointSupportsBasicAndPostAuth(t *testing.T) {
+	for _, mode := range []string{"basic", "post"} {
+		t.Run(mode, func(t *testing.T) {
+			e := setup(t)
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/.well-known/openid-configuration":
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"authorization_endpoint": server.URL + "/authorize",
+						"token_endpoint":         server.URL + "/token",
+						"userinfo_endpoint":      server.URL + "/userinfo",
+					})
+				case "/token":
+					_ = r.ParseForm()
+					if r.PostForm.Get("code_verifier") == "" {
+						http.Error(w, "missing pkce", http.StatusBadRequest)
+						return
+					}
+					switch mode {
+					case "basic":
+						id, secret, ok := r.BasicAuth()
+						if !ok || id != "idekube" || secret != "s3cret" {
+							http.Error(w, "basic auth required", http.StatusUnauthorized)
+							return
+						}
+					case "post":
+						if _, _, hasBasic := r.BasicAuth(); hasBasic || r.PostForm.Get("client_id") != "idekube" || r.PostForm.Get("client_secret") != "s3cret" {
+							http.Error(w, "post auth required", http.StatusUnauthorized)
+							return
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"access_token": r.PostForm.Get("code")})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"sub":                "sub-" + mode,
+						"preferred_username": "user-" + mode,
+						"email":              "user-" + mode + "@example.org",
+						"name":               "User " + mode,
+					})
+				}
+			}))
+			t.Cleanup(server.Close)
+			root := e.admin()
+			e.PATCH("/v1/settings/platform", root, map[string]any{"external_url": "https://idekube.example.org"})
+			saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
+				"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": server.URL,
+			}}})
+			expect(t, saved.status, http.StatusOK, saved.body)
+			path, landed := e.signIn("code-" + mode)
+			expect(t, path, "/login/callback")
+			tokens := e.exchange(landed.Get("ticket"))
+			expect(t, tokens.status, http.StatusOK, tokens.body)
+			me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
+			expect(t, me.get("username").(string), "user-"+mode)
+			expect(t, me.get("source").(string), "oidc:sso")
+		})
+	}
+}
