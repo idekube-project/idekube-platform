@@ -34,6 +34,15 @@ export default {
   default: 'Par défaut',
   upload: 'Téléverser',
   uploaded: 'Image enregistrée.',
+  crop: 'Recadrer',
+  cropLogoTitle: 'Ajuster le logo',
+  cropLogoHint:
+    'Faites glisser pour recadrer et zoomez pour ajuster au cadre carré. Enregistré en 512×512.',
+  resetImage: 'Réinitialiser',
+  resetImageTitle: 'Réinitialiser {name} ?',
+  resetImageBody:
+    'L’image téléversée sera supprimée et l’apparence par défaut de la plateforme sera utilisée.',
+  siteNameReset: 'Le nom du site a été réinitialisé.',
   remove: 'Retirer l’image',
   removed: 'Image retirée.',
   audit: {
