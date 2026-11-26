@@ -20,6 +20,7 @@ const props = defineProps<{
   team: string
   apart: string[]
   locked?: boolean
+  card?: boolean
 }>()
 const { t } = useI18n()
 const ofWorkspace = useQuery({
@@ -94,7 +95,10 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
 </script>
 
 <template>
-  <section v-if="network" class="space-y-2.5">
+  <section
+    v-if="network"
+    :class="['space-y-2.5', card && 'border-border bg-card rounded-xl border p-5']"
+  >
     <h3 class="font-semibold">{{ t('modules.network.title') }}</h3>
     <p v-if="!network.isolation" class="text-muted-foreground text-xs" role="note">
       {{ t('modules.network.notIsolated') }}

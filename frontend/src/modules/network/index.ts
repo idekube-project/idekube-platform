@@ -13,6 +13,7 @@ export default defineModule({
     },
   ],
   slots: {
+    'workspace.edit': defineAsyncComponent(() => import('./WorkspaceNetwork.vue')),
     'workspace.detail': defineAsyncComponent(() => import('./WorkspaceNetwork.vue')),
   },
   settings: { page: 'network' },

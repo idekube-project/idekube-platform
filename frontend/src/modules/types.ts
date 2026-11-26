@@ -9,6 +9,8 @@ import type { RouteRecordRaw } from 'vue-router'
  *   `asked`, what the workspace asks of the module under its name, and
  *   emits `update:asked` with it, undefined to ask nothing; it also gets
  *   `template` and `team`.
+ * - `workspace.edit`: a live-saving section on a workspace's edit page, below
+ *   the main form; gets `workspace` (and optional `card` flag).
  * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
  * - `workspace.badge`: next to a workspace's name in the list; gets
  *   `workspace`.
@@ -16,7 +18,13 @@ import type { RouteRecordRaw } from 'vue-router'
  *   instead of the default one; gets `size`, `sm` or `lg`.
  */
 export type SlotName =
-  'header' | 'workspace.form' | 'workspace.detail' | 'workspace.badge' | 'root' | 'logo'
+  | 'header'
+  | 'workspace.form'
+  | 'workspace.edit'
+  | 'workspace.detail'
+  | 'workspace.badge'
+  | 'root'
+  | 'logo'
 
 // Where the settings page lists a section: the groups of its navigation.
 export type SettingsGroup = 'general' | 'access' | 'resources' | 'infrastructure' | 'integrations'

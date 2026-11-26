@@ -2,7 +2,7 @@
 import type { Schemas } from '@/api/client'
 import Reachability from './Reachability.vue'
 
-defineProps<{ workspace: Schemas['WorkspaceOut'] }>()
+defineProps<{ workspace: Schemas['WorkspaceOut']; card?: boolean }>()
 </script>
 
 <template>
@@ -11,5 +11,6 @@ defineProps<{ workspace: Schemas['WorkspaceOut'] }>()
     :team="workspace.team_id"
     :apart="[workspace.id]"
     :locked="!!workspace.managed"
+    :card
   />
 </template>

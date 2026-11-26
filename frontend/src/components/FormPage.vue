@@ -53,19 +53,26 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
     :title="t('table.loadFailed')"
     :body="errorText(error)"
   />
-  <form
-    v-else-if="ready"
-    class="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
-    @submit.prevent="$emit('submit')"
-  >
-    <div class="space-y-5"><slot /></div>
-    <aside class="border-border bg-card space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
-      <slot name="aside" />
-      <div class="flex flex-col gap-2">
-        <Button type="submit" :loading :disabled>{{ action }}</Button>
-        <Button variant="outline" :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
-      </div>
-    </aside>
-  </form>
+  <template v-else-if="ready">
+    <form
+      class="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
+      @submit.prevent="$emit('submit')"
+    >
+      <div class="space-y-5"><slot /></div>
+      <aside class="border-border bg-card space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
+        <slot name="aside" />
+        <div class="flex flex-col gap-2">
+          <Button type="submit" :loading :disabled>{{ action }}</Button>
+          <Button variant="outline" :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
+        </div>
+      </aside>
+    </form>
+    <div
+      v-if="$slots.after"
+      class="mt-5 grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
+    >
+      <div class="space-y-5"><slot name="after" /></div>
+    </div>
+  </template>
   <div v-else class="bg-muted h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
 </template>

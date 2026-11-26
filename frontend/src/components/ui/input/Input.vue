@@ -2,9 +2,12 @@
 import type { HTMLAttributes } from 'vue'
 import { cn } from '@/lib/utils'
 
+defineOptions({ inheritAttrs: false })
+
 const props = defineProps<{
   modelValue?: string | number | null
   type?: string
+  suffix?: string
   class?: HTMLAttributes['class']
 }>()
 
@@ -20,8 +23,38 @@ function update(event: Event) {
 </script>
 
 <template>
+  <div
+    v-if="suffix"
+    data-slot="input-wrapper"
+    :class="
+      cn(
+        'border-input dark:bg-muted flex h-9 w-full min-w-0 items-center rounded-md border bg-transparent shadow-xs transition-[color,box-shadow]',
+        'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-3',
+        'has-[input[aria-invalid=true]]:ring-destructive/20 dark:has-[input[aria-invalid=true]]:ring-destructive/40 has-[input[aria-invalid=true]]:border-destructive',
+        'has-[input:disabled]:pointer-events-none has-[input:disabled]:cursor-not-allowed has-[input:disabled]:opacity-50',
+        props.class,
+      )
+    "
+  >
+    <input
+      data-slot="input"
+      v-bind="$attrs"
+      :type="type ?? 'text'"
+      :value="modelValue ?? ''"
+      class="file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground h-full w-full min-w-0 flex-1 bg-transparent px-3 py-1 text-base outline-none disabled:cursor-not-allowed md:text-sm"
+      @input="update"
+    />
+    <span
+      data-slot="input-suffix"
+      class="text-muted-foreground border-input flex h-full shrink-0 items-center border-l px-2.5 text-xs select-none"
+    >
+      {{ suffix }}
+    </span>
+  </div>
   <input
+    v-else
     data-slot="input"
+    v-bind="$attrs"
     :type="type ?? 'text'"
     :value="modelValue ?? ''"
     :class="
