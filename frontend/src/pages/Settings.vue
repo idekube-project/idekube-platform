@@ -28,7 +28,7 @@ const active = useQueryParam('section')
 const GROUPS: Record<Exclude<SettingsGroup, 'integrations'>, string[]> = {
   general: ['platform', 'logging', 'audit', 'jobs'],
   access: ['auth', 'security', 'access', 'mcp'],
-  resources: ['teams', 'billing', 'workspaces'],
+  resources: ['teams', 'billing', 'workspaces', 'archive'],
   infrastructure: ['worker', 'object_storage'],
 }
 const ORDER: SettingsGroup[] = ['general', 'access', 'resources', 'infrastructure', 'integrations']
