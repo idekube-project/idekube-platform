@@ -28,11 +28,14 @@ backend/
   cmd/idekube/          the API server; lists the modules compiled in
   cmd/idekube-agent/    the agent of a worker
   cmd/idekube-sidecar/  what runs next to every workspace
+  cmd/idekube-cli/      idk, the command-line client
+  client/               the Go client of the API and of the sidecar, which idk and the MCP server use
+  mcp/                  the MCP server, served at /v1/mcp and by idk mcp serve
   app/                  assembles the modules into the server and runs it
   core/                 what modules build on: api, db, bus (Valkey), settings, authz,
                         reconcile, jobs, work, events, notice, ownership, security, ...
   modules/              auth, user, team, worker, workspace, access, variable, storage,
-                        template, notification, network, cluster, audit, job, system
+                        template, notification, network, cluster, audit, job, mcp, system
   plugins/              the plugins of this distribution, one package each
   worker/               the contract's Go side: Driver, kinds, features, the registry of drivers
     link/               the WebSocket link between an agent and the control plane
@@ -84,7 +87,7 @@ Built-in modules:
 | `worker` | `/v1/workers`, `/v1/workers/connect` | `worker` | links to agents, placement, `worker.advance_epoch`, `worker.mark_offline`, `worker.prune_agents`, `worker.trim_logs` |
 | `user` | `/v1/users`, `/v1/roles`, `/v1/permissions` | | `user.collect_deleted`, `user.prune_tokens` |
 | `team` | `/v1/teams` | `teams`, `billing` | `team.meter`, `team.allowances`, `team.collect_deleted` |
-| `auth` | `/v1/auth` | `auth` | |
+| `auth` | `/v1/auth` | `auth` | `auth.prune_devices` |
 | `template` | `/v1/templates`, `/v1/template-language` | | |
 | `workspace` | `/v1/workspaces` | `workspaces` | workspace reconciler, `workspace.mark_volumes_used`, `workspace.mark_unreachable`, `workspace.give_up_starting` |
 | `access` | `/v1/workspaces/{id}/session`, `/v1/workspaces/{id}/token` | `access` | answers the gateways, `access.sweep_idle` |
@@ -95,9 +98,10 @@ Built-in modules:
 | `cluster` | `/v1/clusters` | `cluster` | `cluster.watch`; a node's gang, peers and keys, as workspace contributions |
 | `audit` | `/v1/audit` | `audit` | `audit.prune` |
 | `job` | `/v1/jobs`, `/v1/job-kinds` | | |
+| `mcp` | `/v1/mcp` | `mcp` | |
 | `system` | `/v1/settings`, `/v1/plugins`, `/v1/system`, `/v1/object-storage/check` | `platform` | |
 
-The server itself owns the `jobs`, `security`, `logging`, `plugins` and `object_storage` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz`, `/metrics` and `/v1/meta`, which gathers what the modules tell. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
+The server itself owns the `jobs`, `security`, `logging`, `plugins` and `object_storage` settings sections and the `jobs.prune` and `events.prune` jobs, and serves `/healthz`, `/readyz`, `/metrics`, `/v1/openapi.json` and `/v1/meta`, which gathers what the modules tell. The order of the built-in list (`modules.Builtin`) matters where modules release what a user owns: workspaces go before their volumes.
 
 ### Plugins
 

@@ -123,6 +123,17 @@ How people reach running workspaces. See [Workspace access](../architecture/work
 | `session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
 | `activity_bytes` | `8192` | Bytes a workspace must exchange through its gateway within half a minute to count as in use. See [Activity](../architecture/workspace-access.md#activity). |
 
+### `mcp`
+
+The **MCP server** section: what [AI agents](../using/mcp.md) are offered at `/v1/mcp`. An agent is never offered more than its token and its permissions allow. These fields do not reach `idk mcp serve`, which runs on the person's own machine.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Serve `/v1/mcp`; off, it answers `403` and `mcp_disabled`. |
+| `read_only` | `false` | Offer only the tools that read, even to tokens with full access. |
+| `allow_admin_tools` | `true` | Offer the administrators' tools, such as `admin_query_audit`, to holders of the permissions they read with. |
+| `allow_workspace_files` | `true` | Offer the tools that read and write the files of running workspaces. |
+
 ### `worker`
 
 The settings of every [worker](workers.md). A worker's own overrides, set on its page, replace whole top-level fields.

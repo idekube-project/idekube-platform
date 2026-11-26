@@ -56,6 +56,8 @@ settings:
 
 The API checks each token with Cloudflare, bound to the action `login`. When Cloudflare cannot be reached, the attempt is refused with `503` and `captcha_unavailable`: a challenge that cannot be checked was not passed. Sign-in through identity providers never asks for one. The sign-in page loads the widget from `challenges.cloudflare.com`, which browsers must be able to reach.
 
+With `always`, a command-line client that starts a [device sign-in](../using/cli.md#sign-in) (`POST /v1/auth/device`) is asked for one too, bound to the action `device`. `idk login` cannot answer it: its users sign in with an API token they made (`idk login --token`).
+
 ## Headers
 
 Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` unless the endpoint caches on purpose, and an `X-Request-ID` (the ingress's, when it sends one) that also appears in the API's logs.

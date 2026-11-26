@@ -9,13 +9,20 @@ The REST API is served under `/v1` on the platform host. It is what the web UI u
 The complete, generated description is the OpenAPI document:
 
 - in the repository: [`backend/openapi.json`](https://github.com/idekube-project/idekube-platform/blob/main/backend/openapi.json);
-- from any installation: `/v1/openapi.json` (and `/openapi.json` with interactive documentation at `/docs` when reaching the API server directly).
+- from a running installation: `/v1/openapi.json`.
+
+The API server also serves interactive documentation at `/docs`, outside `/v1`, which the chart's Ingress does not route; reach it directly:
+
+```shell
+kubectl -n idekube port-forward svc/idekube-apiserver 8080
+# then open http://127.0.0.1:8080/docs
+```
 
 ## Resource groups
 
 | Prefix | Resource | Needs |
 |---|---|---|
-| `/v1/auth` | Sign in, refresh, sign out, identity-provider flow. | Nothing. |
+| `/v1/auth` | Sign in, refresh, sign out, identity-provider flow, device sign-in. | Nothing; signed in to confirm who one is or to authorize a device. |
 | `/v1/meta` | What each module that runs tells before anyone signs in, under its name: the site name and announcement (`system`), the sign-in methods (`auth`), volume classes (`worker`), prices (`team`), defaults of the workspace form (`workspace`), and the plugins that are on with what each of them tells. | Nothing. |
 | `/v1/users/me` | The caller's profile and permissions, avatar, two-step verification, linked providers, sessions, API tokens, SSH keys and environment variables. | Signed in. |
 | `/v1/users` | Accounts: create, change, disable, delete, sign out, reset a second factor. | `user:read`, `user:write`. |
@@ -34,23 +41,24 @@ The complete, generated description is the OpenAPI document:
 | `/v1/plugins` | The plugins of the release; turn one on or off. | `settings:read`, `settings:write`. |
 | `/v1/system` | Version, replica. | `settings:read`. |
 | `/v1/jobs`, `/v1/job-kinds` | Background jobs and their schedules. | `job:read`; retrying, cancelling, running and rescheduling need `job:manage`. |
-| `/v1/mcp` | Stateless Model Context Protocol (MCP) Streamable HTTP endpoint. | Bearer token; governed by the `mcp` runtime settings section. |
+| `/v1/mcp` | The [Model Context Protocol](using/mcp.md) server, for AI agents. | Signed in; on unless the `mcp` settings turn it off. |
 
 ## Authentication
 
-For scripts, the `idk` CLI and MCP hosts, create an **API token** on your profile (Developer tab) and send it as a bearer token:
+For scripts, create an [API token](using/account.md#api-tokens) on your profile (Developer tab) and send it as a bearer token:
 
 ```shell
 BASE=https://idekube.example.org
 curl -sS "$BASE/v1/workspaces" -H "Authorization: Bearer $IDEKUBE_TOKEN"
 ```
 
-An API token starts with `idk_` and lasts until it expires or is deleted. By default (`scopes: []`) it acts with all your permissions; you can narrow a token at creation time to any combination of resource scopes (`workspaces:read`, `workspaces:write`, `volumes:read`, `volumes:write`, `clusters:read`, `clusters:write`, `templates:read`, `templates:write`, `teams:read`, `teams:write`, `account:read`, `account:write`, where `:write` implies `:read`) and a subset of the administrative permissions your account holds. A request outside the token's scopes is refused with `403` and `insufficient_scope`, and audit records record the token's prefix (`detail.token`).
+An API token starts with `idk_` and lasts until it expires or is deleted. `POST /v1/users/me/tokens` makes one, from a session that [confirmed who it is](using/account.md#confirming-it-is-you); its `scopes` are those of [API tokens](using/account.md#api-tokens) and permissions the caller holds, and none, the default, is full access. A request beyond them is refused with `403` and `insufficient_scope`. `GET /v1/users/me` returns the token's `token_scopes`.
 
-Command-line tools without a browser session can sign in with the **device authorization flow**:
+A command-line client signs in without handling a password through the **device authorization flow** (RFC 8628), as [`idk login`](using/cli.md#sign-in) does:
 
-1. `POST /v1/auth/device` with `{"client_name": "idk on workstation", "scopes": []}` returns a `device_code`, a human-readable `user_code` (such as `ABCD-EFGH`), and `verification_uri_complete` pointing at `/device?code=...`.
-2. After the signed-in user confirms their identity and approves the code in the browser, `POST /v1/auth/device/token` with `{"device_code": "..."}` exchanges it once for a personal `idk_` API token (`authorization_pending` while waiting, `device_denied` if refused).
+1. `POST /v1/auth/device` with `{"name": "…"}`, the name of the token to make, and optionally `scopes` and `expires_in_days`, returns a `device_code`, a `user_code` of eight characters such as `ABCD-EFGH`, and `verification_uri_complete`, the platform's `/device?code=…` page. Both codes last `expires_in` seconds, 600.
+2. The person opens that page, signed in, and authorizes it after confirming who they are, or denies it.
+3. Meanwhile the client calls `POST /v1/auth/device/token` with `{"device_code": "…"}` every `interval` seconds, 3. It answers `400` and `authorization_pending` until then, the new token once it is authorized, `403` and `device_denied` if it was denied, and `400` and `device_code_invalid` once the code expired or was used.
 
 Interactive clients sign in directly instead:
 
@@ -74,10 +82,10 @@ Errors are JSON objects with a stable, machine-readable `code` and a human-reada
 
 | Status | Codes | Meaning |
 |---|---|---|
-| `400` | `captcha_required`, `captcha_invalid`, or a specific code such as `volume_shrink`, `workspace_domain_unset` | The request cannot be carried out as stated. |
+| `400` | `captcha_required`, `captcha_invalid`, or a specific code such as `volume_shrink`, `workspace_domain_unset`, `authorization_pending` | The request cannot be carried out as stated. |
 | `401` | `unauthorized`, `invalid_credentials`, `invalid_token`, `account_inactive` | Missing, wrong or expired credentials. |
 | `402` | `insufficient_credit`, `storage_frozen` | The team has no credit for it. |
-| `403` | `forbidden`, `insufficient_scope`, `mcp_disabled`, `device_denied`, `wrong_password` | The caller or token lacks a permission or scope, or the feature is turned off. |
+| `403` | `forbidden`, `insufficient_scope`, `reauth_required`, `wrong_password`, `mcp_disabled`, `device_denied` | The caller or its token may not do it, has not confirmed who it is, or the feature is turned off. |
 | `404` | `not_found`, `template_unavailable` | The resource does not exist, or the caller may not see it. |
 | `409` | `name_taken`, `username_taken`, `volume_attached`, `mount_path_taken`, `workspace_managed`, `volume_managed`, `worker_full`, `worker_cordoned` | The resource already exists, is still referenced, is part of something changed only as a whole, or is in the wrong state. |
 | `422` | `quota_exceeded.<dimension>`, `invalid`, `worker_unoffered`, `volumes_apart`, `volume_elsewhere` | A quota would be exceeded, a value is invalid, or what is asked cannot be placed. |
@@ -118,24 +126,6 @@ List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and 
 
 Creating, starting, stopping or deleting a workspace or volume returns as soon as the request is recorded. The cluster follows. Poll the resource and read `phase` to see the outcome; see [Workspaces](using/workspaces.md#phases). While the platform cannot get there, `status_code` says why, as one of the codes above, and `status_message` in words; it keeps trying, ever less often, until it can. After a success, `status_code` is empty and `status_message` holds what the worker said of the resource, if anything.
 
-## Command-line client (`idk`)
+## Clients
 
-`idk` (built with `make cli` from `backend/cmd/idekube-cli`) wraps the REST and workspace sidecar APIs for terminals, CI pipelines and SSH tooling:
-
-```shell
-idk login https://idekube.example.org
-idk ws create gpu-dev --template coder --gpu 1 --wait
-idk config-ssh          # configures Host idekube.* in ~/.ssh/config
-ssh idekube.gpu-dev     # tunnels SSH over WebSocket without external helpers
-idk cp ./dataset.tar gpu-dev:/home/idekube/dataset.tar
-idk template check ./template.yaml
-```
-
-Every inspection command accepts `-o json`, `-o yaml` and `-q` (IDs only), and resolves resources by `name` or `team/name` as well as ID.
-
-## Model Context Protocol (MCP)
-
-IDEKube exposes one MCP toolset in two transports, filtering the advertised tools, resources and prompts to the caller's permissions and token scopes:
-
-- **Remote Streamable HTTP (`/v1/mcp`)**: served directly by the control plane (`Authorization: Bearer idk_...`), suitable for cloud agents and editors without a local binary. Administrators can toggle `/v1/mcp`, force read-only mode, or disable administrative/file tools live under **Settings → MCP server**.
-- **Local `stdio` (`idk mcp serve`)**: runs locally using the active `idk` context and additionally unlocks `workspace_exec` over the caller's local SSH keys (`--read-only` or `--no-exec` disables command execution).
+The [`idk` command line](using/cli.md) and the [MCP server](using/mcp.md) for AI agents act through this API. Both are built on the Go package [`github.com/idekube-project/idekube-platform/backend/client`](https://github.com/idekube-project/idekube-platform/tree/main/backend/client), which other Go programs may import as well.

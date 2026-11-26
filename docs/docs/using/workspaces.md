@@ -79,7 +79,7 @@ Host idekube-abc123
   ProxyCommand websocat --binary wss://abc123.ws.example.org/ssh/
 ```
 
-Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH.
+Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH. The [`idk` command line](cli.md#ssh) connects without websocat, and writes such hosts for all your workspaces with `idk config-ssh`.
 
 ## Files and tasks
 

@@ -137,11 +137,11 @@ The worker's Prometheus scrapes its agents and, through the API server, the cAdv
 
 The actions listed below are recorded in the `audit_logs` table, each in the same database transaction as the change it describes: the record commits with the change or not at all.
 
-A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`, the `target`, the client `ip` and a `detail` object. Actions the platform takes on its own, such as stopping an idle workspace, have the actor name `system`.
+A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`, the `target`, the client `ip` and a `detail` object. Actions the platform takes on its own, such as stopping an idle workspace, have the actor name `system`. What was done with an [API token](../using/account.md#api-tokens) names the token in `detail.token` by its first twelve characters, which the owner's list of tokens shows.
 
 | Area | Actions |
 |---|---|
-| Sign-in | `auth.login`, `auth.login_failed`, `auth.mfa_failed` |
+| Sign-in | `auth.login`, `auth.login_failed`, `auth.mfa_failed`, `auth.device_authorize` |
 | Users | `user.create`, `user.update`, `user.delete`, `user.password_change`, `user.unblock`, `user.sessions_revoke`, and the `user.mfa_*`, `user.token_*`, `user.ssh_key_*`, `user.identity_*` and `user.variable_*` changes of accounts |
 | Roles | `role.create`, `role.update`, `role.delete` |
 | Teams | `team.create`, `team.update`, `team.delete`, `team.member_*`, `team.credit` |

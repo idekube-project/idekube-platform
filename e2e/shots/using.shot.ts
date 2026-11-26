@@ -41,3 +41,15 @@ shot('using/img/profile.png', async ({ as }) => {
   await expect(page.getByLabel('Email')).toHaveValue('lena.lead@example.test')
   return page
 })
+
+shot('using/img/api-token.png', async ({ as }) => {
+  const page = await as('lena-lead')
+  await page.goto('/profile?tab=developer')
+  await page.getByRole('button', { name: 'New token' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill('laptop CLI')
+  await dialog.getByRole('combobox', { name: 'Access' }).click()
+  await page.getByRole('option', { name: 'Custom scopes' }).click()
+  await expect(dialog.getByText('Administrative permissions')).toBeVisible()
+  return dialog
+})

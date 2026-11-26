@@ -84,7 +84,7 @@ To see what someone sees, or to fix what only they can reach, a holder of `user:
 
 - It asks the actor to [confirm who they are](../using/account.md#confirming-it-is-you) first, and only for an active account that holds no permission the actor does not hold. An `admin` given the permission still cannot act as a `super_admin`.
 - The session lasts an hour, however often it is refreshed, and ends earlier at a refresh once the actor loses the permission or any of the account's permissions, or is disabled.
-- It never does what only the account's person may: confirm who they are, make API tokens, add SSH keys, change their profile, password or second factors, link identity providers or Git and LMS accounts, or end sessions (`impersonating`).
+- It never does what only the account's person may: confirm who they are, make API tokens or authorize devices, add SSH keys, see or set their own environment variables, change their profile, password or second factors, link identity providers or Git and LMS accounts, or end sessions (`impersonating`).
 - The person is not told, but the impersonation is recorded (`auth.impersonate`), and so is everything done during it: as done by the account, with the actor in the record's `impersonator_name`, which the audit log shows as *actor as account*.
 - The browser keeps the actor's own session aside: **Stop acting as them**, in the banner shown on every page meanwhile, ends the impersonation and comes back to it.
 
