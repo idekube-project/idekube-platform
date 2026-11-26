@@ -69,7 +69,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `site_name` | `IDEKube` | Name shown by the UI. |
 | `announcement` | `""` | Text shown on the sign-in page. |
 
-When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and `/v1/users/*/avatar` with the `v` query parameter included in the cache key). Both public asset endpoints emit strong `ETag` / `304 Not Modified`, immutable `Cache-Control: public, max-age=31536000, immutable` on matching `?v=` requests (and `public, max-age=60, must-revalidate` for unversioned or stale requests), plus `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, `Vary: Origin` and `X-Content-Type-Options: nosniff`. Authenticated endpoints remain private and are never prefixed with `cdn_url`.
+When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and `/v1/users/*/avatar` with the `v` query parameter included in the cache key) and serve the CDN over `https://` so it satisfies the frontend's `Content-Security-Policy` (`img-src 'self' data: blob: https:`). Both public asset endpoints emit strong `ETag` / `304 Not Modified`, immutable `Cache-Control: public, max-age=31536000, immutable` on matching `?v=` requests (and `public, max-age=60, must-revalidate` for unversioned or stale requests), plus `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, `Vary: Origin` and `X-Content-Type-Options: nosniff`. Authenticated endpoints remain private and are never prefixed with `cdn_url`.
 
 ### `auth`
 

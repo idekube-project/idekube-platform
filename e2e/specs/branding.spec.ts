@@ -58,6 +58,17 @@ test(
     })
 
     await test.step('the administrator configures a platform CDN origin and resets it', async () => {
+      await admin.route('https://cdn.example.com/**', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'image/png',
+          headers: {
+            'access-control-allow-origin': '*',
+            'cross-origin-resource-policy': 'cross-origin',
+          },
+          body: PNG,
+        }),
+      )
       await admin.getByRole('link', { name: 'Platform settings' }).click()
       await expect(admin).toHaveURL(/\/settings\?section=platform/)
       const cdnInput = admin.getByLabel('CDN origin URL', { exact: true })
@@ -74,6 +85,11 @@ test(
         },
         30,
       )
+      await expect(
+        admin
+          .getByRole('link', { name: 'IDEKube' })
+          .locator('img[src^="https://cdn.example.com/v1/branding/images/logo?v="]'),
+      ).toBeVisible()
       const cdnField = admin.locator('[data-slot="field"]', { has: cdnInput })
       await cdnField.getByRole('button', { name: 'Reset' }).click()
       await until(
@@ -84,6 +100,7 @@ test(
         },
         30,
       )
+      await admin.unroute('https://cdn.example.com/**')
     })
 
     await test.step('a visitor sees it before signing in, and again at once next time', async () => {
