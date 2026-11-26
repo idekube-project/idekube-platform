@@ -2,7 +2,7 @@
 title: Canvas
 ---
 
-The Canvas plugin connects the platform to learning management systems through LTI 1.3: Canvas, and any other LMS that supports LTI 1.3 with deep linking. A teacher places an activity in a course, picking a template, its resources, an optional shared team for the course and some of the course's files. A student who opens the activity chooses whether to start their workspace in their own team or join the course's shared team, with those files ready inside it. Turn it on on the **Plugins** page; the [quick start](canvas-quick-start.md) shows the first steps in pictures.
+The Canvas plugin connects the platform to learning management systems through LTI 1.3: Canvas, and any other LMS that supports LTI 1.3 with deep linking. A teacher places an activity in a course, picking a template, its resources and some of the course's files, and may bind a team to the course. A student who opens the activity starts a workspace of their own, in the course's team or one of theirs, that already holds those files. Turn it on on the **Plugins** page; the [quick start](canvas-quick-start.md) shows the first steps in pictures.
 
 The plugin needs the platform's [object store](../administration/storage.md#object-storage), which keeps the course files of activities, and the platform's external URL, which the LMS sends people to.
 
@@ -46,12 +46,10 @@ A person of the LMS is connected to one account at most, and an account may conn
 
 ## Course teams and quotas
 
-Courses use ordinary shared teams of the platform; the plugin neither creates special teams nor scales quotas automatically.
+A course may be bound to a shared team of the platform, whose quota, plan, credit and [member limits](../administration/teams.md#member-quota) apply to it as to any team. The plugin makes no team and sets no quota.
 
-- **Teachers and teaching assistants**: A teacher may bind any shared team they administer (`owner` or `admin`) to a course when placing an activity, or change or unbind it later from an activity page. One shared team may be bound to several courses. Other instructors, teaching assistants, content developers and course administrators who launch from the course automatically join its bound team as `admin`. The team's quota, plan, credits and per-member limits (`member_quota`) are managed just like any other team's. A teacher may also leave a course unbound, in which case students use their own teams.
-- **Students**: Launching from the LMS records a student's enrollment in the course without adding them to a team. On the activity page, before creating their workspace, a student chooses which team to open it in:
-  - **Join and use the course team** (when the course has one bound): the student joins the bound team as a `member`, shares its quota, and lets the course's teachers see and help in the workspace;
-  - **Use one of their own teams** (their personal team or another team they belong to): the workspace uses that team's quota without adding the student to the course team, while still running the activity's template (even if private to the teacher's team) and receiving its course files.
+- **Teachers.** When placing an activity, a teacher picks the **Course team** among the shared teams they are an admin or owner of, or **No bound team (students use their own teams)**. A teacher changes or unbinds it later on the activity's page. One team may be bound to several courses. The course's teachers become admins of its team when it is bound, and so do instructors, teaching assistants, content developers and administrators of the course at their next launch.
+- **Students.** A launch records that a student takes the course, and adds them to no team. Before they start their workspace, the activity's **Team** lists the course's team, marked *join and share quota* until they belong to it, then their personal team and the other teams they may make workspaces in. Starting in the course's team makes them a member of it: the workspace counts against its quota, and the course's teachers, as its admins, may open it. Starting in a team of their own uses that team's quota; the workspace runs the activity's template and gets its files all the same, even when the template is private to the teacher's team.
 
 ## Activities
 
