@@ -230,12 +230,13 @@ func (w *Workers) Offered(ctx context.Context, q db.DBTX) (worker.Config, error)
 
 // Need is what a workspace or volume asks of the worker it is placed on.
 type Need struct {
-	CPUm        int64
-	MemoryMB    int64
-	Accelerator string
-	Devices     int64
-	Runtime     string
-	Networks    []string
+	CPUm         int64
+	MemoryMB     int64
+	Accelerator  string
+	Devices      int64
+	Accelerators map[string]int64
+	Runtime      string
+	Networks     []string
 	// Empty takes the worker's default class.
 	VolumeClass string
 	// Of volumes it mounts that are on no worker yet: they go where it does.
@@ -288,6 +289,22 @@ const staleInventory = 30 * time.Minute
 // has. A worker that reported nothing of late is not held to it. What the
 // worker's other pods hold is not known: the cluster's scheduler has the
 // last word, and what does not get its room in time is stopped.
+func (n Need) devices() map[string]int64 {
+	if len(n.Accelerators) > 0 {
+		out := make(map[string]int64, len(n.Accelerators))
+		for class, count := range n.Accelerators {
+			if count > 0 {
+				out[class] = count
+			}
+		}
+		return out
+	}
+	if n.Devices > 0 {
+		return map[string]int64{n.Accelerator: n.Devices}
+	}
+	return nil
+}
+
 func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	if inv.ReportedAt.IsZero() || time.Since(inv.ReportedAt) > staleInventory {
 		return ""
@@ -295,16 +312,29 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	cpu, memory := cfg.Requests(n.CPUm, n.MemoryMB)
 	running.CPUm, running.MemoryMB = running.CPUm-n.Held.CPUm, running.MemoryMB-n.Held.MemoryMB
 	busyCPU, busyMemory := requested(cfg, running)
-	busyDevices := running.Devices[n.Accelerator] - n.Held.Devices[n.Accelerator]
-	switch {
-	case cpu > inv.LargestCPUm || memory > inv.LargestMemoryMB:
+	if cpu > inv.LargestCPUm || memory > inv.LargestMemoryMB {
 		return fmt.Sprintf("a node of %d mCPU and %d MiB", cpu, memory)
-	case n.Devices > inv.Accelerators[n.Accelerator]:
-		return fmt.Sprintf("%d accelerators of class %q", n.Devices, n.Accelerator)
-	case n.Count == 0:
+	}
+	devs := n.devices()
+	for _, class := range slices.Sorted(maps.Keys(devs)) {
+		if want := devs[class]; want > inv.Accelerators[class] {
+			return fmt.Sprintf("%d accelerators of class %q", want, class)
+		}
+	}
+	if n.Count == 0 {
 		return ""
-	case cpu*n.Count > inv.CPUm-busyCPU, memory*n.Count > inv.MemoryMB-busyMemory,
-		n.Devices*n.Count > inv.Accelerators[n.Accelerator]-busyDevices:
+	}
+	short := cpu*n.Count > inv.CPUm-busyCPU || memory*n.Count > inv.MemoryMB-busyMemory
+	if !short {
+		for _, class := range slices.Sorted(maps.Keys(devs)) {
+			busy := running.Devices[class] - n.Held.Devices[class]
+			if devs[class]*n.Count > inv.Accelerators[class]-busy {
+				short = true
+				break
+			}
+		}
+	}
+	if short {
 		if n.Count == 1 {
 			return fmt.Sprintf("room for a workspace of %d mCPU and %d MiB", n.CPUm, n.MemoryMB)
 		}
@@ -322,12 +352,15 @@ func requested(cfg worker.Config, load Load) (cpu, memory int64) {
 }
 
 func (n Need) unmet(cfg worker.Config) string {
-	switch {
-	case !cfg.Offers(n.Runtime):
+	if !cfg.Offers(n.Runtime) {
 		return fmt.Sprintf("runtime %q", n.Runtime)
-	case n.Devices > 0 && !hasAccelerator(cfg, n.Accelerator):
-		return fmt.Sprintf("accelerator class %q", n.Accelerator)
-	case n.VolumeClass != "" && !hasVolumeClass(cfg, n.VolumeClass):
+	}
+	if devs := n.devices(); len(devs) > 0 {
+		if _, problem := cfg.ResolveAccelerators(n.Runtime, slices.Sorted(maps.Keys(devs))); problem != "" {
+			return problem
+		}
+	}
+	if n.VolumeClass != "" && !hasVolumeClass(cfg, n.VolumeClass) {
 		return fmt.Sprintf("volume class %q", n.VolumeClass)
 	}
 	for _, class := range n.VolumeClasses {
@@ -520,9 +553,17 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			unmet = cmp.Or(unmet, lacks)
 			continue
 		}
-		if need.Devices > 0 && !inv.ReportedAt.IsZero() {
-			if free := inv.Accelerators[need.Accelerator] - running.Devices[need.Accelerator]; free < need.Devices {
-				unmet = cmp.Or(unmet, fmt.Sprintf("%d free devices of class %q", need.Devices, need.Accelerator))
+		if devs := need.devices(); len(devs) > 0 && !inv.ReportedAt.IsZero() {
+			short := ""
+			for _, class := range slices.Sorted(maps.Keys(devs)) {
+				want := devs[class]
+				if free := inv.Accelerators[class] - running.Devices[class]; free < want {
+					short = fmt.Sprintf("%d free devices of class %q", want, class)
+					break
+				}
+			}
+			if short != "" {
+				unmet = cmp.Or(unmet, short)
 				continue
 			}
 		}

@@ -92,6 +92,8 @@ var (
 	// StrictIdle reports workspace-only traffic and active workspace connections
 	// from the gateway so teams can enforce strict interactive idle timeouts.
 	StrictIdle = Feature{"strict_idle", 1}
+	// MultiAccelerator runs a workspace with devices of more than one class.
+	MultiAccelerator = Feature{"multi_accelerator", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -113,6 +115,7 @@ var asks = []struct {
 	{VolumeTransfers, func(a *workerv1.Apply) bool { return a.GetVolume().GetTransfer() != nil }},
 	{VolumeClones, func(a *workerv1.Apply) bool { return a.GetVolume().GetCloneOf() != "" }},
 	{Bandwidth, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetBandwidthMbps() > 0 }},
+	{MultiAccelerator, func(a *workerv1.Apply) bool { return len(a.GetWorkspace().GetAccelerators()) > 0 }},
 }
 
 // Needs are the features an agent must have to apply a resource.

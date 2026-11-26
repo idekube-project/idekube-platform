@@ -12,7 +12,7 @@ The **Workspaces** page lists the workspaces of the team chosen in the sidebar, 
 
 Choose **Create workspace**, a template and a name. Optionally override the template's defaults:
 
-- CPU (millicores), memory (MiB), and the number of GPUs or NPUs and their class (tier): the classes the template names, or any the worker offers when it names none;
+- CPU (millicores), memory (MiB), and one or more accelerator classes (GPUs or NPUs) with their quantities: the classes the template names, or any the worker offers when it names none, showing per-worker availability;
 - the size of `/dev/shm`, which is memory and counts against the memory limit;
 - the size and the [class](volumes.md) of the home volume;
 - volumes of the team to mount from the start;
@@ -89,7 +89,7 @@ When the template has [tasks](templates.md#tasks), the panel also shows each one
 
 ## Variables
 
-A workspace gets the [environment variables of your profile](account.md#environment-variables) when it belongs to your personal team, and its own variables, set in its panel, which win over yours. They reach every terminal and SSH session opened after a change, without a restart; services that started with the workspace, such as notebook kernels and the editor's tasks, see a change after the workspace restarts. A value with both kinds of quotes, a quote at either end, or a space followed by `#` or `;` reaches terminals but not those services, whose configuration cannot hold it.
+A workspace gets the [environment variables of your profile](account.md#environment-variables) when it belongs to your personal team, and its own variables, set in its panel or on its edit page, which win over yours. They save immediately and reach every terminal and SSH session opened after a change, without a restart; services that started with the workspace, such as notebook kernels and the editor's tasks, see a change after the workspace restarts. A value with both kinds of quotes, a quote at either end, or a space followed by `#` or `;` reaches terminals but not those services, whose configuration cannot hold it.
 
 ## Stop, start and idle stop
 
@@ -103,12 +103,13 @@ Shared teams can also enable **strict interactive idle detection** (ignoring bac
 
 The workspace detail drawer shows the workspace's ID, description, effective idle and runtime limits, last activity, uptime, and a live countdown to automatic reclamation while the workspace is running.
 
-## Change resources
+## Change resources and live settings
 
-CPU, memory, devices and their class, shared memory, the idle timeout, the name, the description and the template can be changed at any time.
+CPU, memory, accelerators, shared memory, bandwidth, the idle timeout, mounts, the name, the description and the template can be changed at any time on the edit page.
 
-- Changing CPU, memory, devices, shared memory or the template of a running workspace **restarts** it with the new values.
+- Changing CPU, memory, accelerators, shared memory, bandwidth, mounts or the template of a running workspace **restarts** it with the new values.
 - An increase is checked against your quota when the workspace is running, otherwise when it is next started.
+- Environment variables, network rules and Git repositories are also available on the edit page and save immediately without restarting the workspace.
 - The home volume is resized on the [Volumes](volumes.md) page.
 
 ## Delete

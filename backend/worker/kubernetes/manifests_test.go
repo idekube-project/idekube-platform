@@ -253,3 +253,101 @@ func TestBandwidthIsToldToTheNetworkPlugin(t *testing.T) {
 		t.Fatalf("an unlimited workspace is limited: %v", got)
 	}
 }
+
+func TestMultiAcceleratorMergesResourcesSelectorsAndTolerations(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.NodeSelector = map[string]string{"pool": "compute"}
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{
+			Name: "a100", Resource: "nvidia.com/gpu", RuntimeClass: "nvidia",
+			NodeSelector: map[string]string{"gpu-tier": "high", "zone": "a"},
+			Tolerations: []worker.Toleration{
+				{Key: "accelerator", Operator: "Exists", Effect: "NoSchedule"},
+				{Key: "nvidia.com/gpu", Operator: "Exists", Effect: "NoSchedule"},
+			},
+		},
+		{
+			Name: "npu", Resource: "huawei.com/Ascend910",
+			NodeSelector: map[string]string{"npu": "true", "zone": "a"},
+			Tolerations: []worker.Toleration{
+				{Key: "accelerator", Operator: "Exists", Effect: "NoSchedule"},
+				{Key: "huawei.com/Ascend910", Operator: "Exists", Effect: "NoSchedule"},
+			},
+		},
+		{
+			Name: "a100-mig", Resource: "nvidia.com/gpu",
+			NodeSelector: map[string]string{"mig": "enabled"},
+		},
+	}
+
+	spec := &workerv1.WorkspaceSpec{
+		Id: "multi", Image: "nginx", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		Accelerators: []*workerv1.Accelerator{
+			{Class: "a100", Count: 2},
+			{Class: "npu", Count: 1},
+			{Class: "a100-mig", Count: 1},
+		},
+	}
+	objects, err := BuildWorkspace(spec, cfg, "ns", "http://agent.ns.svc:8081", Agent{}.Owned())
+	if err != nil {
+		t.Fatalf("BuildWorkspace failed: %v", err)
+	}
+	pod := objects.StatefulSet.Spec.Template.Spec
+	limits := pod.Containers[0].Resources.Limits
+	if got := (*limits)["nvidia.com/gpu"]; got.Value() != 3 {
+		t.Errorf("nvidia.com/gpu limit = %s, want 3", got.String())
+	}
+	if got := (*limits)["huawei.com/Ascend910"]; got.Value() != 1 {
+		t.Errorf("huawei.com/Ascend910 limit = %s, want 1", got.String())
+	}
+	wantSelector := map[string]string{"pool": "compute", "gpu-tier": "high", "zone": "a", "npu": "true", "mig": "enabled"}
+	if !reflect.DeepEqual(pod.NodeSelector, wantSelector) {
+		t.Errorf("nodeSelector = %v, want %v", pod.NodeSelector, wantSelector)
+	}
+	if pod.RuntimeClassName == nil || *pod.RuntimeClassName != "nvidia" {
+		t.Errorf("runtimeClassName = %v, want nvidia", pod.RuntimeClassName)
+	}
+	if len(pod.Tolerations) != 3 {
+		t.Errorf("tolerations = %d (want 3 deduplicated)", len(pod.Tolerations))
+	}
+}
+
+func TestMultiAcceleratorRejectsConflicts(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.Runtimes = []string{"custom"}
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{Name: "a", Resource: "r/a", RuntimeClass: "rt-a", NodeSelector: map[string]string{"arch": "x86"}},
+		{Name: "b", Resource: "r/b", RuntimeClass: "rt-b", NodeSelector: map[string]string{"arch": "x86"}},
+		{Name: "c", Resource: "r/c", NodeSelector: map[string]string{"arch": "arm"}},
+	}
+
+	// Conflicting NodeSelector values.
+	_, err := BuildWorkspace(&workerv1.WorkspaceSpec{
+		Id: "sel", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
+		Accelerators: []*workerv1.Accelerator{{Class: "a", Count: 1}, {Class: "c", Count: 1}},
+	}, cfg, "ns", "", Agent{}.Owned())
+	if _, ok := errors.AsType[Unoffered](err); !ok {
+		t.Errorf("nodeSelector conflict: got %v, want Unoffered", err)
+	}
+
+	// Conflicting RuntimeClass values when template leaves runtime empty.
+	_, err = BuildWorkspace(&workerv1.WorkspaceSpec{
+		Id: "rt", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
+		Accelerators: []*workerv1.Accelerator{{Class: "a", Count: 1}, {Class: "b", Count: 1}},
+	}, cfg, "ns", "", Agent{}.Owned())
+	if _, ok := errors.AsType[Unoffered](err); !ok {
+		t.Errorf("runtime conflict: got %v, want Unoffered", err)
+	}
+
+	// Explicit spec.Runtime resolves runtime conflict between accelerator classes.
+	objs, err := BuildWorkspace(&workerv1.WorkspaceSpec{
+		Id: "rt-explicit", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512, Runtime: "custom",
+		Accelerators: []*workerv1.Accelerator{{Class: "a", Count: 1}, {Class: "b", Count: 1}},
+	}, cfg, "ns", "", Agent{}.Owned())
+	if err != nil {
+		t.Fatalf("explicit runtime should override class runtimes: %v", err)
+	}
+	if got := objs.StatefulSet.Spec.Template.Spec.RuntimeClassName; got == nil || *got != "custom" {
+		t.Errorf("runtimeClassName = %v, want custom", got)
+	}
+}

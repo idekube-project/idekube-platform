@@ -53,17 +53,17 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, accelerator, shm_mb, desired, idle_timeout_s, started_at, worker_id,
-                        access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22);
+                        memory_mb, gpu, accelerator, accelerators, shm_mb, desired, idle_timeout_s, started_at,
+                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
-    gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
-    last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
-    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23, bandwidth_mbps = $24,
-    disconnected_at = $25
+    gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
+    started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
+    sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
+    disconnected_at = $26
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -85,17 +85,33 @@ FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running';
 
 -- name: BillableDevices :many
-SELECT accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running' AND gpu > 0
-GROUP BY accelerator;
+SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
+FROM workspaces w,
+     LATERAL (
+         SELECT elem->>'class' AS class, (elem->>'count')::bigint AS count
+         FROM jsonb_array_elements(w.accelerators) AS elem
+         WHERE jsonb_array_length(w.accelerators) > 0
+         UNION ALL
+         SELECT w.accelerator AS class, w.gpu::bigint AS count
+         WHERE jsonb_array_length(w.accelerators) = 0 AND w.gpu > 0 AND w.accelerator <> ''
+     ) d
+WHERE w.team_id = $1 AND w.deleted_at IS NULL AND w.phase = 'running' AND d.count > 0
+GROUP BY d.class;
 
 -- name: DeviceUsage :many
-SELECT accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE team_id = @team_id AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
-  AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator))
-GROUP BY accelerator;
+SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
+FROM workspaces w,
+     LATERAL (
+         SELECT elem->>'class' AS class, (elem->>'count')::bigint AS count
+         FROM jsonb_array_elements(w.accelerators) AS elem
+         WHERE jsonb_array_length(w.accelerators) > 0
+         UNION ALL
+         SELECT w.accelerator AS class, w.gpu::bigint AS count
+         WHERE jsonb_array_length(w.accelerators) = 0 AND w.gpu > 0 AND w.accelerator <> ''
+     ) d
+WHERE w.team_id = @team_id AND w.deleted_at IS NULL AND w.desired = 'running' AND d.count > 0
+  AND (sqlc.narg(creator)::uuid IS NULL OR w.created_by = sqlc.narg(creator))
+GROUP BY d.class;
 
 -- name: RunningWorkspaces :many
 SELECT id FROM workspaces WHERE desired = 'running' AND deleted_at IS NULL;
@@ -226,10 +242,18 @@ WHERE deleted_at IS NULL
 GROUP BY worker_id;
 
 -- name: WorkerDevices :many
-SELECT worker_id, accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE deleted_at IS NULL AND desired = 'running' AND gpu > 0
-GROUP BY worker_id, accelerator;
+SELECT w.worker_id, d.class::text AS accelerator, sum(d.count)::bigint AS devices
+FROM workspaces w,
+     LATERAL (
+         SELECT elem->>'class' AS class, (elem->>'count')::bigint AS count
+         FROM jsonb_array_elements(w.accelerators) AS elem
+         WHERE jsonb_array_length(w.accelerators) > 0
+         UNION ALL
+         SELECT w.accelerator AS class, w.gpu::bigint AS count
+         WHERE jsonb_array_length(w.accelerators) = 0 AND w.gpu > 0 AND w.accelerator <> ''
+     ) d
+WHERE w.deleted_at IS NULL AND w.desired = 'running' AND d.count > 0
+GROUP BY w.worker_id, d.class;
 
 -- name: WorkerLoad :one
 SELECT count(*)::bigint AS workspaces,
@@ -240,10 +264,18 @@ FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL;
 
 -- name: WorkerDevicesOn :many
-SELECT accelerator, sum(gpu)::bigint AS devices
-FROM workspaces
-WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running' AND gpu > 0
-GROUP BY accelerator;
+SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
+FROM workspaces w,
+     LATERAL (
+         SELECT elem->>'class' AS class, (elem->>'count')::bigint AS count
+         FROM jsonb_array_elements(w.accelerators) AS elem
+         WHERE jsonb_array_length(w.accelerators) > 0
+         UNION ALL
+         SELECT w.accelerator AS class, w.gpu::bigint AS count
+         WHERE jsonb_array_length(w.accelerators) = 0 AND w.gpu > 0 AND w.accelerator <> ''
+     ) d
+WHERE w.worker_id = @worker_id AND w.deleted_at IS NULL AND w.desired = 'running' AND d.count > 0
+GROUP BY d.class;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.

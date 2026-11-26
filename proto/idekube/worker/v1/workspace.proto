@@ -37,8 +37,13 @@ message WorkspaceSpec {
   // What the pod may send and receive each way, in Mbit/s; 0 is unlimited.
   // The network plugin enforces it if it can (bandwidth.v1).
   uint32 bandwidth_mbps = 26;
-  // Absent when the workspace gets no accelerators.
+  // Absent when the workspace gets no accelerators, or when multiple classes
+  // are requested via accelerators.
   Accelerator accelerator = 12;
+  // Devices of several classes; used when more than one class is requested.
+  // Single-class requests use accelerator so older agents understand them.
+  // Feature multi_accelerator.v1.
+  repeated Accelerator accelerators = 27;
   // A runtime the worker offers; empty is the cluster's default.
   string runtime = 13;
   repeated Mount mounts = 14;

@@ -359,7 +359,7 @@ func (q *Queries) Mounts(ctx context.Context, clusterIds []string) ([]MountsRow,
 
 const nodes = `-- name: Nodes :many
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.shm_mb, w.auto_upgrade
+       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.accelerators, w.shm_mb, w.auto_upgrade
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY($1::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank
@@ -378,6 +378,7 @@ type NodesRow struct {
 	MemoryMB      int32
 	GPU           int32
 	Accelerator   string
+	Accelerators  json.RawMessage
 	ShmMB         int32
 	AutoUpgrade   bool
 }
@@ -405,6 +406,7 @@ func (q *Queries) Nodes(ctx context.Context, clusterIds []string) ([]NodesRow, e
 			&i.MemoryMB,
 			&i.GPU,
 			&i.Accelerator,
+			&i.Accelerators,
 			&i.ShmMB,
 			&i.AutoUpgrade,
 		); err != nil {

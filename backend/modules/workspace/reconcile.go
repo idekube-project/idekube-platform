@@ -67,8 +67,14 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
 		SidecarToken: w.SidecarToken,
 	}
-	if w.GPU > 0 {
-		out.Accelerator = &workerv1.Accelerator{Class: w.Accelerator, Count: uint32(w.GPU)}
+	devices := DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)
+	switch len(devices) {
+	case 1:
+		out.Accelerator = &workerv1.Accelerator{Class: devices[0].Class, Count: uint32(devices[0].Count)}
+	default:
+		for _, d := range devices {
+			out.Accelerators = append(out.Accelerators, &workerv1.Accelerator{Class: d.Class, Count: uint32(d.Count)})
+		}
 	}
 	for _, endpoint := range spec.Endpoints {
 		if endpoint.Public {

@@ -387,6 +387,20 @@ export default {
     tier: 'Gamme d’appareil',
     tierHint: 'Le modèle propose plusieurs types d’appareils, à des prix différents.',
     tierPrice: '{tier} · {price} crédits par appareil et par heure',
+    accelerators: 'Accélérateurs',
+    acceleratorsHint: 'Ajoutez une ou plusieurs classes d’accélérateurs proposées par le nœud.',
+    addAccelerator: 'Ajouter un accélérateur',
+    noAccelerators: 'Aucun accélérateur demandé.',
+    acceleratorType: 'Classe d’accélérateur',
+    acceleratorCount: 'Nombre d’accélérateurs',
+    acceleratorFree: '{available}/{total} libres',
+    acceleratorUnoffered:
+      'Cette classe d’accélérateur n’est pas proposée par le nœud ou le modèle choisi.',
+    acceleratorsNoCommonWorker:
+      'Aucun nœud disponible ne propose ensemble toutes les classes d’accélérateurs choisies.',
+    liveSections: 'Appliqué sans redémarrage',
+    liveSectionsHint:
+      'Les modifications ci-dessous sont enregistrées immédiatement et s’appliquent sans redémarrer l’espace de travail.',
     shmHint:
       '/dev/shm, utilisé par les navigateurs et les chargeurs de données. Compté dans la limite de mémoire.',
     unlimited: 'Sans limite',

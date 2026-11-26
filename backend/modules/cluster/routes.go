@@ -31,14 +31,15 @@ type ClusterCreate struct {
 	TemplateID  uuid.UUID `json:"template_id"`
 	Size        int64     `json:"size" minimum:"2" maximum:"64" doc:"How many nodes, each a workspace of the template."`
 	// What each node runs with; unset values fall back to the template.
-	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
-	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
-	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
-	Accelerator string `json:"accelerator" required:"false"`
-	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of each node's /dev/shm; unset takes the template's, within the memory limit."`
-	StorageMB   *int64 `json:"storage_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824" doc:"Size of each node's home volume."`
-	VolumeClass string `json:"volume_class" required:"false" doc:"Class of each node's home volume; empty takes the default."`
-	AutoUpgrade *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts; the default."`
+	CPUm        *int64                          `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB    *int64                          `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU         *int64                          `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
+	Accelerator string                          `json:"accelerator" required:"false"`
+	Devices     *[]workspace.AcceleratorRequest `json:"devices,omitempty" nullable:"true" maxItems:"16" doc:"Accelerator devices of each node; replaces gpu and accelerator when set."`
+	ShmMB       *int64                          `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of each node's /dev/shm; unset takes the template's, within the memory limit."`
+	StorageMB   *int64                          `json:"storage_mb,omitempty" nullable:"true" minimum:"64" maximum:"1073741824" doc:"Size of each node's home volume."`
+	VolumeClass string                          `json:"volume_class" required:"false" doc:"Class of each node's home volume; empty takes the default."`
+	AutoUpgrade *bool                           `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts; the default."`
 	// Stopped whole once no node was used for this long.
 	IdleTimeoutS *int64                  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647" doc:"Stopped whole once no node was used for this long; unset takes the platform's default for workspaces, 0 never."`
 	Mounts       []storage.Mount         `json:"mounts" required:"false" maxItems:"16" doc:"Shared volumes of the team every node mounts, e.g. at /shared."`
@@ -51,16 +52,17 @@ type ClusterCreate struct {
 // ClusterUpdate changes a cluster whole: what is set of a node is set of
 // every node.
 type ClusterUpdate struct {
-	Name         *string `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"100"`
-	Description  *string `json:"description,omitempty" nullable:"true"`
-	Size         *int64  `json:"size,omitempty" nullable:"true" minimum:"2" maximum:"64" doc:"How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting."`
-	CPUm         *int64  `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576" doc:"Of each node. Nodes that run restart, together."`
-	MemoryMB     *int64  `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
-	GPU          *int64  `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64" doc:"Of each node. Nodes that run restart, together."`
-	Accelerator  *string `json:"accelerator,omitempty" nullable:"true" doc:"Of each node. Nodes that run restart, together."`
-	ShmMB        *int64  `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
-	IdleTimeoutS *int64  `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647" doc:"Stopped whole once no node was used for this long; 0 never."`
-	AutoUpgrade  *bool   `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts."`
+	Name         *string                         `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"100"`
+	Description  *string                         `json:"description,omitempty" nullable:"true"`
+	Size         *int64                          `json:"size,omitempty" nullable:"true" minimum:"2" maximum:"64" doc:"How many nodes. Those added are made like node-0, those removed are the last ones, with their homes; the others go on as they are, without restarting."`
+	CPUm         *int64                          `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576" doc:"Of each node. Nodes that run restart, together."`
+	MemoryMB     *int64                          `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
+	GPU          *int64                          `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64" doc:"Of each node. Nodes that run restart, together."`
+	Accelerator  *string                         `json:"accelerator,omitempty" nullable:"true" doc:"Of each node. Nodes that run restart, together."`
+	Devices      *[]workspace.AcceleratorRequest `json:"devices,omitempty" nullable:"true" maxItems:"16" doc:"Of each node; replaces gpu and accelerator when set. Nodes that run restart, together."`
+	ShmMB        *int64                          `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Of each node. Nodes that run restart, together."`
+	IdleTimeoutS *int64                          `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647" doc:"Stopped whole once no node was used for this long; 0 never."`
+	AutoUpgrade  *bool                           `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether its nodes take the revision their template publishes when it starts."`
 	// A pointer, so that leaving it out keeps the mounts and an empty list
 	// unmounts them.
 	Mounts *[]storage.Mount `json:"mounts,omitempty" nullable:"true" maxItems:"16" doc:"The shared volumes every node is to mount besides its home; those left out are unmounted. Nodes that run restart, together."`
@@ -87,16 +89,17 @@ type ClusterOut struct {
 	Description  string     `json:"description"`
 	IdleTimeoutS int32      `json:"idle_timeout_s"`
 	// What each node runs with, as node-0 does.
-	CPUm        int32           `json:"cpu_m" doc:"What each node runs with."`
-	MemoryMB    int32           `json:"memory_mb" doc:"What each node runs with."`
-	GPU         int32           `json:"gpu" doc:"What each node runs with."`
-	Accelerator string          `json:"accelerator" doc:"What each node runs with."`
-	ShmMB       int32           `json:"shm_mb" doc:"What each node runs with."`
-	AutoUpgrade bool            `json:"auto_upgrade"`
-	CreatedAt   time.Time       `json:"created_at"`
-	StartedAt   *time.Time      `json:"started_at"`
-	Mounts      []storage.Mount `json:"mounts" doc:"The shared volumes every node mounts besides its home."`
-	Nodes       []NodeOut       `json:"nodes"`
+	CPUm        int32                          `json:"cpu_m" doc:"What each node runs with."`
+	MemoryMB    int32                          `json:"memory_mb" doc:"What each node runs with."`
+	GPU         int32                          `json:"gpu" doc:"What each node runs with."`
+	Accelerator string                         `json:"accelerator" doc:"What each node runs with."`
+	Devices     []workspace.AcceleratorRequest `json:"devices" doc:"Accelerator devices each node runs with."`
+	ShmMB       int32                          `json:"shm_mb" doc:"What each node runs with."`
+	AutoUpgrade bool                           `json:"auto_upgrade"`
+	CreatedAt   time.Time                      `json:"created_at"`
+	StartedAt   *time.Time                     `json:"started_at"`
+	Mounts      []storage.Mount                `json:"mounts" doc:"The shared volumes every node mounts besides its home."`
+	Nodes       []NodeOut                      `json:"nodes"`
 }
 
 // phase is how a cluster fares, from its nodes.
@@ -174,7 +177,8 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 			ID: c.ID, TeamID: c.TeamID, CreatedBy: c.CreatedBy, Name: c.Name, Description: c.Description, WorkerID: c.WorkerID,
 			Desired: c.Desired, Phase: phase(c, of), StopReason: c.StopReason, IdleTimeoutS: c.IdleTimeoutS, CreatedAt: c.CreatedAt,
 			StartedAt: c.StartedAt, Mounts: mounts[c.ID], Nodes: of,
-			CPUm: n.CPUm, MemoryMB: n.MemoryMB, GPU: n.GPU, Accelerator: n.Accelerator, ShmMB: n.ShmMB, AutoUpgrade: n.AutoUpgrade,
+			CPUm: n.CPUm, MemoryMB: n.MemoryMB, GPU: n.GPU, Accelerator: n.Accelerator,
+			Devices: workspace.DecodeAccelerators(n.Accelerators, n.Accelerator, n.GPU), ShmMB: n.ShmMB, AutoUpgrade: n.AutoUpgrade,
 			Belonging: belongs[c.TeamID],
 		}
 	}
@@ -232,7 +236,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	never, stopped := int64(0), false
 	node := workspace.WorkspaceCreate{
 		Description: in.Description, TemplateID: in.TemplateID, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU,
-		Accelerator: in.Accelerator, ShmMB: in.ShmMB, StorageMB: in.StorageMB, VolumeClass: in.VolumeClass,
+		Accelerator: in.Accelerator, Devices: in.Devices, ShmMB: in.ShmMB, StorageMB: in.StorageMB, VolumeClass: in.VolumeClass,
 		IdleTimeoutS: &never, Start: &stopped, AutoUpgrade: in.AutoUpgrade, WorkerID: in.WorkerID, Group: in.Size,
 		Volumes: in.Mounts, Extensions: in.Extensions, TeamID: api.Nullable[uuid.UUID]{Value: teamID, Valid: true},
 	}
@@ -361,7 +365,7 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	for rank, id := range nodes {
 		node := workspace.WorkspaceUpdate{
 			Description: in.Description, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
-			ShmMB: in.ShmMB, AutoUpgrade: in.AutoUpgrade,
+			Devices: in.Devices, ShmMB: in.ShmMB, AutoUpgrade: in.AutoUpgrade,
 		}
 		if in.Name != nil {
 			name := fmt.Sprintf("%s-node-%d", cluster.Name, rank)

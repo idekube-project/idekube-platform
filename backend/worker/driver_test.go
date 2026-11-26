@@ -94,6 +94,19 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 		t.Fatalf("a transfer needs %v", got)
 	}
 
+	single := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Accelerator: &workerv1.Accelerator{Class: "t4", Count: 1},
+	}}}
+	if got := Needs(single); len(got) != 0 {
+		t.Fatalf("single accelerator needs %v, want none", got)
+	}
+	multi := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Accelerators: []*workerv1.Accelerator{{Class: "a100", Count: 1}, {Class: "t4", Count: 1}},
+	}}}
+	if got := Needs(multi); len(got) != 1 || got[0] != MultiAccelerator {
+		t.Fatalf("multi accelerator needs %v, want [%s]", got, MultiAccelerator)
+	}
+
 	next := Feature{Gang.Name, Gang.Version + 1}
 	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next})
 	for range 4 {

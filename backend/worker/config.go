@@ -1,6 +1,9 @@
 package worker
 
 import (
+	"cmp"
+	"fmt"
+	"maps"
 	"math"
 	"slices"
 )
@@ -111,6 +114,58 @@ func (c Config) Accelerator(name string) (AcceleratorClass, bool) {
 		return AcceleratorClass{}, false
 	}
 	return c.Accelerators[i], true
+}
+
+// AcceleratorPlan is the combined scheduling requirements of one or more
+// accelerator classes on a worker.
+type AcceleratorPlan struct {
+	RuntimeClass string
+	NodeSelector map[string]string
+	Tolerations  []Toleration
+}
+
+// ResolveAccelerators checks that every named class is offered and that their
+// node selectors and runtime classes do not conflict. It returns an empty
+// problem string when the combination is valid.
+func (c Config) ResolveAccelerators(runtime string, classes []string) (AcceleratorPlan, string) {
+	classSelector := map[string]string{}
+	var chosenRuntime string
+	var tolerations []Toleration
+	for _, name := range classes {
+		class, ok := c.Accelerator(name)
+		if !ok {
+			return AcceleratorPlan{}, fmt.Sprintf("accelerator class %q", name)
+		}
+		if runtime == "" && class.RuntimeClass != "" {
+			if chosenRuntime != "" && chosenRuntime != class.RuntimeClass {
+				return AcceleratorPlan{}, fmt.Sprintf("compatible runtime for accelerator classes (%q vs %q)",
+					chosenRuntime, class.RuntimeClass)
+			}
+			chosenRuntime = class.RuntimeClass
+		}
+		for _, k := range slices.Sorted(maps.Keys(class.NodeSelector)) {
+			v := class.NodeSelector[k]
+			if prev, exists := classSelector[k]; exists && prev != v {
+				return AcceleratorPlan{}, fmt.Sprintf("compatible node selector for key %q (%q vs %q)", k, prev, v)
+			}
+			classSelector[k] = v
+		}
+		for _, t := range class.Tolerations {
+			if !slices.Contains(tolerations, t) {
+				tolerations = append(tolerations, t)
+			}
+		}
+	}
+	selector := maps.Clone(c.NodeSelector)
+	if selector == nil && len(classSelector) > 0 {
+		selector = map[string]string{}
+	}
+	maps.Copy(selector, classSelector)
+	return AcceleratorPlan{
+		RuntimeClass: cmp.Or(runtime, chosenRuntime),
+		NodeSelector: selector,
+		Tolerations:  tolerations,
+	}, ""
 }
 
 // Requests is what a workspace of these limits asks the scheduler for.

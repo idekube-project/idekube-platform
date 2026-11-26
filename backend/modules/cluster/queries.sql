@@ -43,7 +43,7 @@ DELETE FROM cluster_clusters WHERE id = $1;
 -- name: Nodes :many
 -- The nodes of clusters, by rank, as their workspaces are.
 SELECT m.cluster_id, m.rank, w.id AS workspace_id, w.name, w.phase, w.desired, w.last_active_at,
-       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.shm_mb, w.auto_upgrade
+       w.status_message, w.cpu_m, w.memory_mb, w.gpu, w.accelerator, w.accelerators, w.shm_mb, w.auto_upgrade
 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND w.deleted_at IS NULL
 ORDER BY m.cluster_id, m.rank;

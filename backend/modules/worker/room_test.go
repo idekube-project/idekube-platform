@@ -71,3 +71,53 @@ func TestAGroupGoesWhereThereIsRoomForAllOfIt(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiAcceleratorRoomAndUnmet(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{Name: "a100", Resource: "nvidia.com/gpu", NodeSelector: map[string]string{"tier": "gpu"}},
+		{Name: "t4", Resource: "nvidia.com/t4", NodeSelector: map[string]string{"tier": "gpu"}},
+		{Name: "npu", Resource: "huawei.com/npu", NodeSelector: map[string]string{"tier": "npu"}},
+	}
+	inv := Inventory{
+		CPUm: 8000, MemoryMB: 16384, LargestCPUm: 4000, LargestMemoryMB: 8192,
+		Accelerators: map[string]int64{"a100": 2, "t4": 4}, ReportedAt: time.Now(),
+	}
+	busy := Load{CPUm: 1000, MemoryMB: 1024, Devices: map[string]int64{"a100": 1, "t4": 2}}
+
+	// Compatible multi-class request fits when all classes have room.
+	okNeed := Need{CPUm: 1000, MemoryMB: 1024, Accelerators: map[string]int64{"a100": 1, "t4": 2}, Count: 1}
+	if unmet := okNeed.unmet(cfg); unmet != "" {
+		t.Fatalf("compatible multi-class unmet = %q", unmet)
+	}
+	if lacks := okNeed.room(cfg, inv, busy); lacks != "" {
+		t.Fatalf("compatible multi-class room = %q", lacks)
+	}
+
+	// Short on second class fails room check.
+	shortNeed := Need{CPUm: 1000, MemoryMB: 1024, Accelerators: map[string]int64{"a100": 1, "t4": 3}, Count: 1}
+	if lacks := shortNeed.room(cfg, inv, busy); lacks == "" {
+		t.Fatal("expected room failure when t4 is short")
+	}
+
+	// Held devices of both classes are subtracted when updating a running workspace.
+	heldNeed := Need{
+		CPUm: 1000, MemoryMB: 1024, Accelerators: map[string]int64{"a100": 2, "t4": 3}, Count: 1,
+		Held: Load{CPUm: 1000, MemoryMB: 1024, Devices: map[string]int64{"a100": 1, "t4": 2}},
+	}
+	if lacks := heldNeed.room(cfg, inv, busy); lacks != "" {
+		t.Fatalf("running workspace updating its own devices: room = %q", lacks)
+	}
+
+	// Conflicting NodeSelector classes rejected by unmet.
+	conflictNeed := Need{Accelerators: map[string]int64{"a100": 1, "npu": 1}}
+	if unmet := conflictNeed.unmet(cfg); unmet == "" {
+		t.Fatal("expected unmet for conflicting accelerator node selectors")
+	}
+
+	// Unoffered class rejected by unmet.
+	missingNeed := Need{Accelerators: map[string]int64{"a100": 1, "h100": 1}}
+	if unmet := missingNeed.unmet(cfg); unmet == "" {
+		t.Fatal("expected unmet for unoffered class h100")
+	}
+}

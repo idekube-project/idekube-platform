@@ -1,7 +1,6 @@
 package kubernetes
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -195,19 +194,36 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 			return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("network %q", network)}
 		}
 	}
-	runtime := spec.Runtime
-	nodeSelector := maps.Clone(cfg.NodeSelector)
-	var tolerations []worker.Toleration
-	if device := spec.Accelerator; device != nil && device.Count > 0 {
-		class, ok := cfg.Accelerator(device.Class)
-		if !ok {
-			return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("accelerator class %q", device.Class)}
-		}
-		limits[corev1.ResourceName(class.Resource)] = quantity("%d", device.Count)
-		runtime = cmp.Or(runtime, class.RuntimeClass)
-		maps.Copy(nodeSelector, class.NodeSelector)
-		tolerations = class.Tolerations
+	var requested []*workerv1.Accelerator
+	if len(spec.Accelerators) > 0 {
+		requested = spec.Accelerators
+	} else if spec.Accelerator != nil {
+		requested = []*workerv1.Accelerator{spec.Accelerator}
 	}
+	var classNames []string
+	for _, device := range requested {
+		if device != nil && device.Count > 0 {
+			classNames = append(classNames, device.Class)
+		}
+	}
+	plan, problem := cfg.ResolveAccelerators(spec.Runtime, classNames)
+	if problem != "" {
+		return WorkspaceObjects{}, Unoffered{What: problem}
+	}
+	resourceCounts := map[string]uint64{}
+	for _, device := range requested {
+		if device == nil || device.Count == 0 {
+			continue
+		}
+		class, _ := cfg.Accelerator(device.Class)
+		resourceCounts[class.Resource] += uint64(device.Count)
+	}
+	for _, res := range slices.Sorted(maps.Keys(resourceCounts)) {
+		limits[corev1.ResourceName(res)] = quantity("%d", resourceCounts[res])
+	}
+	runtime := plan.RuntimeClass
+	nodeSelector := plan.NodeSelector
+	tolerations := plan.Tolerations
 
 	probe := corev1ac.Probe().WithPeriodSeconds(5)
 	if spec.HealthPath != "" {

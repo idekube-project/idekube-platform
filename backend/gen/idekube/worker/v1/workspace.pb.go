@@ -154,8 +154,13 @@ type WorkspaceSpec struct {
 	// What the pod may send and receive each way, in Mbit/s; 0 is unlimited.
 	// The network plugin enforces it if it can (bandwidth.v1).
 	BandwidthMbps uint32 `protobuf:"varint,26,opt,name=bandwidth_mbps,json=bandwidthMbps,proto3" json:"bandwidth_mbps,omitempty"`
-	// Absent when the workspace gets no accelerators.
+	// Absent when the workspace gets no accelerators, or when multiple classes
+	// are requested via accelerators.
 	Accelerator *Accelerator `protobuf:"bytes,12,opt,name=accelerator,proto3" json:"accelerator,omitempty"`
+	// Devices of several classes; used when more than one class is requested.
+	// Single-class requests use accelerator so older agents understand them.
+	// Feature multi_accelerator.v1.
+	Accelerators []*Accelerator `protobuf:"bytes,27,rep,name=accelerators,proto3" json:"accelerators,omitempty"`
 	// A runtime the worker offers; empty is the cluster's default.
 	Runtime string   `protobuf:"bytes,13,opt,name=runtime,proto3" json:"runtime,omitempty"`
 	Mounts  []*Mount `protobuf:"bytes,14,rep,name=mounts,proto3" json:"mounts,omitempty"`
@@ -299,6 +304,13 @@ func (x *WorkspaceSpec) GetBandwidthMbps() uint32 {
 func (x *WorkspaceSpec) GetAccelerator() *Accelerator {
 	if x != nil {
 		return x.Accelerator
+	}
+	return nil
+}
+
+func (x *WorkspaceSpec) GetAccelerators() []*Accelerator {
+	if x != nil {
+		return x.Accelerators
 	}
 	return nil
 }
@@ -462,7 +474,7 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\tread_only\x18\x03 \x01(\bR\breadOnly\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xdb\a\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\x9f\b\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -476,7 +488,8 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	" \x01(\rR\bmemoryMb\x12\x15\n" +
 	"\x06shm_mb\x18\v \x01(\rR\x05shmMb\x12%\n" +
 	"\x0ebandwidth_mbps\x18\x1a \x01(\rR\rbandwidthMbps\x12@\n" +
-	"\vaccelerator\x18\f \x01(\v2\x1e.idekube.worker.v1.AcceleratorR\vaccelerator\x12\x18\n" +
+	"\vaccelerator\x18\f \x01(\v2\x1e.idekube.worker.v1.AcceleratorR\vaccelerator\x12B\n" +
+	"\faccelerators\x18\x1b \x03(\v2\x1e.idekube.worker.v1.AcceleratorR\faccelerators\x12\x18\n" +
 	"\aruntime\x18\r \x01(\tR\aruntime\x120\n" +
 	"\x06mounts\x18\x0e \x03(\v2\x18.idekube.worker.v1.MountR\x06mounts\x12\x1f\n" +
 	"\vhealth_path\x18\x0f \x01(\tR\n" +
@@ -526,15 +539,16 @@ var file_idekube_worker_v1_workspace_proto_goTypes = []any{
 var file_idekube_worker_v1_workspace_proto_depIdxs = []int32{
 	4, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
 	1, // 1: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
-	0, // 2: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
-	5, // 3: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	6, // 4: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
-	3, // 5: idekube.worker.v1.WorkspaceSpec.gang:type_name -> idekube.worker.v1.Gang
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	1, // 2: idekube.worker.v1.WorkspaceSpec.accelerators:type_name -> idekube.worker.v1.Accelerator
+	0, // 3: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
+	5, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	6, // 5: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
+	3, // 6: idekube.worker.v1.WorkspaceSpec.gang:type_name -> idekube.worker.v1.Gang
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_workspace_proto_init() }

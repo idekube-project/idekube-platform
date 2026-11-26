@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -33,9 +34,9 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 	return store.New(tx).UpdateWorkspace(ctx, store.UpdateWorkspaceParams{
 		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
-		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
-		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
-		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired,
+		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,
+		Phase: w.Phase, StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
 		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt,
 	})
@@ -129,10 +130,11 @@ func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Pri
 	}
 	cpu, memory, gpu, shm, idle := int64(o.CPUm), int64(o.MemoryMB), int64(o.GPU), int64(o.ShmMB), int64(o.IdleTimeoutS)
 	bandwidth := int64(o.BandwidthMbps)
+	devices := DecodeAccelerators(o.Accelerators, o.Accelerator, o.GPU)
 	in.BandwidthMbps = &bandwidth
 	stopped := false
 	in.TemplateID, in.CPUm, in.MemoryMB, in.GPU, in.ShmMB, in.IdleTimeoutS = published.Template, &cpu, &memory, &gpu, &shm, &idle
-	in.Accelerator, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, mounts, &stopped, &o.AutoUpgrade
+	in.Accelerator, in.Devices, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, &devices, mounts, &stopped, &o.AutoUpgrade
 	in.WorkerID = api.Nullable[uuid.UUID]{Value: o.WorkerID, Valid: true}
 	creator := o.CreatedBy
 	if creator == nil {
@@ -169,7 +171,13 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if in.GPU != nil {
 		w.GPU = int32(*in.GPU)
 	}
-	if err := equip(spec, &w); err != nil {
+	var devices []AcceleratorRequest
+	if in.Devices != nil {
+		devices = *in.Devices
+	} else if w.GPU > 0 {
+		devices = []AcceleratorRequest{{Class: cmp.Or(w.Accelerator, defaults.Accelerator), Count: int64(w.GPU)}}
+	}
+	if err := equip(spec, &w, devices); err != nil {
 		return Workspace{}, err
 	}
 	if in.IdleTimeoutS != nil {
@@ -253,9 +261,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
-		Accelerator: w.Accelerator, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt,
-		WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken,
-		AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade, BandwidthMbps: w.BandwidthMbps,
+		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
+		StartedAt: w.StartedAt, WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		SidecarToken: w.SidecarToken, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade, BandwidthMbps: w.BandwidthMbps,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -363,7 +371,18 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	if err := equip(spec, w); err != nil {
+	var devices []AcceleratorRequest
+	switch {
+	case in.Devices != nil:
+		devices = *in.Devices
+	case in.GPU != nil || in.Accelerator != nil:
+		if w.GPU > 0 {
+			devices = []AcceleratorRequest{{Class: cmp.Or(w.Accelerator, spec.Resources.Accelerator), Count: int64(w.GPU)}}
+		}
+	default:
+		devices = DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)
+	}
+	if err := equip(spec, w, devices); err != nil {
 		return ws, err
 	}
 	needs := need(spec, *w, "")
@@ -421,7 +440,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return ws, err
 	}
-	if err := equip(spec, w); err != nil {
+	if err := equip(spec, w, DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)); err != nil {
 		return ws, err
 	}
 	needs := need(spec, *w, "")
@@ -567,7 +586,7 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		if err := refresh(ctx, tx, w); err != nil {
 			return done, err
 		}
-		if err := equip(published.Spec, w); err != nil {
+		if err := equip(published.Spec, w, DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)); err != nil {
 			return done, err
 		}
 		if err := s.converge(ctx, tx, w); err != nil {

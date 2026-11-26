@@ -3049,6 +3049,11 @@ export interface components {
             name: string;
             title: string;
         };
+        AcceleratorRequest: {
+            class: string;
+            /** Format: int64 */
+            count: number;
+        };
         AccountOut: {
             /** Format: date-time */
             created_at: string;
@@ -3268,6 +3273,8 @@ export interface components {
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;
+            /** @description Accelerator devices of each node; replaces gpu and accelerator when set. */
+            devices?: components["schemas"]["AcceleratorRequest"][] | null;
             /** @description What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same. */
             extensions?: components["schemas"]["WorkspaceExtensionsAsked"];
             /** Format: int64 */
@@ -3322,6 +3329,8 @@ export interface components {
             description: string;
             /** @enum {string} */
             desired: "running" | "stopped";
+            /** @description Accelerator devices each node runs with. */
+            devices: components["schemas"]["AcceleratorRequest"][];
             /**
              * Format: int32
              * @description What each node runs with.
@@ -3370,6 +3379,8 @@ export interface components {
              */
             cpu_m?: number | null;
             description?: string | null;
+            /** @description Of each node; replaces gpu and accelerator when set. Nodes that run restart, together. */
+            devices?: components["schemas"]["AcceleratorRequest"][] | null;
             /**
              * Format: int64
              * @description Of each node. Nodes that run restart, together.
@@ -3912,6 +3923,8 @@ export interface components {
             url: string;
         };
         Location: {
+            /** @description Device classes it offers, with their capacity. */
+            accelerator_details: components["schemas"]["LocationAccelerator"][];
             /** @description Device classes it offers. */
             accelerators: string[];
             /** @description Whether it takes new workspaces and volumes; a cordoned one does not. */
@@ -3922,6 +3935,22 @@ export interface components {
             title: string;
             /** @description Volume classes it offers. */
             volume_classes: string[];
+        };
+        LocationAccelerator: {
+            /**
+             * Format: int64
+             * @description Devices not held by workspaces meant to run.
+             */
+            available: number;
+            /** @description Whether an agent of the worker has reported its inventory. */
+            known: boolean;
+            name: string;
+            title: string;
+            /**
+             * Format: int64
+             * @description Devices of this class on the worker's nodes, as last reported.
+             */
+            total: number;
         };
         LogLine: {
             /** Format: date-time */
@@ -5348,6 +5377,8 @@ export interface components {
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string;
+            /** @description Accelerator devices by class; replaces gpu and accelerator when set. */
+            devices?: components["schemas"]["AcceleratorRequest"][] | null;
             /** @description What to ask of plugins that are on, by their keys. */
             extensions?: components["schemas"]["WorkspaceExtensionsAsked"];
             /** Format: int64 */
@@ -5437,6 +5468,8 @@ export interface components {
             creator_name: string;
             description: string;
             desired: string;
+            /** @description Accelerator devices requested by class. */
+            devices: components["schemas"]["AcceleratorRequest"][];
             /**
              * Format: int64
              * @description Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation.
@@ -5541,6 +5574,8 @@ export interface components {
             /** Format: int64 */
             cpu_m?: number | null;
             description?: string | null;
+            /** @description Accelerator devices by class; replaces gpu and accelerator when set. */
+            devices?: components["schemas"]["AcceleratorRequest"][] | null;
             /** Format: int64 */
             gpu?: number | null;
             /** Format: int64 */

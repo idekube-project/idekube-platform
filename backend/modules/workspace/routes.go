@@ -21,48 +21,55 @@ import (
 )
 
 type WorkspaceOut struct {
-	ID                    string        `json:"id"`
-	TeamID                uuid.UUID     `json:"team_id"`
-	TeamName              string        `json:"team_name"`
-	Personal              bool          `json:"personal" doc:"Whether the workspace belongs to a personal team."`
-	CreatedBy             *uuid.UUID    `json:"created_by"`
-	CreatorName           string        `json:"creator_name"`
-	Name                  string        `json:"name"`
-	Description           string        `json:"description"`
-	TemplateID            *uuid.UUID    `json:"template_id"`
-	TemplateRevision      *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
-	LatestRevision        *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
-	AutoUpgrade           bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
-	SidecarOutdated       bool          `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
-	Managed               *Manager      `json:"managed" doc:"What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."`
-	RequiredRevision      *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
-	Image                 string        `json:"image"`
-	CPUm                  int64         `json:"cpu_m"`
-	MemoryMB              int64         `json:"memory_mb"`
-	GPU                   int64         `json:"gpu"`
-	Desired               string        `json:"desired"`
-	Phase                 string        `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
-	StatusCode            string        `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
-	StatusMessage         string        `json:"status_message"`
-	IdleTimeoutS          int64         `json:"idle_timeout_s"`
-	EffectiveIdleTimeoutS int64         `json:"effective_idle_timeout_s" doc:"Effective idle timeout in seconds after applying team and platform caps; 0 is never."`
-	IdleStopAt            *time.Time    `json:"idle_stop_at" doc:"When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation."`
-	StrictIdle            bool          `json:"strict_idle" doc:"Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections)."`
-	DisconnectTimeoutS    int64         `json:"disconnect_timeout_s" doc:"Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation."`
-	DisconnectedAt        *time.Time    `json:"disconnected_at" doc:"When active user connections last dropped to zero while running under strict_idle; null when connected or stopped."`
-	EffectiveMaxRuntimeS  int64         `json:"effective_max_runtime_s" doc:"Hard continuous runtime cap in seconds from its team policy; 0 is no limit."`
-	MaxRuntimeStopAt      *time.Time    `json:"max_runtime_stop_at" doc:"When the workspace will be stopped for reaching max runtime; null when stopped or unlimited."`
-	LastActiveAt          time.Time     `json:"last_active_at"`
-	StartedAt             *time.Time    `json:"started_at"`
-	CreatedAt             time.Time     `json:"created_at"`
-	URL                   *string       `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
-	Endpoints             []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
-	ShmMB                 int64         `json:"shm_mb"`
-	BandwidthMbps         int64         `json:"bandwidth_mbps" doc:"What it may send and receive each way, in Mbit/s; 0 is not limited."`
-	Accelerator           string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
-	Accelerators          []string      `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
-	Worker                WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
-	Extensions            Told          `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
+	ID                    string               `json:"id"`
+	TeamID                uuid.UUID            `json:"team_id"`
+	TeamName              string               `json:"team_name"`
+	Personal              bool                 `json:"personal" doc:"Whether the workspace belongs to a personal team."`
+	CreatedBy             *uuid.UUID           `json:"created_by"`
+	CreatorName           string               `json:"creator_name"`
+	Name                  string               `json:"name"`
+	Description           string               `json:"description"`
+	TemplateID            *uuid.UUID           `json:"template_id"`
+	TemplateRevision      *int32               `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
+	LatestRevision        *int32               `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
+	AutoUpgrade           bool                 `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
+	SidecarOutdated       bool                 `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
+	Managed               *Manager             `json:"managed" doc:"What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."`
+	RequiredRevision      *int32               `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
+	Image                 string               `json:"image"`
+	CPUm                  int64                `json:"cpu_m"`
+	MemoryMB              int64                `json:"memory_mb"`
+	GPU                   int64                `json:"gpu"`
+	Desired               string               `json:"desired"`
+	Phase                 string               `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
+	StatusCode            string               `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
+	StatusMessage         string               `json:"status_message"`
+	IdleTimeoutS          int64                `json:"idle_timeout_s"`
+	EffectiveIdleTimeoutS int64                `json:"effective_idle_timeout_s" doc:"Effective idle timeout in seconds after applying team and platform caps; 0 is never."`
+	IdleStopAt            *time.Time           `json:"idle_stop_at" doc:"When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation."`
+	StrictIdle            bool                 `json:"strict_idle" doc:"Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections)."`
+	DisconnectTimeoutS    int64                `json:"disconnect_timeout_s" doc:"Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation."`
+	DisconnectedAt        *time.Time           `json:"disconnected_at" doc:"When active user connections last dropped to zero while running under strict_idle; null when connected or stopped."`
+	EffectiveMaxRuntimeS  int64                `json:"effective_max_runtime_s" doc:"Hard continuous runtime cap in seconds from its team policy; 0 is no limit."`
+	MaxRuntimeStopAt      *time.Time           `json:"max_runtime_stop_at" doc:"When the workspace will be stopped for reaching max runtime; null when stopped or unlimited."`
+	LastActiveAt          time.Time            `json:"last_active_at"`
+	StartedAt             *time.Time           `json:"started_at"`
+	CreatedAt             time.Time            `json:"created_at"`
+	URL                   *string              `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
+	Endpoints             []EndpointOut        `json:"endpoints" doc:"Paths worth opening directly, from the template."`
+	ShmMB                 int64                `json:"shm_mb"`
+	BandwidthMbps         int64                `json:"bandwidth_mbps" doc:"What it may send and receive each way, in Mbit/s; 0 is not limited."`
+	Accelerator           string               `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
+	Accelerators          []string             `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
+	Devices               []AcceleratorRequest `json:"devices" doc:"Accelerator devices requested by class."`
+	Worker                WorkerRef            `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
+	Extensions            Told                 `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
+}
+
+// AcceleratorRequest is a quantity of devices of one accelerator class.
+type AcceleratorRequest struct {
+	Class string `json:"class" minLength:"1" maxLength:"63"`
+	Count int64  `json:"count" minimum:"1" maximum:"64"`
 }
 
 type WorkerRef struct {
@@ -89,6 +96,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), BandwidthMbps: int64(w.BandwidthMbps), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
+		Devices:    DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU),
 		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
 		Extensions: Told{},
 	}
@@ -108,11 +116,12 @@ type WorkspaceCreate struct {
 	Description string    `json:"description" required:"false"`
 	TemplateID  uuid.UUID `json:"template_id"`
 	// Unset values fall back to the template.
-	CPUm        *int64 `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
-	MemoryMB    *int64 `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
-	GPU         *int64 `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
-	Accelerator string `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
-	ShmMB       *int64 `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
+	CPUm        *int64                `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB    *int64                `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU         *int64                `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
+	Accelerator string                `json:"accelerator" required:"false" doc:"Class of the devices, one the template offers; empty takes the template's default."`
+	Devices     *[]AcceleratorRequest `json:"devices,omitempty" nullable:"true" maxItems:"16" doc:"Accelerator devices by class; replaces gpu and accelerator when set."`
+	ShmMB       *int64                `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216" doc:"Size of /dev/shm; unset takes the template's, within the memory limit."`
 	// Unset takes the platform's.
 	BandwidthMbps *int64 `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"What it may send and receive each way, in Mbit/s; unset takes the platform's, 0 none where workspaces are not limited."`
 	// Size of the home volume.
@@ -157,15 +166,16 @@ func (in WorkspaceCreate) asked() (map[string]json.RawMessage, error) {
 }
 
 type WorkspaceUpdate struct {
-	Name         *string    `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
-	Description  *string    `json:"description,omitempty" nullable:"true"`
-	TemplateID   *uuid.UUID `json:"template_id,omitempty" nullable:"true"`
-	CPUm         *int64     `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
-	MemoryMB     *int64     `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
-	GPU          *int64     `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
-	Accelerator  *string    `json:"accelerator,omitempty" nullable:"true"`
-	ShmMB        *int64     `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216"`
-	IdleTimeoutS *int64     `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
+	Name         *string               `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	Description  *string               `json:"description,omitempty" nullable:"true"`
+	TemplateID   *uuid.UUID            `json:"template_id,omitempty" nullable:"true"`
+	CPUm         *int64                `json:"cpu_m,omitempty" nullable:"true" minimum:"100" maximum:"1048576"`
+	MemoryMB     *int64                `json:"memory_mb,omitempty" nullable:"true" minimum:"128" maximum:"16777216"`
+	GPU          *int64                `json:"gpu,omitempty" nullable:"true" minimum:"0" maximum:"64"`
+	Accelerator  *string               `json:"accelerator,omitempty" nullable:"true"`
+	Devices      *[]AcceleratorRequest `json:"devices,omitempty" nullable:"true" maxItems:"16" doc:"Accelerator devices by class; replaces gpu and accelerator when set."`
+	ShmMB        *int64                `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216"`
+	IdleTimeoutS *int64                `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
 	// A running workspace restarts to take it.
 	BandwidthMbps *int64 `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"In Mbit/s; a running workspace restarts to take it."`
 	AutoUpgrade   *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
@@ -176,7 +186,7 @@ func (in WorkspaceUpdate) fields() []string {
 	set := map[string]bool{
 		"name": in.Name != nil, "description": in.Description != nil, "template_id": in.TemplateID != nil,
 		"cpu_m": in.CPUm != nil, "memory_mb": in.MemoryMB != nil, "gpu": in.GPU != nil,
-		"accelerator": in.Accelerator != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
+		"accelerator": in.Accelerator != nil, "devices": in.Devices != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
 		"bandwidth_mbps": in.BandwidthMbps != nil,
 		"auto_upgrade":   in.AutoUpgrade != nil,
 	}

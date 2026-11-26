@@ -208,15 +208,25 @@ type TokenOut struct {
 	Token string `json:"token" doc:"Shown once."`
 }
 
+// LocationAccelerator is a device class a worker offers, with its cluster capacity.
+type LocationAccelerator struct {
+	Name      string `json:"name"`
+	Title     string `json:"title"`
+	Total     int64  `json:"total" doc:"Devices of this class on the worker's nodes, as last reported."`
+	Available int64  `json:"available" doc:"Devices not held by workspaces meant to run."`
+	Known     bool   `json:"known" doc:"Whether an agent of the worker has reported its inventory."`
+}
+
 // Location is a worker as those who place workspaces and volumes see it.
 type Location struct {
-	ID            uuid.UUID `json:"id"`
-	Name          string    `json:"name"`
-	Title         string    `json:"title"`
-	Online        bool      `json:"online"`
-	Accepting     bool      `json:"accepting" doc:"Whether it takes new workspaces and volumes; a cordoned one does not."`
-	Accelerators  []string  `json:"accelerators" doc:"Device classes it offers."`
-	VolumeClasses []string  `json:"volume_classes" doc:"Volume classes it offers."`
+	ID                 uuid.UUID             `json:"id"`
+	Name               string                `json:"name"`
+	Title              string                `json:"title"`
+	Online             bool                  `json:"online"`
+	Accepting          bool                  `json:"accepting" doc:"Whether it takes new workspaces and volumes; a cordoned one does not."`
+	Accelerators       []string              `json:"accelerators" doc:"Device classes it offers."`
+	AcceleratorDetails []LocationAccelerator `json:"accelerator_details" doc:"Device classes it offers, with their capacity."`
+	VolumeClasses      []string              `json:"volume_classes" doc:"Volume classes it offers."`
 }
 
 // listed is a worker with what it holds.
@@ -331,19 +341,37 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			loads, err := w.loads(ctx, r.Tx)
+			if err != nil {
+				return nil, err
+			}
 			out := make([]Location, 0, len(rows))
 			for _, row := range rows {
 				cfg, err := w.Effective(row.Worker.Overrides)
 				if err != nil {
 					return nil, err
 				}
+				inv, err := InventoryOf(row.Worker.Inventory)
+				if err != nil {
+					return nil, err
+				}
+				known := !inv.ReportedAt.IsZero()
+				running := loads[worker.Workspace][row.Worker.ID]
 				location := Location{
 					ID: row.Worker.ID, Name: row.Worker.Name, Title: cmp.Or(row.Worker.Title, row.Worker.Name),
 					Online: row.Online, Accepting: row.Worker.State == "active",
-					Accelerators: []string{}, VolumeClasses: []string{},
+					Accelerators: []string{}, AcceleratorDetails: []LocationAccelerator{}, VolumeClasses: []string{},
 				}
 				for _, class := range cfg.Accelerators {
 					location.Accelerators = append(location.Accelerators, class.Name)
+					total := inv.Accelerators[class.Name]
+					location.AcceleratorDetails = append(location.AcceleratorDetails, LocationAccelerator{
+						Name:      class.Name,
+						Title:     cmp.Or(class.Title, class.Name),
+						Total:     total,
+						Available: max(int64(0), total-running.Devices[class.Name]),
+						Known:     known,
+					})
 				}
 				for _, class := range cfg.VolumeClasses {
 					location.VolumeClasses = append(location.VolumeClasses, class.Name)

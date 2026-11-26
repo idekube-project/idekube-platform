@@ -152,6 +152,27 @@
         ],
         "type": "object"
       },
+      "AcceleratorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "maxLength": 63,
+            "minLength": 1,
+            "type": "string"
+          },
+          "count": {
+            "format": "int64",
+            "maximum": 64,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "class",
+          "count"
+        ],
+        "type": "object"
+      },
       "AccountOut": {
         "additionalProperties": false,
         "properties": {
@@ -1020,6 +1041,17 @@
           "description": {
             "type": "string"
           },
+          "devices": {
+            "description": "Accelerator devices of each node; replaces gpu and accelerator when set.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "extensions": {
             "$ref": "#/components/schemas/WorkspaceExtensionsAsked",
             "description": "What to ask of plugins that are on for each node, by their keys; nodes added later are asked the same."
@@ -1163,6 +1195,13 @@
             ],
             "type": "string"
           },
+          "devices": {
+            "description": "Accelerator devices each node runs with.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "type": "array"
+          },
           "gpu": {
             "description": "What each node runs with.",
             "format": "int32",
@@ -1253,6 +1292,7 @@
           "memory_mb",
           "gpu",
           "accelerator",
+          "devices",
           "shm_mb",
           "auto_upgrade",
           "created_at",
@@ -1294,6 +1334,17 @@
           "description": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "devices": {
+            "description": "Of each node; replaces gpu and accelerator when set. Nodes that run restart, together.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -2898,6 +2949,13 @@
       "Location": {
         "additionalProperties": false,
         "properties": {
+          "accelerator_details": {
+            "description": "Device classes it offers, with their capacity.",
+            "items": {
+              "$ref": "#/components/schemas/LocationAccelerator"
+            },
+            "type": "array"
+          },
           "accelerators": {
             "description": "Device classes it offers.",
             "items": {
@@ -2936,7 +2994,41 @@
           "online",
           "accepting",
           "accelerators",
+          "accelerator_details",
           "volume_classes"
+        ],
+        "type": "object"
+      },
+      "LocationAccelerator": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "Devices not held by workspaces meant to run.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "known": {
+            "description": "Whether an agent of the worker has reported its inventory.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "total": {
+            "description": "Devices of this class on the worker's nodes, as last reported.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "total",
+          "available",
+          "known"
         ],
         "type": "object"
       },
@@ -7701,6 +7793,17 @@
           "description": {
             "type": "string"
           },
+          "devices": {
+            "description": "Accelerator devices by class; replaces gpu and accelerator when set.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "extensions": {
             "$ref": "#/components/schemas/WorkspaceExtensionsAsked",
             "description": "What to ask of plugins that are on, by their keys."
@@ -7996,6 +8099,13 @@
           "desired": {
             "type": "string"
           },
+          "devices": {
+            "description": "Accelerator devices requested by class.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "type": "array"
+          },
           "disconnect_timeout_s": {
             "description": "Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation.",
             "format": "int64",
@@ -8207,6 +8317,7 @@
           "bandwidth_mbps",
           "accelerator",
           "accelerators",
+          "devices",
           "worker",
           "extensions"
         ],
@@ -8272,6 +8383,17 @@
           "description": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "devices": {
+            "description": "Accelerator devices by class; replaces gpu and accelerator when set.",
+            "items": {
+              "$ref": "#/components/schemas/AcceleratorRequest"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
               "null"
             ]
           },

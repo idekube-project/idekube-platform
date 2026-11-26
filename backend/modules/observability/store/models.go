@@ -578,6 +578,7 @@ type Workspace struct {
 	AutoUpgrade        bool
 	RequiredRevision   *int32
 	BandwidthMbps      int32
+	Accelerators       json.RawMessage
 	DisconnectedAt     *time.Time
 }
 

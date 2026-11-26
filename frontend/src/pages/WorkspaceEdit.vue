@@ -6,12 +6,14 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Schemas, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
+import AcceleratorsEditor from '@/components/AcceleratorsEditor.vue'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import MountsEditor from '@/components/MountsEditor.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
-import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
+import ResourceFields from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
+import VariablesSection from '@/components/VariablesSection.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
 import FormField from '@/components/common/FormField.vue'
@@ -20,13 +22,12 @@ import RadioCards from '@/components/common/RadioCards.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
-import { useAccelerators } from '@/composables/accelerators'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import {
   freeEach,
   projectUsage,
-  useTierLabel,
+  totalDevices,
   useTiers,
   workspaceFloor,
 } from '@/composables/resourceForm'
@@ -36,7 +37,6 @@ import { boundWorker, mountable } from '@/lib/volumes'
 import { useTeamVolumes } from '@/composables/volumes'
 
 const { t, locale } = useI18n()
-const { title: tierTitle } = useAccelerators()
 const route = useRoute()
 const router = useRouter()
 const { current: currentTeam } = useTeam()
@@ -78,11 +78,17 @@ const usageWanted = computed(() => !!teamId.value)
 
 const held = computed(() => {
   const running = workspace.value?.desired === 'running' ? workspace.value : undefined
+  const devices = running?.devices?.length
+    ? running.devices
+    : running?.gpu && running.accelerator
+      ? [{ class: running.accelerator, count: running.gpu }]
+      : []
   return {
     cpu_m: running?.cpu_m ?? 0,
     memory_mb: running?.memory_mb ?? 0,
     gpu: running?.gpu ?? 0,
     accelerator: running?.accelerator ?? '',
+    devices,
   }
 })
 // What the team has left of each dimension, counting what this workspace holds as free.
@@ -99,8 +105,7 @@ interface Draft {
   memory_mb: Amount
   shm_mb: Amount
   bandwidth_mbps: Amount
-  gpu: Amount
-  accelerator: string
+  devices: Schemas['AcceleratorRequest'][]
   storage_mb: Amount
   volume_class: string
   worker_id: string
@@ -116,15 +121,18 @@ const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
 function defaults(template?: Template) {
   const resources = template?.published?.spec.resources
   const wanted = { ...FALLBACK, ...resources }
-  const free = freeOf(resources?.accelerator ?? '')
+  const defaultTier = resources?.accelerator || resources?.accelerators?.[0] || ''
+  const free = freeOf(defaultTier)
   const fit = (key: keyof typeof FALLBACK) => Math.min(wanted[key], free?.[key] ?? wanted[key])
   const memory = fit('memory_mb')
+  const gpuCount = fit('gpu')
+  const devices: Schemas['AcceleratorRequest'][] =
+    gpuCount > 0 && defaultTier ? [{ class: defaultTier, count: gpuCount }] : []
   return {
     cpu_m: fit('cpu_m'),
     memory_mb: memory,
     shm_mb: Math.min(resources?.shm_mb ?? 0, memory),
-    gpu: fit('gpu'),
-    accelerator: resources?.accelerator ?? '',
+    devices,
     storage_mb: fit('storage_mb'),
   }
 }
@@ -177,6 +185,13 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       : undefined
   }
   const ws = workspace.value
+  const initialDevices: Schemas['AcceleratorRequest'][] = ws
+    ? ws.devices.length
+      ? ws.devices.map((d) => ({ ...d }))
+      : ws.gpu > 0 && ws.accelerator
+        ? [{ class: ws.accelerator, count: ws.gpu }]
+        : []
+    : []
   return (
     ws &&
     mountedVolumes.value && {
@@ -188,8 +203,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       memory_mb: ws.memory_mb,
       shm_mb: ws.shm_mb,
       bandwidth_mbps: ws.bandwidth_mbps || null,
-      gpu: ws.gpu,
-      accelerator: ws.accelerator || (ws.accelerators[0] ?? ''),
+      devices: initialDevices,
       storage_mb: 0,
       volume_class: '',
       worker_id: '',
@@ -262,18 +276,13 @@ const tiers = useTiers(
   },
   () => location.value?.accelerators,
 )
-const free = computed(() => freeOf(draft.value?.accelerator ?? ''))
-watch([tiers, volumeClasses], ([offered, classes]) => {
+const free = computed(() => freeOf(''))
+watch(volumeClasses, (classes) => {
   const form = draft.value
   if (id || !form) return
-  if (offered.length && !offered.includes(form.accelerator)) form.accelerator = offered[0]!
   if (!classes.some(({ name }) => name === form.volume_class))
     form.volume_class = classes[0]?.name ?? ''
 })
-const resourceKeys = computed<ResourceKey[]>(() =>
-  tiers.value.length ? ['cpu_m', 'memory_mb', 'gpu'] : ['cpu_m', 'memory_mb'],
-)
-const tierLabel = useTierLabel()
 
 // Whether it holds compute once saved: only then does the team's quota bound it.
 const running = computed(() => (id ? workspace.value?.desired === 'running' : !!draft.value?.start))
@@ -284,8 +293,9 @@ const projected = computed(() => {
   const each = {
     cpu_m: form.cpu_m ?? 0,
     memory_mb: form.memory_mb ?? 0,
-    gpu: form.gpu ?? 0,
-    accelerator: form.accelerator,
+    gpu: totalDevices({ gpu: 0, devices: form.devices }),
+    accelerator: form.devices[0]?.class ?? '',
+    devices: form.devices,
     storage_mb: form.storage_mb ?? 0,
   }
   return projectUsage(usage.value, held.value, each, 1, id ? 0 : 1, running.value)
@@ -307,14 +317,13 @@ const save = useAction(
       memory_mb,
       shm_mb,
       bandwidth_mbps,
-      gpu,
-      accelerator,
+      devices,
       volume_class,
       worker_id,
       volumes,
       extensions,
     } = draft.value!
-    const devices = tiers.value.length ? (gpu ?? 0) : 0
+    const wantedDevices = devices.filter((d) => d.class && d.count > 0)
     const body = {
       name,
       description,
@@ -323,8 +332,7 @@ const save = useAction(
       shm_mb: shm_mb ?? 0,
       // Left empty, the platform's; where it limits none, none.
       bandwidth_mbps: bandwidth_mbps ?? (limited.value ? undefined : 0),
-      gpu: devices,
-      accelerator: devices ? accelerator : '',
+      devices: wantedDevices,
       idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
     }
     const wanted = volumes.filter(({ volume_id }) => volume_id)
@@ -428,26 +436,20 @@ const save = useAction(
       </FormSection>
 
       <FormSection :title="t('workspace.resources')">
-        <FormField
-          v-if="tiers.length > 1"
-          :label="t('workspace.tier')"
-          :hint="t('workspace.tierHint')"
-        >
-          <OptionSelect
-            v-model="draft.accelerator"
-            :options="tiers.map((tier) => ({ value: tier, label: tierLabel(tier) }))"
-          />
-        </FormField>
         <ResourceFields
           v-model="draft"
-          :keys="resourceKeys"
+          :keys="['cpu_m', 'memory_mb']"
           :min="workspaceFloor"
           :max="running ? free : undefined"
-          :labels="
-            tiers.length === 1
-              ? { gpu: `${t('resources.gpu')} · ${tierTitle(tiers[0]!)}` }
-              : undefined
-          "
+        />
+        <AcceleratorsEditor
+          v-if="tiers.length || draft.devices.length"
+          v-model="draft.devices"
+          :tiers
+          :worker-id="where"
+          :usage
+          :held
+          :running
         />
         <ResourceFields
           v-model="draft"
@@ -542,6 +544,22 @@ const save = useAction(
         </h3>
         <UsageMeters :usage="projected" />
       </div>
+    </template>
+
+    <template v-if="id && workspace" #after>
+      <div class="space-y-1 pt-2">
+        <h3 class="text-sm font-semibold">{{ t('workspace.liveSections') }}</h3>
+        <p class="text-muted-foreground text-xs">{{ t('workspace.liveSectionsHint') }}</p>
+      </div>
+      <div class="border-border bg-card rounded-xl border p-5">
+        <VariablesSection
+          :workspace="workspace.id"
+          :title="t('variables.workspaceTitle')"
+          :hint="t('variables.workspaceHint')"
+          :locked="!!workspace.managed"
+        />
+      </div>
+      <ModuleSlot name="workspace.edit" :workspace card />
     </template>
   </FormPage>
 </template>
