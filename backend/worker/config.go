@@ -17,6 +17,8 @@ const (
 	ProbePort = 8080
 	// Where a workspace's sidecar serves, for the gateway to reach it.
 	SidecarPort = 7070
+	// Reason recorded when an administrator puts a worker in maintenance by hand.
+	ManualMaintenance = "an administrator put the worker in maintenance"
 )
 
 // What a check of whether the cluster enforces network policies finds.

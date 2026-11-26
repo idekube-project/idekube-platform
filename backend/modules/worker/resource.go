@@ -34,6 +34,17 @@ type Resource struct {
 	Load func(ctx context.Context, q db.DBTX) (map[uuid.UUID]Load, error)
 	// LoadOne is what the rows of one worker hold; optional, falls back to Load.
 	LoadOne func(ctx context.Context, q db.DBTX, worker uuid.UUID) (Load, error)
+	// Drain moves this kind's resources off a worker (stopping workspaces or
+	// archiving volumes), reporting how many still need work. Idempotent.
+	Drain func(ctx context.Context, tx *db.Tx, worker uuid.UUID) (DrainResult, error)
+}
+
+// DrainResult is the progress of draining one kind of resource from a worker.
+type DrainResult struct {
+	// Resources still running, stopping, archiving or waiting to settle.
+	Remaining int64
+	// Set when draining this kind cannot finish (e.g. object storage unset).
+	Blocked string
 }
 
 // Held is a row of a worker, as an administrator sees it.

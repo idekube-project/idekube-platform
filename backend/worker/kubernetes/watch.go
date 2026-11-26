@@ -28,10 +28,11 @@ import (
 
 // views are what the informers of a running Watch know.
 type views struct {
-	sets     appslisters.StatefulSetLister
-	pods     corelisters.PodLister
-	policies networkinglisters.NetworkPolicyLister
-	claims   corelisters.PersistentVolumeClaimLister
+	sets        appslisters.StatefulSetLister
+	deployments appslisters.DeploymentLister
+	pods        corelisters.PodLister
+	policies    networkinglisters.NetworkPolicyLister
+	claims      corelisters.PersistentVolumeClaimLister
 }
 
 // owned selects the objects this agent made: an agent not installed as a
@@ -57,10 +58,12 @@ func requirement(key string, op selection.Operator) labels.Requirement {
 }
 
 // Watch reports the workspaces and volumes whose objects change, until ctx ends.
+// Every object managed by idekube in the workspace namespace is watched so that
+// resources left behind by an earlier worker can be discovered and pruned.
 func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
 		informers.WithNamespace(d.namespace),
-		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = d.owned().String() }))
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = labels.SelectorFromSet(managedBy).String() }))
 	report := func(obj any) {
 		if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 			obj = gone.Obj
@@ -81,10 +84,11 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		UpdateFunc: func(_, obj any) { report(obj) },
 		DeleteFunc: report,
 	}
-	sets, pods := factory.Apps().V1().StatefulSets(), factory.Core().V1().Pods()
+	sets, deployments := factory.Apps().V1().StatefulSets(), factory.Apps().V1().Deployments()
+	pods := factory.Core().V1().Pods()
 	policies, claims := factory.Networking().V1().NetworkPolicies(), factory.Core().V1().PersistentVolumeClaims()
 	for _, informer := range []cache.SharedIndexInformer{
-		sets.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
+		sets.Informer(), deployments.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
 	} {
 		if _, err := informer.AddEventHandler(handler); err != nil {
 			return err
@@ -93,7 +97,7 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	d.views.Store(&views{
-		sets: sets.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
+		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
 	})
 	// Whatever is cached by now is routable.
 	changed()
@@ -268,18 +272,23 @@ func (d *Driver) Strangers(ctx context.Context) (map[string]uint32, error) {
 	return out, nil
 }
 
-// Statuses are what the cluster holds of each resource, from what the
-// informers of Watch know: the generation its objects were applied from and
-// how they fare. A workspace that left only a policy or pods behind is
-// pending, of no generation. Objects another worker's agent made are left
-// out: they are not this worker's to report, nor to remove.
+// Statuses are what the workspace namespace holds of every idekube-managed
+// workspace and volume, from what the informers of Watch know: the generation
+// its objects were applied from and how they fare. Because one workspace
+// namespace belongs to one worker, resources left behind by an earlier worker
+// or chart release are included so the control plane can mark them as orphans
+// for cleanup.
 func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	v := d.views.Load()
 	if v == nil {
 		return nil, errors.New("the cluster is not watched yet")
 	}
-	selector := d.owned()
+	selector := labels.SelectorFromSet(managedBy)
 	sets, err := v.sets.StatefulSets(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
+	}
+	deployments, err := v.deployments.Deployments(d.namespace).List(selector)
 	if err != nil {
 		return nil, err
 	}
@@ -295,11 +304,6 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	ours := func(o metav1.Object) bool {
-		w := d.worker.Load()
-		made := o.GetLabels()[WorkerLabel]
-		return made == "" || w == nil || made == *w
-	}
 	podsOf := map[string][]*corev1.Pod{}
 	for _, pod := range pods {
 		if id := pod.Labels[WorkspaceLabel]; id != "" {
@@ -310,7 +314,7 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	workspaces := map[string]bool{}
 	for _, set := range sets {
 		id := set.Labels[WorkspaceLabel]
-		if id == "" || !ours(set) {
+		if id == "" {
 			continue
 		}
 		workspaces[id] = true
@@ -327,16 +331,17 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 			out = append(out, &workerv1.ObjectStatus{Object: worker.Ref(worker.Workspace, id), Phase: workerv1.Phase_PHASE_PENDING})
 		}
 	}
+	for _, deployment := range deployments {
+		leftover(deployment.Labels[WorkspaceLabel])
+	}
 	for _, policy := range policies {
-		if ours(policy) {
-			leftover(policy.Labels[WorkspaceLabel])
-		}
+		leftover(policy.Labels[WorkspaceLabel])
 	}
 	for id := range podsOf {
 		leftover(id)
 	}
 	for _, claim := range claims {
-		if id := claim.Labels[VolumeLabel]; id != "" && ours(claim) {
+		if id := claim.Labels[VolumeLabel]; id != "" {
 			out = append(out, &workerv1.ObjectStatus{
 				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim, requestedOf(claim)).Phase,
 			})

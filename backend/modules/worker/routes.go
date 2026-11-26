@@ -77,10 +77,11 @@ type WorkerOut struct {
 	ID    uuid.UUID `json:"id"`
 	Name  string    `json:"name"`
 	Title string    `json:"title"`
-	State string    `json:"state" enum:"active,cordoned,maintenance"`
+	State string    `json:"state" enum:"active,cordoned,maintenance,draining"`
 	// Why the control plane put the worker in maintenance; empty when an
 	// administrator did, or it is not.
 	MaintenanceReason string         `json:"maintenance_reason" doc:"Why the control plane put the worker in maintenance; empty when an administrator did."`
+	Drain             *DrainStatus   `json:"drain,omitempty" doc:"Progress or result of draining the worker; absent when never drained."`
 	Weight            int32          `json:"weight"`
 	TokenPrefix       string         `json:"token_prefix"`
 	Overrides         map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
@@ -165,6 +166,9 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 		return o, err
 	}
 	var err error
+	if o.Drain, err = drainStatusOf(row.Worker.DrainStatus); err != nil {
+		return o, err
+	}
 	if o.Inventory, err = InventoryOf(row.Worker.Inventory); err != nil {
 		return o, err
 	}
@@ -446,6 +450,10 @@ func (w *Workers) routes(a *api.API) {
 				params.Title, fields = *in.Body.Title, append(fields, "title")
 			}
 			if in.Body.State != nil {
+				if row.State == "draining" {
+					return nil, apierr.Conflict("worker_draining",
+						"wait for the worker to finish draining before changing its state")
+				}
 				if row.State == "maintenance" && *in.Body.State != "maintenance" {
 					return nil, apierr.Conflict("worker_in_maintenance",
 						"resume the worker: its agents leave maintenance only when told so")
@@ -509,6 +517,10 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			if row.State == "draining" {
+				return nil, apierr.Conflict("worker_draining",
+					"wait for the worker to finish draining before resuming it")
+			}
 			// The epoch moves past what any agent saw of the state the
 			// database had before, which the agents take from now on.
 			epoch, err := q.AdvanceEpoch(ctx)
@@ -530,6 +542,14 @@ func (w *Workers) routes(a *api.API) {
 			}
 			described, err := w.out(resumed)
 			return api.Reply(described), err
+		})
+
+	drain := op(http.MethodPost, "/v1/workers/{worker_id}/drain", "drain_worker")
+	drain.Description = "Stop every running workspace on a worker in manual maintenance and archive its ready volumes to object storage."
+	api.Register(a, drain, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[WorkerOut], error) {
+			out, err := w.startDrain(ctx, r.Tx, r.Actor, in.WorkerID)
+			return api.Reply(out), err
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/token", "rotate_worker_token"), api.Require(Manage),

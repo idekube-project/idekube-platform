@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -467,25 +468,47 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 7); err != nil {
 		t.Fatal(err)
 	}
-	// Left by another worker's agent in the same namespace: not this one's.
-	foreign := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vol-v2", Namespace: "workspaces",
-		Labels: map[string]string{VolumeLabel: "v2", WorkerLabel: "w-2", "app.kubernetes.io/managed-by": "idekube"}}}
-	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, foreign, metav1.CreateOptions{}); err != nil {
+	// Left by an earlier worker/release in the same namespace: still reported in
+	// Statuses so the control plane can mark it as an orphan for cleanup.
+	foreignPVC := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vol-v2", Namespace: "workspaces",
+		Labels: map[string]string{VolumeLabel: "v2", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, foreignPVC, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	foreignSet := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.AppsV1().StatefulSets("workspaces").Create(ctx, foreignSet, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	foreignDeploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ws-old2", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old2", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.AppsV1().Deployments("workspaces").Create(ctx, foreignDeploy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
 	var got []string
-	eventually(t, "both objects are reported", func() bool {
+	eventually(t, "all managed objects in namespace are reported", func() bool {
 		statuses, err := driver.Statuses()
 		got = nil
 		for _, s := range statuses {
 			got = append(got, fmt.Sprintf("%s/%s@%d:%s", s.Object.Kind, s.Object.Id, s.Generation, s.Phase))
 		}
-		return err == nil && len(got) == 2
+		return err == nil && len(got) == 5
 	})
 	slices.Sort(got)
-	if strings.Join(got, " ") != "volume/v1@7:PHASE_PENDING workspace/abc@2:PHASE_PENDING" {
-		t.Fatalf("got %v", got)
+	want := "volume/v1@7:PHASE_PENDING volume/v2@0:PHASE_PENDING workspace/abc@2:PHASE_PENDING workspace/old1@0:PHASE_PENDING workspace/old2@0:PHASE_PENDING"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("got %v, want %s", got, want)
+	}
+	// Deleting unrecognized old-worker resources by ID removes them cleanly.
+	if _, err := driver.DeleteWorkspace(ctx, "old1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.DeleteWorkspace(ctx, "old2"); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := driver.DeleteVolume(ctx, "v2"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("delete foreign volume: %v, %v", seen, err)
 	}
 }
 

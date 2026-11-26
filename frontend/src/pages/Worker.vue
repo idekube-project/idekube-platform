@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { ArrowLeft, ChevronRight, CircleAlert, KeyRound, Play, Trash2 } from 'lucide-vue-next'
+import {
+  ArrowLeft,
+  ChevronRight,
+  CircleAlert,
+  KeyRound,
+  LogOut,
+  Play,
+  Trash2,
+} from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -40,7 +48,7 @@ const manage = computed(() => can('worker:manage'))
 
 const { data: worker, error } = useQuery({
   ...apiQuery('/v1/workers/{worker_id}', () => ({ params: { path: { worker_id: id.value } } })),
-  refetchInterval: 15_000,
+  refetchInterval: ({ state }) => (state.data?.state === 'draining' ? 3_000 : 15_000),
 })
 const { data: defaults } = useQuery({
   ...apiQuery('/v1/workers/settings'),
@@ -122,6 +130,36 @@ async function resumeWorker() {
 const held = computed(
   () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
 )
+const draining = computed(() => worker.value?.state === 'draining')
+const MANUAL_MAINTENANCE = 'an administrator put the worker in maintenance'
+const safetyHeld = computed(
+  () =>
+    !!worker.value?.maintenance_reason ||
+    !!worker.value?.agents.some(
+      (a) => a.connected && a.maintenance && a.maintenance !== MANUAL_MAINTENANCE,
+    ),
+)
+const canDrain = computed(
+  () => worker.value?.state === 'maintenance' && !!worker.value.online && !safetyHeld.value,
+)
+const drainAction = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/workers/{worker_id}/drain', { params: { path: { worker_id: id.value } } }),
+    ),
+  { invalidate: ['workers', 'workspaces', 'volumes'], success: () => t('worker.drainStarted') },
+)
+async function drainWorker() {
+  const ok = await confirm({
+    title: t('worker.drainTitle', { name: worker.value?.title || worker.value?.name }),
+    body: t('worker.drainBody', {
+      running: worker.value?.running ?? 0,
+      volumes: worker.value?.volumes ?? 0,
+    }),
+    action: t('worker.drain'),
+  })
+  if (ok) drainAction.mutate()
+}
 
 // What was deleted and waits for the worker's cluster to remove it; once
 // the worker is silent, it may be forgotten one at a time.
@@ -202,7 +240,24 @@ const remove = useAction(
   >
     <div class="space-y-5">
       <section
-        v-if="held"
+        v-if="draining"
+        class="border-warning/40 bg-warning/10 flex flex-wrap items-start gap-3 rounded-xl border p-4"
+        role="status"
+      >
+        <div class="min-w-0 flex-1 space-y-1">
+          <h3 class="font-semibold">{{ t('worker.draining') }}</h3>
+          <p>
+            {{
+              worker.drain?.phase === 'archiving'
+                ? t('worker.drainArchiving', { remaining: worker.drain.volumes_remaining })
+                : t('worker.drainEvicting', { remaining: worker.drain?.workspaces_remaining ?? 0 })
+            }}
+          </p>
+          <p class="text-muted-foreground text-xs">{{ t('worker.drainProgressHint') }}</p>
+        </div>
+      </section>
+      <section
+        v-else-if="held"
         class="border-warning/40 bg-warning/10 flex flex-wrap items-start gap-3 rounded-xl border p-4"
         role="status"
       >
@@ -216,15 +271,27 @@ const remove = useAction(
               t('worker.maintenanceByHand')
             }}
           </p>
+          <p v-if="worker.drain?.phase === 'done'" class="text-foreground text-xs font-medium">
+            {{ t('worker.drainDone') }}
+          </p>
+          <p v-else-if="worker.drain?.phase === 'failed'" class="text-destructive text-xs">
+            {{ t('worker.drainFailed', { error: worker.drain.error }) }}
+          </p>
         </div>
-        <Button
-          v-if="manage"
-          variant="outline"
-          :loading="resume.isPending.value"
-          @click="resumeWorker"
-        >
-          <Play aria-hidden="true" />{{ t('worker.resume') }}
-        </Button>
+        <div v-if="manage" class="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            :disabled="!canDrain"
+            :loading="drainAction.isPending.value"
+            :title="!canDrain ? t('worker.drainDisabledHint') : undefined"
+            @click="drainWorker"
+          >
+            <LogOut aria-hidden="true" />{{ t('worker.drain') }}
+          </Button>
+          <Button variant="outline" :loading="resume.isPending.value" @click="resumeWorker">
+            <Play aria-hidden="true" />{{ t('worker.resume') }}
+          </Button>
+        </div>
       </section>
       <section
         v-if="worker.shortfall"
@@ -361,8 +428,11 @@ const remove = useAction(
 
       <form @submit.prevent="update.mutate(scheduling)">
         <FormSection :title="t('worker.scheduling')" :hint="t('worker.schedulingHint')">
-          <fieldset :disabled="!manage" class="flex flex-wrap items-end gap-4">
-            <FormField v-if="worker.state !== 'maintenance'" :label="t('worker.state')">
+          <fieldset :disabled="!manage || draining" class="flex flex-wrap items-end gap-4">
+            <FormField
+              v-if="worker.state !== 'maintenance' && worker.state !== 'draining'"
+              :label="t('worker.state')"
+            >
               <Segmented
                 v-model="scheduling.state"
                 :label="t('worker.state')"

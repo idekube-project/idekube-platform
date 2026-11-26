@@ -56,13 +56,15 @@ func (p *pruned) Delete(_ context.Context, o *workerv1.Object) (*workerv1.Observ
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
 }
 
-// What a workspace without a row left behind is removed only once it was an
-// orphan for a while, over two snapshots at least; a volume's claim never.
+// What an unrecognized workspace or volume left behind is removed only once
+// it was an orphan for a while, over two snapshots at least, deleting
+// workspaces before volumes so pods terminate before PVCs.
 func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 	cluster := &pruned{}
 	a := New(Options{Cluster: cluster, Log: slog.Default()})
 	a.leading.Store(true)
-	orphans := []*workerv1.Object{worker.Ref(worker.Workspace, "w"), worker.Ref(worker.Volume, "v")}
+	// Put volume before workspace in input to verify workspace is still deleted first.
+	orphans := []*workerv1.Object{worker.Ref(worker.Volume, "v"), worker.Ref(worker.Workspace, "w")}
 	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
 		t.Fatalf("removed %v at once, %v", cluster.removed, err)
 	}
@@ -71,12 +73,76 @@ func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 	}
 	a.strays[ref{worker.Workspace, "w"}] = time.Now().Add(-orphanGrace)
 	a.strays[ref{worker.Volume, "v"}] = time.Now().Add(-orphanGrace)
-	if err := a.prune(t.Context(), orphans); err != nil || !slices.Equal(cluster.removed, []string{"workspace/w"}) {
+	if err := a.prune(t.Context(), orphans); err != nil || !slices.Equal(cluster.removed, []string{"workspace/w", "volume/v"}) {
 		t.Fatalf("removed %v, %v", cluster.removed, err)
 	}
 	// A row that turned up meanwhile ends the wait.
 	if err := a.prune(t.Context(), nil); err != nil || len(a.strays) != 0 {
 		t.Fatalf("still waiting on %v", a.strays)
+	}
+}
+
+func TestAnOrphanIsNeverRemovedInMaintenanceOrDraining(t *testing.T) {
+	cluster := &pruned{}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	a.leading.Store(true)
+	orphans := []*workerv1.Object{worker.Ref(worker.Workspace, "w"), worker.Ref(worker.Volume, "v")}
+	a.strays[ref{worker.Workspace, "w"}] = time.Now().Add(-2 * orphanGrace)
+	a.strays[ref{worker.Volume, "v"}] = time.Now().Add(-2 * orphanGrace)
+
+	a.mu.Lock()
+	a.memory.Maintenance = worker.ManualMaintenance
+	a.mu.Unlock()
+	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
+		t.Fatalf("pruned while held in maintenance: %v, %v", cluster.removed, err)
+	}
+
+	a.mu.Lock()
+	a.memory.Maintenance = ""
+	a.mu.Unlock()
+	a.draining.Store(true)
+	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
+		t.Fatalf("pruned while draining: %v, %v", cluster.removed, err)
+	}
+}
+
+func TestDrainingReleasesManualMaintenanceButPreservesSafetyHold(t *testing.T) {
+	cluster := &remembering{}
+	a := New(Options{Cluster: cluster, Log: slog.Default()})
+	told := func(epoch uint64, maintenance, draining bool) {
+		t.Helper()
+		if err := a.assess(t.Context(), &workerv1.Configure{
+			Installation: "i1", WorkerId: "w1", Epoch: epoch, Maintenance: maintenance, Draining: draining,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told(10, false, false)
+	told(11, true, false)
+	if a.Held() != worker.ManualMaintenance || a.draining.Load() {
+		t.Fatalf("expected manual maintenance hold, got held=%q draining=%v", a.Held(), a.draining.Load())
+	}
+	// Draining from manual maintenance releases the command hold.
+	told(11, false, true)
+	if a.Held() != "" || !a.draining.Load() {
+		t.Fatalf("draining did not release manual maintenance: held=%q draining=%v", a.Held(), a.draining.Load())
+	}
+	// Finishing drain returns to manual maintenance.
+	told(12, true, false)
+	if a.Held() != worker.ManualMaintenance || a.draining.Load() {
+		t.Fatalf("post-drain did not return to manual maintenance: held=%q draining=%v", a.Held(), a.draining.Load())
+	}
+	// Safety hold (epoch rollback) must never be released by draining.
+	if err := a.resume(t.Context(), 12); err != nil {
+		t.Fatal(err)
+	}
+	told(5, false, false)
+	if a.Held() == "" {
+		t.Fatal("epoch rollback did not trigger safety hold")
+	}
+	told(13, false, true)
+	if a.Held() == "" || a.draining.Load() {
+		t.Fatalf("draining bypassed safety hold: held=%q draining=%v", a.Held(), a.draining.Load())
 	}
 }
 

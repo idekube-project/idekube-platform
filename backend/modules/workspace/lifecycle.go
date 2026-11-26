@@ -770,6 +770,27 @@ func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, 
 	return store.New(q).OnWorker(ctx, store.OnWorkerParams{Ids: ids, WorkerID: worker})
 }
 
+// drain stops every running workspace on a worker and reports how many are
+// still running or stopping.
+func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (workers.DrainResult, error) {
+	q := store.New(tx)
+	ids, err := q.DrainableOnWorker(ctx, workerID)
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	for _, id := range ids {
+		ws, err := q.GetWorkspace(ctx, id)
+		if err != nil {
+			return workers.DrainResult{}, err
+		}
+		if _, err := s.stop(ctx, tx, nil, ws, ReasonWorkerDrain); err != nil {
+			return workers.DrainResult{}, err
+		}
+	}
+	remaining, err := q.ActiveOnWorker(ctx, workerID)
+	return workers.DrainResult{Remaining: remaining}, err
+}
+
 // MayOpen tells whether someone may still open a workspace: whoever may
 // change it.
 func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {

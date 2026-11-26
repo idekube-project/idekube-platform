@@ -370,6 +370,7 @@ type Worker struct {
 	Strangers           json.RawMessage
 	OfflineToldAt       *time.Time
 	Shortfall           string
+	DrainStatus         json.RawMessage
 }
 
 type WorkerAgent struct {

@@ -256,6 +256,7 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			}
 			return out, err
 		},
+		Drain: v.drain,
 	})
 	return v
 }

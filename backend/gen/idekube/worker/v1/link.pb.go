@@ -1018,7 +1018,10 @@ type Configure struct {
 	// An administrator put the worker in maintenance.
 	Maintenance bool `protobuf:"varint,7,opt,name=maintenance,proto3" json:"maintenance,omitempty"`
 	// The control plane's release, which agents that upgrade themselves run.
-	Version       string `protobuf:"bytes,8,opt,name=version,proto3" json:"version,omitempty"`
+	Version string `protobuf:"bytes,8,opt,name=version,proto3" json:"version,omitempty"`
+	// An administrator is draining the worker: stop and archive commands run
+	// while safety holds stay in place.
+	Draining      bool `protobuf:"varint,9,opt,name=draining,proto3" json:"draining,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1107,6 +1110,13 @@ func (x *Configure) GetVersion() string {
 		return x.Version
 	}
 	return ""
+}
+
+func (x *Configure) GetDraining() bool {
+	if x != nil {
+		return x.Draining
+	}
+	return false
 }
 
 // Why the agent holds its cluster as it is, applying and removing nothing
@@ -2276,7 +2286,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generationB\x06\n" +
-	"\x04spec\"\xf1\x01\n" +
+	"\x04spec\"\x8d\x02\n" +
 	"\tConfigure\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\fR\x06config\x12!\n" +
@@ -2285,7 +2295,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\finstallation\x18\x05 \x01(\tR\finstallation\x12\x14\n" +
 	"\x05epoch\x18\x06 \x01(\x04R\x05epoch\x12 \n" +
 	"\vmaintenance\x18\a \x01(\bR\vmaintenance\x12\x18\n" +
-	"\aversion\x18\b \x01(\tR\aversion\"%\n" +
+	"\aversion\x18\b \x01(\tR\aversion\x12\x1a\n" +
+	"\bdraining\x18\t \x01(\bR\bdraining\"%\n" +
 	"\vMaintenance\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"R\n" +
 	"\x04Logs\x120\n" +

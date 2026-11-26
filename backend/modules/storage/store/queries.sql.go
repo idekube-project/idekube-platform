@@ -108,6 +108,19 @@ func (q *Queries) ArchivedMounts(ctx context.Context, workspaceID string) ([]str
 	return items, nil
 }
 
+const archivingOnWorker = `-- name: ArchivingOnWorker :one
+SELECT count(*)::bigint FROM volumes
+WHERE worker_id = $1 AND deleted_at IS NULL
+  AND (archive = 'out' OR (archive = 'archived' AND phase <> 'archived') OR (archive IS NULL AND phase = 'ready'))
+`
+
+func (q *Queries) ArchivingOnWorker(ctx context.Context, workerID *uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, archivingOnWorker, workerID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const billableStorage = `-- name: BillableStorage :one
 SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
@@ -466,6 +479,44 @@ func (q *Queries) DetachAllMounts(ctx context.Context, volumeID string) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const drainableOnWorker = `-- name: DrainableOnWorker :many
+SELECT id FROM volumes
+WHERE worker_id = $1 AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
+ORDER BY id
+`
+
+func (q *Queries) DrainableOnWorker(ctx context.Context, workerID *uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, drainableOnWorker, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const failedArchiveOnWorker = `-- name: FailedArchiveOnWorker :one
+SELECT count(*)::bigint FROM volumes
+WHERE worker_id = $1 AND deleted_at IS NULL AND archive = 'out' AND phase = 'failed'
+`
+
+func (q *Queries) FailedArchiveOnWorker(ctx context.Context, workerID *uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, failedArchiveOnWorker, workerID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const getVolume = `-- name: GetVolume :one

@@ -835,6 +835,7 @@ export default {
         update: 'Updated worker',
         rotate_token: 'Rotated worker token',
         resume: 'Resumed worker',
+        drain: 'Drained worker',
         delete: 'Removed worker',
       },
       settings: { update: 'Changed settings' },
@@ -1644,6 +1645,20 @@ export default {
     offline: 'Offline',
     cordoned: 'Cordoned',
     maintenance: 'Maintenance',
+    draining: 'Draining',
+    drain: 'Drain',
+    drainStarted: 'Worker drain started',
+    drainTitle: 'Drain {name}?',
+    drainBody:
+      'All {running} running workspaces on this worker will be stopped, and all {volumes} volumes will be archived to object storage. The worker remains in maintenance when done.',
+    drainEvicting: 'Stopping running workspaces ({remaining} remaining)…',
+    drainArchiving: 'Archiving volumes to object storage ({remaining} remaining)…',
+    drainProgressHint:
+      'No new workspaces or volumes can be placed or started on this worker while it drains.',
+    drainDone: 'Last drain finished: all workspaces stopped and volumes archived.',
+    drainFailed: 'Last drain did not finish: {error}',
+    drainDisabledHint:
+      'Drain is available only while the worker is online and manually placed in maintenance.',
     domain: 'Domain',
     noDomain: 'None',
     version: 'Agent',
@@ -1670,6 +1685,14 @@ export default {
     installTitle: 'Install the worker',
     installBody:
       'Run this in the cluster the worker stands for. The token is shown only now; keep it secret. Replace the domain with the wildcard domain its workspaces will be served on.',
+    installMethod: 'Install method',
+    installHelm: 'Helm',
+    installKubectl: 'kubectl YAML',
+    installHelmHint:
+      'Installs the worker chart with Helm 3 (recommended for upgrades and chart values).',
+    installKubectlHint:
+      'Standalone Kubernetes manifest with the same defaults as the Helm chart; replace the workspace domain before applying.',
+    downloadYaml: 'Download YAML',
     done: 'Done',
     scheduling: 'Scheduling',
     schedulingHint:
@@ -1960,6 +1983,11 @@ export default {
     worker_slow: 'The worker did not answer in time. It is tried again.',
     worker_maintenance: 'The worker is in maintenance. It is tried again once it is resumed.',
     worker_in_maintenance: 'Resume the worker to take it out of maintenance.',
+    worker_not_in_maintenance: 'Put the worker in maintenance before draining it.',
+    worker_held_for_safety:
+      'The worker is held for safety; resume it after verifying the database before draining.',
+    worker_offline: 'The worker is offline. Wait for an agent to connect before draining.',
+    worker_draining: 'The worker is currently draining. Try again later or choose another worker.',
     worker_unreachable: 'The worker is not connected. It is tried again once it is.',
   },
   notices: {
@@ -2071,6 +2099,11 @@ export default {
         label: 'A workspace failed to start',
         title: 'Your workspace {name} failed to start',
         body: 'Your workspace {name} failed to start: {message}',
+      },
+      worker_drain: {
+        label: 'A workspace stopped for worker maintenance',
+        title: 'Your workspace {name} was stopped for worker maintenance',
+        body: 'Your workspace {name} was stopped because its worker is being drained for maintenance. Its volumes are being archived.',
       },
     },
     template: {

@@ -176,6 +176,9 @@ type Agent struct {
 	// removes orphans, checks the network, reports the inventory and
 	// configures sidecars.
 	leading atomic.Bool
+	// Whether the worker is being drained: commands run while maintenance
+	// holds for safety remain active, and background pruning/upgrades pause.
+	draining atomic.Bool
 	// A sample of what workspaces use is being taken.
 	sampling atomic.Bool
 	// The last check of network policies, reported with the inventory, at
@@ -645,9 +648,9 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 	case <-a.configured:
 	}
 	for {
-		// In maintenance the cluster is held as it is, the check's objects
-		// too; and one agent checks for all.
-		for a.Held() != "" || !a.leading.Load() {
+		// In maintenance or draining the cluster's background checks pause;
+		// and one agent checks for all.
+		for a.Held() != "" || a.draining.Load() || !a.leading.Load() {
 			select {
 			case <-ctx.Done():
 				return
@@ -767,17 +770,18 @@ func (a *Agent) sendLogs(conn *link.Conn) {
 	}
 }
 
-// prune removes what a workspace the control plane has no row for left
-// behind, once it was an orphan for orphanGrace; a volume's claim is only
-// counted, never removed.
+// prune removes unrecognized workspaces and volumes the control plane has no
+// row for, once they have been orphans for orphanGrace. Workspaces are deleted
+// before volumes so pods terminate and PVC protection finalizers release.
+// Never runs while held in maintenance or draining, and only on the leader.
 func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
-	if a.Held() != "" || !a.leading.Load() {
+	if a.Held() != "" || a.draining.Load() || !a.leading.Load() {
 		return nil
 	}
 	now := time.Now()
 	strays := map[ref]time.Time{}
-	var claims []string
-	var due []*workerv1.Object
+	var claims int64
+	var dueWorkspaces, dueVolumes []*workerv1.Object
 	for _, orphan := range orphans {
 		key := ref{orphan.Kind, orphan.Id}
 		since, ok := a.strays[key]
@@ -785,20 +789,20 @@ func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
 			since = now
 		}
 		strays[key] = since
-		switch {
-		case orphan.Kind == worker.Volume:
-			claims = append(claims, orphan.Id)
-		case now.Sub(since) >= orphanGrace:
-			due = append(due, orphan)
+		if orphan.Kind == worker.Volume {
+			claims++
+		}
+		if now.Sub(since) >= orphanGrace {
+			if orphan.Kind == worker.Volume {
+				dueVolumes = append(dueVolumes, orphan)
+			} else {
+				dueWorkspaces = append(dueWorkspaces, orphan)
+			}
 		}
 	}
 	a.strays = strays
-	a.orphans.Store(int64(len(claims)))
-	if len(claims) > 0 {
-		a.Log.Warn("claims of volumes the control plane no longer has are kept; remove them once their data is safe",
-			"volumes", claims)
-	}
-	for _, orphan := range due {
+	a.orphans.Store(claims)
+	for _, orphan := range slices.Concat(dueWorkspaces, dueVolumes) {
 		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
 		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 		_, err := a.Cluster.Delete(removing, orphan)
@@ -823,8 +827,8 @@ func (a *Agent) Held() string {
 // plane's database went back, e.g. was restored: the agent then holds its
 // cluster as it is until an administrator resumes the worker, as the rows
 // it would act on may be stale. Another installation or worker starts
-// afresh: what an earlier one made carries another worker's id, and is
-// left alone. What it decides is kept before it is acted on.
+// afresh. While an administrator drains a worker from manual maintenance,
+// stop and archive commands are allowed while safety holds stay intact.
 func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
 	a.mu.Lock()
 	before := a.memory
@@ -832,16 +836,22 @@ func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error
 	switch {
 	case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
 		next = worker.Memory{Installation: configure.Installation, Worker: configure.WorkerId, Epoch: configure.Epoch}
-	case before.Maintenance != "":
 	case configure.Epoch < before.Epoch:
-		next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
-			"its database may have been restored", configure.Epoch, before.Epoch)
+		if next.Maintenance == "" {
+			next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
+				"its database may have been restored", configure.Epoch, before.Epoch)
+		}
+	case configure.Draining && !configure.Maintenance && (before.Maintenance == "" || before.Maintenance == worker.ManualMaintenance):
+		next.Maintenance = ""
+		next.Epoch = configure.Epoch
+	case before.Maintenance != "":
 	default:
 		next.Epoch = configure.Epoch
 	}
 	if configure.Maintenance && next.Maintenance == "" {
-		next.Maintenance = "an administrator put the worker in maintenance"
+		next.Maintenance = worker.ManualMaintenance
 	}
+	a.draining.Store(configure.Draining && next.Maintenance == "")
 	a.mu.Unlock()
 	return a.keep(ctx, before, next)
 }

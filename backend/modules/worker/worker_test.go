@@ -107,3 +107,16 @@ func TestLoadOfUsesLoadOneAndFallsBackToLoad(t *testing.T) {
 		t.Fatalf("calls after loadsOf: singleWs=%d fullWs=%d fullVol=%d", singleWorkspaceCalled, fullWorkspaceCalled, fullVolumeCalled)
 	}
 }
+
+func TestDrainStatusParsing(t *testing.T) {
+	for _, empty := range [][]byte{nil, []byte(""), []byte("{}"), []byte("null")} {
+		got, err := drainStatusOf(empty)
+		if err != nil || got != nil {
+			t.Fatalf("empty %q: got %+v, err=%v", empty, got, err)
+		}
+	}
+	got, err := drainStatusOf([]byte(`{"phase":"archiving","workspaces_remaining":0,"volumes_remaining":3}`))
+	if err != nil || got == nil || got.Phase != "archiving" || got.VolumesRemaining != 3 {
+		t.Fatalf("unexpected parsed drain status: %+v, err=%v", got, err)
+	}
+}

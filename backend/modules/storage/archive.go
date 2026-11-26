@@ -401,3 +401,64 @@ func (v *Volumes) archivedEvent(ctx context.Context, tx *db.Tx, volume store.Vol
 		ID: fmt.Sprintf("volume.archived:%s:%s", volume.ID, volume.TransferID), Type: "volume.archived", Target: volume.ID, Detail: detail,
 	})
 }
+
+// drain archives every ready volume on a worker and reports how many volumes
+// are still ready or archiving.
+func (v *Volumes) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (workers.DrainResult, error) {
+	q := store.New(tx)
+	ids, err := q.DrainableOnWorker(ctx, &workerID)
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	if len(ids) > 0 {
+		if !v.d.Objects.Configured() {
+			return workers.DrainResult{
+				Remaining: int64(len(ids)),
+				Blocked:   "object storage is not configured; cannot archive volumes during drain",
+			}, nil
+		}
+		if !v.d.Objects.Available() {
+			return workers.DrainResult{
+				Remaining: int64(len(ids)),
+				Blocked:   "object storage is currently unavailable",
+			}, nil
+		}
+		for _, id := range ids {
+			volume, err := q.GetVolume(ctx, id)
+			if err != nil {
+				return workers.DrainResult{}, err
+			}
+			if _, err := v.teams.Lock(ctx, tx, volume.TeamID); err != nil {
+				return workers.DrainResult{}, err
+			}
+			if volume, err = q.LockVolume(ctx, id); err != nil {
+				return workers.DrainResult{}, err
+			}
+			if _, err := v.archive(ctx, tx, volume); err != nil {
+				// A volume still settling its release or no longer ready is retried on the next tick.
+				if conflict, ok := errors.AsType[*apierr.Error](err); ok && conflict.Status == http.StatusConflict {
+					continue
+				}
+				return workers.DrainResult{}, err
+			}
+			if err := v.d.Audit.Record(ctx, tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "reason": "worker_drain"}); err != nil {
+				return workers.DrainResult{}, err
+			}
+		}
+	}
+	remaining, err := q.ArchivingOnWorker(ctx, &workerID)
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	failed, err := q.FailedArchiveOnWorker(ctx, &workerID)
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	if remaining > 0 && failed > 0 && failed == remaining {
+		return workers.DrainResult{
+			Remaining: remaining,
+			Blocked:   fmt.Sprintf("%d volume archive(s) failed; inspect volume status", failed),
+		}, nil
+	}
+	return workers.DrainResult{Remaining: remaining}, nil
+}

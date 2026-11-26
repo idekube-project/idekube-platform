@@ -852,6 +852,7 @@ export default {
         update: 'Nœud modifié',
         rotate_token: 'Jeton du nœud renouvelé',
         resume: 'Nœud repris',
+        drain: 'Nœud vidangé',
         delete: 'Nœud retiré',
       },
       settings: { update: 'Paramètres modifiés' },
@@ -1678,6 +1679,20 @@ export default {
     offline: 'Hors ligne',
     cordoned: 'Isolé',
     maintenance: 'Maintenance',
+    draining: 'Vidange',
+    drain: 'Vidanger',
+    drainStarted: 'Vidange du nœud démarrée',
+    drainTitle: 'Vidanger {name} ?',
+    drainBody:
+      'Les {running} espaces de travail en cours sur ce nœud seront arrêtés, et les {volumes} volumes seront archivés vers le stockage objet. Le nœud restera en maintenance une fois terminé.',
+    drainEvicting: 'Arrêt des espaces de travail en cours ({remaining} restant(s))…',
+    drainArchiving: 'Archivage des volumes vers le stockage objet ({remaining} restant(s))…',
+    drainProgressHint:
+      'Aucun nouvel espace ni volume ne peut être placé ou démarré sur ce nœud pendant sa vidange.',
+    drainDone: 'Dernière vidange terminée : tous les espaces sont arrêtés et les volumes archivés.',
+    drainFailed: 'La dernière vidange ne s’est pas terminée : {error}',
+    drainDisabledHint:
+      'La vidange n’est disponible que lorsque le nœud est en ligne et placé manuellement en maintenance.',
     domain: 'Domaine',
     noDomain: 'Aucun',
     version: 'Agent',
@@ -1704,6 +1719,14 @@ export default {
     installTitle: 'Installer le nœud',
     installBody:
       'Exécutez ceci dans le cluster du nœud. Le jeton n’est affiché qu’une fois ; gardez-le secret. Remplacez le domaine par le domaine générique de ses espaces.',
+    installMethod: 'Méthode d’installation',
+    installHelm: 'Helm',
+    installKubectl: 'kubectl YAML',
+    installHelmHint:
+      'Installe le chart du nœud avec Helm 3 (recommandé pour les mises à jour et les valeurs du chart).',
+    installKubectlHint:
+      'Manifeste Kubernetes autonome avec les mêmes valeurs par défaut que le chart Helm ; remplacez le domaine avant de l’appliquer.',
+    downloadYaml: 'Télécharger le YAML',
     done: 'Terminé',
     scheduling: 'Planification',
     schedulingHint:
@@ -2012,6 +2035,13 @@ export default {
     worker_slow: 'Le nœud n’a pas répondu à temps. Cela sera réessayé.',
     worker_maintenance: 'Le nœud est en maintenance. Cela sera réessayé dès qu’il sera repris.',
     worker_in_maintenance: 'Reprenez le nœud pour le sortir de la maintenance.',
+    worker_not_in_maintenance: 'Placez le nœud en maintenance avant de le vidanger.',
+    worker_held_for_safety:
+      'Le nœud est maintenu par sécurité ; reprenez-le après vérification de la base avant de le vidanger.',
+    worker_offline:
+      'Le nœud est hors ligne. Attendez qu’un agent se connecte avant de le vidanger.',
+    worker_draining:
+      'Le nœud est en cours de vidange. Réessayez plus tard ou choisissez un autre nœud.',
     worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
   },
   notices: {
@@ -2123,6 +2153,11 @@ export default {
         label: "Un espace de travail n'a pas démarré",
         title: "Votre espace de travail {name} n'a pas démarré",
         body: "Votre espace de travail {name} n'a pas démarré : {message}",
+      },
+      worker_drain: {
+        label: 'Un espace de travail arrêté pour maintenance du nœud',
+        title: 'Votre espace de travail {name} a été arrêté pour maintenance',
+        body: "Votre espace de travail {name} a été arrêté car son worker est en cours de vidange pour maintenance. Ses volumes sont en cours d'archivage.",
       },
     },
     template: {

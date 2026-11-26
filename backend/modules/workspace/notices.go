@@ -26,6 +26,8 @@ const (
 	ReasonDisconnected = "disconnected"
 	// It ran continuously past the team's maximum runtime limit.
 	ReasonMaxRuntime = "max_runtime"
+	// Its worker is being drained for maintenance.
+	ReasonWorkerDrain = "worker_drain"
 )
 
 // Whom what befalls a workspace concerns: whoever created it, or the
@@ -129,5 +131,10 @@ var notices = []notice.Kind{
 		"en": {Subject: "Your workspace {name} failed to start", Body: "Your workspace {name} failed to start: {message}"},
 		"zh": {Subject: "工作空间 {name} 启动失败", Body: "你的工作空间 {name} 启动失败：{message}"},
 		"fr": {Subject: "Votre espace de travail {name} n'a pas démarré", Body: "Votre espace de travail {name} n'a pas démarré : {message}"},
+	}},
+	{Name: "workspace.worker_drain", Email: true, On: "workspace.stop", Tell: stopped(ReasonWorkerDrain), Texts: map[string]notice.Text{
+		"en": {Subject: "Your workspace {name} was stopped for worker maintenance", Body: "Your workspace {name} was stopped because its worker is being drained for maintenance. Its volumes are being archived."},
+		"zh": {Subject: "工作空间 {name} 因工作节点维护已停止", Body: "你的工作空间 {name} 因所在工作节点正在排空维护而被停止，其存储卷正在归档。"},
+		"fr": {Subject: "Votre espace de travail {name} a été arrêté pour maintenance", Body: "Votre espace de travail {name} a été arrêté car son worker est en cours de vidange pour maintenance. Ses volumes sont en cours d'archivage."},
 	}},
 }

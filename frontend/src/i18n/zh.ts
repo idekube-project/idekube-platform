@@ -784,6 +784,7 @@ export default {
         update: '修改工作节点',
         rotate_token: '轮换工作节点令牌',
         resume: '恢复工作节点',
+        drain: '排空工作节点',
         delete: '移除工作节点',
       },
       settings: { update: '修改设置' },
@@ -1569,6 +1570,18 @@ export default {
     offline: '离线',
     cordoned: '已封锁',
     maintenance: '维护中',
+    draining: '排空中',
+    drain: '排空',
+    drainStarted: '已开始排空工作节点',
+    drainTitle: '排空 {name}？',
+    drainBody:
+      '将停止该工作节点上全部 {running} 个运行中的工作空间，并将全部 {volumes} 个存储卷归档到对象存储。完成后工作节点保持维护状态。',
+    drainEvicting: '正在停止运行中的工作空间（剩余 {remaining} 个）…',
+    drainArchiving: '正在将存储卷归档到对象存储（剩余 {remaining} 个）…',
+    drainProgressHint: '排空期间，该工作节点不会接收新的工作空间或存储卷，也无法启动工作空间。',
+    drainDone: '上次排空已完成：所有工作空间已停止，存储卷已归档。',
+    drainFailed: '上次排空未完成：{error}',
+    drainDisabledHint: '仅在工作节点在线且处于手动维护状态时可以执行排空。',
     domain: '域名',
     noDomain: '无',
     version: 'Agent 版本',
@@ -1595,6 +1608,13 @@ export default {
     installTitle: '安装工作节点',
     installBody:
       '在该工作节点对应的集群中运行以下命令。令牌只显示这一次，请妥善保管。请将域名替换为该节点工作空间使用的通配域名。',
+    installMethod: '安装方式',
+    installHelm: 'Helm',
+    installKubectl: 'kubectl YAML',
+    installHelmHint: '使用 Helm 3 安装工作节点 chart（推荐，便于后续升级和配置参数）。',
+    installKubectlHint:
+      '与 Helm chart 默认配置一致的独立 Kubernetes YAML 清单；应用前请替换工作空间域名。',
+    downloadYaml: '下载 YAML',
     done: '完成',
     scheduling: '调度',
     schedulingHint:
@@ -1864,6 +1884,10 @@ export default {
     worker_slow: '工作节点没有及时响应，稍后会重试。',
     worker_maintenance: '工作节点处于维护中，恢复后会重试。',
     worker_in_maintenance: '请通过“恢复”让工作节点退出维护。',
+    worker_not_in_maintenance: '请先将工作节点设为维护状态，再执行排空。',
+    worker_held_for_safety: '该工作节点因安全保护被暂停；请在确认数据库无误并恢复后再操作。',
+    worker_offline: '该工作节点已离线，请等待 Agent 连接后再执行排空。',
+    worker_draining: '该工作节点正在排空，请稍后再试或选择其他工作节点。',
     worker_unreachable: '工作节点未连接，连上后会重试。',
   },
   notices: {
@@ -1975,6 +1999,11 @@ export default {
         label: '工作空间启动失败',
         title: '工作空间 {name} 启动失败',
         body: '你的工作空间 {name} 启动失败：{message}',
+      },
+      worker_drain: {
+        label: '工作空间因工作节点维护被停止',
+        title: '工作空间 {name} 因工作节点维护已停止',
+        body: '你的工作空间 {name} 因所在工作节点正在排空维护而被停止，其存储卷正在归档。',
       },
     },
     template: {

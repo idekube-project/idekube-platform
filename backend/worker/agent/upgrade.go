@@ -39,7 +39,7 @@ func (a *Agent) upgrade(ctx context.Context) error {
 	a.mu.Lock()
 	cfg, release, memory := a.settings, a.release, a.memory
 	a.mu.Unlock()
-	if !a.leading.Load() || memory.Maintenance != "" || !cfg.Agent.AutoUpgrade || release == "" {
+	if !a.leading.Load() || memory.Maintenance != "" || a.draining.Load() || !cfg.Agent.AutoUpgrade || release == "" {
 		return nil
 	}
 	rollout, err := a.Cluster.Rollout(ctx)

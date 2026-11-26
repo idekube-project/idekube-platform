@@ -11,7 +11,7 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
 ## Enroll a worker
 
 1. On the Workers page, choose **Enroll worker** and give it a name, for example `gpu-lab`.
-2. The page shows the worker's token once, in a `helm install` command. Run it against the worker's cluster, with the wildcard domain its workspaces will be served on:
+2. The page shows the worker's token once, with both a `helm install` command and a standalone **kubectl YAML** manifest (`kubectl apply -f ...`). Run either against the worker's cluster, with the wildcard domain its workspaces will be served on:
 
    ```shell
    helm install gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
@@ -50,7 +50,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
-| `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from the kubelets with `nodes/proxy` (get); see [Usage](observability.md#usage). |
+| `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from the kubelets with `nodes/proxy` (get); see [Resource metrics](observability.md#resource-metrics). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
 Two workers cannot serve the same domain: the second agent is refused until its domain is changed.
@@ -98,7 +98,7 @@ Both agents apply commands and serve workspaces. One of them, elected with the L
 
 An agent checks whether its cluster enforces network policies when it starts and every hour, and the worker's page shows what it found; see [Network](../administration/network.md#enforcement). It needs no more than what the chart grants.
 
-An agent removes the objects of workspaces the control plane no longer has, once they were orphans for ten minutes over two snapshots. It never removes a volume's claim on its own: claims of volumes the control plane no longer has are logged and counted in `idekube_agent_orphan_claims` (see [Observability](observability.md#agents)), for you to remove once their data is safe.
+An agent removes objects labelled `app.kubernetes.io/managed-by=idekube` in its workspace namespace that the control plane does not know for this worker — both workspaces and volume claims — once they have been orphans for ten minutes over two snapshots. Orphan workspaces are deleted before orphan volume claims so pods terminate and PVC finalizers release cleanly. Nothing is ever removed while the worker is held in maintenance or draining.
 
 ## Agents
 
@@ -120,13 +120,15 @@ A worker in **maintenance** is held as it is: its agents apply and remove nothin
 
 A volume that was ready once holds data. When its claim is gone from its worker's cluster, the volume is **lost** rather than claimed again empty: the workspaces that mount it stop and do not start, and its creator and its team's owners are told. Restore the claim in the cluster, e.g. from a backup of the storage behind it, and the volume is found ready again at the next snapshot; or have it **recreated empty**, from the Volumes page, or delete it.
 
+**Drain** is available on a worker's page while the worker is online and manually placed in maintenance (never while held for safety after a database rollback or wiped cluster). Starting a drain (`POST /v1/workers/{id}/drain`, audited as `worker.drain`) transitions the worker to `draining`: new placements and workspace starts remain blocked, every running workspace on the worker is stopped (`workspace.worker_drain`), and once workspaces stop, every ready volume on the worker is archived to object storage. When draining finishes (or fails, e.g. if object storage is not configured), the worker returns to `maintenance` with the drain result shown on its page.
+
 **Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
 
 ## Installing an agent again
 
 The objects an agent makes in its cluster carry its worker's id and the release of its chart. To install a worker's agent again over the same cluster, e.g. after its chart was uninstalled, install the chart with **the same release name and that worker's token**, rotated on its page if it was lost: the agent finds its workspaces and volumes as they are and takes them over without applying anything again, even when it no longer has its ConfigMap.
 
-An agent enrolled as a new worker, or installed under another release name, leaves what the earlier one made alone: it neither reports nor removes it. Its worker's page then shows how many workspaces and volumes of which worker its cluster holds. Take them back as above, then remove the new worker. A new worker cannot serve the domain of the earlier one while that one is enrolled.
+Each workspace namespace belongs to one worker. If a worker is removed without draining and the same cluster/namespace is enrolled again as a new worker, the new worker's leading agent sees the leftover `app.kubernetes.io/managed-by=idekube` workspaces and volume claims as orphans and cleans them up after the orphan grace period (never while held in maintenance). To instead take over an existing worker's resources, rotate that worker's token and install the chart with it under the same release name before removing it. A new worker cannot serve the domain of an earlier one while that earlier one is still enrolled.
 
 ## Tokens and removal
 

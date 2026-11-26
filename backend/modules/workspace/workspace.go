@@ -113,6 +113,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 		Forget:  w.forget,
 		Load:    w.loads,
 		LoadOne: w.loadOne,
+		Drain:   w.drain,
 	})
 	workers.Serve(fleet, w.sidecar)
 	workers.Serve(fleet, w.blob)

@@ -465,6 +465,9 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	if err != nil {
 		return worker.Config{}, err
 	}
+	if row.State == "draining" {
+		return worker.Config{}, apierr.Conflict("worker_draining", "the worker is draining")
+	}
 	cfg, err := w.Effective(row.Overrides)
 	if err != nil {
 		return cfg, err
@@ -630,7 +633,7 @@ func (w *Workers) Module() *module.Module {
 	return &module.Module{
 		Name:       "worker",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token", "worker.resume"},
+		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token", "worker.resume", "worker.drain"},
 		Jobs: []jobs.Kind{
 			// The installation's epoch grows while its database does, so
 			// that an agent tells a database gone back from its own; see
@@ -645,6 +648,7 @@ func (w *Workers) Module() *module.Module {
 				job.Result = map[string]int64{"pruned": pruned}
 				return err
 			}},
+			{Name: drainJob, Run: w.runDrain},
 		},
 		Events:   []string{"worker.offline", "worker.short"},
 		Notices:  notices,
