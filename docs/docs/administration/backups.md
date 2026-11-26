@@ -2,12 +2,25 @@
 title: Backups
 ---
 
-The platform backs up its database to the [object store](storage.md#object-storage): every table, taken in one snapshot so that they agree, compressed with zstd, under `backups/<time>-<id>.idekube.zst`. The **Backups** page of the administration (`backup:manage`, which admins hold) lists them, takes one now and downloads one through a link signed for a quarter of an hour.
+The platform backs up its database to the [object store](storage.md#object-storage): every table, taken in one snapshot so that they agree, compressed with zstd, under `backups/<time>-<id>.idekube.zst`. The **Backups** page of the administration (`backup:manage`, which admins hold) lists them, previews upcoming scheduled runs, takes one now and downloads one through a link signed for a quarter of an hour.
 
-| `backup.` | Default | |
+## Schedule and retention
+
+Backups use Proxmox-style calendar schedules and `prune-backups` retention policies configured in the `backup` settings section:
+
+| `backup.` | Default | Meaning |
 |---|---|---|
-| `every_hours` | `24` | Take a backup this often; 0 takes none on its own. The hourly job `backup.take` looks whether one is due. |
-| `keep` | `7` | Keep this many of the latest; older ones are removed from the object store. |
+| `schedule_preset` | `daily` | `off`, `hourly`, `daily`, `weekly`, `monthly`, or `custom`. The per-minute job `backup.take` checks whether a scheduled slot is due without double-firing or backfilling missed slots after downtime. Ad-hoc manual backups do not suppress scheduled runs. |
+| `schedule` | `""` | Used when `schedule_preset` is `custom`. Accepts Proxmox / systemd `OnCalendar` expressions such as `02:00`, `*:0/15`, `mon..fri 03:30`, `sat 04:00`, `*-*-01 00:00`, or shorthands (`minutely`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, `quarterly`, `semiannually`). |
+| `timezone` | `UTC` | IANA time zone (e.g. `UTC`, `Asia/Shanghai`, `Europe/Paris`) applied to both schedule evaluation and retention time buckets. |
+| `retention.keep_last` | `0` | Always keep this many of the latest backups. |
+| `retention.keep_hourly` | `0` | Keep the newest remaining backup for this many distinct hours that contain backups. |
+| `retention.keep_daily` | `7` | Keep the newest remaining backup for this many distinct days that contain backups. |
+| `retention.keep_weekly` | `0` | Keep the newest remaining backup for this many distinct ISO weeks (Monday start) that contain backups. |
+| `retention.keep_monthly` | `0` | Keep the newest remaining backup for this many distinct calendar months that contain backups. |
+| `retention.keep_yearly` | `0` | Keep the newest remaining backup for this many distinct calendar years that contain backups. |
+
+Retention tiers are evaluated newest-first in strict Proxmox order (`keep_last` → `keep_hourly` → `keep_daily` → `keep_weekly` → `keep_monthly` → `keep_yearly`). Backups already kept by an earlier tier mark their bucket as covered for coarser tiers, and time periods without backups do not consume quota. Setting all six retention fields to `0` keeps every backup.
 
 A backup is taken while the platform runs, in a read-only transaction that blocks nobody. One is taken at a time; a replica that dies while taking one leaves it running, and it is marked failed after six hours.
 

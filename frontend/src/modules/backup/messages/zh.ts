@@ -2,7 +2,7 @@ export default {
   title: '备份',
   description: '把数据库备份到对象存储。',
   nav: { backups: '备份' },
-  hint: '在同一快照中导出所有数据表，压缩后存入对象存储；按设置保留最近的若干份。',
+  hint: '在同一快照中导出所有数据表，压缩后存入对象存储；按备份策略自动清理旧备份。',
   now: '立即备份',
   taking: '正在备份。',
   when: '备份时间',
@@ -12,13 +12,62 @@ export default {
   download: '下载',
   none: '还没有备份',
   noneBody: '配置对象存储后，可以立即备份，或等待定时备份。',
+  scheduleTitle: '定时计划',
+  scheduleActive: '{schedule}（{timezone}）',
+  scheduleOff: '已关闭',
+  nextRuns: '即将执行的计划时间',
+  configureSchedule: '配置策略',
   restoreTitle: '恢复',
   restoreHint:
     '恢复时使用产生该备份的同一版本，先停止 API 服务器，在平台的 pod 中执行下面的命令：它会替换数据库中的全部内容。必须使用同一个 secret key，因为加密存储的数据会原样恢复。',
   audit: { take: '发起备份' },
   settings: {
     sections: { backup: '备份' },
-    fields: { backup: { every_hours: '备份间隔', keep: '保留份数' } },
-    hints: { backup: { every_hours: '0 表示不自动备份。' } },
+    fields: {
+      backup: {
+        schedule_preset: '触发计划',
+        schedule: '自定义日历表达式',
+        timezone: '时区',
+        retention: '保留策略',
+        Retention: {
+          keep_last: '保留最近份数',
+          keep_hourly: '按小时保留',
+          keep_daily: '按天保留',
+          keep_weekly: '按周保留',
+          keep_monthly: '按月保留',
+          keep_yearly: '按年保留',
+        },
+      },
+    },
+    hints: {
+      backup: {
+        schedule_preset: '自动触发数据库备份的计划。',
+        schedule:
+          'Proxmox / systemd OnCalendar 语法，例如 02:00、*:0/15、mon..fri 03:30、sat 04:00 或 *-*-01 00:00。',
+        timezone: '用于触发计划和保留时间桶的 IANA 时区，例如 UTC 或 Asia/Shanghai。',
+        retention:
+          'Proxmox 风格保留策略，按最新优先依次计算（最近 → 小时 → 天 → 周 → 月 → 年）。没有备份的时间段不占名额；全为 0 时保留所有备份。',
+        Retention: {
+          keep_last: '始终保留最新的若干份备份。',
+          keep_hourly: '在包含备份的不同小时中，各保留最新一份剩余备份。',
+          keep_daily: '在包含备份的不同日期中，各保留最新一份剩余备份。',
+          keep_weekly: '在包含备份的不同 ISO 周（周一开始）中，各保留最新一份剩余备份。',
+          keep_monthly: '在包含备份的不同自然月中，各保留最新一份剩余备份。',
+          keep_yearly: '在包含备份的不同自然年中，各保留最新一份剩余备份。',
+        },
+      },
+    },
+    options: {
+      backup: {
+        schedule_preset: {
+          off: '关闭',
+          hourly: '每小时（*:00）',
+          daily: '每天（00:00）',
+          weekly: '每周（周一 00:00）',
+          monthly: '每月（1 日 00:00）',
+          custom: '自定义 OnCalendar 表达式',
+        },
+      },
+    },
   },
 }

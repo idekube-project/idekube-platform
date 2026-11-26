@@ -407,6 +407,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/backups/schedule/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Show the active backup schedule (or a candidate expression) and its next upcoming runs. */
+        get: operations["preview_backup_schedule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/backups/{backup_id}/download": {
         parameters: {
             query?: never;
@@ -4747,6 +4764,12 @@ export interface components {
             /** Format: date-time */
             next_run_at: string;
         };
+        SchedulePreview: {
+            enabled: boolean;
+            next_runs: string[];
+            schedule: string;
+            timezone: string;
+        };
         ScheduleUpdate: {
             enabled?: boolean | null;
             /**
@@ -6768,6 +6791,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BodyStruct { Job int64 \"json:\\\"job\\\"\" }Body"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview_backup_schedule: {
+        parameters: {
+            query?: {
+                /** @description Optional OnCalendar expression to preview instead of the active setting. */
+                schedule?: string;
+                /** @description Optional IANA time zone to preview instead of the active setting. */
+                timezone?: string;
+                count?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePreview"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */

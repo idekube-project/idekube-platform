@@ -1,31 +1,113 @@
 {
   "name": "backup",
   "schema": {
+    "$defs": {
+      "Retention": {
+        "properties": {
+          "keep_daily": {
+            "description": "Keep the latest backup for this many distinct days that have backups.",
+            "minimum": 0,
+            "title": "Keep Daily",
+            "type": "integer"
+          },
+          "keep_hourly": {
+            "description": "Keep the latest backup for this many distinct hours that have backups.",
+            "minimum": 0,
+            "title": "Keep Hourly",
+            "type": "integer"
+          },
+          "keep_last": {
+            "description": "Always keep this many of the latest backups.",
+            "minimum": 0,
+            "title": "Keep Last",
+            "type": "integer"
+          },
+          "keep_monthly": {
+            "description": "Keep the latest backup for this many distinct calendar months that have backups.",
+            "minimum": 0,
+            "title": "Keep Monthly",
+            "type": "integer"
+          },
+          "keep_weekly": {
+            "description": "Keep the latest backup for this many distinct ISO weeks (Monday start) that have backups.",
+            "minimum": 0,
+            "title": "Keep Weekly",
+            "type": "integer"
+          },
+          "keep_yearly": {
+            "description": "Keep the latest backup for this many distinct calendar years that have backups.",
+            "minimum": 0,
+            "title": "Keep Yearly",
+            "type": "integer"
+          }
+        },
+        "title": "Retention",
+        "type": "object",
+        "x-order": [
+          "keep_last",
+          "keep_hourly",
+          "keep_daily",
+          "keep_weekly",
+          "keep_monthly",
+          "keep_yearly"
+        ]
+      }
+    },
     "properties": {
-      "every_hours": {
-        "description": "Take a backup this often; 0 takes none on its own.",
-        "minimum": 0,
-        "title": "Every Hours",
-        "type": "integer",
-        "x-unit": "hours"
+      "retention": {
+        "$ref": "#/$defs/Retention",
+        "description": "How many backups to keep in each time bucket (Proxmox prune-backups policy). All zeros keeps every backup."
       },
-      "keep": {
-        "description": "Keep this many of the latest backups; older ones are removed.",
-        "minimum": 1,
-        "title": "Keep",
-        "type": "integer"
+      "schedule": {
+        "description": "Proxmox/systemd OnCalendar expression, e.g. daily, 02:00, *:0/15, mon..fri 03:30, or *-*-01 00:00.",
+        "title": "Schedule",
+        "type": "string",
+        "x-when": {
+          "schedule_preset": [
+            "custom"
+          ]
+        }
+      },
+      "schedule_preset": {
+        "description": "When automatic backups run: a preset or a custom Proxmox/systemd OnCalendar schedule.",
+        "enum": [
+          "off",
+          "hourly",
+          "daily",
+          "weekly",
+          "monthly",
+          "custom"
+        ],
+        "title": "Schedule Preset",
+        "type": "string"
+      },
+      "timezone": {
+        "description": "IANA time zone for the backup schedule and retention buckets, e.g. UTC or Asia/Shanghai.",
+        "title": "Timezone",
+        "type": "string"
       }
     },
     "title": "Settings",
     "type": "object",
     "x-order": [
-      "every_hours",
-      "keep"
+      "schedule_preset",
+      "schedule",
+      "timezone",
+      "retention"
     ]
   },
   "title": "Backups",
   "value": {
-    "every_hours": 24,
-    "keep": 7
+    "retention": {
+      "keep_daily": 7,
+      "keep_hourly": 0,
+      "keep_last": 0,
+      "keep_monthly": 0,
+      "keep_weekly": 0,
+      "keep_yearly": 0
+    },
+    "schedule": "",
+    "schedule_preset": "daily",
+    "timezone": "UTC"
   }
 }

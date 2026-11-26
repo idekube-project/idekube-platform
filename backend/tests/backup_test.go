@@ -82,11 +82,24 @@ func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	e.run("backup.take")
 	expect(t, num(e.GET("/v1/backups", admin).get("total")), 0)
 	e.bucket()
-	// On schedule, the first is taken at once.
+	// On schedule, a due slot runs once and does not double-fire.
+	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{"schedule_preset": "custom", "schedule": "minutely"}).status, http.StatusOK)
 	e.run("backup.take")
 	expect(t, num(e.GET("/v1/backups", admin).get("total")), 1)
+	e.run("backup.take")
+	expect(t, num(e.GET("/v1/backups", admin).get("total")), 1)
+	preview := e.GET("/v1/backups/schedule/preview?count=3", admin)
+	expect(t, preview.status, http.StatusOK, preview.body)
+	expect(t, preview.get("enabled"), any(true))
+	expect(t, preview.get("schedule"), any("minutely"))
 	e.exec("DELETE FROM backup_runs")
-	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{"keep": 1}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{
+		"schedule_preset": "daily",
+		"retention": map[string]any{
+			"keep_last": 1, "keep_hourly": 0, "keep_daily": 0,
+			"keep_weekly": 0, "keep_monthly": 0, "keep_yearly": 0,
+		},
+	}).status, http.StatusOK)
 	for range 2 {
 		expect(t, e.POST("/v1/backups", admin, nil).status, http.StatusCreated)
 		e.work()
@@ -105,8 +118,5 @@ func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	}
 	_ = response.Body.Close()
 	expect(t, response.StatusCode, http.StatusOK)
-	// On schedule, one is taken only once the last is old enough.
-	e.run("backup.take")
-	expect(t, num(e.GET("/v1/backups", admin).get("total")), 2)
 	expect(t, e.GET("/v1/backups", e.alice()).status, http.StatusForbidden)
 }

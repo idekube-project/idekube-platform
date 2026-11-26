@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { DatabaseBackup, Download, Play } from 'lucide-vue-next'
+import { CalendarClock, DatabaseBackup, Download, Play, Settings2 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
@@ -12,10 +12,12 @@ import State from '@/components/common/State.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
+import { useMe } from '@/composables/me'
 import { usePaging } from '@/composables/urlState'
 import { bytes, dateTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
+const { can } = useMe()
 const { page, pageSize, offset } = usePaging(20)
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/backups', () => ({
@@ -25,6 +27,9 @@ const { data, error, refetch } = useQuery({
   // Follow one that is being taken.
   refetchInterval: (query) =>
     query.state.data?.items.some((r) => r.status === 'running') ? 5000 : false,
+})
+const { data: preview } = useQuery({
+  ...apiQuery('/v1/backups/schedule/preview', () => ({ params: { query: { count: 5 } } })),
 })
 const columns = computed(() => [
   { key: 'when', label: t('modules.backup.when') },
@@ -49,6 +54,43 @@ function fetch(id: number) {
 
 <template>
   <div class="space-y-4">
+    <section
+      v-if="preview"
+      class="border-border bg-card flex flex-wrap items-start justify-between gap-4 rounded-xl border p-5"
+    >
+      <div class="min-w-0 flex-1 space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <CalendarClock class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+          <h2 class="text-sm font-semibold">{{ t('modules.backup.scheduleTitle') }}</h2>
+          <Badge :variant="preview.enabled ? 'soft' : 'muted'">
+            {{
+              preview.enabled
+                ? t('modules.backup.scheduleActive', {
+                    schedule: preview.schedule,
+                    timezone: preview.timezone,
+                  })
+                : t('modules.backup.scheduleOff')
+            }}
+          </Badge>
+        </div>
+        <div v-if="preview.enabled && preview.next_runs.length" class="space-y-1">
+          <p class="text-muted-foreground text-xs">{{ t('modules.backup.nextRuns') }}</p>
+          <ul class="flex flex-wrap gap-1.5">
+            <li v-for="run in preview.next_runs" :key="run">
+              <Badge variant="muted" class="font-mono text-xs font-normal">
+                {{ dateTime(run, locale) }}
+              </Badge>
+            </li>
+          </ul>
+        </div>
+      </div>
+      <Button v-if="can('settings:read')" variant="outline" size="sm" as-child>
+        <RouterLink to="/settings?section=backup">
+          <Settings2 />{{ t('modules.backup.configureSchedule') }}
+        </RouterLink>
+      </Button>
+    </section>
+
     <DataTable
       v-model:page="page"
       :columns

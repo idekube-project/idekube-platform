@@ -204,7 +204,7 @@ See [Observability](observability.md#logs).
 
 ### Other sections
 
-The sections of the modules with pages of their own are described there: `notification` in [Notifications](notifications.md), `network` in [Network](network.md), `cluster` in [Clusters](../using/clusters.md), and those of the plugins, such as `git` and `canvas`, in [Git](../plugins/git.md) and [Canvas](../plugins/canvas.md).
+The sections of the modules with pages of their own are described there: `notification` in [Notifications](notifications.md), `backup` in [Backups](backups.md), `network` in [Network](network.md), `cluster` in [Clusters](../using/clusters.md), and those of the plugins, such as `git` and `canvas`, in [Git](../plugins/git.md) and [Canvas](../plugins/canvas.md).
 
 ## Process configuration
 

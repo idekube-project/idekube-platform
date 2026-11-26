@@ -17,12 +17,15 @@ SELECT count(*) FROM backup_runs;
 -- name: GetRun :one
 SELECT * FROM backup_runs WHERE id = $1;
 
--- name: LastDone :one
-SELECT coalesce(max(started_at), 'epoch'::timestamptz)::timestamptz FROM backup_runs WHERE status = 'done';
+-- name: LastScheduledRun :one
+-- When the most recent scheduled backup started, regardless of outcome,
+-- so manual backups do not suppress scheduled ones and a slot never fires twice.
+SELECT coalesce(max(started_at), 'epoch'::timestamptz)::timestamptz FROM backup_runs
+WHERE actor_name = 'system';
 
--- name: Surplus :many
--- The backups kept beyond the most recent ones.
-SELECT * FROM backup_runs WHERE status = 'done' ORDER BY started_at DESC OFFSET @keep;
+-- name: ListDoneRuns :many
+-- Completed backups, newest first, for retention policy evaluation.
+SELECT * FROM backup_runs WHERE status = 'done' ORDER BY started_at DESC, id DESC;
 
 -- name: Pruned :exec
 UPDATE backup_runs SET status = 'pruned' WHERE id = $1;

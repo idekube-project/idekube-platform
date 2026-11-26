@@ -5647,6 +5647,34 @@
         ],
         "type": "object"
       },
+      "SchedulePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "next_runs": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "schedule",
+          "timezone",
+          "next_runs"
+        ],
+        "type": "object"
+      },
       "ScheduleUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -10093,6 +10121,81 @@
               }
             },
             "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "backups"
+        ]
+      }
+    },
+    "/v1/backups/schedule/preview": {
+      "get": {
+        "description": "Show the active backup schedule (or a candidate expression) and its next upcoming runs.",
+        "operationId": "preview_backup_schedule",
+        "parameters": [
+          {
+            "description": "Optional OnCalendar expression to preview instead of the active setting.",
+            "explode": false,
+            "in": "query",
+            "name": "schedule",
+            "schema": {
+              "description": "Optional OnCalendar expression to preview instead of the active setting.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional IANA time zone to preview instead of the active setting.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional IANA time zone to preview instead of the active setting.",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "count",
+            "schema": {
+              "default": 5,
+              "format": "int64",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulePreview"
+                }
+              }
+            },
+            "description": "OK"
           },
           "4XX": {
             "content": {

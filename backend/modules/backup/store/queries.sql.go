@@ -79,15 +79,53 @@ func (q *Queries) GetRun(ctx context.Context, id int64) (BackupRun, error) {
 	return i, err
 }
 
-const lastDone = `-- name: LastDone :one
-SELECT coalesce(max(started_at), 'epoch'::timestamptz)::timestamptz FROM backup_runs WHERE status = 'done'
+const lastScheduledRun = `-- name: LastScheduledRun :one
+SELECT coalesce(max(started_at), 'epoch'::timestamptz)::timestamptz FROM backup_runs
+WHERE actor_name = 'system'
 `
 
-func (q *Queries) LastDone(ctx context.Context) (time.Time, error) {
-	row := q.db.QueryRow(ctx, lastDone)
+// When the most recent scheduled backup started, regardless of outcome,
+// so manual backups do not suppress scheduled ones and a slot never fires twice.
+func (q *Queries) LastScheduledRun(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, lastScheduledRun)
 	var column_1 time.Time
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const listDoneRuns = `-- name: ListDoneRuns :many
+SELECT id, name, status, started_at, finished_at, bytes, tables, error, actor_name FROM backup_runs WHERE status = 'done' ORDER BY started_at DESC, id DESC
+`
+
+// Completed backups, newest first, for retention policy evaluation.
+func (q *Queries) ListDoneRuns(ctx context.Context) ([]BackupRun, error) {
+	rows, err := q.db.Query(ctx, listDoneRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BackupRun
+	for rows.Next() {
+		var i BackupRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Status,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.Bytes,
+			&i.Tables,
+			&i.Error,
+			&i.ActorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRuns = `-- name: ListRuns :many
@@ -160,39 +198,4 @@ func (q *Queries) StartRun(ctx context.Context, actorName string) (BackupRun, er
 		&i.ActorName,
 	)
 	return i, err
-}
-
-const surplus = `-- name: Surplus :many
-SELECT id, name, status, started_at, finished_at, bytes, tables, error, actor_name FROM backup_runs WHERE status = 'done' ORDER BY started_at DESC OFFSET $1
-`
-
-// The backups kept beyond the most recent ones.
-func (q *Queries) Surplus(ctx context.Context, keep int32) ([]BackupRun, error) {
-	rows, err := q.db.Query(ctx, surplus, keep)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BackupRun
-	for rows.Next() {
-		var i BackupRun
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Status,
-			&i.StartedAt,
-			&i.FinishedAt,
-			&i.Bytes,
-			&i.Tables,
-			&i.Error,
-			&i.ActorName,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

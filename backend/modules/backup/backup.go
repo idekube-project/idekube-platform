@@ -1,17 +1,22 @@
 // Package backup takes backups of the platform's database to the object
-// store, on a schedule and on demand, and keeps the latest of them. What a
-// backup holds is restored with `idekube restore`, into a database of the
-// release that took it.
+// store, on a Proxmox-style calendar schedule and on demand, and prunes old
+// backups using a Proxmox-style retention policy. What a backup holds is
+// restored with `idekube restore`, into a database of the release that took it.
 package backup
 
 import (
 	"cmp"
 	"context"
 	"embed"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -29,31 +34,170 @@ const (
 	Manage = "backup:manage"
 	// The job that takes a backup.
 	take = "backup.take"
-	// The job that removes backups beyond the retention count.
+	// The job that removes backups beyond the retention policy.
 	prune = "backup.prune"
 	// How long a link to download a backup lasts.
 	downloadTTL = 15 * time.Minute
 	// How long finishing a run or deleting a failed upload may take after cancellation.
 	cleanupTimeout = 15 * time.Second
+	// Grace window for a due scheduled slot so slight job jitter does not skip it,
+	// while a restart hours later never backfills stale runs.
+	scheduleWindow = 5 * time.Minute
 )
 
 //go:embed migrations/*.sql
 var migrations embed.FS
 
 type Settings struct {
-	EveryHours int `json:"every_hours" unit:"hours" minimum:"0" doc:"Take a backup this often; 0 takes none on its own."`
-	Keep       int `json:"keep" minimum:"1" doc:"Keep this many of the latest backups; older ones are removed."`
+	SchedulePreset string    `json:"schedule_preset" enum:"off,hourly,daily,weekly,monthly,custom" doc:"When automatic backups run: a preset or a custom Proxmox/systemd OnCalendar schedule."`
+	Schedule       string    `json:"schedule" when:"schedule_preset=custom" doc:"Proxmox/systemd OnCalendar expression, e.g. daily, 02:00, *:0/15, mon..fri 03:30, or *-*-01 00:00."`
+	Timezone       string    `json:"timezone" doc:"IANA time zone for the backup schedule and retention buckets, e.g. UTC or Asia/Shanghai."`
+	Retention      Retention `json:"retention" doc:"How many backups to keep in each time bucket (Proxmox prune-backups policy). All zeros keeps every backup."`
 }
 
-var Section = settings.New(Name, "Backups", func() Settings { return Settings{EveryHours: 24, Keep: 7} })
+// EffectiveSchedule returns the active OnCalendar expression, or empty when disabled.
+func (s Settings) EffectiveSchedule() string {
+	switch s.SchedulePreset {
+	case "", "off":
+		return ""
+	case "custom":
+		return strings.TrimSpace(s.Schedule)
+	default:
+		return s.SchedulePreset
+	}
+}
+
+// Location returns the configured IANA timezone, defaulting to UTC.
+func (s Settings) Location() (*time.Location, error) {
+	tz := strings.TrimSpace(s.Timezone)
+	if tz == "" {
+		return time.UTC, nil
+	}
+	return time.LoadLocation(tz)
+}
+
+func (s Settings) Validate() error {
+	if _, err := s.Location(); err != nil {
+		return fmt.Errorf("timezone: invalid IANA time zone %q", s.Timezone)
+	}
+	if s.SchedulePreset == "custom" {
+		expr := strings.TrimSpace(s.Schedule)
+		if expr == "" {
+			return errors.New("schedule: expression is required when schedule_preset is custom")
+		}
+		if _, err := ParseSchedule(expr); err != nil {
+			return err
+		}
+	} else if expr := s.EffectiveSchedule(); expr != "" {
+		if _, err := ParseSchedule(expr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func legacyScheduleFromHours(hours int) (preset, expr string) {
+	switch {
+	case hours <= 0:
+		return "off", ""
+	case hours == 1:
+		return "hourly", ""
+	case hours == 24:
+		return "daily", ""
+	case hours == 168:
+		return "weekly", ""
+	case hours < 24:
+		return "custom", fmt.Sprintf("0/%d:00", hours)
+	case hours%24 == 0:
+		return "custom", fmt.Sprintf("*-*-1/%d 00:00", max(1, hours/24))
+	default:
+		return "daily", ""
+	}
+}
+
+func intFromAny(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
+}
+
+// NormalizeDoc migrates legacy every_hours and keep settings into the
+// Proxmox-style schedule and retention structure.
+func (Settings) NormalizeDoc(doc settings.Doc) settings.Doc {
+	if doc == nil {
+		return nil
+	}
+	out := maps.Clone(doc)
+	if raw, ok := out["every_hours"]; ok {
+		if _, hasPreset := out["schedule_preset"]; !hasPreset {
+			if hours, ok := intFromAny(raw); ok {
+				preset, expr := legacyScheduleFromHours(hours)
+				out["schedule_preset"] = preset
+				out["schedule"] = expr
+			}
+		}
+		delete(out, "every_hours")
+	}
+	if raw, ok := out["keep"]; ok {
+		if _, hasRet := out["retention"]; !hasRet {
+			if keep, ok := intFromAny(raw); ok && keep >= 0 {
+				out["retention"] = settings.Doc{
+					"keep_last":    keep,
+					"keep_hourly":  0,
+					"keep_daily":   0,
+					"keep_weekly":  0,
+					"keep_monthly": 0,
+					"keep_yearly":  0,
+				}
+			}
+		}
+		delete(out, "keep")
+	}
+	return out
+}
+
+// UnmarshalJSON migrates legacy every_hours and keep fields on load.
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	var doc settings.Doc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	if doc == nil {
+		return nil
+	}
+	normalized, err := json.Marshal(Settings{}.NormalizeDoc(doc))
+	if err != nil {
+		return err
+	}
+	type plain Settings
+	return json.Unmarshal(normalized, (*plain)(s))
+}
+
+var Section = settings.New(Name, "Backups", func() Settings {
+	return Settings{
+		SchedulePreset: "daily",
+		Timezone:       "UTC",
+		Retention:      Retention{KeepDaily: 7},
+	}
+})
 
 type runStore interface {
 	abandoned(ctx context.Context) error
-	lastDone(ctx context.Context) (time.Time, error)
+	lastScheduled(ctx context.Context) (time.Time, error)
 	startRun(ctx context.Context, actor string) (store.BackupRun, error)
 	finishDone(ctx context.Context, arg store.FinishRunParams) error
 	finishFailed(ctx context.Context, arg store.FinishRunParams) error
-	surplus(ctx context.Context, keep int32) ([]store.BackupRun, error)
+	listDone(ctx context.Context) ([]store.BackupRun, error)
 	pruned(ctx context.Context, id int64) error
 }
 
@@ -62,8 +206,8 @@ type pgRunStore struct {
 }
 
 func (p pgRunStore) abandoned(ctx context.Context) error { return store.New(p.d.Pool).Abandoned(ctx) }
-func (p pgRunStore) lastDone(ctx context.Context) (time.Time, error) {
-	return store.New(p.d.Pool).LastDone(ctx)
+func (p pgRunStore) lastScheduled(ctx context.Context) (time.Time, error) {
+	return store.New(p.d.Pool).LastScheduledRun(ctx)
 }
 func (p pgRunStore) startRun(ctx context.Context, actor string) (store.BackupRun, error) {
 	return store.New(p.d.Pool).StartRun(ctx, actor)
@@ -82,8 +226,8 @@ func (p pgRunStore) finishDone(ctx context.Context, arg store.FinishRunParams) e
 		return err
 	})
 }
-func (p pgRunStore) surplus(ctx context.Context, keep int32) ([]store.BackupRun, error) {
-	return store.New(p.d.Pool).Surplus(ctx, keep)
+func (p pgRunStore) listDone(ctx context.Context) ([]store.BackupRun, error) {
+	return store.New(p.d.Pool).ListDoneRuns(ctx)
 }
 func (p pgRunStore) pruned(ctx context.Context, id int64) error {
 	return store.New(p.d.Pool).Pruned(ctx, id)
@@ -93,6 +237,7 @@ type Backups struct {
 	d    *module.Deps
 	runs runStore
 	take func(ctx context.Context, w io.Writer) (Manifest, error)
+	now  func() time.Time
 }
 
 func newBackups(d *module.Deps) *Backups {
@@ -102,6 +247,7 @@ func newBackups(d *module.Deps) *Backups {
 		take: func(ctx context.Context, w io.Writer) (Manifest, error) {
 			return Take(ctx, d.Pool, w)
 		},
+		now: time.Now,
 	}
 }
 
@@ -116,15 +262,16 @@ func New(d *module.Deps) *module.Module {
 		Grants:      map[string][]string{"admin": {Manage}},
 		Routes:      b.routes,
 		Jobs: []jobs.Kind{
-			// Every hour it looks whether one is due.
-			{Name: take, Every: time.Hour, Run: b.scheduled},
+			// Every minute it checks whether a scheduled slot is due.
+			{Name: take, Every: time.Minute, Run: b.scheduled},
 			{Name: prune, Every: time.Hour, Run: b.pruneJob},
 		},
 	}
 }
 
-// scheduled takes a backup when the last one is older than the settings
-// say, or at once when someone asked for one.
+// scheduled takes a backup when a scheduled OnCalendar slot is due (without
+// double-firing or backfilling stale slots after downtime), or at once when
+// someone asked for one manually.
 func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	if err := b.runs.abandoned(ctx); err != nil {
 		return err
@@ -137,6 +284,10 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	}
 	cfg := Section.Of(b.d.Settings)
 	if asked.By == "" {
+		expr := cfg.EffectiveSchedule()
+		if expr == "" {
+			return nil
+		}
 		// An installation without an object store takes none, until it has one.
 		if !b.d.Objects.Configured() {
 			job.Result = map[string]string{"skipped": "no object store is configured"}
@@ -146,11 +297,21 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 			job.Result = map[string]string{"skipped": "object store is unreachable"}
 			return nil
 		}
-		last, err := b.runs.lastDone(ctx)
+		sched, err := ParseSchedule(expr)
+		if err != nil {
+			return apierr.Permanent(err)
+		}
+		loc, err := cfg.Location()
+		if err != nil {
+			return apierr.Permanent(err)
+		}
+		last, err := b.runs.lastScheduled(ctx)
 		if err != nil {
 			return err
 		}
-		if cfg.EveryHours == 0 || time.Since(last) < time.Duration(cfg.EveryHours)*time.Hour-time.Minute {
+		now := b.now().In(loc)
+		slot, ok := sched.LastAtOrBefore(now)
+		if !ok || !slot.After(last) || now.Sub(slot) >= scheduleWindow {
 			return nil
 		}
 	}
@@ -211,14 +372,19 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	return err
 }
 
-// pruneJob removes backups beyond the latest keep. It runs as its own job so
-// transient delete failures retry independently of taking a backup.
+// pruneJob removes backups beyond the retention policy. It runs as its own job
+// so transient delete failures retry independently of taking a backup.
 func (b *Backups) pruneJob(ctx context.Context, job *jobs.Job) error {
 	cfg := Section.Of(b.d.Settings)
-	surplus, err := b.runs.surplus(ctx, int32(cfg.Keep))
+	done, err := b.runs.listDone(ctx)
 	if err != nil {
 		return err
 	}
+	loc, err := cfg.Location()
+	if err != nil {
+		return apierr.Permanent(err)
+	}
+	surplus := SelectSurplus(done, cfg.Retention, loc)
 	if len(surplus) == 0 {
 		job.Result = map[string]int{"pruned": 0}
 		return nil
@@ -265,6 +431,13 @@ type RunOut struct {
 	ActorName  string     `json:"actor_name" doc:"Who asked for it; system for those taken on schedule."`
 }
 
+type SchedulePreview struct {
+	Enabled  bool        `json:"enabled"`
+	Schedule string      `json:"schedule"`
+	Timezone string      `json:"timezone"`
+	NextRuns []time.Time `json:"next_runs"`
+}
+
 func runOut(r store.BackupRun) RunOut {
 	return RunOut{
 		ID: r.ID, Name: r.Name, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Bytes: r.Bytes,
@@ -288,6 +461,39 @@ func (b *Backups) routes(a *api.API) {
 				page.Items[i] = runOut(row)
 			}
 			return api.Reply(page), err
+		})
+
+	preview := op(http.MethodGet, "/v1/backups/schedule/preview", "preview_backup_schedule")
+	preview.Description = "Show the active backup schedule (or a candidate expression) and its next upcoming runs."
+	api.Register(a, preview, api.Require(Manage),
+		func(_ context.Context, _ *api.Request, in *struct {
+			Schedule string `query:"schedule" doc:"Optional OnCalendar expression to preview instead of the active setting."`
+			Timezone string `query:"timezone" doc:"Optional IANA time zone to preview instead of the active setting."`
+			Count    int    `query:"count" default:"5" minimum:"1" maximum:"20"`
+		},
+		) (*api.Body[SchedulePreview], error) {
+			cfg := Section.Of(b.d.Settings)
+			expr := strings.TrimSpace(in.Schedule)
+			if expr == "" {
+				expr = cfg.EffectiveSchedule()
+			}
+			tz := strings.TrimSpace(in.Timezone)
+			if tz == "" {
+				tz = cmp.Or(strings.TrimSpace(cfg.Timezone), "UTC")
+			}
+			loc, err := time.LoadLocation(tz)
+			if err != nil {
+				return nil, apierr.Invalid("timezone: invalid IANA time zone %q", tz)
+			}
+			if expr == "" {
+				return api.Reply(SchedulePreview{Enabled: false, Timezone: tz, NextRuns: []time.Time{}}), nil
+			}
+			sched, err := ParseSchedule(expr)
+			if err != nil {
+				return nil, apierr.Invalid("%s", err.Error())
+			}
+			next := sched.NextN(b.now().In(loc), in.Count)
+			return api.Reply(SchedulePreview{Enabled: true, Schedule: expr, Timezone: tz, NextRuns: next}), nil
 		})
 
 	now := api.Created(op(http.MethodPost, "/v1/backups", "take_backup"))
