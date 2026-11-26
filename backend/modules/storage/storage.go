@@ -5,6 +5,7 @@ package storage
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -72,7 +73,7 @@ type VolumeOut struct {
 type ShareOut struct {
 	TeamID   uuid.UUID `json:"team_id"`
 	TeamName string    `json:"team_name"`
-	Access   string    `json:"access" enum:"ro,rw" doc:"ro: mounted read-only only."`
+	Access   string    `json:"access" enum:"ro,rw,clone" doc:"ro: mounted read-only; rw: mounted read-write; clone: each mount creates a private copy."`
 }
 
 // Manager is what a resource is changed through instead of alone, e.g. the
@@ -264,19 +265,51 @@ func (v *Volumes) requested(tx *db.Tx) {
 }
 
 // Get returns a volume the actor may see; to change it, pass write, which
-// locks its team, then it, and refuses a volume under deletion.
+// locks its team, then it, and refuses a volume under deletion. A volume
+// created in a team is private to its creator and team admins unless shared.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
-	volume, err := v.fetch(ctx, tx, actor, id, write)
-	if !write && apierr.IsNotFound(err) {
-		// Shared with a team of theirs, it is seen, not changed.
-		if shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID}); serr != nil || shared {
-			if serr != nil {
-				return volume, serr
+	if write {
+		volume, err := v.fetch(ctx, tx, actor, id, true)
+		if err != nil {
+			// Hide existence of another member's unshared private volume.
+			if apiErr, ok := errors.AsType[*apierr.Error](err); ok && apiErr.Status == http.StatusForbidden && !actor.Can(Read) {
+				shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+				if serr != nil {
+					return volume, serr
+				}
+				if !shared {
+					return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+				}
 			}
-			return store.New(tx).GetVolume(ctx, id)
+			return volume, err
 		}
+		return volume, nil
 	}
-	return volume, err
+	volume, err := store.New(tx).GetVolume(ctx, id)
+	if db.IsNotFound(err) {
+		return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+	}
+	if err != nil {
+		return volume, err
+	}
+	if actor.Can(Read) || actor.Can(Manage) {
+		return volume, nil
+	}
+	level, err := team.LevelOf(ctx, tx, actor, volume.TeamID)
+	if err != nil {
+		return volume, err
+	}
+	if level >= team.Admin || (level != team.None && (volume.CreatedBy == nil || *volume.CreatedBy == actor.ID)) {
+		return volume, nil
+	}
+	shared, err := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+	if err != nil {
+		return volume, err
+	}
+	if shared {
+		return volume, nil
+	}
+	return store.Volume{}, apierr.NotFound("not_found", "volume not found")
 }
 
 func (v *Volumes) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
@@ -406,11 +439,13 @@ type Mounter struct {
 	Workspace string
 	Team      uuid.UUID
 	Worker    uuid.UUID
+	Actor     *authz.Principal
 }
 
 type VolumeBatch struct {
-	IDs    []string `json:"ids" minItems:"1" maxItems:"500"`
-	Action string   `json:"action" enum:"delete,archive,restore"`
+	IDs      []string                `json:"ids" minItems:"1" maxItems:"500"`
+	Action   string                  `json:"action" enum:"delete,archive,restore"`
+	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"Target worker when restoring; unset restores each volume to its current worker."`
 }
 
 // Mount is a volume as a workspace mounts it.
@@ -447,11 +482,13 @@ func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
 }
 
 // Remount makes a workspace mount exactly the volumes given, of its team and
-// on its worker, or on none yet: the workspace's is theirs then. It returns what it mounts anew or differently and what it
-// no longer mounts. A volume that is not shared is mounted by one workspace
-// at most, and a path holds one volume; the database holds both. The caller
-// holds the team's lock and has checked that the actor may use the volumes
-// it adds; the workspace converges once it is requested again.
+// on its worker, or on none yet: the workspace's is theirs then. Volumes shared
+// with access "clone" automatically create a private auto-deleted copy for the
+// workspace. It returns what it mounts anew or differently and what it no
+// longer mounts. A volume that is not shared is mounted by one workspace at
+// most, and a path holds one volume; the database holds both. The caller holds
+// the team's lock and has checked that the actor may use the volumes it adds;
+// the workspace converges once it is requested again.
 func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted, unmounted []Mount, err error) {
 	ids := make([]string, len(want))
 	paths := map[string]bool{}
@@ -473,17 +510,13 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 	for _, volume := range locked {
 		volumes[volume.ID] = volume
 	}
-	shared, err := q.SharedWith(ctx, store.SharedWithParams{TeamID: to.Team, Ids: ids})
-	if err != nil {
-		return nil, nil, err
-	}
-	access := map[string]string{}
-	for _, row := range shared {
-		access[row.VolumeID] = row.Access
-	}
 	current, err := Mounts(ctx, tx, to.Workspace)
 	if err != nil {
 		return nil, nil, err
+	}
+	prevByID := make(map[string]Mount, len(current))
+	for _, c := range current {
+		prevByID[c.VolumeID] = c
 	}
 	// What changes goes first, so that a path may pass from one volume to another.
 	for _, m := range current {
@@ -507,10 +540,35 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			continue
 		}
 		volume, ok := volumes[m.VolumeID]
-		switch {
-		case !ok || volume.TeamID != to.Team && access[m.VolumeID] == "" || volume.DeletedAt != nil:
+		if !ok || volume.DeletedAt != nil {
 			return nil, nil, apierr.NotFound("not_found", "volume %s not found", m.VolumeID)
-		case volume.TeamID != to.Team && access[m.VolumeID] == "ro" && !m.ReadOnly:
+		}
+		// Keep an existing mount whose path changed without widening access
+		// (e.g. a read-only mount added by a team admin).
+		prev, hadPrev := prevByID[m.VolumeID]
+		keptPrivilege := hadPrev && (m.ReadOnly || !prev.ReadOnly)
+		access := accessOwner
+		if !keptPrivilege {
+			access, err = v.mountAccess(ctx, tx, to.Actor, volume, to.Team)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if access == accessClone {
+			cloned, err := v.cloneForMount(ctx, tx, to, volume)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := q.CreateMount(ctx, store.CreateMountParams{
+				VolumeID: cloned.ID, Shared: cloned.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
+			}); err != nil {
+				return nil, nil, err
+			}
+			mounted = append(mounted, Mount{VolumeID: cloned.ID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
+			continue
+		}
+		switch {
+		case access == accessRO && !m.ReadOnly:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_shared_read_only",
 				"volume %s is shared read-only with this team", m.VolumeID)
 		case volume.WorkerID == nil:
@@ -551,6 +609,50 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 		}
 	}
 	return mounted, unmounted, nil
+}
+
+// cloneForMount creates a private auto-deleted copy of source for a workspace
+// mounting a clone-shared volume, charged to the workspace's team quota.
+func (v *Volumes) cloneForMount(ctx context.Context, tx *db.Tx, to Mounter, source store.Volume) (store.Volume, error) {
+	switch {
+	case source.Archive != nil:
+		return store.Volume{}, apierr.Conflict("volume_archived", "cannot clone an archived volume; restore it first")
+	case source.WorkerID == nil || source.BoundAt == nil:
+		return store.Volume{}, apierr.Conflict("volume_empty", "the volume holds nothing yet to clone")
+	case *source.WorkerID != to.Worker:
+		return store.Volume{}, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
+			"volume %s is on another worker than the workspace", source.ID)
+	}
+	if !source.Shared {
+		used, err := store.New(tx).InUse(ctx, source.ID)
+		if err != nil {
+			return store.Volume{}, err
+		}
+		if used {
+			return store.Volume{}, apierr.Conflict("volume_clone_busy",
+				"volume %s is in use by a running workspace and cannot be cloned while mounted; stop that workspace first", source.Name)
+		}
+	}
+	var creator *uuid.UUID
+	if to.Actor != nil {
+		creator = &to.Actor.ID
+	}
+	lockedTeam, err := v.teams.Lock(ctx, tx, to.Team)
+	if err != nil {
+		return store.Volume{}, err
+	}
+	if err := v.teams.Admit(ctx, tx, lockedTeam, creator, false, team.Delta{Dimension: "storage_mb", N: source.SizeMB}); err != nil {
+		return store.Volume{}, err
+	}
+	made, err := v.Insert(ctx, tx, NewVolume{
+		Team: to.Team, Creator: creator, Name: text.Clip(source.Name+" copy", 128), SizeMB: source.SizeMB,
+		Class: source.Class, AutoDelete: true, Worker: *source.WorkerID, CloneOf: source.ID,
+	})
+	if err != nil {
+		return made, err
+	}
+	return made, v.d.Audit.Record(ctx, tx, to.Actor, "volume.clone", made.ID,
+		audit.Detail{"name": made.Name, "from": source.ID, "team": to.Team.String(), "workspace": to.Workspace})
 }
 
 // bind puts a volume that is on no worker yet on the one given, which must
@@ -858,6 +960,37 @@ func Lost(ctx context.Context, q db.DBTX, workspace string) ([]string, error) {
 	return names, err
 }
 
+// CloningMount is a volume a workspace mounts that is still being filled by a
+// clone job; the workspace waits until it is ready so no pod races with the job.
+type CloningMount struct {
+	ID            string
+	Name          string
+	Phase         string
+	StatusMessage string
+}
+
+// Cloning lists the mounted volumes of workspace that are still cloning.
+func Cloning(ctx context.Context, q db.DBTX, workspace string) ([]CloningMount, error) {
+	rows, err := store.New(q).CloningMounts(ctx, workspace)
+	out := make([]CloningMount, len(rows))
+	for i, r := range rows {
+		out[i] = CloningMount{ID: r.ID, Name: r.Name, Phase: r.Phase, StatusMessage: r.StatusMessage}
+	}
+	return out, err
+}
+
+// archivedFilter resolves the archived list filter: "all" when filtering by
+// workspace_id (so mounted archived volumes stay visible), otherwise "exclude".
+func archivedFilter(archived, workspaceID string) string {
+	if archived != "" {
+		return archived
+	}
+	if workspaceID != "" {
+		return "all"
+	}
+	return "exclude"
+}
+
 // MountedBy lists the workspaces that mount a volume.
 func MountedBy(ctx context.Context, q db.DBTX, volume string) ([]string, error) {
 	return store.New(q).MountedBy(ctx, volume)
@@ -956,13 +1089,18 @@ func (v *Volumes) routes(a *api.API) {
 			TeamID      uuid.UUID `query:"team_id"`
 			WorkspaceID string    `query:"workspace_id"`
 			SharedWith  uuid.UUID `query:"shared_with" doc:"The volumes shared with this team, of whichever team."`
+			Archived    string    `query:"archived" enum:"exclude,only,all," doc:"Whether to include archived volumes: exclude (default, except when workspace_id is set), only, or all."`
 		},
 		) (*api.Body[api.Page[VolumeOut]], error) {
-			filter := store.ListVolumesParams{WorkspaceID: in.WorkspaceID, Q: in.Q, Lim: in.Limit, Off: in.Offset}
+			overseer := r.Actor.Can(Read) || r.Actor.Can(Manage)
+			archived := archivedFilter(in.Archived, in.WorkspaceID)
+			filter := store.ListVolumesParams{
+				Overseer: overseer, WorkspaceID: in.WorkspaceID, Archived: archived, Q: in.Q, Lim: in.Limit, Off: in.Offset,
+			}
 			if in.SharedWith != uuid.Nil {
 				filter.SharedWith = &in.SharedWith
 			}
-			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Manage) {
+			if !in.All || !overseer {
 				filter.Member = &r.Actor.ID
 			}
 			if in.TeamID != uuid.Nil {
@@ -974,8 +1112,8 @@ func (v *Volumes) routes(a *api.API) {
 				return nil, err
 			}
 			total, err := q.CountVolumes(ctx, store.CountVolumesParams{
-				Member: filter.Member, TeamID: filter.TeamID, WorkspaceID: filter.WorkspaceID, Q: filter.Q,
-				SharedWith: filter.SharedWith,
+				Member: filter.Member, Overseer: filter.Overseer, TeamID: filter.TeamID, WorkspaceID: filter.WorkspaceID,
+				Archived: filter.Archived, Q: filter.Q, SharedWith: filter.SharedWith,
 			})
 			if err != nil {
 				return nil, err
@@ -1037,7 +1175,10 @@ func (v *Volumes) routes(a *api.API) {
 					_, err := v.archiveAs(ctx, tx, r.Actor, volume)
 					return err
 				},
-				"restore": func(tx *db.Tx, volume store.Volume) error { _, err := v.restore(ctx, tx, r.Actor, volume); return err },
+				"restore": func(tx *db.Tx, volume store.Volume) error {
+					_, err := v.restore(ctx, tx, r.Actor, volume, in.Body.WorkerID)
+					return err
+				},
 			}[in.Body.Action]
 			// By team, as each locks its team: two batches never wait on each other in a cycle.
 			ids, err := store.New(r.Tx).VolumesByTeam(ctx, in.Body.IDs)

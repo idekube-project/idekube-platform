@@ -435,6 +435,19 @@ export default {
     archives: {
       archive: 'Archiver',
       restore: 'Restaurer',
+      restoreTitle: 'Restaurer {name}',
+      restoreManyTitle: 'Restaurer {n} volume | Restaurer {n} volumes',
+      restoreHint:
+        'Choisissez le nœud de travail sur lequel restaurer le volume. Il sera prêt une fois son contenu téléchargé depuis l’archive.',
+      restoreTarget: 'Nœud cible',
+      restoreTargetHint:
+        'Seuls les nœuds en ligne acceptant de nouveaux volumes avec une classe de stockage compatible sont listés.',
+      restoreDetachWarning:
+        'Restaurer sur un autre nœud détache ce volume des espaces arrêtés sur son nœud précédent.',
+      restoreNoWorkers:
+        'Aucun nœud en ligne ne propose de classe de volume compatible pour l’instant.',
+      restorePickWorker: 'Choisir un nœud',
+      currentWorker: '{title} (actuel)',
       cancel: 'Arrêter l’archivage',
       archiveTitle: 'Archiver {name} ?',
       archiveManyTitle: 'Archiver {n} volume ? | Archiver {n} volumes ?',
@@ -454,10 +467,16 @@ export default {
     },
     share: {
       title: 'Partage',
-      hint: 'Partagez-le avec son équipe ou une autre dont vous êtes membre ; leurs membres peuvent le monter dans leurs espaces. Il reste à cette équipe, qui le paie.',
+      hint: 'Les volumes créés dans une équipe sont privés par défaut. Partagez-le avec son équipe ou une autre dont vous êtes membre en lecture seule, lecture-écriture ou montage par clonage. Il reste à cette équipe, qui le paie.',
       notShareable: 'Seul un volume que plusieurs espaces montent à la fois se partage.',
+      rwoCloneOnly:
+        'Les volumes de cette classe ne se montent que sur un espace à la fois : seul le partage par clonage est disponible.',
       ro: 'Lecture seule',
       rw: 'Lecture-écriture',
+      clone: 'Monter par clonage',
+      cloneBadge: 'Montage par clonage',
+      cloneHint: 'Le montage crée une copie privée pour cet espace, supprimée avec lui.',
+      thisTeam: '{name} (cette équipe)',
       access: 'Accès',
       accessOf: 'Accès de {team}',
       pick: 'Choisir une équipe',
@@ -466,8 +485,16 @@ export default {
       saved: 'Partage mis à jour',
       removed: 'Plus partagé',
       view: 'Quels volumes',
-      own: 'Ceux de l’équipe',
+      own: 'Mon équipe',
+      active: 'Actifs',
       withTeam: 'Partagés avec l’équipe',
+      archived: 'Archivés',
+      emptyArchivedTitle: 'Aucun volume archivé',
+      emptyArchivedBody:
+        'Les volumes archivés apparaissent ici une fois leur contenu stocké dans l’archive.',
+      emptySharedTitle: 'Aucun volume partagé avec cette équipe',
+      emptySharedBody:
+        'Les volumes partagés avec cette équipe apparaissent ici pour que ses membres puissent les monter ou les cloner.',
     },
     recreate: 'Recréer vide',
     recreated: 'Le volume « {name} » est recréé vide',
@@ -1907,8 +1934,13 @@ export default {
       'La plateforme ne permet pas aux espaces d’une équipe de rester inactifs aussi longtemps.',
     reauth_required: 'Confirmez d’abord que c’est vous.',
     reauth_mismatch: 'Cette identité n’appartient pas à ce compte.',
-    volume_not_shareable: 'Seul un volume que plusieurs espaces montent à la fois se partage.',
+    volume_not_shareable:
+      'Seul un volume partagé peut l’être en lecture seule ou écriture. Utilisez le montage par clonage pour ce volume.',
     volume_shared_read_only: 'Ce volume est partagé en lecture seule avec l’équipe.',
+    volume_class_incompatible:
+      'Le nœud cible propose cette classe de volume avec un autre mode de partage.',
+    volume_clone_busy:
+      'Ce volume est monté par un espace en cours d’exécution et ne peut pas être cloné pour le moment. Arrêtez d’abord cet espace.',
     volume_empty: 'Le volume ne contient encore rien à cloner.',
     volume_too_small: 'Un clone contient au moins autant que le volume d’origine.',
     volume_lost:

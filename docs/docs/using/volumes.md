@@ -4,7 +4,7 @@ title: Volumes
 
 A volume is a persistent disk. Its content survives stopping, restarting and resizing the workspace it is mounted in.
 
-The **Volumes** page lists the volumes of the team chosen in the sidebar, home volumes included, and under **Shared with the team** those other teams share with it.
+The **Volumes** page has three views for the team chosen in the sidebar: **My team** (active volumes you own or manage, home volumes included, plus volumes shared with your team), **Shared with team** (volumes shared with the team), and **Archived** (archived volumes, hidden from the active views by default). Administrators browsing **All teams** can switch between **Active** and **Archived**.
 
 ![The Volumes page](img/volumes.png)
 
@@ -36,7 +36,12 @@ Unmounting keeps the volume and its data. Unmounting a home volume turns it into
 
 ## Sharing
 
-A volume of a class several workspaces may mount at once is **shared** from its page with its own team, so that every member mounts it rather than only its creator and the team's admins, or with another team its sharer is in, **read-only** or **read-write**. Members of that team (not viewers) then mount it in their workspaces, read-only if it is shared so; the Volumes page lists it under **Shared with the team**. The volume stays its team's, which is charged for it, and only its creator and that team's admins change, grow or delete it. Shared read-only after being read-write, it is mounted read-only from then on; no longer shared, it is taken away from that team's workspaces. A running workspace restarts to follow either.
+Volumes created in a team are private to their creator (and team admins) by default. From a volume's edit page, its creator or a team admin can share it with their own team or another team they belong to:
+
+- **Read-only** (`ro`) or **Read-write** (`rw`): available for volumes of a **shared** (`ReadWriteMany`) class. Members of the target team (not viewers) mount the volume directly, read-only when shared so.
+- **Mount by clone** (`clone`): available for any volume class, including ordinary (`ReadWriteOnce`) volumes. When a member mounts the volume on a workspace, the platform creates a private copy for that workspace (charged to the workspace's team quota and deleted with the workspace) and waits for the copy to finish before starting the workspace. Cloning an ordinary (`ReadWriteOnce`) volume requires no running workspace to hold it open.
+
+Shared volumes appear under **Shared with team** on the Volumes page. The source volume stays its team's, which is charged for it, and only its creator and that team's admins change, grow, archive or delete it. Changing a live share from read-write to read-only makes mounted workspaces follow as read-only; changing it to mount-by-clone or removing the share detaches it from workspaces that relied on the share (running workspaces restart to follow).
 
 ## Cloning
 
@@ -56,7 +61,7 @@ A volume of a class several workspaces may mount at once is **shared** from its 
 | `archived` | It is in the archive, which costs less, and holds no storage on its worker: **Restore** it to mount it again. |
 | `restoring` | What it held comes back from the archive; it is ready once it has. |
 
-A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are.
+A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are. Archived volumes move to the **Archived** view. When you **Restore** one or more archived volumes, choose the target worker cluster (any online worker accepting volumes with a compatible storage class); restoring to a different worker detaches the volume from stopped workspaces on its previous worker.
 
 ## Grow
 

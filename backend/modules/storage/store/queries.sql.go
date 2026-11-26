@@ -112,7 +112,7 @@ const billableStorage = `-- name: BillableStorage :one
 SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL AND worker_id IS NOT NULL
+WHERE team_id = $1 AND deleted_at IS NULL AND (worker_id IS NOT NULL OR archive = 'archived')
 `
 
 type BillableStorageRow struct {
@@ -122,7 +122,7 @@ type BillableStorageRow struct {
 
 // A volume is charged for once it has a worker, which holds its storage,
 // and for no more than its claim holds while it grows; an archived one for
-// what its archive holds.
+// what its archive holds (even if its original worker was removed).
 func (q *Queries) BillableStorage(ctx context.Context, teamID uuid.UUID) (BillableStorageRow, error) {
 	row := q.db.QueryRow(ctx, billableStorage, teamID)
 	var i BillableStorageRow
@@ -226,33 +226,98 @@ func (q *Queries) CancelArchive(ctx context.Context, id string) (Volume, error) 
 	return i, err
 }
 
+const clearReleases = `-- name: ClearReleases :exec
+DELETE FROM volume_releases WHERE volume_id = $1
+`
+
+func (q *Queries) ClearReleases(ctx context.Context, volumeID string) error {
+	_, err := q.db.Exec(ctx, clearReleases, volumeID)
+	return err
+}
+
+const cloningMounts = `-- name: CloningMounts :many
+SELECT v.id, v.name, v.phase, v.status_message
+FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+WHERE m.workspace_id = $1 AND v.clone_of IS NOT NULL AND v.bound_at IS NULL AND v.deleted_at IS NULL
+ORDER BY v.name
+`
+
+type CloningMountsRow struct {
+	ID            string
+	Name          string
+	Phase         string
+	StatusMessage string
+}
+
+// The volumes a workspace mounts that are still being cloned from another.
+func (q *Queries) CloningMounts(ctx context.Context, workspaceID string) ([]CloningMountsRow, error) {
+	rows, err := q.db.Query(ctx, cloningMounts, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CloningMountsRow
+	for rows.Next() {
+		var i CloningMountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Phase,
+			&i.StatusMessage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countVolumes = `-- name: CountVolumes :one
 SELECT count(*) FROM volumes
 WHERE ($1::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+       OR ($2::boolean AND team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1 AND m.role IN ('owner', 'admin'))
+       OR (team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+           AND (created_by IS NULL OR created_by = $1))
        OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
-                 WHERE m.user_id = $1))
-  AND ($2::uuid IS NULL OR team_id = $2)
-  AND ($3::uuid IS NULL
-       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $3))
-  AND ($4::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $4))
-  AND ($5::text = '' OR name ILIKE '%' || $5 || '%' OR id ILIKE '%' || $5 || '%')
+                 WHERE m.user_id = $1)
+       OR ($3::text <> '' AND id IN (
+           SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.workspace_id = $3
+             AND (w.created_by = $1
+                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
+                                   WHERE tm.user_id = $1 AND tm.role IN ('owner', 'admin'))))))
+  AND ($4::uuid IS NULL OR team_id = $4)
+  AND ($5::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $5))
+  AND ($3::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $3))
+  AND ($6::text = 'all'
+       OR ($6::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
+       OR ($6::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+  AND ($7::text = '' OR name ILIKE '%' || $7 || '%' OR id ILIKE '%' || $7 || '%')
 `
 
 type CountVolumesParams struct {
 	Member      *uuid.UUID
+	Overseer    bool
+	WorkspaceID string
 	TeamID      *uuid.UUID
 	SharedWith  *uuid.UUID
-	WorkspaceID string
+	Archived    string
 	Q           string
 }
 
 func (q *Queries) CountVolumes(ctx context.Context, arg CountVolumesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countVolumes,
 		arg.Member,
+		arg.Overseer,
+		arg.WorkspaceID,
 		arg.TeamID,
 		arg.SharedWith,
-		arg.WorkspaceID,
+		arg.Archived,
 		arg.Q,
 	)
 	var count int64
@@ -390,6 +455,19 @@ func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
 	return err
 }
 
+const detachAllMounts = `-- name: DetachAllMounts :execrows
+DELETE FROM volume_mounts WHERE volume_id = $1
+`
+
+// Detaches a volume from every workspace, e.g. when restored to another worker.
+func (q *Queries) DetachAllMounts(ctx context.Context, volumeID string) (int64, error) {
+	result, err := q.db.Exec(ctx, detachAllMounts, volumeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getVolume = `-- name: GetVolume :one
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes WHERE id = $1
 `
@@ -477,8 +555,10 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 
 const homeOf = `-- name: HomeOf :one
 SELECT v.id, v.name, v.size_mb, v.class, v.workspace_id, v.mount_path, v.auto_delete, v.created_at, v.updated_at, v.generation, v.observed_generation, v.reconcile_at, v.deleted_at, v.phase, v.status_message, v.team_id, v.created_by, v.last_used_at, v.worker_id, v.lease_until, v.claims, v.failures, v.status_code, v.shared, v.bound_at, v.capacity_mb, v.clone_of, v.archive, v.transfer_id, v.archived_mb, v.archived_at FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
-WHERE m.workspace_id = $1 AND v.auto_delete AND v.deleted_at IS NULL
+WHERE m.workspace_id = $1 AND v.auto_delete AND v.clone_of IS NULL AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
+ORDER BY v.created_at, v.id
+LIMIT 1
 `
 
 func (q *Queries) HomeOf(ctx context.Context, workspaceID string) (Volume, error) {
@@ -523,7 +603,7 @@ func (q *Queries) HomeOf(ctx context.Context, workspaceID string) (Volume, error
 const homesOf = `-- name: HomesOf :many
 SELECT m.volume_id, m.workspace_id
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
-WHERE v.id = ANY($1::text[]) AND v.auto_delete
+WHERE v.id = ANY($1::text[]) AND v.auto_delete AND v.clone_of IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
 `
 
@@ -666,23 +746,37 @@ func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]str
 const listVolumes = `-- name: ListVolumes :many
 SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes
 WHERE ($1::uuid IS NULL
-       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+       OR ($2::boolean AND team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
+       OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1 AND m.role IN ('owner', 'admin'))
+       OR (team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1)
+           AND (created_by IS NULL OR created_by = $1))
        OR id IN (SELECT s.volume_id FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
-                 WHERE m.user_id = $1))
-  AND ($2::uuid IS NULL OR team_id = $2)
-  AND ($3::uuid IS NULL
-       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $3))
-  AND ($4::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $4))
-  AND ($5::text = '' OR name ILIKE '%' || $5 || '%' OR id ILIKE '%' || $5 || '%')
+                 WHERE m.user_id = $1)
+       OR ($3::text <> '' AND id IN (
+           SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.workspace_id = $3
+             AND (w.created_by = $1
+                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
+                                   WHERE tm.user_id = $1 AND tm.role IN ('owner', 'admin'))))))
+  AND ($4::uuid IS NULL OR team_id = $4)
+  AND ($5::uuid IS NULL
+       OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $5))
+  AND ($3::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $3))
+  AND ($6::text = 'all'
+       OR ($6::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
+       OR ($6::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+  AND ($7::text = '' OR name ILIKE '%' || $7 || '%' OR id ILIKE '%' || $7 || '%')
 ORDER BY created_at DESC, id
-LIMIT $7 OFFSET $6
+LIMIT $9 OFFSET $8
 `
 
 type ListVolumesParams struct {
 	Member      *uuid.UUID
+	Overseer    bool
+	WorkspaceID string
 	TeamID      *uuid.UUID
 	SharedWith  *uuid.UUID
-	WorkspaceID string
+	Archived    string
 	Q           string
 	Off         int32
 	Lim         int32
@@ -691,9 +785,11 @@ type ListVolumesParams struct {
 func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Volume, error) {
 	rows, err := q.db.Query(ctx, listVolumes,
 		arg.Member,
+		arg.Overseer,
+		arg.WorkspaceID,
 		arg.TeamID,
 		arg.SharedWith,
-		arg.WorkspaceID,
+		arg.Archived,
 		arg.Q,
 		arg.Off,
 		arg.Lim,
@@ -1066,13 +1162,27 @@ func (q *Queries) ReleasingFrom(ctx context.Context, arg ReleasingFromParams) (b
 }
 
 const restore = `-- name: Restore :one
-UPDATE volumes SET archive = 'in', phase = 'restoring', generation = generation + 1, status_code = '', status_message = ''
-WHERE id = $1 AND archive = 'archived' AND deleted_at IS NULL
+UPDATE volumes
+SET archive = 'in',
+    phase = 'restoring',
+    worker_id = $1::uuid,
+    capacity_mb = CASE WHEN worker_id IS DISTINCT FROM $1::uuid THEN NULL ELSE capacity_mb END,
+    auto_delete = CASE WHEN $2::boolean THEN false ELSE auto_delete END,
+    generation = generation + 1,
+    status_code = '',
+    status_message = ''
+WHERE id = $3 AND archive = 'archived' AND deleted_at IS NULL
 RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
 `
 
-func (q *Queries) Restore(ctx context.Context, id string) (Volume, error) {
-	row := q.db.QueryRow(ctx, restore, id)
+type RestoreParams struct {
+	WorkerID        uuid.UUID
+	ClearAutoDelete bool
+	ID              string
+}
+
+func (q *Queries) Restore(ctx context.Context, arg RestoreParams) (Volume, error) {
+	row := q.db.QueryRow(ctx, restore, arg.WorkerID, arg.ClearAutoDelete, arg.ID)
 	var i Volume
 	err := row.Scan(
 		&i.ID,
@@ -1404,13 +1514,22 @@ func (q *Queries) Ungrow(ctx context.Context, arg UngrowParams) (Volume, error) 
 }
 
 const unmountFrom = `-- name: UnmountFrom :many
-WITH gone AS (
-    DELETE FROM volume_mounts m USING workspaces w
-    WHERE m.volume_id = $1 AND m.workspace_id = w.id AND w.team_id = $2 AND NOT $3::boolean
+WITH affected AS (
+    SELECT m.workspace_id, m.read_only
+    FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.volume_id = $1 AND w.team_id = $2
+      AND (NOT $3::boolean
+           OR (($4::uuid IS NULL OR w.created_by IS DISTINCT FROM $4)
+               AND (w.created_by IS NULL OR w.created_by NOT IN (
+                   SELECT tm.user_id FROM team_members tm
+                   WHERE tm.team_id = $2 AND tm.role IN ('owner', 'admin')))))
+), gone AS (
+    DELETE FROM volume_mounts m USING affected a
+    WHERE m.volume_id = $1 AND m.workspace_id = a.workspace_id AND NOT $5::boolean
     RETURNING m.workspace_id
 ), limited AS (
-    UPDATE volume_mounts m SET read_only = true FROM workspaces w
-    WHERE m.volume_id = $1 AND m.workspace_id = w.id AND w.team_id = $2 AND $3::boolean
+    UPDATE volume_mounts m SET read_only = true FROM affected a
+    WHERE m.volume_id = $1 AND m.workspace_id = a.workspace_id AND $5::boolean
       AND NOT m.read_only
     RETURNING m.workspace_id
 )
@@ -1418,15 +1537,25 @@ SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited
 `
 
 type UnmountFromParams struct {
-	VolumeID string
-	TeamID   uuid.UUID
-	ReadOnly bool
+	VolumeID    string
+	TeamID      uuid.UUID
+	ExemptOwner bool
+	Creator     *uuid.UUID
+	ReadOnly    bool
 }
 
 // Takes a volume away from the workspaces of a team; read_only keeps them
-// mounting it, read-only.
+// mounting it, read-only. When exempt_owner is true (same-team share),
+// workspaces belonging to the volume's creator or a team admin/owner are
+// spared.
 func (q *Queries) UnmountFrom(ctx context.Context, arg UnmountFromParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, unmountFrom, arg.VolumeID, arg.TeamID, arg.ReadOnly)
+	rows, err := q.db.Query(ctx, unmountFrom,
+		arg.VolumeID,
+		arg.TeamID,
+		arg.ExemptOwner,
+		arg.Creator,
+		arg.ReadOnly,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -110,6 +110,8 @@ export const errorCodes = [
   'variables_too_large',
   'volume_archived',
   'volume_attached',
+  'volume_class_incompatible',
+  'volume_clone_busy',
   'volume_elsewhere',
   'volume_empty',
   'volume_fixed_size',

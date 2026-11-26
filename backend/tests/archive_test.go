@@ -112,3 +112,59 @@ func TestWorkspaces_VolumeUnusedForLongArchivedOnOwn(t *testing.T) {
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("ready"))
 }
+
+func TestWorkspaces_VolumeRestoredToAnotherWorkerAndArchivedFilter(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	personal := e.personal(alice)
+	e.bucket()
+	remote := e.enroll("remote", "ws.example.org")
+
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "movable", "size_mb": 1024, "worker_id": e.local.String(),
+	}).get("id").(string)
+	ws := e.workspace(alice, e.template(), map[string]any{
+		"volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}},
+	})["id"].(string)
+	e.reconcile()
+	expect(t, e.POST("/v1/workspaces/"+ws+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+
+	// Archive the volume on the local worker.
+	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("archived"))
+
+	// Archived volumes are hidden by default, shown with archived=only or archived=all,
+	// and always included when filtering by workspace_id.
+	active := e.GET("/v1/volumes?team_id="+personal, alice).get("items").([]any)
+	for _, item := range active {
+		if item.(map[string]any)["id"] == id {
+			t.Fatalf("archived volume %s should be hidden from default list", id)
+		}
+	}
+	onlyArchived := e.GET("/v1/volumes?team_id="+personal+"&archived=only", alice)
+	expect(t, num(onlyArchived.get("total")), 1)
+	expect(t, onlyArchived.get("items", 0, "id"), any(id))
+	wsVols := e.GET("/v1/volumes?workspace_id="+ws, alice).get("items").([]any)
+	var seenOnWS bool
+	for _, item := range wsVols {
+		if item.(map[string]any)["id"] == id {
+			seenOnWS = true
+		}
+	}
+	expect(t, seenOnWS, true)
+
+	// Restore to the remote worker detaches mounts from the previous worker and updates worker_id.
+	restoring := e.POST("/v1/volumes/"+id+"/restore", alice, map[string]any{"worker_id": remote.id})
+	expect(t, restoring.status, http.StatusOK, restoring.body)
+	expect(t, restoring.get("phase"), any("restoring"))
+	expect(t, restoring.get("worker_id"), any(remote.id))
+	expect(t, len(restoring.get("mounts").([]any)), 0)
+	expect(t, restoring.get("capacity_mb"), nil)
+
+	e.reconcile()
+	restored := e.GET("/v1/volumes/"+id, alice)
+	expect(t, restored.get("phase"), any("ready"), restored.body)
+	expect(t, restored.get("worker_id"), any(remote.id))
+}

@@ -2656,7 +2656,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Bring an archived volume back to its worker, holding what it held; it is ready once its contents are. */
+        /** @description Bring an archived volume back to its worker or a chosen worker cluster, holding what it held; it is ready once its contents are. */
         post: operations["restore_volume"];
         delete?: never;
         options?: never;
@@ -2672,10 +2672,10 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Share a volume several workspaces may mount with its own team or another its sharer is in, read-only or read-write. */
+        /** @description Share a volume with its own team or another its sharer is in: read-only, read-write (for shared classes), or mount-by-clone. */
         put: operations["share_volume"];
         post?: never;
-        /** @description Stop sharing a volume with a team; its workspaces that mount it no longer do. */
+        /** @description Stop sharing a volume with a team; non-owner workspaces of that team that mount it directly no longer do. */
         delete: operations["unshare_volume"];
         options?: never;
         head?: never;
@@ -4849,17 +4849,17 @@ export interface components {
         };
         ShareIn: {
             /**
-             * @description ro: mounted read-only only.
+             * @description ro: mounted read-only; rw: mounted read-write; clone: each mount creates a private copy.
              * @enum {string}
              */
-            access: "ro" | "rw";
+            access: "ro" | "rw" | "clone";
         };
         ShareOut: {
             /**
-             * @description ro: mounted read-only only.
+             * @description ro: mounted read-only; rw: mounted read-write; clone: each mount creates a private copy.
              * @enum {string}
              */
-            access: "ro" | "rw";
+            access: "ro" | "rw" | "clone";
             team_id: string;
             team_name: string;
         };
@@ -5192,6 +5192,8 @@ export interface components {
             /** @enum {string} */
             action: "delete" | "archive" | "restore";
             ids: string[];
+            /** @description Target worker when restoring; unset restores each volume to its current worker. */
+            worker_id?: string | null;
         };
         VolumeClone: {
             name: string;
@@ -5268,6 +5270,10 @@ export interface components {
             team_name: string;
             /** @description Only workspaces of this worker mount it; null until the first one does. */
             worker_id: string | null;
+        };
+        VolumeRestore: {
+            /** @description The worker to restore it to; unset restores to its current worker. */
+            worker_id?: string | null;
         };
         VolumeUpdate: {
             name?: string | null;
@@ -13767,6 +13773,8 @@ export interface operations {
                 workspace_id?: string;
                 /** @description The volumes shared with this team, of whichever team. */
                 shared_with?: string;
+                /** @description Whether to include archived volumes: exclude (default, except when workspace_id is set), only, or all. */
+                archived?: "exclude" | "only" | "all" | "";
             };
             header?: never;
             path?: never;
@@ -14182,7 +14190,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VolumeRestore"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -15563,6 +15575,7 @@ export const pathsV1TemplatesGetParametersQueryScopeValues: ReadonlyArray<Flatte
 export const pathsV1UsageHistoryGetParametersQueryOfValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["of"]> = ["cpu", "memory", "workspaces", "network"];
 export const pathsV1UsageHistoryGetParametersQuerySpanValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["span"]> = ["1h", "6h", "24h", "7d"];
 export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/workspaces"]["get"]["parameters"]["query"]["by"]> = ["cpu", "memory"];
+export const pathsV1VolumesGetParametersQueryArchivedValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/volumes"]["get"]["parameters"]["query"]["archived"]> = ["exclude", "only", "all", ""];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
@@ -15604,8 +15617,8 @@ export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["
 export const ruleDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["direction"]> = ["ingress", "egress"];
 export const ruleProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["protocol"]> = ["any", "tcp", "udp"];
 export const runOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RunOut"]["status"]> = ["running", "done", "failed", "pruned"];
-export const shareInAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareIn"]["access"]> = ["ro", "rw"];
-export const shareOutAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareOut"]["access"]> = ["ro", "rw"];
+export const shareInAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareIn"]["access"]> = ["ro", "rw", "clone"];
+export const shareOutAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareOut"]["access"]> = ["ro", "rw", "clone"];
 export const teamBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamBatch"]["action"]> = ["delete"];
 export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const teamLimitSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamLimit"]["source"]> = ["custom", "plan", "default"];

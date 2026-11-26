@@ -16,8 +16,8 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
-func mounter(w store.Workspace) storage.Mounter {
-	return storage.Mounter{Workspace: w.ID, Team: w.TeamID, Worker: w.WorkerID}
+func mounter(w store.Workspace, actor *authz.Principal) storage.Mounter {
+	return storage.Mounter{Workspace: w.ID, Team: w.TeamID, Worker: w.WorkerID, Actor: actor}
 }
 
 // remount has a workspace mount exactly the volumes wanted, of which actor,
@@ -42,7 +42,7 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 			}
 		}
 	}
-	mounted, unmounted, err := s.volumes.Remount(ctx, tx, mounter(*w), want)
+	mounted, unmounted, err := s.volumes.Remount(ctx, tx, mounter(*w, actor), want)
 	if err != nil || len(mounted)+len(unmounted) == 0 {
 		return ws, err
 	}

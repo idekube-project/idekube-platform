@@ -32,12 +32,9 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 		return source, err
 	}
 	if err := team.Authorize(ctx, tx, actor, source.TeamID, source.CreatedBy, true, override); err != nil {
-		shared := false
-		if source.Shared {
-			shared, err = store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
-			if err != nil {
-				return source, err
-			}
+		shared, err := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+		if err != nil {
+			return source, err
 		}
 		if !shared {
 			return source, apierr.Forbidden("forbidden", "you may not clone this volume")
@@ -46,8 +43,20 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	switch {
 	case source.DeletedAt != nil:
 		return source, apierr.NotFound("not_found", "volume %s not found", id)
+	case source.Archive != nil:
+		return source, apierr.Conflict("volume_archived", "cannot clone an archived volume; restore it first")
 	case source.WorkerID == nil || source.BoundAt == nil:
 		return source, apierr.Conflict("volume_empty", "the volume holds nothing yet to clone")
+	}
+	if !source.Shared {
+		used, err := store.New(tx).InUse(ctx, source.ID)
+		if err != nil {
+			return source, err
+		}
+		if used {
+			return source, apierr.Conflict("volume_clone_busy",
+				"volume %s is in use by a running workspace and cannot be cloned while mounted; stop that workspace first", source.Name)
+		}
 	}
 	teamID := in.TeamID.Value
 	if !in.TeamID.Valid {

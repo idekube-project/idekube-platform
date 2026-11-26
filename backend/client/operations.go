@@ -232,6 +232,7 @@ type VolumeListOptions struct {
 	TeamID      *uuid.UUID
 	WorkspaceID string
 	SharedWith  *uuid.UUID
+	Archived    string
 }
 
 // ListVolumes lists persistent volumes.
@@ -245,6 +246,9 @@ func (c *Client) ListVolumes(ctx context.Context, opts VolumeListOptions) (Page[
 	}
 	if opts.SharedWith != nil {
 		q.Set("shared_with", opts.SharedWith.String())
+	}
+	if opts.Archived != "" {
+		q.Set("archived", opts.Archived)
 	}
 	return GetJSON[Page[Volume]](ctx, c, "/v1/volumes", q)
 }
@@ -281,10 +285,19 @@ func (c *Client) ArchiveVolume(ctx context.Context, id string) (Volume, error) {
 
 // RestoreVolume restores an archived volume back to its worker.
 func (c *Client) RestoreVolume(ctx context.Context, id string) (Volume, error) {
-	return DoJSON[Volume](ctx, c, http.MethodPost, "/v1/volumes/"+url.PathEscape(id)+"/restore", nil, nil)
+	return c.RestoreVolumeTo(ctx, id, nil)
 }
 
-// ShareVolume shares a shared volume with a team ("ro" or "rw").
+// RestoreVolumeTo restores an archived volume to workerID (or its current worker when nil).
+func (c *Client) RestoreVolumeTo(ctx context.Context, id string, workerID *uuid.UUID) (Volume, error) {
+	var body any
+	if workerID != nil {
+		body = map[string]uuid.UUID{"worker_id": *workerID}
+	}
+	return DoJSON[Volume](ctx, c, http.MethodPost, "/v1/volumes/"+url.PathEscape(id)+"/restore", nil, body)
+}
+
+// ShareVolume shares a volume with a team ("ro", "rw", or "clone").
 func (c *Client) ShareVolume(ctx context.Context, id string, teamID uuid.UUID, access string) (Volume, error) {
 	return DoJSON[Volume](ctx, c, http.MethodPut, fmt.Sprintf("/v1/volumes/%s/shares/%s", url.PathEscape(id), teamID), nil, map[string]string{
 		"access": access,

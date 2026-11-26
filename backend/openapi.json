@@ -5908,10 +5908,11 @@
         "additionalProperties": false,
         "properties": {
           "access": {
-            "description": "ro: mounted read-only only.",
+            "description": "ro: mounted read-only; rw: mounted read-write; clone: each mount creates a private copy.",
             "enum": [
               "ro",
-              "rw"
+              "rw",
+              "clone"
             ],
             "type": "string"
           }
@@ -5925,10 +5926,11 @@
         "additionalProperties": false,
         "properties": {
           "access": {
-            "description": "ro: mounted read-only only.",
+            "description": "ro: mounted read-only; rw: mounted read-write; clone: each mount creates a private copy.",
             "enum": [
               "ro",
-              "rw"
+              "rw",
+              "clone"
             ],
             "type": "string"
           },
@@ -7127,6 +7129,13 @@
             "maxItems": 500,
             "minItems": 1,
             "type": "array"
+          },
+          "worker_id": {
+            "description": "Target worker when restoring; unset restores each volume to its current worker.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -7358,6 +7367,19 @@
           "team_name",
           "personal"
         ],
+        "type": "object"
+      },
+      "VolumeRestore": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_id": {
+            "description": "The worker to restore it to; unset restores to its current worker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "VolumeUpdate": {
@@ -19243,6 +19265,22 @@
               "description": "The volumes shared with this team, of whichever team.",
               "type": "string"
             }
+          },
+          {
+            "description": "Whether to include archived volumes: exclude (default, except when workspace_id is set), only, or all.",
+            "explode": false,
+            "in": "query",
+            "name": "archived",
+            "schema": {
+              "description": "Whether to include archived volumes: exclude (default, except when workspace_id is set), only, or all.",
+              "enum": [
+                "exclude",
+                "only",
+                "all",
+                ""
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -19745,7 +19783,7 @@
     },
     "/v1/volumes/{volume_id}/restore": {
       "post": {
-        "description": "Bring an archived volume back to its worker, holding what it held; it is ready once its contents are.",
+        "description": "Bring an archived volume back to its worker or a chosen worker cluster, holding what it held; it is ready once its contents are.",
         "operationId": "restore_volume",
         "parameters": [
           {
@@ -19757,6 +19795,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumeRestore"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -19796,7 +19843,7 @@
     },
     "/v1/volumes/{volume_id}/shares/{team_id}": {
       "delete": {
-        "description": "Stop sharing a volume with a team; its workspaces that mount it no longer do.",
+        "description": "Stop sharing a volume with a team; non-owner workspaces of that team that mount it directly no longer do.",
         "operationId": "unshare_volume",
         "parameters": [
           {
@@ -19846,7 +19893,7 @@
         ]
       },
       "put": {
-        "description": "Share a volume several workspaces may mount with its own team or another its sharer is in, read-only or read-write.",
+        "description": "Share a volume with its own team or another its sharer is in: read-only, read-write (for shared classes), or mount-by-clone.",
         "operationId": "share_volume",
         "parameters": [
           {

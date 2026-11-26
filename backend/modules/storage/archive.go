@@ -24,6 +24,8 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 // An archived volume's contents are in the object store, under the
@@ -192,14 +194,57 @@ func (v *Volumes) archiveAs(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name})
 }
 
-// restore brings an archived volume actor may change back, if its team
-// has room for it; the caller locked it.
-func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+// VolumeRestore names the worker cluster to restore an archived volume to.
+type VolumeRestore struct {
+	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to restore it to; unset restores to its current worker."`
+}
+
+// restore brings an archived volume actor may change back, on the chosen
+// worker (or its current one), if its team has room for it; the caller locked it.
+func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume, workerID api.Nullable[uuid.UUID]) (store.Volume, error) {
 	if !v.d.Objects.Configured() {
 		return volume, objectstore.Unset()
 	}
 	if !v.d.Objects.Available() {
 		return volume, objectstore.ErrUnavailable()
+	}
+	if volume.Archive == nil || *volume.Archive != archiveArchived || volume.DeletedAt != nil {
+		return volume, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
+	}
+	var (
+		target   uuid.UUID
+		changing bool
+	)
+	switch {
+	case workerID.Valid && workerID.Value != uuid.Nil:
+		target = workerID.Value
+		changing = volume.WorkerID == nil || *volume.WorkerID != target
+	case volume.WorkerID != nil:
+		target = *volume.WorkerID
+	default:
+		return volume, apierr.Invalid("worker_id is required to restore an archived volume that has no worker")
+	}
+	needs := workers.Need{VolumeClass: volume.Class, Volume: true, Features: []worker.Feature{worker.VolumeTransfers}}
+	var (
+		cfg worker.Config
+		err error
+	)
+	if changing {
+		cfg, err = v.workers.Pick(ctx, tx, target, needs)
+	} else {
+		cfg, err = v.workers.Offers(ctx, tx, target, needs)
+	}
+	if err != nil {
+		return volume, err
+	}
+	class, ok := cfg.VolumeClass(volume.Class)
+	if !ok {
+		return volume, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
+			"volume class %q is not offered by the worker", volume.Class)
+	}
+	if class.Shared != volume.Shared {
+		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_class_incompatible",
+			"volume class %q on the target worker has a different sharing mode than the volume", volume.Class)
 	}
 	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
 	if err != nil {
@@ -208,7 +253,23 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "storage_mb", N: volume.SizeMB}); err != nil {
 		return volume, err
 	}
-	restoring, err := store.New(tx).Restore(ctx, volume.ID)
+	q := store.New(tx)
+	clearAutoDelete := false
+	if changing {
+		// Workspaces are pinned to their worker; moving an archived volume to
+		// another worker detaches any stopped workspaces that still referenced it.
+		detached, err := q.DetachAllMounts(ctx, volume.ID)
+		if err != nil {
+			return volume, err
+		}
+		if err := q.ClearReleases(ctx, volume.ID); err != nil {
+			return volume, err
+		}
+		clearAutoDelete = detached > 0 || volume.AutoDelete
+	}
+	restoring, err := q.Restore(ctx, store.RestoreParams{
+		ID: volume.ID, WorkerID: target, ClearAutoDelete: clearAutoDelete,
+	})
 	if db.IsNotFound(err) {
 		return volume, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
 	}
@@ -216,7 +277,11 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return volume, err
 	}
 	v.requested(tx)
-	return restoring, v.d.Audit.Record(ctx, tx, actor, "volume.restore", volume.ID, audit.Detail{"name": volume.Name})
+	detail := audit.Detail{"name": volume.Name, "worker": target.String()}
+	if changing && volume.WorkerID != nil {
+		detail["from_worker"] = volume.WorkerID.String()
+	}
+	return restoring, v.d.Audit.Record(ctx, tx, actor, "volume.restore", volume.ID, detail)
 }
 
 // archiveIdle archives the volumes nobody used for as long as the settings
@@ -281,14 +346,22 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 		})
 
 	restore := op(http.MethodPost, "/v1/volumes/{volume_id}/restore", "restore_volume")
-	restore.Description = "Bring an archived volume back to its worker, holding what it held; it is ready once its contents are."
+	restore.Description = "Bring an archived volume back to its worker or a chosen worker cluster, holding what it held; it is ready once its contents are."
 	api.Register(a, restore, api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
+		func(ctx context.Context, r *api.Request, in *struct {
+			VolumePath
+			Body *VolumeRestore
+		},
+		) (*api.Body[VolumeOut], error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
 			if err != nil {
 				return nil, err
 			}
-			volume, err = v.restore(ctx, r.Tx, r.Actor, volume)
+			var workerID api.Nullable[uuid.UUID]
+			if in.Body != nil {
+				workerID = in.Body.WorkerID
+			}
+			volume, err = v.restore(ctx, r.Tx, r.Actor, volume, workerID)
 			return v.reply(ctx, r.Tx, volume, err)
 		})
 

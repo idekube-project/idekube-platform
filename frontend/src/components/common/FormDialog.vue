@@ -11,7 +11,13 @@ import {
 } from '@/components/ui/dialog'
 
 const open = defineModel<boolean>('open', { required: true })
-defineProps<{ title: string; description?: string; action: string; loading: boolean }>()
+defineProps<{
+  title: string
+  description?: string
+  action: string
+  loading: boolean
+  disabled?: boolean
+}>()
 defineEmits<{ submit: [] }>()
 
 const { t } = useI18n()
@@ -28,7 +34,7 @@ const { t } = useI18n()
         <slot />
         <DialogFooter class="pt-2">
           <Button variant="outline" @click="open = false">{{ t('common.cancel') }}</Button>
-          <Button type="submit" :loading>{{ action }}</Button>
+          <Button type="submit" :loading :disabled>{{ action }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

@@ -11,13 +11,14 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import CloneDialog from '@/components/volume/CloneDialog.vue'
+import RestoreVolumeDialog from '@/components/volume/RestoreVolumeDialog.vue'
 import StatusNote from '@/components/StatusNote.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -28,8 +29,15 @@ import SearchInput from '@/components/common/SearchInput.vue'
 import State from '@/components/common/State.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
 import { useTeam } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
+import {
+  isVolumeOwner,
+  sharedAccess,
+  type AccessContext,
+  type ShareAccess,
+} from '@/composables/volumes'
 import { relativeTime, size } from '@/lib/format'
 
 type Volume = Schemas['VolumeOut']
@@ -37,9 +45,11 @@ type Volume = Schemas['VolumeOut']
 const { t, locale } = useI18n()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
-const { current, everyone } = useTeam()
-// The team's own volumes, or those other teams share with it.
+const { me, can } = useMe()
+const { current, teams, everyone } = useTeam()
+// Active volumes of the team, volumes shared with it, or archived volumes.
 const view = useFilter('view')
+const archivedView = computed(() => view.value === 'archived')
 const sharedView = computed(() => view.value === 'shared' && !everyone.value)
 const teamId = computed(() => (everyone.value || sharedView.value ? undefined : current.value?.id))
 const { data: meta } = useQuery(metaQuery)
@@ -65,6 +75,7 @@ const { data, error, refetch } = useQuery({
         team_id: teamId.value,
         shared_with: sharedView.value ? current.value?.id : undefined,
         all: everyone.value,
+        archived: archivedView.value ? 'only' : 'exclude',
         limit: pageSize,
         offset: offset.value,
       },
@@ -73,10 +84,36 @@ const { data, error, refetch } = useQuery({
   enabled: () => everyone.value || !!current.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
-    state.data?.items.some((volume) => volume.phase === 'deleting') ? 3_000 : 15_000,
+    state.data?.items.some((volume) =>
+      ['deleting', 'archiving', 'restoring'].includes(volume.phase),
+    )
+      ? 3_000
+      : 15_000,
 })
-// The volume a clone is being made of.
+// The volume a clone is being made of, and the volumes being restored.
 const cloning = ref<Volume>()
+const restoring = ref<Volume[]>([])
+const restoringBatch = ref(false)
+
+const accessCtx = (volume: Volume): AccessContext => ({
+  userId: me.value?.id,
+  teamRole: teams.value?.find(({ id }) => id === volume.team_id)?.my_role,
+  manageAll: can('storage:manage'),
+})
+const canManage = (volume: Volume) => isVolumeOwner(volume, accessCtx(volume))
+const rowShareAccess = (volume: Volume): ShareAccess | undefined => {
+  if (everyone.value || !current.value) return undefined
+  if (sharedView.value) {
+    return volume.shares.find(({ team_id }) => team_id === current.value!.id)?.access
+  }
+  return sharedAccess(volume, current.value.id, accessCtx(volume))
+}
+const shareLabel = (access: ShareAccess) =>
+  access === 'ro'
+    ? t('volume.share.ro')
+    : access === 'rw'
+      ? t('volume.share.rw')
+      : t('volume.share.clone')
 
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
@@ -107,24 +144,22 @@ async function confirmRecreate(volume: Volume) {
   })
   if (confirmed) recreate.mutate(volume)
 }
-// Archiving moves a volume to the object store; restoring brings it back.
+// Archiving moves a volume to the object store; restoring opens RestoreVolumeDialog.
 const archives = computed(() => !!meta.value?.storage.archives)
 const archive = useAction(
-  ({ volume, to }: { volume: Volume; to: 'archive' | 'restore' | 'cancel' }) =>
+  ({ volume, to }: { volume: Volume; to: 'archive' | 'cancel' }) =>
     unwrap(
       api.POST(
         to === 'archive'
           ? '/v1/volumes/{volume_id}/archive'
-          : to === 'restore'
-            ? '/v1/volumes/{volume_id}/restore'
-            : '/v1/volumes/{volume_id}/archive/cancel',
+          : '/v1/volumes/{volume_id}/archive/cancel',
         { params: { path: { volume_id: volume.id } } },
       ),
     ),
   {
     invalidate: ['volumes', 'teams'],
     success: ({ volume, to }) =>
-      t(`volume.archives.${{ archive: 'archived', restore: 'restored', cancel: 'kept' }[to]}`, {
+      t(`volume.archives.${{ archive: 'archived', cancel: 'kept' }[to]}`, {
         name: volume.name,
       }),
   },
@@ -141,10 +176,17 @@ async function confirmArchive(volume: Volume) {
 }
 // Many at once, each as alone; those it could not do stay selected.
 const selected = ref<string[]>([])
+watch([view, teamId, everyone], () => {
+  selected.value = []
+})
+const selectedVolumes = computed(() =>
+  selected.value
+    .map((id) => data.value?.items.find((volume) => volume.id === id))
+    .filter((volume): volume is Volume => !!volume),
+)
 const nameOf = (id: string) => data.value?.items.find((volume) => volume.id === id)?.name ?? id
-type BatchAction = Schemas['VolumeBatch']['action']
 const batch = useAction(
-  async (action: BatchAction) => {
+  async (action: 'delete' | 'archive') => {
     const result = await unwrap(
       api.POST('/v1/volumes/batch', { body: { ids: selected.value, action } }),
     )
@@ -170,6 +212,18 @@ async function confirmBatch(action: 'delete' | 'archive') {
   )
   if (confirmed) batch.mutate(action)
 }
+function openRestore(volume: Volume) {
+  restoringBatch.value = false
+  restoring.value = [volume]
+}
+function openBatchRestore() {
+  if (!selectedVolumes.value.length) return
+  restoringBatch.value = true
+  restoring.value = selectedVolumes.value
+}
+function onRestored(failed: string[]) {
+  if (restoringBatch.value) selected.value = failed
+}
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
     title: t('volume.deleteTitle', { name: volume.name }),
@@ -193,13 +247,14 @@ async function confirmRemove(volume: Volume) {
     :error
     :filtered="!!q"
     :selectable="!sharedView"
-    :can-select="(volume) => volume.phase !== 'deleting'"
+    :can-select="(volume) => volume.phase !== 'deleting' && canManage(volume)"
     @retry="refetch()"
     @reset="q = ''"
   >
     <template #selection>
       <template v-if="archives">
         <Button
+          v-if="!archivedView"
           variant="outline"
           size="sm"
           :disabled="batch.isPending.value"
@@ -208,10 +263,11 @@ async function confirmRemove(volume: Volume) {
           <Archive />{{ t('volume.archives.archive') }}
         </Button>
         <Button
+          v-else
           variant="outline"
           size="sm"
-          :disabled="batch.isPending.value"
-          @click="batch.mutate('restore')"
+          :disabled="batch.isPending.value || !selectedVolumes.length"
+          @click="openBatchRestore"
         >
           <ArchiveRestore />{{ t('volume.archives.restore') }}
         </Button>
@@ -228,13 +284,30 @@ async function confirmRemove(volume: Volume) {
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('volume.search')" />
       <Segmented
-        v-if="!everyone"
-        :model-value="sharedView ? 'shared' : ''"
+        :model-value="
+          everyone
+            ? archivedView
+              ? 'archived'
+              : ''
+            : archivedView
+              ? 'archived'
+              : sharedView
+                ? 'shared'
+                : ''
+        "
         :label="t('volume.share.view')"
-        :options="[
-          { value: '', label: t('volume.share.own') },
-          { value: 'shared', label: t('volume.share.withTeam') },
-        ]"
+        :options="
+          everyone
+            ? [
+                { value: '', label: t('volume.share.active') },
+                { value: 'archived', label: t('volume.share.archived') },
+              ]
+            : [
+                { value: '', label: t('volume.share.own') },
+                { value: 'shared', label: t('volume.share.withTeam') },
+                { value: 'archived', label: t('volume.share.archived') },
+              ]
+        "
         @update:model-value="(value) => (view = value)"
       />
       <Button :as="RouterLink" :to="{ name: 'volume-new' }" class="ml-auto">
@@ -242,10 +315,13 @@ async function confirmRemove(volume: Volume) {
       </Button>
     </template>
     <template #cell-name="{ row }">
-      <span class="flex items-center gap-2 font-medium">
+      <span class="flex flex-wrap items-center gap-2 font-medium">
         {{ row.name }}
         <Badge v-if="row.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
         <Badge v-if="row.shared" variant="muted">{{ t('volume.shared') }}</Badge>
+        <Badge v-if="rowShareAccess(row)" variant="muted">{{
+          shareLabel(rowShareAccess(row)!)
+        }}</Badge>
       </span>
     </template>
     <template #cell-team="{ row }">
@@ -287,7 +363,7 @@ async function confirmRemove(volume: Volume) {
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">
         <IconButton
-          v-if="row.phase === 'lost'"
+          v-if="canManage(row) && row.phase === 'lost'"
           :label="t('volume.recreate')"
           @click="confirmRecreate(row)"
         >
@@ -300,50 +376,73 @@ async function confirmRemove(volume: Volume) {
         >
           <Copy />
         </IconButton>
-        <IconButton
-          v-if="archives && row.phase === 'ready' && !row.archive"
-          :label="t('volume.archives.archive')"
-          @click="confirmArchive(row)"
-        >
-          <Archive />
-        </IconButton>
-        <IconButton
-          v-if="row.archive === 'archived'"
-          :label="t('volume.archives.restore')"
-          @click="archive.mutate({ volume: row, to: 'restore' })"
-        >
-          <ArchiveRestore />
-        </IconButton>
-        <IconButton
-          v-if="row.archive === 'out'"
-          :label="t('volume.archives.cancel')"
-          @click="archive.mutate({ volume: row, to: 'cancel' })"
-        >
-          <Ban />
-        </IconButton>
-        <IconButton
-          :as="RouterLink"
-          :to="{ name: 'volume-edit', params: { id: row.id } }"
-          :label="t('common.edit')"
-        >
-          <Pencil />
-        </IconButton>
-        <IconButton
-          :label="t('common.delete')"
-          :blocked="
-            row.mounts.length
-              ? t('volume.deleteBlocked', { workspace: row.mounts[0]!.workspace_name })
-              : undefined
-          "
-          @click="confirmRemove(row)"
-        >
-          <Trash2 />
-        </IconButton>
+        <template v-if="canManage(row)">
+          <IconButton
+            v-if="archives && row.phase === 'ready' && !row.archive"
+            :label="t('volume.archives.archive')"
+            @click="confirmArchive(row)"
+          >
+            <Archive />
+          </IconButton>
+          <IconButton
+            v-if="row.archive === 'archived'"
+            :label="t('volume.archives.restore')"
+            @click="openRestore(row)"
+          >
+            <ArchiveRestore />
+          </IconButton>
+          <IconButton
+            v-if="row.archive === 'out'"
+            :label="t('volume.archives.cancel')"
+            @click="archive.mutate({ volume: row, to: 'cancel' })"
+          >
+            <Ban />
+          </IconButton>
+          <IconButton
+            :as="RouterLink"
+            :to="{ name: 'volume-edit', params: { id: row.id } }"
+            :label="t('common.edit')"
+          >
+            <Pencil />
+          </IconButton>
+          <IconButton
+            :label="t('common.delete')"
+            :blocked="
+              row.mounts.length
+                ? t('volume.deleteBlocked', { workspace: row.mounts[0]!.workspace_name })
+                : undefined
+            "
+            @click="confirmRemove(row)"
+          >
+            <Trash2 />
+          </IconButton>
+        </template>
       </template>
     </template>
     <template #empty>
-      <State :icon="HardDrive" :title="t('volume.emptyTitle')" :body="t('volume.emptyBody')" />
+      <State
+        :icon="HardDrive"
+        :title="
+          t(
+            archivedView
+              ? 'volume.share.emptyArchivedTitle'
+              : sharedView
+                ? 'volume.share.emptySharedTitle'
+                : 'volume.emptyTitle',
+          )
+        "
+        :body="
+          t(
+            archivedView
+              ? 'volume.share.emptyArchivedBody'
+              : sharedView
+                ? 'volume.share.emptySharedBody'
+                : 'volume.emptyBody',
+          )
+        "
+      />
     </template>
   </DataTable>
   <CloneDialog v-model="cloning" />
+  <RestoreVolumeDialog v-model="restoring" :batch="restoringBatch" @restored="onRestored" />
 </template>

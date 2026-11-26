@@ -164,11 +164,7 @@ const save = useAction(
           />
         </FormField>
       </FormSection>
-      <FormSection
-        v-if="volume && volume.shared"
-        :title="t('volume.share.title')"
-        :hint="t('volume.share.hint')"
-      >
+      <FormSection v-if="volume" :title="t('volume.share.title')" :hint="t('volume.share.hint')">
         <VolumeShares :volume />
       </FormSection>
       <FormSection v-if="volume?.mounts.length" :title="t('volume.mountedBy')">

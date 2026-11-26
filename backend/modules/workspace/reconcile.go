@@ -136,6 +136,24 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 2 * time.Second,
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
+	if ws.Workspace.Desired == "running" {
+		cloning, err := storage.Cloning(ctx, s.d.Pool, ws.Workspace.ID)
+		if err != nil {
+			return reconcile.Outcome{}, err
+		}
+		if len(cloning) > 0 {
+			for _, c := range cloning {
+				if c.Phase == "failed" {
+					return reconcile.Outcome{
+						Phase: "failed", Message: fmt.Sprintf("cloning volume %s failed: %s", c.Name, c.StatusMessage), Requeue: 15 * time.Second,
+					}, nil
+				}
+			}
+			return reconcile.Outcome{
+				Phase: "starting", Message: fmt.Sprintf("waiting for volume %s to finish cloning", cloning[0].Name), Requeue: 2 * time.Second,
+			}, nil
+		}
+	}
 	spec, err := s.workerSpec(ctx, ws)
 	if err != nil {
 		return reconcile.Outcome{}, err

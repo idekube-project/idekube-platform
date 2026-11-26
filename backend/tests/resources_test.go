@@ -456,14 +456,117 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	expect(t, e.driver.volume(id).GetCloneOf(), "")
 	expect(t, num(e.GET("/v1/teams/"+lab, bob).get("usage", "used", "storage_mb")), 2048)
 
-	// Unshared private volumes in a shared team cannot be cloned by other members or read-only roles.
+	// Unshared private volumes in a shared team are hidden from other members and cannot be cloned by read-only roles.
 	priv := e.POST("/v1/volumes", alice, map[string]any{"name": "alice-private", "team_id": lab, "size_mb": 1024}).get("id").(string)
 	e.workspace(alice, template, map[string]any{"team_id": lab, "volumes": []any{map[string]any{"volume_id": priv, "mount_path": "/priv"}}})
 	e.reconcile()
-	expect(t, e.POST("/v1/volumes/"+priv+"/clone", bob, map[string]any{"name": "exfil"}).status, http.StatusForbidden)
+	expect(t, e.POST("/v1/volumes/"+priv+"/clone", bob, map[string]any{"name": "exfil"}).status, http.StatusNotFound)
 	e.POST("/v1/users", e.admin(), map[string]any{"username": "mon", "password": "mon-password", "roles": []string{"user", "monitor"}})
 	mon := e.login("mon", "mon-password")
 	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
+}
+
+func TestWorkspaces_TeamVolumePrivateAndSharedModes(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob, dave, template := e.alice(), e.user("bob"), e.user("dave"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member", "dave": "admin"})
+
+	// Volumes created in a team are private to the creator and team admins by default.
+	rwo := e.POST("/v1/volumes", alice, map[string]any{"name": "rwo-data", "team_id": lab, "size_mb": 1024}).get("id").(string)
+	rwx := e.POST("/v1/volumes", alice, map[string]any{"name": "rwx-data", "team_id": lab, "size_mb": 1024, "class": "nfs"}).get("id").(string)
+
+	expect(t, num(e.GET("/v1/volumes?team_id="+lab, alice).get("total")), 2)
+	expect(t, num(e.GET("/v1/volumes?team_id="+lab, dave).get("total")), 2)
+	expect(t, num(e.GET("/v1/volumes?team_id="+lab, bob).get("total")), 0)
+	expect(t, e.GET("/v1/volumes/"+rwo, bob).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/volumes/"+rwo, dave).status, http.StatusOK)
+
+	// RWO volumes cannot be shared ro/rw, only clone.
+	expect(t, e.PUT("/v1/volumes/"+rwo+"/shares/"+lab, alice, map[string]any{"access": "ro"}).get("code"), any("volume_not_shareable"))
+	expect(t, e.PUT("/v1/volumes/"+rwo+"/shares/"+lab, alice, map[string]any{"access": "rw"}).get("code"), any("volume_not_shareable"))
+	expect(t, e.PUT("/v1/volumes/"+rwo+"/shares/"+lab, alice, map[string]any{"access": "clone"}).status, http.StatusOK)
+	expect(t, num(e.GET("/v1/volumes?team_id="+lab, bob).get("total")), 1)
+	expect(t, num(e.GET("/v1/volumes?shared_with="+lab, bob).get("total")), 1)
+
+	// Alice mounts both on a running workspace so they become ready.
+	aliceWS := e.workspace(alice, template, map[string]any{
+		"team_id": lab,
+		"volumes": []any{
+			map[string]any{"volume_id": rwo, "mount_path": "/rwo"},
+			map[string]any{"volume_id": rwx, "mount_path": "/rwx"},
+		},
+	})["id"].(string)
+	e.reconcile()
+
+	// Mount-by-clone of a busy RWO volume is rejected until the running workspace stops.
+	busy := e.POST("/v1/workspaces", bob, map[string]any{
+		"name": "bob-busy", "template_id": template, "team_id": lab,
+		"volumes": []any{map[string]any{"volume_id": rwo, "mount_path": "/data"}},
+	})
+	expect(t, busy.get("code"), any("volume_clone_busy"), busy.body)
+
+	expect(t, e.POST("/v1/workspaces/"+aliceWS+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+
+	// Mount-by-clone creates a private auto-deleted clone and waits until it is ready.
+	bobWS := e.workspace(bob, template, map[string]any{
+		"team_id": lab,
+		"volumes": []any{map[string]any{"volume_id": rwo, "mount_path": "/data"}},
+	})["id"].(string)
+	mounts := e.GET("/v1/volumes?workspace_id="+bobWS, bob).get("items").([]any)
+	var clonedID string
+	for _, item := range mounts {
+		vol := item.(map[string]any)
+		for _, m := range vol["mounts"].([]any) {
+			if m.(map[string]any)["mount_path"] == "/data" {
+				clonedID = vol["id"].(string)
+				expect(t, vol["auto_delete"], any(true))
+			}
+		}
+	}
+	if clonedID == "" || clonedID == rwo {
+		t.Fatalf("expected a new cloned volume mounted at /data, got %q", clonedID)
+	}
+
+	// While the clone is still copying (pending), the workspace waits without starting the pod.
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING, Message: "copying"}
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+bobWS, bob).get("phase"), any("starting"))
+	if e.driver.workspace(bobWS) != nil {
+		t.Fatalf("workspace pod should wait for cloning volume to become ready")
+	}
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", clonedID)
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", bobWS)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+clonedID, bob).get("phase"), any("ready"))
+	expect(t, e.GET("/v1/workspaces/"+bobWS, bob).get("phase"), any("running"))
+
+	// Same-team RWX share: bob mounts rw, downgrade to ro affects only bob (not alice), unshare removes only bob's mount.
+	expect(t, e.PUT("/v1/volumes/"+rwx+"/shares/"+lab, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
+	expect(t, e.PUT("/v1/workspaces/"+bobWS+"/mounts", bob, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": clonedID, "mount_path": "/data"},
+			map[string]any{"volume_id": rwx, "mount_path": "/shared"},
+		},
+	}).status, http.StatusOK)
+	expect(t, e.PUT("/v1/volumes/"+rwx+"/shares/"+lab, alice, map[string]any{"access": "ro"}).status, http.StatusOK)
+	for _, raw := range e.GET("/v1/volumes/"+rwx, alice).get("mounts").([]any) {
+		m := raw.(map[string]any)
+		switch m["workspace_id"] {
+		case aliceWS:
+			expect(t, m["read_only"], any(false))
+		case bobWS:
+			expect(t, m["read_only"], any(true))
+		}
+	}
+	expect(t, e.DELETE("/v1/volumes/"+rwx+"/shares/"+lab, alice).status, http.StatusOK)
+	remaining := e.GET("/v1/volumes/"+rwx, alice).get("mounts").([]any)
+	expect(t, len(remaining), 1)
+	expect(t, remaining[0].(map[string]any)["workspace_id"], any(aliceWS))
 }
 
 // Where workspaces are limited, each sends and receives at most what the

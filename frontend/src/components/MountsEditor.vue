@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { Plus, X } from 'lucide-vue-next'
-import { watchEffect } from 'vue'
+import { computed, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
+import { useMe } from '@/composables/me'
+import { useTeam } from '@/composables/team'
 import { sharedAccess } from '@/composables/volumes'
+import { Badge } from '@/components/ui/badge'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
@@ -12,15 +15,26 @@ import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 
 // What a workspace mounts, row by row, of the volumes it may mount: those
-// of its team, and those shared with it, read-only if so shared.
+// of its team, and those shared with it (read-only, read-write, or clone).
 const rows = defineModel<Schemas['Mount'][]>({ required: true })
 const props = defineProps<{ volumes: Schemas['VolumeOut'][]; team?: string }>()
 const { t } = useI18n()
+const { me, can } = useMe()
+const { teams } = useTeam()
 
-const readOnly = (id: string) => {
+const accessCtx = computed(() => ({
+  userId: me.value?.id,
+  teamRole: teams.value?.find(({ id }) => id === props.team)?.my_role,
+  manageAll: can('storage:manage'),
+}))
+
+const accessOf = (id: string) => {
   const volume = props.volumes.find((v) => v.id === id)
-  return !!volume && sharedAccess(volume, props.team) === 'ro'
+  return volume ? sharedAccess(volume, props.team, accessCtx.value) : undefined
 }
+const readOnly = (id: string) => accessOf(id) === 'ro'
+const cloneOnMount = (id: string) => accessOf(id) === 'clone'
+
 watchEffect(() => {
   for (const row of rows.value) if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
 })
@@ -30,16 +44,23 @@ const options = (row: number) =>
     .filter(
       ({ id }) => !rows.value.some(({ volume_id }, other) => other !== row && volume_id === id),
     )
-    .map((volume) => ({
-      value: volume.id,
-      label: [
-        volume.name,
-        volume.team_id !== props.team && props.team ? volume.team_name : '',
-        volume.shared ? t('volume.shared') : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    }))
+    .map((volume) => {
+      const access = sharedAccess(volume, props.team, accessCtx.value)
+      return {
+        value: volume.id,
+        label: [
+          volume.name,
+          volume.team_id !== props.team && props.team ? volume.team_name : '',
+          access === 'clone'
+            ? t('volume.share.cloneBadge')
+            : volume.shared
+              ? t('volume.shared')
+              : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    })
 
 function add() {
   const taken = new Set(rows.value.map(({ mount_path }) => mount_path))
@@ -51,32 +72,37 @@ function add() {
 
 <template>
   <div class="space-y-2">
-    <div
-      v-for="(mount, row) in rows"
-      :key="row"
-      class="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_auto_auto]"
-    >
-      <OptionSelect
-        v-model="mount.volume_id"
-        :aria-label="t('volume.volume')"
-        :placeholder="t('volume.pick')"
-        :options="options(row)"
-      />
-      <div class="order-3 space-y-1 sm:order-none">
-        <CheckedInput
-          v-model="mount.mount_path"
-          required
-          :rule="rules.absolutePath"
-          class="font-mono"
-          :aria-label="t('volume.mountPath')"
+    <div v-for="(mount, row) in rows" :key="row" class="space-y-1">
+      <div class="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
+        <OptionSelect
+          v-model="mount.volume_id"
+          :aria-label="t('volume.volume')"
+          :placeholder="t('volume.pick')"
+          :options="options(row)"
         />
+        <div class="order-3 space-y-1 sm:order-none">
+          <CheckedInput
+            v-model="mount.mount_path"
+            required
+            :rule="rules.absolutePath"
+            class="font-mono"
+            :aria-label="t('volume.mountPath')"
+          />
+        </div>
+        <label class="order-4 flex items-center gap-2 text-[13px] sm:order-none">
+          <Switch v-model="mount.read_only" :disabled="readOnly(mount.volume_id)" />{{
+            t('volume.readOnly')
+          }}
+        </label>
+        <IconButton :label="t('form.remove')" @click="rows.splice(row, 1)"><X /></IconButton>
       </div>
-      <label class="order-4 flex items-center gap-2 text-[13px] sm:order-none">
-        <Switch v-model="mount.read_only" :disabled="readOnly(mount.volume_id)" />{{
-          t('volume.readOnly')
-        }}
-      </label>
-      <IconButton :label="t('form.remove')" @click="rows.splice(row, 1)"><X /></IconButton>
+      <div
+        v-if="cloneOnMount(mount.volume_id)"
+        class="text-muted-foreground flex flex-wrap items-center gap-2 text-xs"
+      >
+        <Badge variant="muted">{{ t('volume.share.cloneBadge') }}</Badge>
+        <span>{{ t('volume.share.cloneHint') }}</span>
+      </div>
     </div>
     <Button v-if="volumes.length > rows.length" variant="outline" size="sm" @click="add">
       <Plus />{{ t('workspace.addVolume') }}

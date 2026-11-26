@@ -219,7 +219,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	var bound *uuid.UUID
 	var pending []string
 	for _, m := range in.Volumes {
-		volume, err := s.volumes.Get(ctx, tx, actor, m.VolumeID, true)
+		volume, err := s.volumes.CheckMount(ctx, tx, actor, m.VolumeID, teamID)
 		if err != nil {
 			return Workspace{}, err
 		}
@@ -280,7 +280,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		if err != nil {
 			return Workspace{}, err
 		}
-		if _, _, err := s.volumes.Remount(ctx, tx, mounter(w), append(home, in.Volumes...)); err != nil {
+		if _, _, err := s.volumes.Remount(ctx, tx, mounter(w, actor), append(home, in.Volumes...)); err != nil {
 			return Workspace{}, err
 		}
 	}

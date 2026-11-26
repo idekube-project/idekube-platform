@@ -423,6 +423,18 @@ export default {
     archives: {
       archive: 'Archive',
       restore: 'Restore',
+      restoreTitle: 'Restore {name}',
+      restoreManyTitle: 'Restore {n} volume | Restore {n} volumes',
+      restoreHint:
+        'Choose the worker cluster to restore the volume to. It will be ready once its contents finish downloading from the archive.',
+      restoreTarget: 'Target worker',
+      restoreTargetHint:
+        'Only online workers accepting new volumes with a compatible storage class are listed.',
+      restoreDetachWarning:
+        'Restoring to a different worker detaches this volume from stopped workspaces on its previous worker.',
+      restoreNoWorkers: 'No online worker offers a compatible volume class right now.',
+      restorePickWorker: 'Choose a worker',
+      currentWorker: '{title} (current)',
       cancel: 'Stop archiving',
       archiveTitle: 'Archive {name}?',
       archiveManyTitle: 'Archive {n} volume? | Archive {n} volumes?',
@@ -442,10 +454,17 @@ export default {
     },
     share: {
       title: 'Sharing',
-      hint: 'Share it with its team or another team you are in; their members may mount it in their workspaces. It stays this team’s, which is charged for it.',
+      hint: 'Volumes created in a team are private to their creator by default. Share with your team or another team you belong to as read-only, read-write, or mount-by-clone. It stays this team’s, which is charged for it.',
       notShareable: 'Only a volume several workspaces may mount at once is shared.',
+      rwoCloneOnly:
+        'Volumes of this class can only be mounted by one workspace at a time, so only mount-by-clone sharing is available.',
       ro: 'Read-only',
       rw: 'Read-write',
+      clone: 'Mount by clone',
+      cloneBadge: 'Mount by clone',
+      cloneHint:
+        'Mounting creates a private copy for this workspace, deleted when the workspace is removed.',
+      thisTeam: '{name} (this team)',
       access: 'Access',
       accessOf: 'Access of {team}',
       pick: 'Choose a team',
@@ -454,8 +473,16 @@ export default {
       saved: 'Sharing updated',
       removed: 'No longer shared',
       view: 'Which volumes',
-      own: 'The team’s',
-      withTeam: 'Shared with the team',
+      own: 'My team',
+      active: 'Active',
+      withTeam: 'Shared with team',
+      archived: 'Archived',
+      emptyArchivedTitle: 'No archived volumes',
+      emptyArchivedBody:
+        'Archived volumes move here once their contents are stored in the archive.',
+      emptySharedTitle: 'No volumes shared with this team',
+      emptySharedBody:
+        'Volumes shared with this team appear here so members can mount or clone them.',
     },
     recreate: 'Recreate empty',
     recreated: 'Volume “{name}” is recreated empty',
@@ -1859,8 +1886,13 @@ export default {
     idle_limit_too_long: 'The platform does not let a team’s workspaces stay idle that long.',
     reauth_required: 'Confirm it is you first.',
     reauth_mismatch: 'That identity is not one of this account.',
-    volume_not_shareable: 'Only a volume several workspaces may mount at once is shared.',
+    volume_not_shareable:
+      'Only a shared-class volume can be shared read-only or read-write. Use mount-by-clone for this volume.',
     volume_shared_read_only: 'This volume is shared read-only with the team.',
+    volume_class_incompatible:
+      'The target worker offers this volume class with a different sharing mode.',
+    volume_clone_busy:
+      'This volume is mounted by a running workspace and cannot be cloned right now. Stop that workspace first.',
     volume_empty: 'The volume holds nothing yet to clone.',
     volume_too_small: 'A clone holds at least as much as the volume it is cloned from.',
     volume_lost:

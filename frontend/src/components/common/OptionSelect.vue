@@ -13,7 +13,7 @@ defineOptions({ inheritAttrs: false })
 
 const model = defineModel<string>({ required: true })
 defineProps<{
-  options: { value: string; label: string }[]
+  options: { value: string; label: string; disabled?: boolean }[]
   placeholder?: string
   disabled?: boolean
 }>()
@@ -33,7 +33,12 @@ const inner = computed({
       <SelectValue :placeholder />
     </SelectTrigger>
     <SelectContent>
-      <SelectItem v-for="option in options" :key="option.value" :value="option.value || ANY">
+      <SelectItem
+        v-for="option in options"
+        :key="option.value"
+        :value="option.value || ANY"
+        :disabled="option.disabled"
+      >
         {{ option.label }}
       </SelectItem>
     </SelectContent>
