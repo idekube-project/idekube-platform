@@ -31,8 +31,9 @@ test(
 
     await test.step('the administrator sets a colour and uploads images', async () => {
       await admin.goto('/branding')
-      await admin.getByRole('textbox', { name: 'Colour', exact: true }).fill('#aa3300')
-      await admin.getByRole('button', { name: 'Save changes' }).click()
+      const identity = admin.locator('form', { has: admin.getByRole('heading', { name: 'Name and colours' }) })
+      await identity.getByRole('textbox', { name: 'Colour', exact: true }).fill('#aa3300')
+      await identity.getByRole('button', { name: 'Save changes' }).click()
       await admin.getByText('Saved.').waitFor()
       for (const [name, label] of [
         ['logo.png', 'Logo'],
@@ -40,6 +41,10 @@ test(
         ['pages.png', 'Backdrop'],
       ] as const) {
         await admin.getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: PNG })
+        const dialog = admin.getByRole('dialog')
+        await dialog.waitFor()
+        await dialog.getByRole('button', { name: 'Save changes' }).click()
+        await dialog.waitFor({ state: 'hidden' })
         await admin.getByText('Image saved.').last().waitFor()
       }
       await expect(
@@ -47,7 +52,7 @@ test(
       ).toBeVisible()
       // Behind every page, under a veil of the theme's background.
       await expect
-        .poll(() => admin.locator('main').evaluate((main) => getComputedStyle(main).backgroundImage))
+        .poll(() => admin.locator('main > [aria-hidden="true"]').evaluate((el) => getComputedStyle(el).backgroundImage))
         .toContain('/v1/branding/images/background?v=')
     })
 
