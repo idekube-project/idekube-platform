@@ -5,7 +5,7 @@
   "packageManager": "pnpm@12.8.1",
   "scripts": {
     "start": "docusaurus start",
-    "build": "docusaurus build",
+    "build": "node scripts/pictures.mjs && docusaurus build",
     "serve": "docusaurus serve",
     "typecheck": "tsc"
   },
