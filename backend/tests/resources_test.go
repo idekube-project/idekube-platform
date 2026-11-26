@@ -540,9 +540,10 @@ func TestWorkspaces_TeamVolumePrivateAndSharedModes(t *testing.T) {
 	}
 	e.driver.volumeSeen = nil
 	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", clonedID)
-	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", bobWS)
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+clonedID, bob).get("phase"), any("ready"))
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", bobWS)
+	e.reconcile()
 	expect(t, e.GET("/v1/workspaces/"+bobWS, bob).get("phase"), any("running"))
 
 	// Same-team RWX share: bob mounts rw, downgrade to ro affects only bob (not alice), unshare removes only bob's mount.
@@ -563,7 +564,7 @@ func TestWorkspaces_TeamVolumePrivateAndSharedModes(t *testing.T) {
 			expect(t, m["read_only"], any(true))
 		}
 	}
-	expect(t, e.DELETE("/v1/volumes/"+rwx+"/shares/"+lab, alice).status, http.StatusOK)
+	expect(t, e.DELETE("/v1/volumes/"+rwx+"/shares/"+lab, alice).status, http.StatusNoContent)
 	remaining := e.GET("/v1/volumes/"+rwx, alice).get("mounts").([]any)
 	expect(t, len(remaining), 1)
 	expect(t, remaining[0].(map[string]any)["workspace_id"], any(aliceWS))
