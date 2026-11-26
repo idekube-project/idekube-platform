@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -30,6 +31,9 @@ type summary struct {
 			RxBytes *uint64 `json:"rxBytes"`
 			TxBytes *uint64 `json:"txBytes"`
 		} `json:"network"`
+		Containers []struct {
+			Accelerators []acceleratorStats `json:"accelerators"`
+		} `json:"containers"`
 		Volumes []struct {
 			UsedBytes     *uint64 `json:"usedBytes"`
 			CapacityBytes *uint64 `json:"capacityBytes"`
@@ -44,6 +48,7 @@ type summary struct {
 type nodeStats struct {
 	CPU    *cpuStats    `json:"cpu"`
 	Memory *memoryStats `json:"memory"`
+	Fs     *fsStats     `json:"fs"`
 }
 
 type cpuStats struct {
@@ -52,6 +57,20 @@ type cpuStats struct {
 
 type memoryStats struct {
 	WorkingSetBytes *uint64 `json:"workingSetBytes"`
+}
+
+type fsStats struct {
+	UsedBytes     *uint64 `json:"usedBytes"`
+	CapacityBytes *uint64 `json:"capacityBytes"`
+}
+
+type acceleratorStats struct {
+	Make        string `json:"make"`
+	Model       string `json:"model"`
+	ID          string `json:"id"`
+	MemoryTotal uint64 `json:"memoryTotal"`
+	MemoryUsed  uint64 `json:"memoryUsed"`
+	DutyCycle   uint64 `json:"dutyCycle"`
 }
 
 func value(v *uint64) uint64 {
@@ -118,26 +137,104 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 		return nil, err
 	}
 
+	return d.buildUsage(nodes.Items, summaries, time.Now()), nil
+}
+
+// gpuResources returns the deduplicated set of Kubernetes extended resource
+// names configured as accelerators on this worker.
+func (d *Driver) gpuResources() []corev1.ResourceName {
+	seen := map[corev1.ResourceName]bool{}
+	var out []corev1.ResourceName
+	for _, acc := range d.settings().Accelerators {
+		name := corev1.ResourceName(acc.Resource)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// nodeAllocatedGPUs counts GPUs requested by live workspace pods per node.
+func (d *Driver) nodeAllocatedGPUs(resources []corev1.ResourceName) map[string]uint32 {
+	out := map[string]uint32{}
+	if len(resources) == 0 {
+		return out
+	}
+	v := d.views.Load()
+	if v == nil {
+		return out
+	}
+	pods, err := v.pods.Pods(d.namespace).List(labels.SelectorFromSet(managedBy))
+	if err != nil {
+		return out
+	}
+	for _, pod := range pods {
+		if pod.Spec.NodeName == "" || !livePod(pod) {
+			continue
+		}
+		for _, c := range pod.Spec.Containers {
+			for _, res := range resources {
+				if q, ok := c.Resources.Limits[res]; ok && q.Value() > 0 {
+					out[pod.Spec.NodeName] += uint32(q.Value())
+				} else if q, ok := c.Resources.Requests[res]; ok && q.Value() > 0 {
+					out[pod.Spec.NodeName] += uint32(q.Value())
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.Time) *workerv1.Usage {
 	d.sample.mu.Lock()
 	defer d.sample.mu.Unlock()
-	now := time.Now()
 	window := now.Sub(d.sample.at)
 	first := d.sample.at.IsZero()
 	traffic := map[types.UID]counted{}
-	out := &workerv1.Usage{At: now.Unix(), WindowS: uint32(window.Seconds())}
+	out := &workerv1.Usage{At: now.Unix(), WindowS: uint32(max(window.Seconds(), 0))}
 	volumes := map[string]*workerv1.VolumeUsage{}
+	gpuResources := d.gpuResources()
+	allocatedGPUs := d.nodeAllocatedGPUs(gpuResources)
+
 	for i, s := range summaries {
 		if s == nil {
 			continue
 		}
-		node := &nodes.Items[i]
+		node := &nodes[i]
 		allocatable := node.Status.Allocatable
-		out.Nodes = append(out.Nodes, &workerv1.NodeUsage{
-			Name: node.Name, CpuM: value(s.Node.cpu()) / 1e6, MemoryMb: value(s.Node.memory()) >> 20,
-			AllocatableCpuM:     uint64(allocatable.Cpu().MilliValue()),
-			AllocatableMemoryMb: uint64(allocatable.Memory().Value() >> 20),
-		})
+		var gpuCount uint32
+		for _, res := range gpuResources {
+			if q, ok := allocatable[res]; ok && q.Value() > 0 {
+				gpuCount += uint32(q.Value())
+			}
+		}
+		// Aggregate node-level GPU utilization and VRAM from all pods on the node
+		// that report accelerator stats, deduplicated by device ID when set.
+		seenAcc := map[string]bool{}
+		var gpuBusySum, gpuBusyCount, gpuMemUsed, gpuMemTotal uint64
+
 		for _, pod := range s.Pods {
+			var podAccs []*workerv1.AcceleratorUsage
+			for _, c := range pod.Containers {
+				for _, acc := range c.Accelerators {
+					busy := min(acc.DutyCycle, 100)
+					podAccs = append(podAccs, &workerv1.AcceleratorUsage{
+						BusyPercent: uint32(busy),
+						MemoryMb:    acc.MemoryUsed >> 20,
+					})
+					if acc.ID != "" {
+						if seenAcc[acc.ID] {
+							continue
+						}
+						seenAcc[acc.ID] = true
+					}
+					gpuBusySum += busy
+					gpuBusyCount++
+					gpuMemUsed += acc.MemoryUsed
+					gpuMemTotal += acc.MemoryTotal
+				}
+			}
 			if pod.PodRef.Namespace != d.namespace {
 				continue
 			}
@@ -152,14 +249,16 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 				continue
 			}
 			w := &workerv1.WorkspaceUsage{
-				Id: found.Labels[WorkspaceLabel], CpuM: value(pod.CPU.UsageNanoCores) / 1e6,
-				MemoryMb: value(pod.Memory.WorkingSetBytes) >> 20,
+				Id:           found.Labels[WorkspaceLabel],
+				CpuM:         value(pod.CPU.UsageNanoCores) / 1e6,
+				MemoryMb:     value(pod.Memory.WorkingSetBytes) >> 20,
+				Accelerators: podAccs,
 			}
 			if pod.Network != nil {
-				now := counted{rx: value(pod.Network.RxBytes), tx: value(pod.Network.TxBytes)}
-				traffic[pod.PodRef.UID] = now
-				if before, ok := d.sample.traffic[pod.PodRef.UID]; ok && !first && now.rx >= before.rx && now.tx >= before.tx {
-					w.NetworkRxBytes, w.NetworkTxBytes = now.rx-before.rx, now.tx-before.tx
+				nowTraffic := counted{rx: value(pod.Network.RxBytes), tx: value(pod.Network.TxBytes)}
+				traffic[pod.PodRef.UID] = nowTraffic
+				if before, ok := d.sample.traffic[pod.PodRef.UID]; ok && !first && nowTraffic.rx >= before.rx && nowTraffic.tx >= before.tx {
+					w.NetworkRxBytes, w.NetworkTxBytes = nowTraffic.rx-before.rx, nowTraffic.tx-before.tx
 				}
 			}
 			out.Workspaces = append(out.Workspaces, w)
@@ -175,12 +274,35 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 				volumes[id] = &workerv1.VolumeUsage{Id: id, UsedMb: value(v.UsedBytes) >> 20, CapacityMb: value(v.CapacityBytes) >> 20}
 			}
 		}
+
+		gpuUsed := max(allocatedGPUs[node.Name], uint32(gpuBusyCount))
+		if gpuCount == 0 && gpuUsed > 0 {
+			gpuCount = gpuUsed
+		}
+		var gpuBusyPercent uint32
+		if gpuBusyCount > 0 {
+			gpuBusyPercent = uint32(gpuBusySum / gpuBusyCount)
+		}
+		out.Nodes = append(out.Nodes, &workerv1.NodeUsage{
+			Name:                node.Name,
+			CpuM:                value(s.Node.cpu()) / 1e6,
+			MemoryMb:            value(s.Node.memory()) >> 20,
+			AllocatableCpuM:     uint64(allocatable.Cpu().MilliValue()),
+			AllocatableMemoryMb: uint64(allocatable.Memory().Value() >> 20),
+			FsUsedMb:            value(s.Node.fsUsed()) >> 20,
+			FsCapacityMb:        value(s.Node.fsCapacity()) >> 20,
+			GpuCount:            gpuCount,
+			GpuUsed:             gpuUsed,
+			GpuBusyPercent:      gpuBusyPercent,
+			GpuMemoryUsedMb:     gpuMemUsed >> 20,
+			GpuMemoryTotalMb:    gpuMemTotal >> 20,
+		})
 	}
 	for _, v := range volumes {
 		out.Volumes = append(out.Volumes, v)
 	}
 	d.sample.at, d.sample.traffic = now, traffic
-	return out, nil
+	return out
 }
 
 func (n nodeStats) cpu() *uint64 {
@@ -195,6 +317,20 @@ func (n nodeStats) memory() *uint64 {
 		return nil
 	}
 	return n.Memory.WorkingSetBytes
+}
+
+func (n nodeStats) fsUsed() *uint64 {
+	if n.Fs == nil {
+		return nil
+	}
+	return n.Fs.UsedBytes
+}
+
+func (n nodeStats) fsCapacity() *uint64 {
+	if n.Fs == nil {
+		return nil
+	}
+	return n.Fs.CapacityBytes
 }
 
 // pod and claim are what the watched cache holds of the worker's own.

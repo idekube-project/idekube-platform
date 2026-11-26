@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +37,13 @@ type NodeUsageOut struct {
 	MemoryMB            int64     `json:"memory_mb"`
 	AllocatableCPUm     int64     `json:"allocatable_cpu_m"`
 	AllocatableMemoryMB int64     `json:"allocatable_memory_mb"`
+	FsUsedMB            int64     `json:"fs_used_mb"`
+	FsCapacityMB        int64     `json:"fs_capacity_mb"`
+	GPUCount            int32     `json:"gpu_count"`
+	GPUUsed             int32     `json:"gpu_used"`
+	GPUBusyPercent      int32     `json:"gpu_busy_percent"`
+	GPUMemoryUsedMB     int64     `json:"gpu_memory_used_mb"`
+	GPUMemoryTotalMB    int64     `json:"gpu_memory_total_mb"`
 	At                  time.Time `json:"at"`
 }
 
@@ -47,11 +56,13 @@ type WorkspaceUsageOut struct {
 	CPUm     int64  `json:"cpu_m"`
 	MemoryMB int64  `json:"memory_mb"`
 	// What it may use at most.
-	LimitCPUm     int64     `json:"limit_cpu_m"`
-	LimitMemoryMB int64     `json:"limit_memory_mb"`
-	RxBps         int64     `json:"rx_bps" doc:"Bytes received per second over the last minute."`
-	TxBps         int64     `json:"tx_bps" doc:"Bytes sent per second over the last minute."`
-	At            time.Time `json:"at"`
+	LimitCPUm      int64     `json:"limit_cpu_m"`
+	LimitMemoryMB  int64     `json:"limit_memory_mb"`
+	RxBps          int64     `json:"rx_bps" doc:"Bytes received per second over the last minute."`
+	TxBps          int64     `json:"tx_bps" doc:"Bytes sent per second over the last minute."`
+	GPUBusyPercent int32     `json:"gpu_busy_percent"`
+	GPUMemoryMB    int64     `json:"gpu_memory_mb"`
+	At             time.Time `json:"at"`
 }
 
 type VolumeUsageOut struct {
@@ -68,12 +79,14 @@ type VolumeUsageOut struct {
 // WorkspaceUsed is what one workspace uses now; empty when it does not run or its
 // worker does not tell.
 type WorkspaceUsed struct {
-	Measured bool      `json:"measured" doc:"Whether its worker said lately what it uses."`
-	CPUm     int64     `json:"cpu_m"`
-	MemoryMB int64     `json:"memory_mb"`
-	RxBps    int64     `json:"rx_bps"`
-	TxBps    int64     `json:"tx_bps"`
-	At       time.Time `json:"at"`
+	Measured       bool      `json:"measured" doc:"Whether its worker said lately what it uses."`
+	CPUm           int64     `json:"cpu_m"`
+	MemoryMB       int64     `json:"memory_mb"`
+	RxBps          int64     `json:"rx_bps"`
+	TxBps          int64     `json:"tx_bps"`
+	GPUBusyPercent int32     `json:"gpu_busy_percent"`
+	GPUMemoryMB    int64     `json:"gpu_memory_mb"`
+	At             time.Time `json:"at"`
 }
 
 // UsagePoint is one value of a series at a time, in seconds since the epoch.
@@ -84,6 +97,7 @@ type UsagePoint struct {
 
 type UsageSeries struct {
 	Worker string       `json:"worker"`
+	Node   string       `json:"node,omitempty"`
 	Points []UsagePoint `json:"points"`
 }
 
@@ -95,6 +109,66 @@ var queries = map[string]string{
 	"workspaces": `count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores))`,
 	"network": `sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second)` +
 		` + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second))`,
+	"storage": `sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes))` +
+		` or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes))`,
+	"gpu": `avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent))` +
+		` or avg by (worker) (max by (worker, gpu, Hostname) (DCGM_FI_DEV_GPU_UTIL))`,
+}
+
+// safeLabel matches Kubernetes node and worker names to prevent PromQL injection.
+var safeLabel = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+func historyQuery(of, workerName, nodeName string) (string, error) {
+	if workerName != "" && !safeLabel.MatchString(workerName) {
+		return "", apierr.Invalid("worker: invalid label value")
+	}
+	if nodeName != "" && !safeLabel.MatchString(nodeName) {
+		return "", apierr.Invalid("node: invalid label value")
+	}
+	if nodeName == "" && workerName == "" {
+		return queries[of], nil
+	}
+	var matchers []string
+	if workerName != "" {
+		matchers = append(matchers, fmt.Sprintf(`worker=%q`, workerName))
+	}
+	if nodeName != "" {
+		matchers = append(matchers, fmt.Sprintf(`node=%q`, nodeName))
+	}
+	sel := "{" + strings.Join(matchers, ",") + "}"
+	if nodeName != "" {
+		switch of {
+		case "cpu":
+			return fmt.Sprintf(`max by (worker, node) (idekube_node_cpu_cores%s)`, sel), nil
+		case "memory":
+			return fmt.Sprintf(`max by (worker, node) (idekube_node_memory_bytes%s)`, sel), nil
+		case "storage":
+			return fmt.Sprintf(`max by (worker, node) (idekube_node_fs_used_bytes%s)`, sel), nil
+		case "gpu":
+			dcgmSel := fmt.Sprintf(`Hostname=%q`, nodeName)
+			if workerName != "" {
+				dcgmSel = fmt.Sprintf(`worker=%q,%s`, workerName, dcgmSel)
+			}
+			return fmt.Sprintf(`max by (worker, node) (idekube_node_gpu_busy_percent%s) or avg by (worker, Hostname) (DCGM_FI_DEV_GPU_UTIL{%s})`, sel, dcgmSel), nil
+		default:
+			return "", apierr.Invalid("of: %q is not available per node", of)
+		}
+	}
+	switch of {
+	case "cpu":
+		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_cpu_cores%s))`, sel), nil
+	case "memory":
+		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_memory_bytes%s))`, sel), nil
+	case "workspaces":
+		return fmt.Sprintf(`count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores%s))`, sel), nil
+	case "network":
+		return fmt.Sprintf(`sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second%s) + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second%s))`, sel, sel), nil
+	case "storage":
+		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes%s)) or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes%s))`, sel, sel), nil
+	case "gpu":
+		return fmt.Sprintf(`avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent%s)) or avg by (worker) (max by (worker, gpu, Hostname) (DCGM_FI_DEV_GPU_UTIL%s))`, sel, sel), nil
+	}
+	return queries[of], nil
 }
 
 var spans = map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
@@ -304,18 +378,22 @@ func (o *Observability) routes(a *api.API) {
 			for i, n := range rows {
 				out[i] = NodeUsageOut{
 					Worker: n.WorkerName, WorkerTitle: n.WorkerTitle, Name: n.Name, CPUm: n.CPUm, MemoryMB: n.MemoryMB,
-					AllocatableCPUm: n.AllocatableCpuM, AllocatableMemoryMB: n.AllocatableMemoryMb, At: n.At,
+					AllocatableCPUm: n.AllocatableCpuM, AllocatableMemoryMB: n.AllocatableMemoryMb,
+					FsUsedMB: n.FsUsedMb, FsCapacityMB: n.FsCapacityMb,
+					GPUCount: n.GpuCount, GPUUsed: n.GpuUsed, GPUBusyPercent: n.GpuBusyPercent,
+					GPUMemoryUsedMB: n.GpuMemoryUsedMb, GPUMemoryTotalMB: n.GpuMemoryTotalMb,
+					At: n.At,
 				}
 			}
 			return api.Reply(out), err
 		})
 
 	top := op(http.MethodGet, "/v1/usage/workspaces", "list_workspace_usage")
-	top.Description = "The running workspaces that use the most CPU or memory."
+	top.Description = "The running workspaces that use the most CPU, memory or GPU."
 	api.Register(a, top, api.Require(worker.Read),
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkerID string `query:"worker_id" format:"uuid" doc:"Of one worker; every worker when empty."`
-			By       string `query:"by" enum:"cpu,memory" default:"cpu"`
+			By       string `query:"by" enum:"cpu,memory,gpu" default:"cpu"`
 			Limit    int32  `query:"limit" minimum:"1" maximum:"100" default:"20"`
 		},
 		) (*api.Body[[]WorkspaceUsageOut], error) {
@@ -333,7 +411,7 @@ func (o *Observability) routes(a *api.API) {
 				out[i] = WorkspaceUsageOut{
 					ID: w.WorkspaceID, Name: w.Name, TeamID: w.TeamID.String(), TeamName: w.TeamName, Worker: w.WorkerName,
 					CPUm: w.CPUm, MemoryMB: w.MemoryMB, LimitCPUm: int64(w.LimitCpuM), LimitMemoryMB: int64(w.LimitMemoryMb),
-					RxBps: w.RxBps, TxBps: w.TxBps, At: w.At,
+					RxBps: w.RxBps, TxBps: w.TxBps, GPUBusyPercent: w.GpuBusyPercent, GPUMemoryMB: w.GpuMemoryMb, At: w.At,
 				}
 			}
 			return api.Reply(out), err
@@ -382,20 +460,37 @@ func (o *Observability) routes(a *api.API) {
 			}
 			out := WorkspaceUsed{}
 			if row.At != nil && time.Since(*row.At) < fresh {
-				out = WorkspaceUsed{Measured: true, CPUm: *row.CPUm, MemoryMB: *row.MemoryMB, RxBps: *row.RxBps, TxBps: *row.TxBps, At: *row.At}
+				var gpuBusy int32
+				var gpuMem int64
+				if row.GpuBusyPercent != nil {
+					gpuBusy = *row.GpuBusyPercent
+				}
+				if row.GpuMemoryMb != nil {
+					gpuMem = *row.GpuMemoryMb
+				}
+				out = WorkspaceUsed{
+					Measured: true, CPUm: *row.CPUm, MemoryMB: *row.MemoryMB, RxBps: *row.RxBps, TxBps: *row.TxBps,
+					GPUBusyPercent: gpuBusy, GPUMemoryMB: gpuMem, At: *row.At,
+				}
 			}
 			return api.Reply(out), nil
 		})
 
 	history := op(http.MethodGet, "/v1/usage/history", "get_usage_history")
-	history.Description = "How a measure of every worker went over a span, from the Prometheus the settings name."
+	history.Description = "How a measure of every worker or a node went over a span, from the Prometheus the settings name."
 	api.Register(a, history, api.Require(worker.Read),
 		func(ctx context.Context, _ *api.Request, in *struct {
-			Of   string `query:"of" enum:"cpu,memory,workspaces,network"`
-			Span string `query:"span" enum:"1h,6h,24h,7d" default:"24h"`
+			Of     string `query:"of" enum:"cpu,memory,workspaces,network,storage,gpu"`
+			Span   string `query:"span" enum:"1h,6h,24h,7d" default:"24h"`
+			Worker string `query:"worker" doc:"Optional worker name filter."`
+			Node   string `query:"node" doc:"Optional node name for per-node time series."`
 		},
 		) (*api.Body[[]UsageSeries], error) {
-			out, err := o.history(ctx, queries[in.Of], spans[in.Span])
+			q, err := historyQuery(in.Of, in.Worker, in.Node)
+			if err != nil {
+				return nil, err
+			}
+			out, err := o.history(ctx, q, spans[in.Span])
 			return api.Reply(out), err
 		})
 }
@@ -509,7 +604,11 @@ func (p *promHistory) fetch(ctx context.Context, base, query string, span time.D
 	}
 	out := make([]UsageSeries, 0, len(said.Data.Result))
 	for _, result := range said.Data.Result {
-		s := UsageSeries{Worker: result.Metric["worker"], Points: make([]UsagePoint, 0, len(result.Values))}
+		s := UsageSeries{
+			Worker: result.Metric["worker"],
+			Node:   cmp.Or(result.Metric["node"], result.Metric["Hostname"]),
+			Points: make([]UsagePoint, 0, len(result.Values)),
+		}
 		for _, v := range result.Values {
 			at, _ := v[0].(float64)
 			text, _ := v[1].(string)

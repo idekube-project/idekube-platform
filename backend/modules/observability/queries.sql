@@ -1,12 +1,14 @@
 -- name: RecordWorkspaces :exec
 -- What a worker's agent said its running workspaces use; a workspace of
 -- another worker, or gone, is left out.
-INSERT INTO observability_workspaces (workspace_id, worker_id, at, cpu_m, memory_mb, rx_bps, tx_bps)
-SELECT w.id, w.worker_id, @at, u.cpu_m, u.memory_mb, u.rx_bps, u.tx_bps
-FROM jsonb_to_recordset(@rows::jsonb) AS u(id text, cpu_m bigint, memory_mb bigint, rx_bps bigint, tx_bps bigint)
+INSERT INTO observability_workspaces (workspace_id, worker_id, at, cpu_m, memory_mb, rx_bps, tx_bps, gpu_busy_percent, gpu_memory_mb)
+SELECT w.id, w.worker_id, @at, u.cpu_m, u.memory_mb, u.rx_bps, u.tx_bps, u.gpu_busy_percent, u.gpu_memory_mb
+FROM jsonb_to_recordset(@rows::jsonb)
+    AS u(id text, cpu_m bigint, memory_mb bigint, rx_bps bigint, tx_bps bigint, gpu_busy_percent integer, gpu_memory_mb bigint)
 JOIN workspaces w ON w.id = u.id AND w.worker_id = @worker_id
 ON CONFLICT (workspace_id) DO UPDATE SET worker_id = excluded.worker_id, at = excluded.at, cpu_m = excluded.cpu_m,
-    memory_mb = excluded.memory_mb, rx_bps = excluded.rx_bps, tx_bps = excluded.tx_bps
+    memory_mb = excluded.memory_mb, rx_bps = excluded.rx_bps, tx_bps = excluded.tx_bps,
+    gpu_busy_percent = excluded.gpu_busy_percent, gpu_memory_mb = excluded.gpu_memory_mb
 WHERE observability_workspaces.at <= excluded.at;
 
 -- name: RecordVolumes :exec
@@ -18,12 +20,19 @@ ON CONFLICT (volume_id) DO UPDATE SET at = excluded.at, used_mb = excluded.used_
 WHERE observability_volumes.at <= excluded.at;
 
 -- name: RecordNodes :exec
-INSERT INTO observability_nodes (worker_id, name, at, cpu_m, memory_mb, allocatable_cpu_m, allocatable_memory_mb)
-SELECT @worker_id, u.name, @at, u.cpu_m, u.memory_mb, u.allocatable_cpu_m, u.allocatable_memory_mb
+INSERT INTO observability_nodes (worker_id, name, at, cpu_m, memory_mb, allocatable_cpu_m, allocatable_memory_mb,
+    fs_used_mb, fs_capacity_mb, gpu_count, gpu_used, gpu_busy_percent, gpu_memory_used_mb, gpu_memory_total_mb)
+SELECT @worker_id, u.name, @at, u.cpu_m, u.memory_mb, u.allocatable_cpu_m, u.allocatable_memory_mb,
+    u.fs_used_mb, u.fs_capacity_mb, u.gpu_count, u.gpu_used, u.gpu_busy_percent, u.gpu_memory_used_mb, u.gpu_memory_total_mb
 FROM jsonb_to_recordset(@rows::jsonb)
-    AS u(name text, cpu_m bigint, memory_mb bigint, allocatable_cpu_m bigint, allocatable_memory_mb bigint)
+    AS u(name text, cpu_m bigint, memory_mb bigint, allocatable_cpu_m bigint, allocatable_memory_mb bigint,
+         fs_used_mb bigint, fs_capacity_mb bigint, gpu_count integer, gpu_used integer, gpu_busy_percent integer,
+         gpu_memory_used_mb bigint, gpu_memory_total_mb bigint)
 ON CONFLICT (worker_id, name) DO UPDATE SET at = excluded.at, cpu_m = excluded.cpu_m, memory_mb = excluded.memory_mb,
-    allocatable_cpu_m = excluded.allocatable_cpu_m, allocatable_memory_mb = excluded.allocatable_memory_mb
+    allocatable_cpu_m = excluded.allocatable_cpu_m, allocatable_memory_mb = excluded.allocatable_memory_mb,
+    fs_used_mb = excluded.fs_used_mb, fs_capacity_mb = excluded.fs_capacity_mb,
+    gpu_count = excluded.gpu_count, gpu_used = excluded.gpu_used, gpu_busy_percent = excluded.gpu_busy_percent,
+    gpu_memory_used_mb = excluded.gpu_memory_used_mb, gpu_memory_total_mb = excluded.gpu_memory_total_mb
 WHERE observability_nodes.at <= excluded.at;
 
 -- name: ForgetWorkspaces :exec
@@ -64,7 +73,7 @@ JOIN teams t ON t.id = w.team_id
 JOIN workers k ON k.id = o.worker_id
 WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
   AND (sqlc.narg(worker_id)::uuid IS NULL OR o.worker_id = sqlc.narg(worker_id))
-ORDER BY CASE WHEN @by::text = 'memory' THEN o.memory_mb ELSE o.cpu_m END DESC
+ORDER BY CASE WHEN @by::text = 'memory' THEN o.memory_mb WHEN @by::text = 'gpu' THEN o.gpu_busy_percent::bigint ELSE o.cpu_m END DESC
 LIMIT @lim;
 
 -- name: FullVolumes :many
@@ -88,14 +97,18 @@ SELECT * FROM observability_volumes WHERE volume_id = ANY(@ids::text[]);
 -- name: Fresh :many
 -- Everything measured lately, for the metrics.
 SELECT 'workspace'::text AS kind, o.workspace_id AS id, k.name AS worker, w.team_id::text AS team,
-    o.cpu_m AS a, o.memory_mb AS b, o.rx_bps AS c, o.tx_bps AS d
+    o.cpu_m AS a, o.memory_mb AS b, o.rx_bps AS c, o.tx_bps AS d,
+    o.gpu_busy_percent::bigint AS e, o.gpu_memory_mb AS f, 0::bigint AS g, 0::bigint AS h,
+    0::bigint AS i, 0::bigint AS j, 0::bigint AS k
 FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id JOIN workers k ON k.id = o.worker_id
 WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
 UNION ALL
-SELECT 'volume', o.volume_id, k.name, v.team_id::text, o.used_mb, o.capacity_mb, 0, 0
+SELECT 'volume', o.volume_id, k.name, v.team_id::text, o.used_mb, o.capacity_mb, 0, 0, 0, 0, 0, 0, 0, 0, 0
 FROM observability_volumes o JOIN volumes v ON v.id = o.volume_id JOIN workers k ON k.id = o.worker_id
 UNION ALL
-SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb
+SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb,
+    n.fs_used_mb, n.fs_capacity_mb, n.gpu_count::bigint, n.gpu_used::bigint, n.gpu_busy_percent::bigint,
+    n.gpu_memory_used_mb, n.gpu_memory_total_mb
 FROM observability_nodes n JOIN workers k ON k.id = n.worker_id
 WHERE n.at > now() - make_interval(secs => @fresh_s::double precision);
 

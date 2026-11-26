@@ -324,8 +324,17 @@ type NodeUsage struct {
 	// What it can give to pods in all.
 	AllocatableCpuM     uint64 `protobuf:"varint,4,opt,name=allocatable_cpu_m,json=allocatableCpuM,proto3" json:"allocatable_cpu_m,omitempty"`
 	AllocatableMemoryMb uint64 `protobuf:"varint,5,opt,name=allocatable_memory_mb,json=allocatableMemoryMb,proto3" json:"allocatable_memory_mb,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Root filesystem usage on the node, in MiB; 0 when unavailable.
+	FsUsedMb     uint64 `protobuf:"varint,6,opt,name=fs_used_mb,json=fsUsedMb,proto3" json:"fs_used_mb,omitempty"`
+	FsCapacityMb uint64 `protobuf:"varint,7,opt,name=fs_capacity_mb,json=fsCapacityMb,proto3" json:"fs_capacity_mb,omitempty"`
+	// Accelerators (GPUs) on the node and their utilization, when available.
+	GpuCount         uint32 `protobuf:"varint,8,opt,name=gpu_count,json=gpuCount,proto3" json:"gpu_count,omitempty"`
+	GpuUsed          uint32 `protobuf:"varint,9,opt,name=gpu_used,json=gpuUsed,proto3" json:"gpu_used,omitempty"`
+	GpuBusyPercent   uint32 `protobuf:"varint,10,opt,name=gpu_busy_percent,json=gpuBusyPercent,proto3" json:"gpu_busy_percent,omitempty"`
+	GpuMemoryUsedMb  uint64 `protobuf:"varint,11,opt,name=gpu_memory_used_mb,json=gpuMemoryUsedMb,proto3" json:"gpu_memory_used_mb,omitempty"`
+	GpuMemoryTotalMb uint64 `protobuf:"varint,12,opt,name=gpu_memory_total_mb,json=gpuMemoryTotalMb,proto3" json:"gpu_memory_total_mb,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *NodeUsage) Reset() {
@@ -393,6 +402,55 @@ func (x *NodeUsage) GetAllocatableMemoryMb() uint64 {
 	return 0
 }
 
+func (x *NodeUsage) GetFsUsedMb() uint64 {
+	if x != nil {
+		return x.FsUsedMb
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetFsCapacityMb() uint64 {
+	if x != nil {
+		return x.FsCapacityMb
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetGpuCount() uint32 {
+	if x != nil {
+		return x.GpuCount
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetGpuUsed() uint32 {
+	if x != nil {
+		return x.GpuUsed
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetGpuBusyPercent() uint32 {
+	if x != nil {
+		return x.GpuBusyPercent
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetGpuMemoryUsedMb() uint64 {
+	if x != nil {
+		return x.GpuMemoryUsedMb
+	}
+	return 0
+}
+
+func (x *NodeUsage) GetGpuMemoryTotalMb() uint64 {
+	if x != nil {
+		return x.GpuMemoryTotalMb
+	}
+	return 0
+}
+
 var File_idekube_worker_v1_usage_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_usage_proto_rawDesc = "" +
@@ -421,13 +479,22 @@ const file_idekube_worker_v1_usage_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\aused_mb\x18\x02 \x01(\x04R\x06usedMb\x12\x1f\n" +
 	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
-	"capacityMb\"\xb1\x01\n" +
+	"capacityMb\"\xb3\x03\n" +
 	"\tNodeUsage\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x13\n" +
 	"\x05cpu_m\x18\x02 \x01(\x04R\x04cpuM\x12\x1b\n" +
 	"\tmemory_mb\x18\x03 \x01(\x04R\bmemoryMb\x12*\n" +
 	"\x11allocatable_cpu_m\x18\x04 \x01(\x04R\x0fallocatableCpuM\x122\n" +
-	"\x15allocatable_memory_mb\x18\x05 \x01(\x04R\x13allocatableMemoryMbBTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
+	"\x15allocatable_memory_mb\x18\x05 \x01(\x04R\x13allocatableMemoryMb\x12\x1c\n" +
+	"\n" +
+	"fs_used_mb\x18\x06 \x01(\x04R\bfsUsedMb\x12$\n" +
+	"\x0efs_capacity_mb\x18\a \x01(\x04R\ffsCapacityMb\x12\x1b\n" +
+	"\tgpu_count\x18\b \x01(\rR\bgpuCount\x12\x19\n" +
+	"\bgpu_used\x18\t \x01(\rR\agpuUsed\x12(\n" +
+	"\x10gpu_busy_percent\x18\n" +
+	" \x01(\rR\x0egpuBusyPercent\x12+\n" +
+	"\x12gpu_memory_used_mb\x18\v \x01(\x04R\x0fgpuMemoryUsedMb\x12-\n" +
+	"\x13gpu_memory_total_mb\x18\f \x01(\x04R\x10gpuMemoryTotalMbBTZRgithub.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_idekube_worker_v1_usage_proto_rawDescOnce sync.Once

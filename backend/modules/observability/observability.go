@@ -105,11 +105,13 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 	at := time.Unix(u.At, 0)
 	window := max(float64(u.WindowS), 1)
 	type ws struct {
-		ID       string `json:"id"`
-		CPUm     uint64 `json:"cpu_m"`
-		MemoryMB uint64 `json:"memory_mb"`
-		RxBps    uint64 `json:"rx_bps"`
-		TxBps    uint64 `json:"tx_bps"`
+		ID             string `json:"id"`
+		CPUm           uint64 `json:"cpu_m"`
+		MemoryMB       uint64 `json:"memory_mb"`
+		RxBps          uint64 `json:"rx_bps"`
+		TxBps          uint64 `json:"tx_bps"`
+		GPUBusyPercent uint32 `json:"gpu_busy_percent"`
+		GPUMemoryMB    uint64 `json:"gpu_memory_mb"`
 	}
 	type vol struct {
 		ID         string `json:"id"`
@@ -122,10 +124,30 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		MemoryMB            uint64 `json:"memory_mb"`
 		AllocatableCPUm     uint64 `json:"allocatable_cpu_m"`
 		AllocatableMemoryMB uint64 `json:"allocatable_memory_mb"`
+		FsUsedMB            uint64 `json:"fs_used_mb"`
+		FsCapacityMB        uint64 `json:"fs_capacity_mb"`
+		GPUCount            uint32 `json:"gpu_count"`
+		GPUUsed             uint32 `json:"gpu_used"`
+		GPUBusyPercent      uint32 `json:"gpu_busy_percent"`
+		GPUMemoryUsedMB     uint64 `json:"gpu_memory_used_mb"`
+		GPUMemoryTotalMB    uint64 `json:"gpu_memory_total_mb"`
 	}
 	workspaces := make([]ws, len(u.Workspaces))
 	for i, w := range u.Workspaces {
-		workspaces[i] = ws{w.Id, w.CpuM, w.MemoryMb, uint64(float64(w.NetworkRxBytes) / window), uint64(float64(w.NetworkTxBytes) / window)}
+		var busySum, memSum uint64
+		for _, a := range w.Accelerators {
+			busySum += uint64(a.BusyPercent)
+			memSum += a.MemoryMb
+		}
+		var busyPct uint32
+		if len(w.Accelerators) > 0 {
+			busyPct = uint32(busySum / uint64(len(w.Accelerators)))
+		}
+		workspaces[i] = ws{
+			w.Id, w.CpuM, w.MemoryMb,
+			uint64(float64(w.NetworkRxBytes) / window), uint64(float64(w.NetworkTxBytes) / window),
+			busyPct, memSum,
+		}
 	}
 	volumes := make([]vol, len(u.Volumes))
 	for i, v := range u.Volumes {
@@ -133,7 +155,10 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 	}
 	nodes := make([]node, len(u.Nodes))
 	for i, n := range u.Nodes {
-		nodes[i] = node{n.Name, n.CpuM, n.MemoryMb, n.AllocatableCpuM, n.AllocatableMemoryMb}
+		nodes[i] = node{
+			n.Name, n.CpuM, n.MemoryMb, n.AllocatableCpuM, n.AllocatableMemoryMb,
+			n.FsUsedMb, n.FsCapacityMb, n.GpuCount, n.GpuUsed, n.GpuBusyPercent, n.GpuMemoryUsedMb, n.GpuMemoryTotalMb,
+		}
 	}
 	rows := func(v any) json.RawMessage {
 		raw, _ := json.Marshal(v)
@@ -252,6 +277,7 @@ func newCollector(fetch func(context.Context) ([]store.FreshRow, error)) *collec
 
 var (
 	workspaceLabels = []string{"worker", "workspace", "team"}
+	nodeLabels      = []string{"worker", "node"}
 	descs           = map[string][]*prometheus.Desc{
 		"workspace": {
 			prometheus.NewDesc("idekube_workspace_cpu_cores", "CPU a workspace uses.", workspaceLabels, nil),
@@ -259,15 +285,30 @@ var (
 			prometheus.NewDesc("idekube_workspace_network_receive_bytes_per_second", "What a workspace received, per second over the last minute.", workspaceLabels, nil),
 			prometheus.NewDesc("idekube_workspace_network_transmit_bytes_per_second", "What a workspace sent, per second over the last minute.", workspaceLabels, nil),
 		},
+		"workspace_gpu": {
+			prometheus.NewDesc("idekube_workspace_gpu_busy_percent", "Average GPU utilization of a workspace, in percent.", workspaceLabels, nil),
+			prometheus.NewDesc("idekube_workspace_gpu_memory_bytes", "GPU memory used by a workspace.", workspaceLabels, nil),
+		},
 		"volume": {
 			prometheus.NewDesc("idekube_volume_used_bytes", "What a volume holds, as last measured while mounted.", []string{"worker", "volume", "team"}, nil),
 			prometheus.NewDesc("idekube_volume_capacity_bytes", "What a volume may hold.", []string{"worker", "volume", "team"}, nil),
 		},
 		"node": {
-			prometheus.NewDesc("idekube_node_cpu_cores", "CPU a node of a worker uses.", []string{"worker", "node"}, nil),
-			prometheus.NewDesc("idekube_node_memory_bytes", "Memory a node of a worker uses.", []string{"worker", "node"}, nil),
-			prometheus.NewDesc("idekube_node_allocatable_cpu_cores", "CPU a node of a worker can give to pods.", []string{"worker", "node"}, nil),
-			prometheus.NewDesc("idekube_node_allocatable_memory_bytes", "Memory a node of a worker can give to pods.", []string{"worker", "node"}, nil),
+			prometheus.NewDesc("idekube_node_cpu_cores", "CPU a node of a worker uses.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_memory_bytes", "Memory a node of a worker uses.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_allocatable_cpu_cores", "CPU a node of a worker can give to pods.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_allocatable_memory_bytes", "Memory a node of a worker can give to pods.", nodeLabels, nil),
+		},
+		"node_fs": {
+			prometheus.NewDesc("idekube_node_fs_used_bytes", "Root filesystem bytes used on a node.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_fs_capacity_bytes", "Root filesystem capacity in bytes on a node.", nodeLabels, nil),
+		},
+		"node_gpu": {
+			prometheus.NewDesc("idekube_node_gpu_count", "Total allocatable GPUs on a node.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_gpu_used", "GPUs currently allocated or active on a node.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_gpu_busy_percent", "Average GPU utilization on a node, in percent.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_gpu_memory_used_bytes", "GPU memory used on a node.", nodeLabels, nil),
+			prometheus.NewDesc("idekube_node_gpu_memory_total_bytes", "Total GPU memory on a node.", nodeLabels, nil),
 		},
 	}
 )
@@ -316,18 +357,42 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	const mb = 1 << 20
 	for _, r := range rows {
-		d := descs[r.Kind]
 		labels := []string{r.Worker, r.ID, r.Team}
-		values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
 		switch r.Kind {
+		case "workspace":
+			values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
+			for i, desc := range descs["workspace"] {
+				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+			}
+			if r.E > 0 || r.F > 0 {
+				gpuVals := []float64{float64(r.E), float64(r.F) * mb}
+				for i, desc := range descs["workspace_gpu"] {
+					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], labels...)
+				}
+			}
 		case "volume":
-			values = []float64{float64(r.A) * mb, float64(r.B) * mb}
+			values := []float64{float64(r.A) * mb, float64(r.B) * mb}
+			for i, desc := range descs["volume"] {
+				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+			}
 		case "node":
-			labels = labels[:2]
-			values = []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C) / 1000, float64(r.D) * mb}
-		}
-		for i, desc := range d {
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+			nl := labels[:2]
+			values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C) / 1000, float64(r.D) * mb}
+			for i, desc := range descs["node"] {
+				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], nl...)
+			}
+			if r.F > 0 {
+				fsVals := []float64{float64(r.E) * mb, float64(r.F) * mb}
+				for i, desc := range descs["node_fs"] {
+					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, fsVals[i], nl...)
+				}
+			}
+			if r.G > 0 || r.I > 0 || r.K > 0 {
+				gpuVals := []float64{float64(r.G), float64(r.H), float64(r.I), float64(r.J) * mb, float64(r.K) * mb}
+				for i, desc := range descs["node_gpu"] {
+					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], nl...)
+				}
+			}
 		}
 	}
 }

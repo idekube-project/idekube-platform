@@ -1964,7 +1964,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description How a measure of every worker went over a span, from the Prometheus the settings name. */
+        /** @description How a measure of every worker or a node went over a span, from the Prometheus the settings name. */
         get: operations["get_usage_history"];
         put?: never;
         post?: never;
@@ -2015,7 +2015,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The running workspaces that use the most CPU or memory. */
+        /** @description The running workspaces that use the most CPU, memory or GPU. */
         get: operations["list_workspace_usage"];
         put?: never;
         post?: never;
@@ -4283,6 +4283,20 @@ export interface components {
             /** Format: int64 */
             cpu_m: number;
             /** Format: int64 */
+            fs_capacity_mb: number;
+            /** Format: int64 */
+            fs_used_mb: number;
+            /** Format: int32 */
+            gpu_busy_percent: number;
+            /** Format: int32 */
+            gpu_count: number;
+            /** Format: int64 */
+            gpu_memory_total_mb: number;
+            /** Format: int64 */
+            gpu_memory_used_mb: number;
+            /** Format: int32 */
+            gpu_used: number;
+            /** Format: int64 */
             memory_mb: number;
             name: string;
             worker: string;
@@ -5156,6 +5170,7 @@ export interface components {
             value: number;
         };
         UsageSeries: {
+            node?: string;
             points: components["schemas"]["UsagePoint"][];
             worker: string;
         };
@@ -5686,6 +5701,10 @@ export interface components {
             at: string;
             /** Format: int64 */
             cpu_m: number;
+            /** Format: int32 */
+            gpu_busy_percent: number;
+            /** Format: int64 */
+            gpu_memory_mb: number;
             id: string;
             /** Format: int64 */
             limit_cpu_m: number;
@@ -5713,6 +5732,10 @@ export interface components {
             at: string;
             /** Format: int64 */
             cpu_m: number;
+            /** Format: int32 */
+            gpu_busy_percent: number;
+            /** Format: int64 */
+            gpu_memory_mb: number;
             /** @description Whether its worker said lately what it uses. */
             measured: boolean;
             /** Format: int64 */
@@ -11987,8 +12010,12 @@ export interface operations {
     get_usage_history: {
         parameters: {
             query?: {
-                of?: "cpu" | "memory" | "workspaces" | "network";
+                of?: "cpu" | "memory" | "workspaces" | "network" | "storage" | "gpu";
                 span?: "1h" | "6h" | "24h" | "7d";
+                /** @description Optional worker name filter. */
+                worker?: string;
+                /** @description Optional node name for per-node time series. */
+                node?: string;
             };
             header?: never;
             path?: never;
@@ -12110,7 +12137,7 @@ export interface operations {
             query?: {
                 /** @description Of one worker; every worker when empty. */
                 worker_id?: string;
-                by?: "cpu" | "memory";
+                by?: "cpu" | "memory" | "gpu";
                 limit?: number;
             };
             header?: never;
@@ -15644,9 +15671,9 @@ export const pathsV1RequestsGetParametersQueryStatusValues: ReadonlyArray<Flatte
 export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];
 export const pathsV1TeamsTeam_idRequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams/{team_id}/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TemplatesGetParametersQueryScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/templates"]["get"]["parameters"]["query"]["scope"]> = ["usable", "team", "global", "review", "all"];
-export const pathsV1UsageHistoryGetParametersQueryOfValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["of"]> = ["cpu", "memory", "workspaces", "network"];
+export const pathsV1UsageHistoryGetParametersQueryOfValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["of"]> = ["cpu", "memory", "workspaces", "network", "storage", "gpu"];
 export const pathsV1UsageHistoryGetParametersQuerySpanValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["span"]> = ["1h", "6h", "24h", "7d"];
-export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/workspaces"]["get"]["parameters"]["query"]["by"]> = ["cpu", "memory"];
+export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/workspaces"]["get"]["parameters"]["query"]["by"]> = ["cpu", "memory", "gpu"];
 export const pathsV1VolumesGetParametersQueryArchivedValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/volumes"]["get"]["parameters"]["query"]["archived"]> = ["exclude", "only", "all", ""];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];

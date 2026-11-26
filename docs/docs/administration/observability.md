@@ -45,19 +45,23 @@ Each agent exposes its own metrics on `/metrics`, port 8081, along with the proc
 | `idekube_link_requests_total`, `idekube_link_request_duration_seconds` | | `direction`, `kind`, `result` | As above, from the agent's side: the commands it `served`, the authorizations and sidecar settings it `sent`. |
 | `idekube_gateway_checks_total` | counter | `outcome`, `cached` | Requests the gateway asked the agent about. `outcome` is `allowed`, `denied`, `no_credential`, `not_running`, `unknown_host`, `limited` (too many new credentials from one address) or `unavailable` (the control plane did not answer); `cached` tells whether a remembered decision answered. |
 | `idekube_agent_leading` | gauge | | 1 while the agent leads the worker's agents in its cluster; one agent of a worker at a time. |
-| `idekube_agent_orphan_claims` | gauge | | Claims of volumes the control plane no longer has, found by the last snapshot. They are kept, never removed by the agent: check and remove them yourself once their data is safe. |
+| `idekube_agent_orphan_claims` | gauge | | Claims of volumes the control plane does not know for this worker, found by the last snapshot. The leading agent removes them after the orphan grace period (after orphan workspaces are deleted), never while in maintenance. |
 
-### Usage
+### Resource metrics
 
-Each worker's leading agent tells, every minute, what its running workspaces use (CPU, memory and traffic), what the volumes they mount hold, and what its nodes use of what they can give, as each node's kubelet says through its Summary API. The worker chart grants it `nodes/proxy` (get) for that; `agent.usage: false` takes both the permission and the sampling away, and the worker then tells nothing.
+Each worker's leading agent tells, every minute, what its running workspaces use (CPU, memory, GPU when reported by kubelet, and traffic), what the volumes they mount hold, and what its nodes use of what they can give (CPU, memory, node filesystem storage, and GPU capacity/utilization when present), as each node's kubelet says through its Summary API. The worker chart grants it `nodes/proxy` (get) for that; `agent.usage: false` takes both the permission and the sampling away, and the worker then tells nothing.
 
-The **Usage** page (`worker:read`) shows every worker's nodes, the busiest workspaces and the fullest volumes now; with a Prometheus set, how CPU, memory, running workspaces and traffic went over the last hour to the last week. A workspace's drawer shows what it uses of what it may. The latest values are kept in the database, and exposed by every API server for Prometheus to keep the history of:
+The **Metrics** page (`worker:read`) shows cluster summary panels (CPU, memory, storage when reported, and GPU when GPU nodes or metrics exist), a Grafana-style node dashboard with gauges and expandable per-node history charts, the busiest workspaces, and volume storage usage. With a Prometheus set, it plots cluster and per-node CPU, memory, storage, GPU (from `idekube_node_gpu_busy_percent` or `DCGM_FI_DEV_GPU_UTIL` when DCGM Exporter is scraped), running workspaces and traffic from the last hour to the last week. A workspace's drawer shows what it uses of what it may. The latest values are kept in the database, and exposed by every API server for Prometheus to keep the history of:
 
 | Metric | Labels | Meaning |
 |---|---|---|
 | `idekube_node_cpu_cores`, `idekube_node_memory_bytes` | `worker`, `node` | What a node uses. |
 | `idekube_node_allocatable_cpu_cores`, `idekube_node_allocatable_memory_bytes` | `worker`, `node` | What it can give to pods. |
+| `idekube_node_fs_used_bytes`, `idekube_node_fs_capacity_bytes` | `worker`, `node` | Node filesystem used and capacity. |
+| `idekube_node_gpu_count`, `idekube_node_gpu_used` | `worker`, `node` | Allocatable and allocated GPUs on GPU nodes. |
+| `idekube_node_gpu_busy_percent`, `idekube_node_gpu_memory_used_bytes`, `idekube_node_gpu_memory_total_bytes` | `worker`, `node` | GPU duty cycle and framebuffer memory on GPU nodes. |
 | `idekube_workspace_cpu_cores`, `idekube_workspace_memory_bytes` | `worker`, `workspace`, `team` | What a running workspace uses; memory it cannot give back. |
+| `idekube_workspace_gpu_busy_percent`, `idekube_workspace_gpu_memory_bytes` | `worker`, `workspace`, `team` | GPU duty cycle and framebuffer memory of a GPU workspace. |
 | `idekube_workspace_network_receive_bytes_per_second`, `..._transmit_...` | `worker`, `workspace`, `team` | Its traffic over the last minute. |
 | `idekube_volume_used_bytes`, `idekube_volume_capacity_bytes` | `worker`, `volume`, `team` | What a volume holds, as last measured while mounted, and may hold. |
 
@@ -149,7 +153,7 @@ A record has the time (`at`), the actor (`actor_id`, `actor_name`), the `action`
 | Workspaces | `workspace.create`, `workspace.update`, `workspace.start`, `workspace.stop`, `workspace.delete`, `workspace.forget`, `workspace.require_revision`, `workspace.attach`, `workspace.detach`, `workspace.variable_*` |
 | Clusters | `cluster.create`, `cluster.update`, `cluster.start`, `cluster.stop`, `cluster.delete` |
 | Volumes | `volume.create`, `volume.update`, `volume.recreate`, `volume.delete`, `volume.forget` |
-| Workers | `worker.create`, `worker.update`, `worker.delete`, `worker.rotate_token`, `worker.resume` |
+| Workers | `worker.create`, `worker.update`, `worker.delete`, `worker.rotate_token`, `worker.resume`, `worker.drain` |
 | Network | `network.update`, `network.worker` |
 | Notifications | `notification.announce` |
 | Settings and plugins | `settings.update`, `plugin.enable`, `plugin.disable` |

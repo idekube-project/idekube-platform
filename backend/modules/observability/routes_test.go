@@ -424,3 +424,31 @@ func TestObservabilityHistoryUnset(t *testing.T) {
 		t.Fatalf("expected 409 prometheus_unset, got: %v", err)
 	}
 }
+
+func TestHistoryQueryBuilderAndValidation(t *testing.T) {
+	q, err := historyQuery("storage", "", "")
+	if err != nil || !strings.Contains(q, "idekube_node_fs_used_bytes") || !strings.Contains(q, "idekube_volume_used_bytes") {
+		t.Fatalf("storage query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("gpu", "", "")
+	if err != nil || !strings.Contains(q, "idekube_node_gpu_busy_percent") || !strings.Contains(q, "DCGM_FI_DEV_GPU_UTIL") {
+		t.Fatalf("gpu query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("cpu", "gpu-lab", "node-01")
+	if err != nil || !strings.Contains(q, `worker="gpu-lab"`) || !strings.Contains(q, `node="node-01"`) {
+		t.Fatalf("node cpu query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("gpu", "gpu-lab", "node-01")
+	if err != nil || !strings.Contains(q, `Hostname="node-01"`) {
+		t.Fatalf("node gpu query: %q, err=%v", q, err)
+	}
+	if _, err := historyQuery("workspaces", "", "node-01"); err == nil {
+		t.Fatal("expected error for per-node workspaces query")
+	}
+	if _, err := historyQuery("cpu", `bad"} or 1`, ""); err == nil {
+		t.Fatal("expected error for unsafe worker label")
+	}
+	if _, err := historyQuery("cpu", "", `bad"}`); err == nil {
+		t.Fatal("expected error for unsafe node label")
+	}
+}

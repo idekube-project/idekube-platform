@@ -19,6 +19,9 @@ const { data: used } = useQuery({
   enabled: running,
   refetchInterval: 30_000,
 })
+const showGpu = computed(
+  () => !!used.value && (used.value.gpu_busy_percent > 0 || used.value.gpu_memory_mb > 0),
+)
 </script>
 
 <template>
@@ -36,6 +39,18 @@ const { data: used } = useQuery({
         :used="used.memory_mb"
         :limit="workspace.memory_mb"
         :text="`${memory(used.memory_mb)} / ${memory(workspace.memory_mb)}`"
+      />
+      <Meter
+        v-if="showGpu"
+        class="col-span-2"
+        :label="t('modules.observability.of.gpu')"
+        :used="used.gpu_busy_percent"
+        :limit="100"
+        :text="
+          used.gpu_memory_mb > 0
+            ? `${used.gpu_busy_percent}% · ${memory(used.gpu_memory_mb)}`
+            : `${used.gpu_busy_percent}%`
+        "
       />
     </div>
     <p class="text-muted-foreground text-xs">

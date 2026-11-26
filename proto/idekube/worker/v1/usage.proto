@@ -54,4 +54,13 @@ message NodeUsage {
   // What it can give to pods in all.
   uint64 allocatable_cpu_m = 4;
   uint64 allocatable_memory_mb = 5;
+  // Root filesystem usage on the node, in MiB; 0 when unavailable.
+  uint64 fs_used_mb = 6;
+  uint64 fs_capacity_mb = 7;
+  // Accelerators (GPUs) on the node and their utilization, when available.
+  uint32 gpu_count = 8;
+  uint32 gpu_used = 9;
+  uint32 gpu_busy_percent = 10;
+  uint64 gpu_memory_used_mb = 11;
+  uint64 gpu_memory_total_mb = 12;
 }

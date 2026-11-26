@@ -223,6 +223,13 @@ type ObservabilityNode struct {
 	MemoryMB            int64
 	AllocatableCpuM     int64
 	AllocatableMemoryMb int64
+	FsUsedMb            int64
+	FsCapacityMb        int64
+	GpuCount            int32
+	GpuUsed             int32
+	GpuBusyPercent      int32
+	GpuMemoryUsedMb     int64
+	GpuMemoryTotalMb    int64
 }
 
 type ObservabilityVolume struct {
@@ -235,13 +242,15 @@ type ObservabilityVolume struct {
 }
 
 type ObservabilityWorkspace struct {
-	WorkspaceID string
-	WorkerID    uuid.UUID
-	At          time.Time
-	CPUm        int64
-	MemoryMB    int64
-	RxBps       int64
-	TxBps       int64
+	WorkspaceID    string
+	WorkerID       uuid.UUID
+	At             time.Time
+	CPUm           int64
+	MemoryMB       int64
+	RxBps          int64
+	TxBps          int64
+	GpuBusyPercent int32
+	GpuMemoryMb    int64
 }
 
 type RecoveryCode struct {

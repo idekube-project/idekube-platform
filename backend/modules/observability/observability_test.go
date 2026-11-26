@@ -85,9 +85,10 @@ func TestCollectorCachesAndCoalescesScrapes(t *testing.T) {
 			return nil, errors.New("postgres down")
 		}
 		return []store.FreshRow{
-			{Kind: "workspace", ID: "ws-1", Worker: "w1", Team: "t1", A: cpuVal.Load(), B: 256, C: 100, D: 200},
+			{Kind: "workspace", ID: "ws-1", Worker: "w1", Team: "t1", A: cpuVal.Load(), B: 256, C: 100, D: 200, E: 65, F: 4096},
 			{Kind: "volume", ID: "vol-1", Worker: "w1", Team: "t1", A: 512, B: 1024},
-			{Kind: "node", ID: "node-1", Worker: "w1", A: 1500, B: 4096, C: 4000, D: 8192},
+			{Kind: "node", ID: "node-1", Worker: "w1", A: 1500, B: 4096, C: 4000, D: 8192, E: 20480, F: 102400, G: 2, H: 1, I: 65, J: 4096, K: 16384},
+			{Kind: "node", ID: "node-cpu", Worker: "w1", A: 500, B: 1024, C: 2000, D: 4096},
 		}, nil
 	})
 	c.now = getNow
@@ -121,6 +122,29 @@ func TestCollectorCachesAndCoalescesScrapes(t *testing.T) {
 			})
 			if !ok || v != 4 {
 				t.Errorf("expected node allocatable cpu 4, got %v (ok=%v)", v, ok)
+			}
+			v, ok = findMetric(t, families, "idekube_node_fs_used_bytes", map[string]string{
+				"worker": "w1", "node": "node-1",
+			})
+			if !ok || v != 20480*(1<<20) {
+				t.Errorf("expected node fs used 20480MiB, got %v (ok=%v)", v, ok)
+			}
+			v, ok = findMetric(t, families, "idekube_node_gpu_busy_percent", map[string]string{
+				"worker": "w1", "node": "node-1",
+			})
+			if !ok || v != 65 {
+				t.Errorf("expected node gpu busy 65, got %v (ok=%v)", v, ok)
+			}
+			if _, ok := findMetric(t, families, "idekube_node_gpu_busy_percent", map[string]string{
+				"worker": "w1", "node": "node-cpu",
+			}); ok {
+				t.Errorf("expected no GPU metric for CPU-only node")
+			}
+			v, ok = findMetric(t, families, "idekube_workspace_gpu_busy_percent", map[string]string{
+				"worker": "w1", "workspace": "ws-1", "team": "t1",
+			})
+			if !ok || v != 65 {
+				t.Errorf("expected workspace gpu busy 65, got %v (ok=%v)", v, ok)
 			}
 		})
 	}

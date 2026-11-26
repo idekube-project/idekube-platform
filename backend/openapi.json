@@ -4038,6 +4038,34 @@
             "format": "int64",
             "type": "integer"
           },
+          "fs_capacity_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fs_used_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_busy_percent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gpu_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gpu_memory_total_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_memory_used_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_used": {
+            "format": "int32",
+            "type": "integer"
+          },
           "memory_mb": {
             "format": "int64",
             "type": "integer"
@@ -4060,6 +4088,13 @@
           "memory_mb",
           "allocatable_cpu_m",
           "allocatable_memory_mb",
+          "fs_used_mb",
+          "fs_capacity_mb",
+          "gpu_count",
+          "gpu_used",
+          "gpu_busy_percent",
+          "gpu_memory_used_mb",
+          "gpu_memory_total_mb",
           "at"
         ],
         "type": "object"
@@ -6881,6 +6916,9 @@
       "UsageSeries": {
         "additionalProperties": false,
         "properties": {
+          "node": {
+            "type": "string"
+          },
           "points": {
             "items": {
               "$ref": "#/components/schemas/UsagePoint"
@@ -8627,6 +8665,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "gpu_busy_percent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gpu_memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -8677,6 +8723,8 @@
           "limit_memory_mb",
           "rx_bps",
           "tx_bps",
+          "gpu_busy_percent",
+          "gpu_memory_mb",
           "at"
         ],
         "type": "object"
@@ -8689,6 +8737,14 @@
             "type": "string"
           },
           "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_busy_percent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gpu_memory_mb": {
             "format": "int64",
             "type": "integer"
           },
@@ -8715,6 +8771,8 @@
           "memory_mb",
           "rx_bps",
           "tx_bps",
+          "gpu_busy_percent",
+          "gpu_memory_mb",
           "at"
         ],
         "type": "object"
@@ -16979,7 +17037,7 @@
     },
     "/v1/usage/history": {
       "get": {
-        "description": "How a measure of every worker went over a span, from the Prometheus the settings name.",
+        "description": "How a measure of every worker or a node went over a span, from the Prometheus the settings name.",
         "operationId": "get_usage_history",
         "parameters": [
           {
@@ -16991,7 +17049,9 @@
                 "cpu",
                 "memory",
                 "workspaces",
-                "network"
+                "network",
+                "storage",
+                "gpu"
               ],
               "type": "string"
             }
@@ -17008,6 +17068,26 @@
                 "24h",
                 "7d"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional worker name filter.",
+            "explode": false,
+            "in": "query",
+            "name": "worker",
+            "schema": {
+              "description": "Optional worker name filter.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional node name for per-node time series.",
+            "explode": false,
+            "in": "query",
+            "name": "node",
+            "schema": {
+              "description": "Optional node name for per-node time series.",
               "type": "string"
             }
           }
@@ -17170,7 +17250,7 @@
     },
     "/v1/usage/workspaces": {
       "get": {
-        "description": "The running workspaces that use the most CPU or memory.",
+        "description": "The running workspaces that use the most CPU, memory or GPU.",
         "operationId": "list_workspace_usage",
         "parameters": [
           {
@@ -17192,7 +17272,8 @@
               "default": "cpu",
               "enum": [
                 "cpu",
-                "memory"
+                "memory",
+                "gpu"
               ],
               "type": "string"
             }
