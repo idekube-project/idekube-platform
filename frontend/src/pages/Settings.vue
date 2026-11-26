@@ -27,7 +27,7 @@ const active = useQueryParam('section')
 // Where the platform's sections are listed; a module's say where theirs go.
 const GROUPS: Record<Exclude<SettingsGroup, 'integrations'>, string[]> = {
   general: ['platform', 'logging', 'audit', 'jobs'],
-  access: ['auth', 'security', 'access'],
+  access: ['auth', 'security', 'access', 'mcp'],
   resources: ['teams', 'billing', 'workspaces'],
   infrastructure: ['worker', 'object_storage'],
 }

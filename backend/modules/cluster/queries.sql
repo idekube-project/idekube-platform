@@ -21,6 +21,8 @@ SELECT * FROM cluster_clusters
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
+  AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'
+       OR description ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
 
@@ -28,7 +30,9 @@ LIMIT @lim OFFSET @off;
 SELECT count(*) FROM cluster_clusters
 WHERE (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
-  AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'));
+  AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
+  AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'
+       OR description ILIKE '%' || @q || '%');
 
 -- name: SetDesired :exec
 UPDATE cluster_clusters SET desired = $2, stop_reason = $3, started_at = $4 WHERE id = $1;

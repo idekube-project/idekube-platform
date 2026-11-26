@@ -1,39 +1,116 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Copy, KeySquare, Plus, Trash2 } from 'lucide-vue-next'
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
+import { permissionNameValues } from '@/api/schema'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import Modal from '@/components/common/Modal.vue'
 import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
 import { toast } from '@/composables/toast'
 import { dateTime, relativeTime } from '@/lib/format'
 
 type Token = Schemas['APIToken']
+type PermissionName = Schemas['PermissionName']
+type TokenScope = Schemas['TokenScope']
+type Domain = 'workspaces' | 'volumes' | 'clusters' | 'templates' | 'teams' | 'account'
+type Level = 'none' | 'read' | 'write'
+
+const DOMAINS: Domain[] = ['workspaces', 'volumes', 'clusters', 'templates', 'teams', 'account']
 
 const { t, locale } = useI18n()
+const { me } = useMe()
 const tokens = useQuery({
   ...apiQuery('/v1/users/me/tokens'),
 })
-const form = reactive({ open: false, name: '', days: 90 as number | null })
+
+const heldPermissions = computed<PermissionName[]>(() => {
+  const perms = me.value?.permissions ?? []
+  if (perms.includes('*')) return [...permissionNameValues]
+  return permissionNameValues.filter((p) => perms.includes(p))
+})
+
+const form = reactive({
+  open: false,
+  name: '',
+  days: 90 as number | null,
+  mode: 'full' as 'full' | 'read_only' | 'custom',
+  domains: {
+    workspaces: 'write',
+    volumes: 'write',
+    clusters: 'read',
+    templates: 'read',
+    teams: 'read',
+    account: 'read',
+  } as Record<Domain, Level>,
+  permissions: [] as PermissionName[],
+})
+
+function openNew() {
+  Object.assign(form, {
+    open: true,
+    name: '',
+    days: 90,
+    mode: 'full',
+    domains: {
+      workspaces: 'write',
+      volumes: 'write',
+      clusters: 'read',
+      templates: 'read',
+      teams: 'read',
+      account: 'read',
+    },
+    permissions: [],
+  })
+}
+
+function selectedScopes(): TokenScope[] {
+  if (form.mode === 'full') return []
+  if (form.mode === 'read_only') {
+    return DOMAINS.map((d) => `${d}:read` as TokenScope)
+  }
+  const out: TokenScope[] = []
+  for (const domain of DOMAINS) {
+    const level = form.domains[domain]
+    if (level !== 'none') out.push(`${domain}:${level}` as TokenScope)
+  }
+  out.push(...form.permissions)
+  return out
+}
+
+function togglePermission(perm: PermissionName, checked: boolean) {
+  form.permissions = checked
+    ? [...form.permissions, perm]
+    : form.permissions.filter((p) => p !== perm)
+}
+
 const created = ref('')
 const create = useAction(
-  () =>
-    reauthenticated(() =>
+  () => {
+    const scopes = selectedScopes()
+    return reauthenticated(() =>
       unwrap(
         api.POST('/v1/users/me/tokens', {
-          body: { name: form.name, expires_in_days: form.days || null },
+          body: {
+            name: form.name,
+            expires_in_days: form.days || null,
+            ...(scopes.length ? { scopes } : {}),
+          },
         }),
       ),
-    ).then((result) => (created.value = result.token)),
+    ).then((result) => (created.value = result.token))
+  },
   { invalidate: ['users'], done: () => (form.open = false) },
 )
 const remove = useAction(
@@ -66,10 +143,7 @@ async function copy() {
         <h2 class="text-base font-semibold">{{ t('profile.tokens') }}</h2>
         <p class="text-muted-foreground">{{ t('profile.tokensHint') }}</p>
       </div>
-      <Button
-        variant="outline"
-        size="sm"
-        @click="Object.assign(form, { open: true, name: '', days: 90 })"
+      <Button variant="outline" size="sm" @click="openNew"
         ><Plus />{{ t('profile.newToken') }}</Button
       >
     </header>
@@ -88,6 +162,8 @@ async function copy() {
             {{ token.name }} <code class="text-muted-foreground text-xs">{{ token.prefix }}…</code>
           </p>
           <p class="text-muted-foreground text-xs">
+            {{ token.scopes?.length ? token.scopes.join(', ') : t('profile.accessFull') }}
+            ·
             {{
               token.expires_at
                 ? t('profile.expires', { when: dateTime(token.expires_at, locale) })
@@ -113,6 +189,7 @@ async function copy() {
     :title="t('profile.newToken')"
     :action="t('profile.create')"
     :loading="create.isPending.value"
+    :disabled="form.mode === 'custom' && selectedScopes().length === 0"
     @submit="create.mutate()"
   >
     <FormField :label="t('common.name')"
@@ -122,6 +199,51 @@ async function copy() {
         maxlength="128"
         :placeholder="t('profile.tokenPlaceholder')"
     /></FormField>
+    <FormField :label="t('profile.tokenAccess')">
+      <OptionSelect
+        v-model="form.mode"
+        :options="[
+          { value: 'full', label: t('profile.accessFull') },
+          { value: 'read_only', label: t('profile.accessReadOnly') },
+          { value: 'custom', label: t('profile.accessCustom') },
+        ]"
+      />
+    </FormField>
+    <div v-if="form.mode === 'custom'" class="border-border space-y-3 rounded-lg border p-3">
+      <div
+        v-for="domain in DOMAINS"
+        :key="domain"
+        class="grid grid-cols-[1fr_9rem] items-center gap-2 text-sm"
+      >
+        <span>{{ t(`profile.scopeDomains.${domain}`) }}</span>
+        <OptionSelect
+          v-model="form.domains[domain]"
+          :options="[
+            { value: 'none', label: t('profile.scopeNone') },
+            { value: 'read', label: t('profile.scopeRead') },
+            { value: 'write', label: t('profile.scopeWrite') },
+          ]"
+        />
+      </div>
+      <div v-if="heldPermissions.length" class="border-border space-y-2 border-t pt-3">
+        <p class="text-muted-foreground text-xs font-medium">
+          {{ t('profile.adminPermissions') }}
+        </p>
+        <div class="grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto text-xs">
+          <label
+            v-for="perm in heldPermissions"
+            :key="perm"
+            class="flex items-center gap-1.5 font-mono"
+          >
+            <Checkbox
+              :model-value="form.permissions.includes(perm)"
+              @update:model-value="(v) => togglePermission(perm, v === true)"
+            />
+            <span>{{ perm }}</span>
+          </label>
+        </div>
+      </div>
+    </div>
     <FormField :label="t('profile.expiresIn')" :hint="t('profile.expiresHint')">
       <Input v-model="form.days" type="number" min="1" max="3650" :suffix="t('profile.days')" />
     </FormField>

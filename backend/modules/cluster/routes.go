@@ -498,11 +498,12 @@ func (c *Clusters) routes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/clusters", "list_clusters"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
+			Q      string    `query:"q"`
 			All    bool      `query:"all" doc:"Every team's clusters instead of the caller's teams'; needs workspace:read."`
 			TeamID uuid.UUID `query:"team_id"`
 		},
 		) (*api.Body[api.Page[ClusterOut]], error) {
-			filter := store.ListClustersParams{Lim: in.Limit, Off: in.Offset}
+			filter := store.ListClustersParams{Q: in.Q, Lim: in.Limit, Off: in.Offset}
 			if !in.All || !r.Actor.Can(workspace.Read) && !r.Actor.Can(workspace.Manage) {
 				filter.Member = &r.Actor.ID
 			}
@@ -514,9 +515,14 @@ func (c *Clusters) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			total, err := q.CountClusters(ctx, store.CountClustersParams{Member: filter.Member, TeamID: filter.TeamID})
-			if err != nil {
-				return nil, err
+			total := int64(len(rows))
+			if in.Offset > 0 || int32(len(rows)) >= in.Limit {
+				total, err = q.CountClusters(ctx, store.CountClustersParams{
+					Member: filter.Member, TeamID: filter.TeamID, Q: filter.Q,
+				})
+				if err != nil {
+					return nil, err
+				}
 			}
 			items, err := describe(ctx, r.Tx, rows...)
 			return api.Reply(api.Page[ClusterOut]{Items: items, Total: total}), err

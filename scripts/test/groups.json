@@ -2,7 +2,15 @@
   "core": {
     "description": "Assembly, architecture rules, HTTP API, DB, guard, jobs, metrics, objectstore, settings, security, frontend core/i18n/lib",
     "prefix": "TestCore_",
-    "backend": ["./app/...", "./archtest/...", "./core/..."],
+    "backend": [
+      "./app/...",
+      "./archtest/...",
+      "./core/...",
+      "./client/...",
+      "./cmd/idekube-cli/...",
+      "./mcp/...",
+      "./modules/mcp/..."
+    ],
     "frontend": ["src/api/query.test.ts", "src/i18n/i18n.test.ts", "src/lib/"]
   },
   "auth": {

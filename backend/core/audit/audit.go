@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"time"
 
@@ -48,6 +49,14 @@ func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	if detail == nil {
 		detail = Detail{}
+	}
+	if actor != nil && actor.TokenPrefix != "" {
+		if _, exists := detail["token"]; !exists {
+			copied := make(Detail, len(detail)+1)
+			maps.Copy(copied, detail)
+			copied["token"] = actor.TokenPrefix
+			detail = copied
+		}
 	}
 	raw, err := json.Marshal(detail)
 	if err != nil {

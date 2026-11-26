@@ -44,6 +44,7 @@ type Tag struct {
 type Me struct {
 	UserOut
 	Permissions []string `json:"permissions"`
+	TokenScopes []string `json:"token_scopes" doc:"Scopes of the API token used for this request; empty for a session or an unrestricted token."`
 	HasPassword bool     `json:"has_password"`
 	MFA         MFA      `json:"mfa"`
 	Locale      string   `json:"locale" doc:"The language the account reads the platform in; empty until its browser tells."`
@@ -182,13 +183,17 @@ func me(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*
 	if err != nil {
 		return nil, err
 	}
+	effective := principal
+	if actor != nil && len(actor.TokenScopes()) > 0 {
+		effective = principal.WithToken(actor.TokenPrefix, actor.TokenScopes())
+	}
 	mfa, err := MFAOf(ctx, tx, u)
 	if err != nil {
 		return nil, err
 	}
 	me := Me{
-		UserOut: o[0], Permissions: principal.Permissions(), HasPassword: u.PasswordHash != nil, MFA: mfa,
-		Locale: u.Locale,
+		UserOut: o[0], Permissions: effective.Permissions(), TokenScopes: effective.TokenScopes(),
+		HasPassword: u.PasswordHash != nil, MFA: mfa, Locale: u.Locale,
 	}
 	if by := actor.Impersonator; by != nil {
 		me.Impersonator = &ImpersonatorOut{ID: by.ID, Username: by.Username, Until: by.Until}
@@ -255,6 +260,8 @@ func (u *Users) routes(a *api.API) {
 					if !right {
 						return nil, apierr.Forbidden("wrong_password", "current password is wrong")
 					}
+				} else if err := u.Confirmed(ctx, r.Actor); err != nil {
+					return nil, err
 				}
 				hash, err := u.d.Passwords.Hash(ctx, *data.NewPassword)
 				if err != nil {

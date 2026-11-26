@@ -205,6 +205,48 @@ func (app *App) meta() {
 		}
 		return api.Reply(entry.meta), nil
 	})
+	app.openAPIRoute()
+}
+
+// openAPIRoute serves the assembled OpenAPI document under /v1/openapi.json so
+// installations whose ingress forwards only /v1 expose the contract too.
+func (app *App) openAPIRoute() {
+	type rendered struct {
+		body []byte
+		etag string
+	}
+	build := sync.OnceValues(func() (rendered, error) {
+		raw, err := json.Marshal(app.API.OpenAPI())
+		if err != nil {
+			return rendered{}, err
+		}
+		var document any
+		if err := json.Unmarshal(raw, &document); err != nil {
+			return rendered{}, err
+		}
+		sorted, err := json.MarshalIndent(document, "", "  ")
+		if err != nil {
+			return rendered{}, err
+		}
+		sorted = append(sorted, '\n')
+		sum := sha256.Sum256(sorted)
+		return rendered{body: sorted, etag: fmt.Sprintf("W/%q", hex.EncodeToString(sum[:8]))}, nil
+	})
+	app.API.Mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		doc, err := build()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, no-cache")
+		w.Header().Set("ETag", doc.etag)
+		if etagMatches(r.Header.Get("If-None-Match"), doc.etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(doc.body)
+	})
 }
 
 func (app *App) invalidateMeta() {

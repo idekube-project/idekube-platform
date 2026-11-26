@@ -85,6 +85,14 @@ type TaskState struct {
 	Log      string `json:"log" doc:"The end of its output."`
 }
 
+type TaskLog struct {
+	Name      string `json:"name"`
+	State     string `json:"state" enum:"pending,running,succeeded,failed"`
+	ExitCode  *int   `json:"exit_code"`
+	Log       string `json:"log"`
+	Truncated bool   `json:"truncated" doc:"Whether earlier output was dropped by log rotation or tail_bytes."`
+}
+
 func init() {
 	// Lists are never null in this API either.
 	huma.DefaultArrayNullable = false
@@ -135,6 +143,15 @@ func (f *Files) Routes(api huma.API, mux *http.ServeMux) {
 	huma.Register(api, op(http.MethodGet, "/api/tasks", "list_tasks"),
 		func(context.Context, *struct{}) (*struct{ Body []TaskState }, error) {
 			return &struct{ Body []TaskState }{Body: f.tasks()}, nil
+		})
+	huma.Register(api, op(http.MethodGet, "/api/tasks/{name}/log", "get_task_log"),
+		func(_ context.Context, in *struct {
+			Name      string `path:"name"`
+			TailBytes int64  `query:"tail_bytes" default:"0" minimum:"0" maximum:"8388608" doc:"Return at most this many trailing bytes; 0 returns all retained output."`
+		},
+		) (*struct{ Body TaskLog }, error) {
+			out, err := f.taskLog(in.Name, in.TailBytes)
+			return &struct{ Body TaskLog }{Body: out}, err
 		})
 	mux.HandleFunc("GET "+Prefix+"/api/files/content", f.download)
 	mux.HandleFunc("PUT "+Prefix+"/api/files/content", f.upload)
@@ -407,4 +424,35 @@ func (f *Files) tasks() []TaskState {
 		out = append(out, state)
 	}
 	return out
+}
+
+func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
+	if f.Tasks == nil || !slices.Contains(f.Tasks(), name) {
+		return TaskLog{}, huma.Error404NotFound("no such task")
+	}
+	out := TaskLog{Name: name, State: "pending"}
+	if raw, err := os.ReadFile(path.Join(f.TasksDir, name+".exit")); err == nil {
+		if code, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+			out.ExitCode, out.State = &code, "failed"
+			if code == 0 {
+				out.State = "succeeded"
+			}
+		}
+	}
+	prevPath := path.Join(f.TasksDir, name+".log.1")
+	currPath := path.Join(f.TasksDir, name+".log")
+	prev, prevErr := os.ReadFile(prevPath)
+	curr, currErr := os.ReadFile(currPath)
+	if (prevErr == nil || currErr == nil) && out.State == "pending" {
+		out.State = "running"
+	}
+	combined := make([]byte, 0, len(prev)+len(curr))
+	combined = append(combined, prev...)
+	combined = append(combined, curr...)
+	if tailBytes > 0 && int64(len(combined)) > tailBytes {
+		combined = combined[int64(len(combined))-tailBytes:]
+		out.Truncated = true
+	}
+	out.Log = string(combined)
+	return out, nil
 }

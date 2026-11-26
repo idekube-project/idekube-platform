@@ -256,6 +256,9 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		permissions = append(permissions, p.Name)
 	}
 	app.API.Enum("PermissionName", "A permission some module declares.", permissions)
+	tokenScopes := slices.Concat(authz.DomainScopes, permissions)
+	slices.Sort(tokenScopes)
+	app.API.Enum("TokenScope", "A capability an API token may restrict itself to.", tokenScopes)
 	app.probes()
 	app.meta()
 	for _, permission := range append(granted, app.API.Required()...) {

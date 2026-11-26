@@ -218,11 +218,11 @@ func TestAuthCacheTokenExpiryAndPerUserInvalidation(t *testing.T) {
 					return &fakeRows{}, nil
 				}
 				return &fakeRows{rows: [][]any{{
-					tokenA, &expA, (*time.Time)(nil), userA, "alice", "active", new("user"), new(true), []string{},
+					tokenA, "idk_aaaaaaaa", []string{"workspaces:read"}, &expA, (*time.Time)(nil), userA, "alice", "active", new("user"), new(true), []string{},
 				}}}, nil
 			}
 			return &fakeRows{rows: [][]any{{
-				tokenB, (*time.Time)(nil), (*time.Time)(nil), userB, "bob", "active", new("user"), new(true), []string{},
+				tokenB, "idk_bbbbbbbb", []string{}, (*time.Time)(nil), (*time.Time)(nil), userB, "bob", "active", new("user"), new(true), []string{},
 			}}}, nil
 		},
 	}

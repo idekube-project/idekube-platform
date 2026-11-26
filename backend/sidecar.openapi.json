@@ -123,6 +123,45 @@
         ],
         "type": "object"
       },
+      "TaskLog": {
+        "additionalProperties": false,
+        "properties": {
+          "exit_code": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "log": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "truncated": {
+            "description": "Whether earlier output was dropped by log rotation or tail_bytes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "exit_code",
+          "log",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "TaskState": {
         "additionalProperties": false,
         "properties": {
@@ -281,6 +320,57 @@
                     "$ref": "#/components/schemas/TaskState"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/.idekube/api/tasks/{name}/log": {
+      "get": {
+        "operationId": "get_task_log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return at most this many trailing bytes; 0 returns all retained output.",
+            "explode": false,
+            "in": "query",
+            "name": "tail_bytes",
+            "schema": {
+              "default": 0,
+              "description": "Return at most this many trailing bytes; 0 returns all retained output.",
+              "format": "int64",
+              "maximum": 8388608,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskLog"
                 }
               }
             },

@@ -11,6 +11,7 @@ docs/build/
 docs/.docusaurus/
 
 # Build output and local state
+/bin/
 /dist/
 *.tgz
 *.tar.gz

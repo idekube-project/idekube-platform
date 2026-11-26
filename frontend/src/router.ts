@@ -211,6 +211,7 @@ export const pages: RouteRecordRaw[] = [
     meta: { menu: { group: 'platform', icon: Settings, end: true }, permission: 'settings:read' },
   },
   { path: 'profile', name: 'profile', component: () => import('./pages/Profile.vue') },
+  { path: 'device', name: 'device', component: () => import('./pages/DeviceAuth.vue') },
   {
     path: 'invitations',
     name: 'invitations',

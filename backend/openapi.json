@@ -30,12 +30,20 @@
           },
           "prefix": {
             "type": "string"
+          },
+          "scopes": {
+            "description": "Capabilities this token is limited to; empty means full access as its owner.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "id",
           "name",
           "prefix",
+          "scopes",
           "expires_at",
           "last_used_at",
           "created_at"
@@ -59,6 +67,14 @@
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
+          },
+          "scopes": {
+            "description": "Capabilities this token is limited to; empty grants full access as the caller.",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "maxItems": 64,
+            "type": "array"
           }
         },
         "required": [
@@ -96,6 +112,13 @@
           "prefix": {
             "type": "string"
           },
+          "scopes": {
+            "description": "Capabilities this token is limited to; empty means full access as its owner.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "token": {
             "description": "Shown once; only its digest is stored.",
             "type": "string"
@@ -106,6 +129,7 @@
           "id",
           "name",
           "prefix",
+          "scopes",
           "expires_at",
           "last_used_at",
           "created_at"
@@ -602,6 +626,7 @@
           "analysis.export",
           "audit.export",
           "auth.confirm",
+          "auth.device_authorize",
           "auth.impersonate",
           "auth.login",
           "auth.login_failed",
@@ -1564,6 +1589,166 @@
           "connected",
           "authorized",
           "files"
+        ],
+        "type": "object"
+      },
+      "DeviceApprove": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_in_days": {
+            "format": "int64",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "DeviceChallenge": {
+        "additionalProperties": false,
+        "properties": {
+          "device_code": {
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Lifetime of the device code in seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "interval": {
+            "description": "Seconds to wait between polling attempts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_code": {
+            "type": "string"
+          },
+          "verification_uri": {
+            "type": "string"
+          },
+          "verification_uri_complete": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "DevicePrompt": {
+        "additionalProperties": false,
+        "properties": {
+          "client_ip": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_in_days": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_code",
+          "name",
+          "scopes",
+          "expires_in_days",
+          "client_ip",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "DeviceStart": {
+        "additionalProperties": false,
+        "properties": {
+          "captcha": {
+            "description": "A Cloudflare Turnstile token, when required.",
+            "type": "string"
+          },
+          "expires_in_days": {
+            "description": "Requested lifetime of the token in days; null never expires.",
+            "format": "int64",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Name given to the API token once approved.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "scopes": {
+            "description": "Scopes requested for the token; empty asks for full access.",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "DeviceTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device_code": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_code"
         ],
         "type": "object"
       },
@@ -2843,12 +3028,20 @@
             },
             "type": "array"
           },
+          "token_scopes": {
+            "description": "Scopes of the API token used for this request; empty for a session or an unrestricted token.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "username": {
             "type": "string"
           }
         },
         "required": [
           "permissions",
+          "token_scopes",
           "has_password",
           "mfa",
           "locale",
@@ -6087,6 +6280,54 @@
         ],
         "type": "object"
       },
+      "TokenScope": {
+        "description": "A capability an API token may restrict itself to.",
+        "enum": [
+          "account:read",
+          "account:write",
+          "analysis:read",
+          "audit:read",
+          "backup:manage",
+          "billing:credit",
+          "billing:manage",
+          "billing:read",
+          "canvas:manage",
+          "clusters:read",
+          "clusters:write",
+          "job:manage",
+          "job:read",
+          "notification:send",
+          "role:read",
+          "role:write",
+          "settings:read",
+          "settings:write",
+          "storage:manage",
+          "storage:read",
+          "team:create",
+          "team:manage",
+          "team:read",
+          "teams:read",
+          "teams:write",
+          "template:author",
+          "template:manage",
+          "template:read",
+          "template:review",
+          "templates:read",
+          "templates:write",
+          "user:impersonate",
+          "user:read",
+          "user:write",
+          "volumes:read",
+          "volumes:write",
+          "worker:manage",
+          "worker:read",
+          "workspace:manage",
+          "workspace:read",
+          "workspaces:read",
+          "workspaces:write"
+        ],
+        "type": "string"
+      },
       "Tokens": {
         "additionalProperties": false,
         "properties": {
@@ -8530,6 +8771,264 @@
         ]
       }
     },
+    "/v1/auth/device": {
+      "post": {
+        "description": "Start a browser-assisted sign-in for a command-line or headless client.",
+        "operationId": "start_device_auth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceChallenge"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/device/token": {
+      "post": {
+        "description": "Poll for the API token issued once the user approves the device sign-in.",
+        "operationId": "poll_device_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenCreated"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/device/{user_code}": {
+      "get": {
+        "description": "Inspect a pending device sign-in request before approving or denying it.",
+        "operationId": "get_device_auth",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePrompt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/device/{user_code}/approve": {
+      "post": {
+        "description": "Approve a pending device sign-in after confirming who you are, issuing an API token to the waiting client.",
+        "operationId": "approve_device_auth",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceApprove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIToken"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/v1/auth/device/{user_code}/deny": {
+      "post": {
+        "description": "Deny a pending device sign-in request.",
+        "operationId": "deny_device_auth",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/v1/auth/exchange": {
       "post": {
         "description": "Trade the single-use ticket from a provider sign-in for tokens.",
@@ -10306,6 +10805,14 @@
               "format": "int32",
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
             }
           },
           {

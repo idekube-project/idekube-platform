@@ -7,6 +7,7 @@ overrides:
   go:
     rename:
       ip: IP
+      client_ip: ClientIP
       cpu_m: CPUm
       memory_mb: MemoryMB
       shm_mb: ShmMB
@@ -75,6 +76,10 @@ sql:
     schema: [migrations, modules/worker/migrations, modules/user/migrations, modules/team/migrations]
     queries: modules/team/queries.sql
     gen: {go: {package: store, out: modules/team/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
+  - engine: postgresql
+    schema: [migrations, modules/auth/migrations]
+    queries: modules/auth/queries.sql
+    gen: {go: {package: store, out: modules/auth/store, sql_package: pgx/v5, emit_pointers_for_null_types: true}}
   - engine: postgresql
     schema: [migrations, modules/worker/migrations]
     queries: modules/worker/queries.sql

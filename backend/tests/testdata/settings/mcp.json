@@ -1,0 +1,44 @@
+{
+  "name": "mcp",
+  "schema": {
+    "properties": {
+      "allow_admin_tools": {
+        "description": "Expose administrative diagnostic tools to callers who hold the corresponding permissions.",
+        "title": "Allow Admin Tools",
+        "type": "boolean",
+        "x-advanced": true
+      },
+      "allow_workspace_files": {
+        "description": "Allow reading and writing files inside running workspaces through their sidecar.",
+        "title": "Allow Workspace Files",
+        "type": "boolean",
+        "x-advanced": true
+      },
+      "enabled": {
+        "description": "Serve the Model Context Protocol endpoint at /v1/mcp.",
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "read_only": {
+        "description": "Expose only read-only tools over /v1/mcp, even for full-access tokens.",
+        "title": "Read Only",
+        "type": "boolean"
+      }
+    },
+    "title": "Settings",
+    "type": "object",
+    "x-order": [
+      "enabled",
+      "read_only",
+      "allow_admin_tools",
+      "allow_workspace_files"
+    ]
+  },
+  "title": "Model Context Protocol",
+  "value": {
+    "allow_admin_tools": true,
+    "allow_workspace_files": true,
+    "enabled": true,
+    "read_only": false
+  }
+}

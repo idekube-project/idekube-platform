@@ -196,6 +196,28 @@ func TestTasksReportTheirState(t *testing.T) {
 	if tasks[2].State != "pending" {
 		t.Errorf("later: %+v", tasks[2])
 	}
+
+	write("serve.log.1", "rotated\n")
+	resp, raw := s.do(http.MethodGet, "/api/tasks/serve/log", nil, nil)
+	var full TaskLog
+	if err := json.Unmarshal(raw, &full); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || full.State != "running" || !strings.HasPrefix(full.Log, "rotated\n") || !strings.HasSuffix(full.Log, "listening\n") || full.Truncated {
+		t.Errorf("full log: status=%d state=%s len=%d truncated=%v", resp.StatusCode, full.State, len(full.Log), full.Truncated)
+	}
+	tailQuery := url.Values{"tail_bytes": {"10"}}
+	_, raw = s.do(http.MethodGet, "/api/tasks/serve/log", tailQuery, nil)
+	var tailed TaskLog
+	if err := json.Unmarshal(raw, &tailed); err != nil {
+		t.Fatal(err)
+	}
+	if tailed.Log != "listening\n" || !tailed.Truncated {
+		t.Errorf("tailed log: %+v", tailed)
+	}
+	if missing, _ := s.do(http.MethodGet, "/api/tasks/unknown/log", nil, nil); missing.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown task: got %d", missing.StatusCode)
+	}
 }
 
 func TestConcurrentZipDownloadsAreBounded(t *testing.T) {

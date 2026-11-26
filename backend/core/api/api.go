@@ -251,6 +251,9 @@ func Register[I, O any](a *API, op Op, access Access,
 		if access.authenticated {
 			var err error
 			actor, err = a.principal(ctx.Context(), ctx.Header("Authorization"), access)
+			if err == nil && !actor.MayAccessRoute(op.Method, op.Path, access.permission) {
+				err = apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", op.Method, op.Path)
+			}
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
@@ -375,12 +378,27 @@ func (s *stickyWrites) has(id uuid.UUID) bool {
 	return true
 }
 
-func (a *API) principal(ctx context.Context, header string, access Access) (*authz.Principal, error) {
+// Principal authenticates an HTTP Authorization header outside Huma, returning
+// the resolved principal and raw bearer token.
+func (a *API) Principal(ctx context.Context, header string) (*authz.Principal, string, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
-		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
+		return nil, "", apierr.Unauthorized("unauthorized", "missing bearer token")
 	}
 	actor, err := a.authenticate(ctx, a.pool, token)
+	if err != nil {
+		return nil, "", err
+	}
+	return actor, token, nil
+}
+
+// WriteError classifies err and writes a JSON error response on w.
+func (a *API) WriteError(w http.ResponseWriter, ctx context.Context, err error) {
+	writeError(w, a.fail(ctx, err))
+}
+
+func (a *API) principal(ctx context.Context, header string, access Access) (*authz.Principal, error) {
+	actor, _, err := a.Principal(ctx, header)
 	if err != nil {
 		return nil, err
 	}

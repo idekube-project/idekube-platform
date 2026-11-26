@@ -14,7 +14,8 @@ import (
 )
 
 const aPITokenOwner = `-- name: APITokenOwner :many
-SELECT t.id AS token_id, t.expires_at AS token_expires_at, t.last_used_at AS token_used_at,
+SELECT t.id AS token_id, t.prefix AS token_prefix, t.scopes AS token_scopes,
+       t.expires_at AS token_expires_at, t.last_used_at AS token_used_at,
        u.id AS user_id, u.username, u.status,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id
@@ -25,6 +26,8 @@ ORDER BY r.name
 
 type APITokenOwnerRow struct {
 	TokenID        uuid.UUID
+	TokenPrefix    string
+	TokenScopes    []string
 	TokenExpiresAt *time.Time
 	TokenUsedAt    *time.Time
 	UserID         uuid.UUID
@@ -48,6 +51,8 @@ func (q *Queries) APITokenOwner(ctx context.Context, tokenHash []byte) ([]APITok
 		var i APITokenOwnerRow
 		if err := rows.Scan(
 			&i.TokenID,
+			&i.TokenPrefix,
+			&i.TokenScopes,
 			&i.TokenExpiresAt,
 			&i.TokenUsedAt,
 			&i.UserID,
@@ -210,8 +215,8 @@ func (q *Queries) CountUsers(ctx context.Context, arg CountUsersParams) (int64, 
 }
 
 const createAPIToken = `-- name: CreateAPIToken :one
-INSERT INTO api_tokens (user_id, name, token_hash, prefix, expires_at) VALUES ($1, $2, $3, $4, $5)
-RETURNING id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at
+INSERT INTO api_tokens (user_id, name, token_hash, prefix, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at, scopes
 `
 
 type CreateAPITokenParams struct {
@@ -219,6 +224,7 @@ type CreateAPITokenParams struct {
 	Name      string
 	TokenHash []byte
 	Prefix    string
+	Scopes    []string
 	ExpiresAt *time.Time
 }
 
@@ -228,6 +234,7 @@ func (q *Queries) CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) 
 		arg.Name,
 		arg.TokenHash,
 		arg.Prefix,
+		arg.Scopes,
 		arg.ExpiresAt,
 	)
 	var i ApiToken
@@ -240,6 +247,7 @@ func (q *Queries) CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) 
 		&i.ExpiresAt,
 		&i.LastUsedAt,
 		&i.CreatedAt,
+		&i.Scopes,
 	)
 	return i, err
 }
@@ -658,7 +666,7 @@ func (q *Queries) Holders(ctx context.Context, arg HoldersParams) ([]uuid.UUID, 
 }
 
 const listAPITokens = `-- name: ListAPITokens :many
-SELECT id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC
+SELECT id, user_id, name, token_hash, prefix, expires_at, last_used_at, created_at, scopes FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]ApiToken, error) {
@@ -679,6 +687,7 @@ func (q *Queries) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]ApiTok
 			&i.ExpiresAt,
 			&i.LastUsedAt,
 			&i.CreatedAt,
+			&i.Scopes,
 		); err != nil {
 			return nil, err
 		}

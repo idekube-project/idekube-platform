@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +187,158 @@ func TestAuth_APITokensActForTheirOwner(t *testing.T) {
 	e.exec("UPDATE api_tokens SET expires_at = NULL")
 	expect(t, e.DELETE("/v1/users/me/tokens/"+created.get("id").(string), alice).status, http.StatusNoContent)
 	expect(t, e.GET("/v1/users/me", h).status, 401)
+}
+
+func TestAuth_ScopedAPITokens(t *testing.T) {
+	e := setup(t)
+	alice, admin, tpl := e.alice(), e.admin(), e.template()
+	e.confirm(alice, "alice-password")
+
+	// A user cannot grant an administrative permission they do not hold.
+	denied := e.POST("/v1/users/me/tokens", alice, map[string]any{
+		"name": "escalate", "scopes": []string{"worker:manage"},
+	})
+	expect(t, denied.status, http.StatusForbidden, denied.body)
+
+	// A read-only workspace token sees workspaces and templates, but neither mutates nor crosses domains.
+	ro := e.POST("/v1/users/me/tokens", alice, map[string]any{
+		"name": "ro", "scopes": []string{"workspaces:read"},
+	})
+	expect(t, ro.status, http.StatusCreated, ro.body)
+	roAuth := headers{"Authorization": "Bearer " + ro.get("token").(string)}
+	me := e.GET("/v1/users/me", roAuth)
+	expect(t, me.status, http.StatusOK, me.body)
+	expect(t, me.get("token_scopes", 0).(string), "workspaces:read")
+	expect(t, e.GET("/v1/workspaces", roAuth).status, http.StatusOK)
+	expect(t, e.GET("/v1/templates", roAuth).status, http.StatusOK)
+	expect(t, e.GET("/v1/workers/locations", roAuth).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/users/me", roAuth, map[string]any{"display_name": "hijacked"}).get("code").(string), "insufficient_scope")
+	expect(t, e.POST("/v1/workspaces", roAuth, map[string]any{"name": "blocked", "template_id": tpl}).get("code").(string), "insufficient_scope")
+	expect(t, e.GET("/v1/volumes", roAuth).get("code").(string), "insufficient_scope")
+
+	// Mutating /v1/users/me display_name works with account:write, but changing email, password, sessions, MFA or OIDC requires a confirmed session.
+	acctWrite := e.POST("/v1/users/me/tokens", alice, map[string]any{
+		"name": "profile-writer", "scopes": []string{"account:write"},
+	})
+	expect(t, acctWrite.status, http.StatusCreated, acctWrite.body)
+	acctAuth := headers{"Authorization": "Bearer " + acctWrite.get("token").(string)}
+	expect(t, e.PATCH("/v1/users/me", acctAuth, map[string]any{"display_name": "Alice Cooper"}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/users/me", acctAuth, map[string]any{"email": "hijack@example.org"}).get("code").(string), "reauth_required")
+	expect(t, e.PATCH("/v1/users/me", acctAuth, map[string]any{"current_password": "alice-password", "new_password": "new-password-1"}).get("code").(string), "reauth_required")
+	expect(t, e.POST("/v1/users/me/mfa/totp", acctAuth, nil).get("code").(string), "reauth_required")
+	expect(t, e.DELETE("/v1/users/me/sessions", acctAuth).get("code").(string), "reauth_required")
+
+	// A workspaces:write token creates workspaces and reads/sets workspace variables, while workspaces:read cannot read secret variables.
+	rw := e.POST("/v1/users/me/tokens", alice, map[string]any{
+		"name": "rw", "scopes": []string{"workspaces:write"},
+	})
+	expect(t, rw.status, http.StatusCreated, rw.body)
+	rwPrefix := rw.get("prefix").(string)
+	rwAuth := headers{"Authorization": "Bearer " + rw.get("token").(string)}
+	ws := e.POST("/v1/workspaces", rwAuth, map[string]any{"name": "allowed", "template_id": tpl})
+	expect(t, ws.status, http.StatusCreated, ws.body)
+	wsID := ws.get("id").(string)
+	expect(t, e.PUT("/v1/workspaces/"+wsID+"/variables/API_SECRET", rwAuth, map[string]any{"value": "topsecret"}).status, http.StatusOK)
+	expect(t, e.GET("/v1/workspaces/"+wsID+"/variables", roAuth).get("code").(string), "insufficient_scope")
+	expect(t, e.GET("/v1/workspaces/"+wsID+"/variables", rwAuth).status, http.StatusOK)
+	audits := e.GET("/v1/audit?action=workspace.create", admin)
+	expect(t, audits.get("items", 0, "detail", "token").(string), rwPrefix)
+
+	// A token scoped only to team:create can create a team, but cannot delete or modify teams.
+	teamCreator := e.POST("/v1/users/me/tokens", alice, map[string]any{
+		"name": "team-creator", "scopes": []string{"team:create"},
+	})
+	expect(t, teamCreator.status, http.StatusCreated, teamCreator.body)
+	tcAuth := headers{"Authorization": "Bearer " + teamCreator.get("token").(string)}
+	madeTeam := e.POST("/v1/teams", tcAuth, map[string]any{"name": "scoped-team"})
+	expect(t, madeTeam.status, http.StatusCreated, madeTeam.body)
+	expect(t, e.DELETE("/v1/teams/"+madeTeam.get("id").(string), tcAuth).get("code").(string), "insufficient_scope")
+
+	// A super_admin token narrowed to worker:read drops all other super_admin capabilities.
+	e.confirm(admin, "admin-password")
+	mon := e.POST("/v1/users/me/tokens", admin, map[string]any{
+		"name": "monitor", "scopes": []string{"worker:read"},
+	})
+	expect(t, mon.status, http.StatusCreated, mon.body)
+	monAuth := headers{"Authorization": "Bearer " + mon.get("token").(string)}
+	expect(t, e.GET("/v1/users/me", monAuth).get("permissions", 0).(string), "worker:read")
+	expect(t, e.GET("/v1/workers", monAuth).status, http.StatusOK)
+	expect(t, e.GET("/v1/settings", monAuth).status, http.StatusForbidden)
+	expect(t, e.POST("/v1/workers", monAuth, map[string]any{"name": "w2"}).status, http.StatusForbidden)
+}
+
+func TestAuth_DeviceFlow(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+
+	started := e.POST("/v1/auth/device", nil, map[string]any{
+		"name":   "idk on laptop",
+		"scopes": []string{"workspaces:read"},
+	})
+	expect(t, started.status, http.StatusOK, started.body)
+	deviceCode := started.get("device_code").(string)
+	userCode := started.get("user_code").(string)
+
+	// Polling before approval reports authorization_pending.
+	pending := e.POST("/v1/auth/device/token", nil, map[string]any{"device_code": deviceCode})
+	expect(t, pending.get("code").(string), "authorization_pending")
+
+	// Approving requires recent re-authentication.
+	expect(t, e.POST("/v1/auth/device/"+userCode+"/approve", alice, map[string]any{}).get("code").(string), "reauth_required")
+
+	// Inspecting with normalized lowercase/no-dash code works.
+	compact := strings.ToLower(strings.ReplaceAll(userCode, "-", ""))
+	prompt := e.GET("/v1/auth/device/"+compact, alice)
+	expect(t, prompt.status, http.StatusOK, prompt.body)
+	expect(t, prompt.get("name").(string), "idk on laptop")
+
+	e.confirm(alice, "alice-password")
+	approved := e.POST("/v1/auth/device/"+compact+"/approve", alice, map[string]any{})
+	expect(t, approved.status, http.StatusOK, approved.body)
+
+	// Token is delivered once, then marked consumed in PostgreSQL.
+	redeemed := e.POST("/v1/auth/device/token", nil, map[string]any{"device_code": deviceCode})
+	expect(t, redeemed.status, http.StatusOK, redeemed.body)
+	token := redeemed.get("token").(string)
+	expect(t, strings.HasPrefix(token, "idk_"), true)
+	roBearer := headers{"Authorization": "Bearer " + token}
+	expect(t, e.GET("/v1/users/me", roBearer).get("token_scopes", 0).(string), "workspaces:read")
+	expect(t, e.POST("/v1/auth/device/token", nil, map[string]any{"device_code": deviceCode}).get("code").(string), "device_code_invalid")
+
+	// A denied device request answers device_denied; scoped tokens without account:write cannot deny.
+	second := e.POST("/v1/auth/device", nil, map[string]any{"name": "rogue"})
+	expect(t, e.POST("/v1/auth/device/"+second.get("user_code").(string)+"/deny", roBearer, nil).get("code").(string), "insufficient_scope")
+	expect(t, e.POST("/v1/auth/device/"+second.get("user_code").(string)+"/deny", alice, nil).status, http.StatusNoContent)
+	expect(t, e.POST("/v1/auth/device/token", nil, map[string]any{"device_code": second.get("device_code")}).get("code").(string), "device_denied")
+
+	// Concurrent approvals and denials serialize in PostgreSQL and transition at most once.
+	raced := e.POST("/v1/auth/device", nil, map[string]any{"name": "race"})
+	raceCode := raced.get("user_code").(string)
+	var beforeTokens int
+	e.scan(&beforeTokens, "SELECT count(*) FROM api_tokens")
+	var wg sync.WaitGroup
+	var wins atomic.Int32
+	for i := range 4 {
+		wg.Go(func() {
+			var r response
+			if i == 3 {
+				r = e.POST("/v1/auth/device/"+raceCode+"/deny", alice, nil)
+			} else {
+				r = e.POST("/v1/auth/device/"+raceCode+"/approve", alice, map[string]any{})
+			}
+			if r.status < 300 {
+				wins.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	expect(t, wins.Load(), int32(1))
+	var afterTokens int
+	e.scan(&afterTokens, "SELECT count(*) FROM api_tokens")
+	if afterTokens-beforeTokens > 1 {
+		t.Fatalf("concurrent device approvals issued %d tokens, want <= 1", afterTokens-beforeTokens)
+	}
+	e.run("auth.prune_devices")
 }
 
 func TestAuth_SSHKeysAreValidated(t *testing.T) {

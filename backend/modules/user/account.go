@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/image/draw"
@@ -22,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -37,18 +39,24 @@ const (
 	maxSSHKeys   = 50
 )
 
+type TokenScope string
+
+func (TokenScope) Schema(huma.Registry) *huma.Schema { return api.Ref("TokenScope") }
+
 type APIToken struct {
 	ID         uuid.UUID  `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
+	Scopes     []string   `json:"scopes" doc:"Capabilities this token is limited to; empty means full access as its owner."`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
 type APITokenCreate struct {
-	Name          string `json:"name" minLength:"1" maxLength:"128"`
-	ExpiresInDays *int   `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
+	Name          string       `json:"name" minLength:"1" maxLength:"128"`
+	Scopes        []TokenScope `json:"scopes,omitempty" required:"false" maxItems:"64" doc:"Capabilities this token is limited to; empty grants full access as the caller."`
+	ExpiresInDays *int         `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
 }
 
 type APITokenCreated struct {
@@ -57,7 +65,78 @@ type APITokenCreated struct {
 }
 
 func tokenOut(t store.ApiToken) APIToken {
-	return APIToken{ID: t.ID, Name: t.Name, Prefix: t.Prefix, ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, CreatedAt: t.CreatedAt}
+	scopes := t.Scopes
+	if scopes == nil {
+		scopes = []string{}
+	}
+	return APIToken{
+		ID: t.ID, Name: t.Name, Prefix: t.Prefix, Scopes: scopes,
+		ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, CreatedAt: t.CreatedAt,
+	}
+}
+
+// ValidateScopes checks and normalizes requested token scopes against what actor may grant.
+func ValidateScopes(actor *authz.Principal, requested []TokenScope) ([]string, error) {
+	if len(requested) == 0 {
+		return []string{}, nil
+	}
+	names := make([]string, len(requested))
+	for i, s := range requested {
+		names[i] = string(s)
+	}
+	names = distinct(names)
+	for _, s := range names {
+		switch {
+		case authz.IsDomainScope(s):
+		case authz.Known(s) && s != authz.All:
+			if actor != nil && !actor.Can(s) {
+				return nil, apierr.Forbidden("forbidden", "permission '%s' is beyond your own permissions", s)
+			}
+		default:
+			return nil, apierr.Invalid("unknown token scope %q", s)
+		}
+	}
+	return names, nil
+}
+
+// IssueToken creates a personal API token for actor after validating its scopes and quota.
+func (u *Users) IssueToken(ctx context.Context, tx *db.Tx, actor *authz.Principal, in APITokenCreate) (APITokenCreated, error) {
+	scopes, err := ValidateScopes(actor, in.Scopes)
+	if err != nil {
+		return APITokenCreated{}, err
+	}
+	if _, err := Get(ctx, tx, actor.ID, true); err != nil {
+		return APITokenCreated{}, err
+	}
+	q := store.New(tx)
+	existing, err := q.ListAPITokens(ctx, actor.ID)
+	if err != nil {
+		return APITokenCreated{}, err
+	}
+	if len(existing) >= maxAPITokens {
+		return APITokenCreated{}, apierr.Conflict("too_many_tokens", "delete a token first; at most %d are kept", maxAPITokens)
+	}
+	token := TokenPrefix + security.Token(32)
+	var expires *time.Time
+	if in.ExpiresInDays != nil {
+		at := time.Now().AddDate(0, 0, *in.ExpiresInDays)
+		expires = &at
+	}
+	row, err := q.CreateAPIToken(ctx, store.CreateAPITokenParams{
+		UserID: actor.ID, Name: in.Name, TokenHash: security.Digest(token), Prefix: token[:12],
+		Scopes: scopes, ExpiresAt: expires,
+	})
+	if err != nil {
+		return APITokenCreated{}, err
+	}
+	detail := audit.Detail{"name": row.Name}
+	if len(scopes) > 0 {
+		detail["scopes"] = scopes
+	}
+	if err := u.d.Audit.Record(ctx, tx, actor, "user.token_create", actor.ID.String(), detail); err != nil {
+		return APITokenCreated{}, err
+	}
+	return APITokenCreated{APIToken: tokenOut(row), Token: token}, nil
 }
 
 type SSHKey struct {
@@ -248,32 +327,8 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err := u.Confirmed(ctx, r.Actor); err != nil {
 				return nil, err
 			}
-			if _, err := Get(ctx, r.Tx, r.Actor.ID, true); err != nil {
-				return nil, err
-			}
-			q := store.New(r.Tx)
-			existing, err := q.ListAPITokens(ctx, r.Actor.ID)
-			if err != nil {
-				return nil, err
-			}
-			if len(existing) >= maxAPITokens {
-				return nil, apierr.Conflict("too_many_tokens", "delete a token first; at most %d are kept", maxAPITokens)
-			}
-			token := TokenPrefix + security.Token(32)
-			var expires *time.Time
-			if in.Body.ExpiresInDays != nil {
-				at := time.Now().AddDate(0, 0, *in.Body.ExpiresInDays)
-				expires = &at
-			}
-			row, err := q.CreateAPIToken(ctx, store.CreateAPITokenParams{
-				UserID: r.Actor.ID, Name: in.Body.Name, TokenHash: security.Digest(token), Prefix: token[:12],
-				ExpiresAt: expires,
-			})
-			if err != nil {
-				return nil, err
-			}
-			err = u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.token_create", r.Actor.ID.String(), audit.Detail{"name": row.Name})
-			return api.Reply(APITokenCreated{APIToken: tokenOut(row), Token: token}), err
+			created, err := u.IssueToken(ctx, r.Tx, r.Actor, in.Body)
+			return api.Reply(created), err
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/users/me/tokens/{token_id}", "delete_my_token"), api.Personal,

@@ -8,7 +8,9 @@ package authz
 
 import (
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +23,21 @@ const (
 	// Every account holds it.
 	Default = "user"
 )
+
+// DomainScopes are the resource capability scopes an API token may restrict
+// itself to, orthogonal to the cross-team administrative permissions in Catalog.
+var DomainScopes = []string{
+	"workspaces:read", "workspaces:write",
+	"volumes:read", "volumes:write",
+	"clusters:read", "clusters:write",
+	"templates:read", "templates:write",
+	"teams:read", "teams:write",
+	"account:read", "account:write",
+}
+
+func IsDomainScope(scope string) bool {
+	return slices.Contains(DomainScopes, scope)
+}
 
 // Builtin are the roles that ship with the platform, in the order they are listed.
 var Builtin = []string{SuperAdmin, "admin", "operator", "monitor", "hr", "template_reviewer", "auditor", "billing_admin", Default}
@@ -108,9 +125,12 @@ type Principal struct {
 	Roles    []string
 	// The sign-in session the request belongs to; empty for an API token.
 	Session string
+	// Prefix of the API token used, e.g. idk_ab12cd34; empty for a session.
+	TokenPrefix string
 	// Who acts as the account, if someone does.
 	Impersonator *Impersonator
 	permissions  map[string]bool
+	scopes       map[string]bool
 }
 
 // Impersonator is someone acting as another account, with its permissions,
@@ -135,6 +155,154 @@ func NewPrincipal(id uuid.UUID, username string, roles []string, custom map[stri
 		}
 	}
 	return p
+}
+
+// Clone returns an independent copy of p without session or impersonation state.
+func (p *Principal) Clone() *Principal {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Roles = slices.Clone(p.Roles)
+	cp.Session = ""
+	cp.Impersonator = nil
+	cp.permissions = maps.Clone(p.permissions)
+	cp.scopes = maps.Clone(p.scopes)
+	return &cp
+}
+
+// WithToken narrows a principal to what an API token allows. An empty scopes
+// slice leaves the account's full capabilities intact.
+func (p *Principal) WithToken(prefix string, scopes []string) *Principal {
+	cp := p.Clone()
+	cp.TokenPrefix = prefix
+	if len(scopes) == 0 {
+		cp.scopes = nil
+		return cp
+	}
+	allowed := make(map[string]bool, len(scopes))
+	for _, s := range scopes {
+		allowed[s] = true
+	}
+	cp.scopes = allowed
+	if allowed[All] {
+		return cp
+	}
+	narrowed := map[string]bool{}
+	if cp.permissions[All] {
+		for _, perm := range Catalog() {
+			if allowed[perm.Name] {
+				narrowed[perm.Name] = true
+			}
+		}
+	} else {
+		for perm := range cp.permissions {
+			if allowed[perm] {
+				narrowed[perm] = true
+			}
+		}
+	}
+	cp.permissions = narrowed
+	return cp
+}
+
+// TokenScopes lists the explicit scopes of the token used, sorted; empty for a
+// session or an unrestricted token.
+func (p *Principal) TokenScopes() []string {
+	if len(p.scopes) == 0 {
+		return []string{}
+	}
+	return slices.Sorted(maps.Keys(p.scopes))
+}
+
+// HasScope reports whether p holds a domain scope; :write implies :read, and an
+// unrestricted principal holds every domain scope.
+func (p *Principal) HasScope(scope string) bool {
+	if len(p.scopes) == 0 || p.scopes[All] {
+		return true
+	}
+	if p.scopes[scope] {
+		return true
+	}
+	if domain, ok := strings.CutSuffix(scope, ":read"); ok {
+		return p.scopes[domain+":write"]
+	}
+	return false
+}
+
+// MayAccessRoute reports whether a scoped token allows calling method on path.
+// Operations guarded by an explicit permission are already checked via Can.
+func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool {
+	if len(p.scopes) == 0 || p.scopes[All] || requiredPermission != "" {
+		return true
+	}
+	if path == "/v1/mcp" || strings.HasPrefix(path, "/v1/mcp/") {
+		return true
+	}
+	isGet := method == http.MethodGet || method == http.MethodHead
+	if isGet && (path == "/v1/users/me" || path == "/v1/permissions" || path == "/v1/roles") {
+		return true
+	}
+	// Environment variable endpoints return decrypted secret values, so reading
+	// them requires the corresponding write capability rather than :read.
+	secrets := path == "/v1/users/me/variables" || strings.HasSuffix(path, "/variables")
+	read := !secrets && (isGet || path == "/v1/template-language/check" || path == "/v1/invitations/find")
+	match := func(prefix string) bool {
+		return path == prefix || strings.HasPrefix(path, prefix+"/")
+	}
+	switch {
+	case path == "/v1/workers/locations":
+		return read && (p.HasScope("workspaces:read") || p.HasScope("clusters:read") || p.HasScope("volumes:read") ||
+			p.Can("workspace:read") || p.Can("workspace:manage") || p.Can("worker:read"))
+	case match("/v1/workspaces"):
+		if read {
+			return p.HasScope("workspaces:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+		}
+		return p.HasScope("workspaces:write") || p.Can("workspace:manage")
+	case match("/v1/volumes"):
+		if read {
+			return p.HasScope("volumes:read") || p.Can("storage:read") || p.Can("storage:manage")
+		}
+		return p.HasScope("volumes:write") || p.Can("storage:manage")
+	case match("/v1/clusters"):
+		if read {
+			return p.HasScope("clusters:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+		}
+		return p.HasScope("clusters:write") || p.Can("workspace:manage")
+	case match("/v1/templates"), match("/v1/template-language"):
+		if strings.HasSuffix(path, "/require") {
+			return p.HasScope("templates:write") || p.HasScope("workspaces:write") || p.Can("template:manage") || p.Can("workspace:manage")
+		}
+		if read {
+			return p.HasScope("templates:read") || p.HasScope("workspaces:read") || p.HasScope("clusters:read") ||
+				p.Can("template:read") || p.Can("template:author") || p.Can("template:review") || p.Can("template:manage")
+		}
+		return p.HasScope("templates:write") || p.Can("template:author") || p.Can("template:review") || p.Can("template:manage")
+	case match("/v1/teams"), match("/v1/invitations"), match("/v1/plans"), match("/v1/requests"):
+		if strings.HasSuffix(path, "/idle") {
+			if read {
+				return p.HasScope("teams:read") || p.HasScope("workspaces:read") ||
+					p.Can("team:read") || p.Can("team:manage") || p.Can("workspace:read") || p.Can("workspace:manage")
+			}
+			return p.HasScope("teams:write") || p.HasScope("workspaces:write") || p.Can("team:manage") || p.Can("workspace:manage")
+		}
+		if read {
+			return p.HasScope("teams:read") || p.Can("team:read") || p.Can("team:manage") || p.Can("billing:read") || p.Can("billing:manage")
+		}
+		return p.HasScope("teams:write") || p.Can("team:manage")
+	case strings.HasPrefix(path, "/v1/canvas/activities/"):
+		if read {
+			return p.HasScope("workspaces:read") || p.HasScope("account:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+		}
+		return p.HasScope("workspaces:write") || p.Can("workspace:manage")
+	case match("/v1/users/me"), match("/v1/auth"), match("/v1/notifications"), match("/v1/announcements"), match("/v1/git"), match("/v1/canvas"):
+		if read {
+			return p.HasScope("account:read")
+		}
+		return p.HasScope("account:write")
+	default:
+		return false
+	}
 }
 
 func (p *Principal) Can(permission string) bool {

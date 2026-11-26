@@ -5,6 +5,7 @@ package auth
 import (
 	"cmp"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -22,13 +23,18 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	authstore "github.com/idekube-project/idekube-platform/backend/modules/auth/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
+
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 // Provider is an OpenID Connect or plain OAuth 2.0 identity provider.
 type Provider struct {
@@ -384,15 +390,24 @@ func (a *Auth) routes(r *api.API) {
 	a.confirmRoutes(r)
 	a.resetRoutes(r)
 	a.impersonateRoutes(r)
+	a.deviceRoutes(r)
 }
 
 func (a *Auth) Module() *module.Module {
 	return &module.Module{
-		Name: "auth", Routes: a.routes, Settings: []settings.Entry{Section}, Public: module.Tells(a.public),
+		Name: "auth", Migrations: module.Migrations(migrations), Routes: a.routes,
+		Settings: []settings.Entry{Section}, Public: module.Tells(a.public),
 		Actions: []string{
 			"auth.login", "auth.login_failed", "auth.mfa_failed", "user.mfa_add", "user.mfa_remove", "user.mfa_reset",
 			"user.mfa_recovery_renew", "user.identity_link", "user.identity_unlink", "auth.confirm", "user.password_reset",
-			"auth.impersonate",
+			"auth.impersonate", "auth.device_authorize",
+		},
+		Jobs: []jobs.Kind{
+			{Name: "auth.prune_devices", Every: 15 * time.Minute, Run: func(ctx context.Context, job *jobs.Job) error {
+				pruned, err := authstore.New(a.d.Pool).PruneDeviceAuthorizations(ctx)
+				job.Result = map[string]int64{"pruned": pruned}
+				return err
+			}},
 		},
 		Events:  []string{resetKind},
 		Notices: []notice.Kind{resetNotice},

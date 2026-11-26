@@ -356,3 +356,32 @@ func TestAppWithReadPoolAndClose(t *testing.T) {
 	}
 	a.Close()
 }
+
+func TestOpenAPIRouteServesContractWithETag(t *testing.T) {
+	a, err := Assemble(config.Config{}, nil, nil, func(*module.Deps) []*module.Module { return nil })
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	handler := a.Handler()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/openapi.json", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || doc["openapi"] == nil {
+		t.Fatalf("invalid OpenAPI payload: %v", err)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag header")
+	}
+	req304 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/openapi.json", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	handler.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("status = %d len = %d, want 304 empty", rec304.Code, rec304.Body.Len())
+	}
+}

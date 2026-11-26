@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.idekube/api/tasks/{name}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_task_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -110,6 +126,16 @@ export interface components {
             entries: components["schemas"]["Entry"][];
             parent: string;
             path: string;
+        };
+        TaskLog: {
+            /** Format: int64 */
+            exit_code: number | null;
+            log: string;
+            name: string;
+            /** @enum {string} */
+            state: "pending" | "running" | "succeeded" | "failed";
+            /** @description Whether earlier output was dropped by log rotation or tail_bytes. */
+            truncated: boolean;
         };
         TaskState: {
             /** Format: int64 */
@@ -237,6 +263,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskState"][];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    get_task_log: {
+        parameters: {
+            query?: {
+                /** @description Return at most this many trailing bytes; 0 returns all retained output. */
+                tail_bytes?: number;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskLog"];
                 };
             };
             /** @description Error */

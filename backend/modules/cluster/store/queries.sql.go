@@ -33,15 +33,18 @@ SELECT count(*) FROM cluster_clusters
 WHERE ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
+  AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
+       OR description ILIKE '%' || $3 || '%')
 `
 
 type CountClustersParams struct {
 	Member *uuid.UUID
 	TeamID *uuid.UUID
+	Q      string
 }
 
 func (q *Queries) CountClusters(ctx context.Context, arg CountClustersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countClusters, arg.Member, arg.TeamID)
+	row := q.db.QueryRow(ctx, countClusters, arg.Member, arg.TeamID, arg.Q)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -174,13 +177,16 @@ SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, 
 WHERE ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
+  AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
+       OR description ILIKE '%' || $3 || '%')
 ORDER BY created_at DESC, id
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListClustersParams struct {
 	Member *uuid.UUID
 	TeamID *uuid.UUID
+	Q      string
 	Off    int32
 	Lim    int32
 }
@@ -189,6 +195,7 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 	rows, err := q.db.Query(ctx, listClusters,
 		arg.Member,
 		arg.TeamID,
+		arg.Q,
 		arg.Off,
 		arg.Lim,
 	)

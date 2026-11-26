@@ -1,0 +1,590 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/idekube-project/idekube-platform/backend/client"
+)
+
+const (
+	sshBeginMarker = "# --- BEGIN IDEKUBE ---"
+	sshEndMarker   = "# --- END IDEKUBE ---"
+)
+
+func stripSSHPrefix(ref string) string {
+	if trimmed, ok := strings.CutPrefix(ref, "idekube."); ok && trimmed != "" {
+		return trimmed
+	}
+	return ref
+}
+
+func ensureRunning(ctx context.Context, c *client.Client, ws client.Workspace, autostart bool, stderr io.Writer) (client.Workspace, error) {
+	if ws.Phase == "running" {
+		return ws, nil
+	}
+	if (ws.Phase == "stopped" || ws.Phase == "stopping") && autostart {
+		if ws.Phase == "stopping" {
+			if _, err := c.WaitWorkspace(ctx, ws.ID, "stopped"); err != nil {
+				return ws, err
+			}
+		}
+		_, _ = fmt.Fprintf(stderr, "Starting workspace %s...\n", ws.Name)
+		if _, err := c.StartWorkspace(ctx, ws.ID); err != nil {
+			return ws, err
+		}
+	} else if ws.Phase != "starting" && ws.Phase != "pending" {
+		return ws, fmt.Errorf("workspace %s is %s", ws.Name, ws.Phase)
+	}
+	_, _ = fmt.Fprintf(stderr, "Waiting for workspace %s to be ready...\n", ws.Name)
+	return c.WaitWorkspace(ctx, ws.ID, "running")
+}
+
+func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
+	var remoteCmd []string
+	for i, a := range args {
+		if a == "--" {
+			remoteCmd = args[i+1:]
+			args = args[:i]
+			break
+		}
+	}
+	fs := newFlagSet(env, "idk ssh")
+	stdio := fs.Bool("stdio", false, "Bridge stdin/stdout directly to the workspace SSH WebSocket (ProxyCommand mode)")
+	user := fs.String("user", "idekube", "SSH username inside the workspace")
+	identity := fs.String("identity", "", "Path to SSH private key")
+	noAutostart := fs.Bool("no-autostart", false, "Fail instead of starting a stopped workspace")
+	timeout := fs.Duration("timeout", 5*time.Minute, "Startup wait timeout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	pos := fs.Args()
+	if len(pos) == 0 {
+		return errors.New("usage: idk ssh [--stdio] [--user idekube] <workspace> [-- command...]")
+	}
+	if len(remoteCmd) == 0 && len(pos) > 1 {
+		remoteCmd = pos[1:]
+	}
+
+	c, defaultTeam, err := env.apiClient(true)
+	if err != nil {
+		return err
+	}
+	wsRef := stripSSHPrefix(pos[0])
+	ws, err := c.ResolveWorkspace(ctx, wsRef, defaultTeam)
+	if err != nil {
+		return err
+	}
+	wctx, cancel := context.WithTimeout(ctx, *timeout)
+	ws, err = ensureRunning(wctx, c, ws, !*noAutostart, env.stderr)
+	cancel()
+	if err != nil {
+		return err
+	}
+
+	if *stdio {
+		conn, err := c.Sidecar(ws.ID).DialSSH(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		errCh := make(chan error, 2)
+		go func() {
+			_, err := io.Copy(conn, os.Stdin)
+			errCh <- err
+		}()
+		go func() {
+			_, err := io.Copy(env.stdout, conn)
+			errCh <- err
+		}()
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-errCh:
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	sshArgs, extraEnv := buildSSHInvocation(selfExe, env, c, ws, *user, *identity, remoteCmd)
+
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		return errors.New("OpenSSH 'ssh' binary not found in PATH")
+	}
+
+	proc := exec.CommandContext(ctx, sshBin, sshArgs...)
+	proc.Env = append(os.Environ(), extraEnv...)
+	proc.Stdin = os.Stdin
+	proc.Stdout = env.stdout
+	proc.Stderr = env.stderr
+	return proc.Run()
+}
+
+func proxyCommandPrefix(selfExe string, env *cliEnv, explicitConfig bool) string {
+	parts := []string{fmt.Sprintf("%q", selfExe)}
+	if explicitConfig && env.configPath != "" {
+		cfgPath := env.configPath
+		if abs, err := filepath.Abs(cfgPath); err == nil {
+			cfgPath = abs
+		}
+		parts = append(parts, "--config", fmt.Sprintf("%q", cfgPath))
+	}
+	if env.contextFlag != "" {
+		parts = append(parts, "--context", fmt.Sprintf("%q", env.contextFlag))
+	}
+	if env.urlFlag != "" {
+		parts = append(parts, "--url", fmt.Sprintf("%q", env.urlFlag))
+	}
+	return strings.Join(parts, " ")
+}
+
+func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client.Workspace, user, identity string, remoteCmd []string) (sshArgs []string, extraEnv []string) {
+	proxyCmd := fmt.Sprintf("%s ssh --stdio %s", proxyCommandPrefix(selfExe, env, true), ws.ID)
+	sshArgs = []string{
+		"-o", "ProxyCommand=" + proxyCmd,
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "LogLevel=ERROR",
+	}
+	if identity != "" {
+		sshArgs = append(sshArgs, "-i", identity)
+	}
+	sshArgs = append(sshArgs, fmt.Sprintf("%s@idekube.%s", user, ws.Name))
+	sshArgs = append(sshArgs, remoteCmd...)
+	// Pass effective credentials via environment rather than ProxyCommand argv
+	// so tokens are forwarded to the child without appearing in process listings.
+	extraEnv = []string{
+		"IDEKUBE_URL=" + c.BaseURL,
+		"IDEKUBE_TOKEN=" + c.Token,
+	}
+	return sshArgs, extraEnv
+}
+
+func cmdConfigSSH(ctx context.Context, env *cliEnv, args []string) error {
+	fs := newFlagSet(env, "idk config-ssh")
+	user := fs.String("user", "idekube", "Default SSH user for workspaces")
+	sshConfigFile := fs.String("file", "", "SSH config file path (default ~/.ssh/config)")
+	remove := fs.Bool("remove", false, "Remove IDEKube managed entries from SSH config")
+	dryRun := fs.Bool("dry-run", false, "Print generated SSH config block without writing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	targetFile := *sshConfigFile
+	if targetFile == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		targetFile = filepath.Join(home, ".ssh", "config")
+	}
+
+	existingBytes, err := os.ReadFile(targetFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cleaned := stripManagedBlock(string(existingBytes))
+	if *remove {
+		if err := writeSSHConfig(targetFile, cleaned); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(env.stdout, "Removed IDEKube SSH configuration from %s\n", targetFile)
+		return err
+	}
+
+	c, defaultTeam, err := env.apiClient(true)
+	if err != nil {
+		return err
+	}
+	page, err := c.ListWorkspaces(ctx, client.WorkspaceListOptions{ListOptions: client.ListOptions{Limit: 200}})
+	if err != nil {
+		return err
+	}
+	_ = defaultTeam
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		selfExe = "idk"
+	}
+	baseProxy := proxyCommandPrefix(selfExe, env, env.configExplicit)
+
+	var block strings.Builder
+	block.WriteString(sshBeginMarker + "\n")
+	seenNames := map[string]bool{}
+	for _, ws := range page.Items {
+		if seenNames[ws.Name] || strings.ContainsAny(ws.Name, " \t\n") {
+			continue
+		}
+		seenNames[ws.Name] = true
+		fmt.Fprintf(&block, "Host idekube.%s\n  HostName idekube.%s\n  User %s\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n  ProxyCommand %s ssh --stdio %s\n\n",
+			ws.Name, ws.Name, *user, baseProxy, ws.ID)
+	}
+	fmt.Fprintf(&block, "Host idekube.*\n  User %s\n  StrictHostKeyChecking accept-new\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n  ProxyCommand %s ssh --stdio \"%%n\"\n", *user, baseProxy)
+	block.WriteString(sshEndMarker + "\n")
+
+	if *dryRun {
+		_, err = env.stdout.Write([]byte(block.String()))
+		return err
+	}
+	merged := strings.TrimSpace(cleaned)
+	if merged != "" {
+		merged += "\n\n"
+	}
+	merged += block.String()
+	if err := writeSSHConfig(targetFile, merged); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(env.stdout, "Configured %d workspace hosts (plus idekube.* wildcard) in %s\nConnect with: ssh idekube.<workspace-name>\n", len(seenNames), targetFile)
+	return err
+}
+
+func stripManagedBlock(content string) string {
+	start := strings.Index(content, sshBeginMarker)
+	end := strings.Index(content, sshEndMarker)
+	if start >= 0 && end > start {
+		endLine := end + len(sshEndMarker)
+		if endLine < len(content) && content[endLine] == '\n' {
+			endLine++
+		}
+		return content[:start] + content[endLine:]
+	}
+	return content
+}
+
+func writeSSHConfig(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+func loadSSHAuthMethods(identityPath string) ([]ssh.AuthMethod, io.Closer, error) {
+	var signers []ssh.Signer
+	var agentConn net.Conn
+	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
+		conn, err := (&net.Dialer{Timeout: 2 * time.Second}).Dial("unix", sock)
+		if err == nil {
+			agentSigners, err := agent.NewClient(conn).Signers()
+			if err == nil && len(agentSigners) > 0 {
+				signers = append(signers, agentSigners...)
+				agentConn = conn
+			} else {
+				_ = conn.Close()
+			}
+		}
+	}
+	var candidates []string
+	if identityPath != "" {
+		candidates = []string{identityPath}
+	} else if home, err := os.UserHomeDir(); err == nil {
+		for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
+			candidates = append(candidates, filepath.Join(home, ".ssh", name))
+		}
+	}
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			if identityPath != "" {
+				return nil, agentConn, err
+			}
+			continue
+		}
+		signer, err := ssh.ParsePrivateKey(raw)
+		if err != nil {
+			if identityPath != "" {
+				return nil, agentConn, fmt.Errorf("parsing SSH key %s: %w", p, err)
+			}
+			continue
+		}
+		signers = append(signers, signer)
+	}
+	if len(signers) == 0 {
+		if agentConn != nil {
+			_ = agentConn.Close()
+		}
+		return nil, nil, errors.New("no usable SSH keys found in SSH_AUTH_SOCK or ~/.ssh/{id_ed25519,id_ecdsa,id_rsa}")
+	}
+	return []ssh.AuthMethod{ssh.PublicKeys(signers...)}, agentConn, nil
+}
+
+func dialWorkspaceSSHClient(ctx context.Context, c *client.Client, wsID, sshUser, identityPath string) (*ssh.Client, io.Closer, error) {
+	methods, agentCloser, err := loadSSHAuthMethods(identityPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	tunnel, err := c.Sidecar(wsID).DialSSH(ctx)
+	if err != nil {
+		if agentCloser != nil {
+			_ = agentCloser.Close()
+		}
+		return nil, nil, err
+	}
+	cfg := &ssh.ClientConfig{
+		User:            cmp.Or(sshUser, "idekube"),
+		Auth:            methods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // Authenticated over TLS + signed X-Idekube-Token to the worker gateway.
+		Timeout:         15 * time.Second,
+	}
+	sshConn, chans, reqs, err := ssh.NewClientConn(tunnel, wsID, cfg)
+	if err != nil {
+		_ = tunnel.Close()
+		if agentCloser != nil {
+			_ = agentCloser.Close()
+		}
+		return nil, nil, fmt.Errorf("SSH handshake with workspace %s failed (ensure your public key is added via 'idk ssh-key add'): %w", wsID, err)
+	}
+	return ssh.NewClient(sshConn, chans, reqs), agentCloser, nil
+}
+
+type forwardSpec struct {
+	localAddr  string
+	remoteAddr string
+}
+
+func parseForwardSpec(bindAddr, raw string) (forwardSpec, error) {
+	parts := strings.Split(raw, ":")
+	switch len(parts) {
+	case 2:
+		if _, err := strconv.Atoi(parts[0]); err != nil {
+			return forwardSpec{}, fmt.Errorf("invalid local port in %q", raw)
+		}
+		if _, err := strconv.Atoi(parts[1]); err != nil {
+			return forwardSpec{}, fmt.Errorf("invalid remote port in %q", raw)
+		}
+		return forwardSpec{
+			localAddr:  net.JoinHostPort(bindAddr, parts[0]),
+			remoteAddr: net.JoinHostPort("127.0.0.1", parts[1]),
+		}, nil
+	case 3:
+		return forwardSpec{
+			localAddr:  net.JoinHostPort(bindAddr, parts[0]),
+			remoteAddr: net.JoinHostPort(parts[1], parts[2]),
+		}, nil
+	default:
+		return forwardSpec{}, fmt.Errorf("invalid port-forward spec %q (expected localPort:remotePort or localPort:remoteHost:remotePort)", raw)
+	}
+}
+
+func cmdPortForward(ctx context.Context, env *cliEnv, args []string) error {
+	fs := newFlagSet(env, "idk port-forward")
+	bind := fs.String("address", "127.0.0.1", "Local listen address")
+	user := fs.String("user", "idekube", "SSH username")
+	identity := fs.String("identity", "", "SSH private key path")
+	noAutostart := fs.Bool("no-autostart", false, "Fail if workspace is stopped")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New("usage: idk port-forward <workspace> <local_port>:<remote_port> [more_ports]")
+	}
+	c, defaultTeam, err := env.apiClient(true)
+	if err != nil {
+		return err
+	}
+	ws, err := c.ResolveWorkspace(ctx, stripSSHPrefix(fs.Arg(0)), defaultTeam)
+	if err != nil {
+		return err
+	}
+	ws, err = ensureRunning(ctx, c, ws, !*noAutostart, env.stderr)
+	if err != nil {
+		return err
+	}
+
+	var specs []forwardSpec
+	for _, raw := range fs.Args()[1:] {
+		spec, err := parseForwardSpec(*bind, raw)
+		if err != nil {
+			return err
+		}
+		specs = append(specs, spec)
+	}
+
+	sshClient, agentCloser, err := dialWorkspaceSSHClient(ctx, c, ws.ID, *user, *identity)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = sshClient.Close()
+		if agentCloser != nil {
+			_ = agentCloser.Close()
+		}
+	}()
+
+	var listeners []net.Listener
+	for _, spec := range specs {
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", spec.localAddr)
+		if err != nil {
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			return err
+		}
+		listeners = append(listeners, ln)
+		_, _ = fmt.Fprintf(env.stdout, "Forwarding %s -> %s (%s)\n", ln.Addr(), spec.remoteAddr, ws.Name)
+	}
+
+	return servePortForwards(ctx, env, ws.Name, listeners, specs, sshClient.Dial, sshClient.Close)
+}
+
+func servePortForwards(
+	ctx context.Context,
+	env *cliEnv,
+	wsName string,
+	listeners []net.Listener,
+	specs []forwardSpec,
+	dialRemote func(network, addr string) (net.Conn, error),
+	closeTransport func() error,
+) error {
+	var (
+		wg       sync.WaitGroup
+		activeMu sync.Mutex
+		active   = map[net.Conn]struct{}{}
+	)
+	for i, ln := range listeners {
+		spec := specs[i]
+		wg.Go(func() {
+			for {
+				localConn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				activeMu.Lock()
+				if ctx.Err() != nil {
+					activeMu.Unlock()
+					_ = localConn.Close()
+					return
+				}
+				active[localConn] = struct{}{}
+				activeMu.Unlock()
+
+				wg.Go(func() {
+					defer func() {
+						activeMu.Lock()
+						delete(active, localConn)
+						activeMu.Unlock()
+						_ = localConn.Close()
+					}()
+					remoteConn, err := dialRemote("tcp", spec.remoteAddr)
+					if err != nil {
+						if ctx.Err() == nil {
+							_, _ = fmt.Fprintf(env.stderr, "forward %s (%s) failed: %v\n", spec.remoteAddr, wsName, err)
+						}
+						return
+					}
+					defer func() { _ = remoteConn.Close() }()
+					done := make(chan struct{}, 2)
+					go func() { _, _ = io.Copy(remoteConn, localConn); done <- struct{}{} }()
+					go func() { _, _ = io.Copy(localConn, remoteConn); done <- struct{}{} }()
+					<-done
+					_ = localConn.Close()
+					_ = remoteConn.Close()
+					<-done
+				})
+			}
+		})
+	}
+	<-ctx.Done()
+	for _, ln := range listeners {
+		_ = ln.Close()
+	}
+	if closeTransport != nil {
+		_ = closeTransport()
+	}
+	activeMu.Lock()
+	for conn := range active {
+		_ = conn.Close()
+	}
+	activeMu.Unlock()
+	wg.Wait()
+	return nil
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	remaining := l.max - l.buf.Len()
+	if remaining <= 0 {
+		l.truncated = true
+		return total, nil
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+		l.truncated = true
+	}
+	_, _ = l.buf.Write(p)
+	return total, nil
+}
+
+func execOverSSH(ctx context.Context, c *client.Client, wsID, sshUser, identityPath, command string, maxBytes int) (stdout, stderr string, exitCode int, truncated bool, err error) {
+	if maxBytes <= 0 {
+		maxBytes = 128 << 10
+	}
+	sshClient, agentCloser, err := dialWorkspaceSSHClient(ctx, c, wsID, sshUser, identityPath)
+	if err != nil {
+		return "", "", -1, false, err
+	}
+	defer func() {
+		_ = sshClient.Close()
+		if agentCloser != nil {
+			_ = agentCloser.Close()
+		}
+	}()
+	session, err := sshClient.NewSession()
+	if err != nil {
+		return "", "", -1, false, err
+	}
+	defer func() { _ = session.Close() }()
+
+	outBuf := &limitedBuffer{max: maxBytes}
+	errBuf := &limitedBuffer{max: maxBytes}
+	session.Stdout = outBuf
+	session.Stderr = errBuf
+
+	done := make(chan error, 1)
+	go func() { done <- session.Run(command) }()
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+		_ = session.Signal(ssh.SIGTERM)
+		_ = session.Close()
+		return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, ctx.Err()
+	case runErr = <-done:
+	}
+
+	code := 0
+	if runErr != nil {
+		if exitErr, ok := errors.AsType[*ssh.ExitError](runErr); ok {
+			code = exitErr.ExitStatus()
+		} else {
+			return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, runErr
+		}
+	}
+	return outBuf.buf.String(), errBuf.buf.String(), code, outBuf.truncated || errBuf.truncated, nil
+}

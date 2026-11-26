@@ -123,7 +123,10 @@ hooks: ## Check commit messages as CI does, before each commit
 
 ##@ Build
 
-.PHONY: images images.push chart docs
+.PHONY: cli images images.push chart docs
+cli: ## Build the idk client CLI into bin/idk
+	cd backend && CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/idekube-project/idekube-platform/backend/core/config.Version=$(VERSION)" -o ../bin/idk ./cmd/idekube-cli
+
 images: ## Build the images for this machine and load them into docker
 	docker buildx bake --load
 

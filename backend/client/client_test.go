@@ -1,0 +1,105 @@
+package client
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestResolveWorkspaceAndWait(t *testing.T) {
+	t.Parallel()
+	teamID := uuid.New()
+	var polls atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if id != "ws123" {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "not found"})
+			return
+		}
+		phase := "starting"
+		if polls.Add(1) >= 2 {
+			phase = "running"
+		}
+		_ = json.NewEncoder(w).Encode(Workspace{
+			ID: "ws123", Name: "devbox", TeamID: teamID, TeamName: "alice", Personal: true,
+			Desired: "running", Phase: phase,
+		})
+	})
+	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Page[Workspace]{
+			Items: []Workspace{{
+				ID: "ws123", Name: "devbox", TeamID: teamID, TeamName: "alice", Personal: true,
+				Desired: "running", Phase: "starting",
+			}},
+			Total: 1,
+		})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
+	ws, err := c.ResolveWorkspace(t.Context(), "devbox", "")
+	if err != nil || ws.ID != "ws123" {
+		t.Fatalf("ResolveWorkspace = (%+v, %v)", ws, err)
+	}
+	ready, err := c.WaitWorkspace(t.Context(), ws.ID, "running")
+	if err != nil || ready.Phase != "running" {
+		t.Fatalf("WaitWorkspace = (%+v, %v)", ready, err)
+	}
+}
+
+func TestSidecarReadFileTruncationAndTokenReuse(t *testing.T) {
+	t.Parallel()
+	var tokenMints atomic.Int32
+	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(gatewayTokenHdr) != "ws-jwt" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Query().Get("path") {
+		case "/home/empty.txt":
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		case "/home/big.txt":
+			http.ServeContent(w, r, "big.txt", time.Now(), strings.NewReader("0123456789abcdef"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(sidecarSrv.Close)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/workspaces/ws1/token" {
+			tokenMints.Add(1)
+			_ = json.NewEncoder(w).Encode(WorkspaceToken{
+				Token:     "ws-jwt",
+				URL:       sidecarSrv.URL,
+				ExpiresAt: time.Now().Add(15 * time.Minute),
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(apiSrv.Close)
+
+	c := New(apiSrv.URL, "idk_secret")
+	sc := c.Sidecar("ws1")
+
+	empty, trunc, err := sc.ReadFile(t.Context(), "/home/empty.txt", 10)
+	if err != nil || trunc || len(empty) != 0 {
+		t.Fatalf("empty file: data=%q trunc=%v err=%v", empty, trunc, err)
+	}
+	part, trunc, err := sc.ReadFile(t.Context(), "/home/big.txt", 10)
+	if err != nil || !trunc || string(part) != "0123456789" {
+		t.Fatalf("big file: data=%q trunc=%v err=%v", part, trunc, err)
+	}
+	if tokenMints.Load() != 1 {
+		t.Fatalf("expected cached workspace token reuse, got %d mints", tokenMints.Load())
+	}
+}

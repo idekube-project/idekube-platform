@@ -36,6 +36,19 @@ func ClientIP(ctx context.Context) string {
 	return ip
 }
 
+// WithClient returns a copy of r carrying ip and userAgent in its context so
+// internal sub-requests preserve client attribution in audit records.
+func WithClient(r *http.Request, ip, userAgent string) *http.Request {
+	ctx := r.Context()
+	if ip != "" {
+		ctx = context.WithValue(ctx, clientIPKey{}, ip)
+	}
+	if userAgent != "" {
+		ctx = context.WithValue(ctx, userAgentKey{}, userAgent)
+	}
+	return r.WithContext(ctx)
+}
+
 var requestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // requestOf takes the id the ingress gave the request, or makes one.

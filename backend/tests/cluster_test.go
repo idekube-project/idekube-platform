@@ -96,6 +96,8 @@ func TestCluster_RunsNodesTogether(t *testing.T) {
 	expect(t, changed.get("description").(string), "training")
 	expect(t, changed.get("auto_upgrade").(bool), false)
 	expect(t, num(changed.get("idle_timeout_s")), 900)
+	expect(t, num(e.GET("/v1/clusters?q=mpi", alice).get("total")), 1)
+	expect(t, num(e.GET("/v1/clusters?q=nomatch", alice).get("total")), 0)
 	e.reconcile()
 	for rank, node := range nodes {
 		ws := e.GET("/v1/workspaces/"+node, alice)

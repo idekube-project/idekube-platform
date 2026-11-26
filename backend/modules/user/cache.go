@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"time"
 
@@ -68,14 +67,7 @@ func newAuthCache(ttl time.Duration, maxEntries int) *authCache {
 }
 
 func clonePrincipal(p *authz.Principal) *authz.Principal {
-	if p == nil {
-		return nil
-	}
-	cp := *p
-	cp.Roles = slices.Clone(p.Roles)
-	cp.Session = ""
-	cp.Impersonator = nil
-	return &cp
+	return p.Clone()
 }
 
 func cloneTimePtr(t *time.Time) *time.Time {
@@ -277,7 +269,7 @@ func (c *authCache) loadToken(ctx context.Context, q db.DBTX, digest [32]byte) (
 			userID:    first.UserID,
 			expiresAt: cloneTimePtr(first.TokenExpiresAt),
 			usedAt:    cloneTimePtr(first.TokenUsedAt),
-			principal: principalOf(first.UserID, first.Username, grants),
+			principal: principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes),
 		}
 		c.setToken(digest, entry, startEpoch)
 		return entry, nil
