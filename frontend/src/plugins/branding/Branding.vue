@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useModules } from '@/composables/modules'
+import { activeFavicon } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { MAX_SOURCE_BYTES, formatBytes, type AspectPreset } from '@/lib/imageCrop'
 import { foreground, lightened, type Brand } from './brand'
@@ -33,9 +34,14 @@ const { t } = useI18n()
 const { told } = useModules()
 const brand = computed(() => told<Brand>('branding'))
 const broken = reactive<Partial<Record<Image, boolean>>>({})
+const autoFaviconBroken = ref(false)
 watch(brand, (next, prev) => {
   for (const name of IMAGES) if (next?.[name] !== prev?.[name]) broken[name] = false
 })
+watch(
+  () => activeFavicon.value.href,
+  () => (autoFaviconBroken.value = false),
+)
 
 // The colours, CDN origin and site name, as the settings hold them.
 const { data: stored } = useQuery({
@@ -397,7 +403,19 @@ async function confirmResetImage(name: Image) {
               :class="wide(name) ? 'object-cover' : 'object-contain p-1'"
               @error="broken[name] = true"
             />
-            <BrandMark v-else-if="name === 'logo'" class="size-10" />
+            <img
+              v-else-if="
+                name === 'favicon' && !brand?.favicon && activeFavicon.href && !autoFaviconBroken
+              "
+              :src="activeFavicon.href"
+              alt=""
+              class="size-10 object-contain"
+              @error="autoFaviconBroken = true"
+            />
+            <BrandMark
+              v-else-if="name === 'logo' || (name === 'favicon' && !brand?.favicon)"
+              class="size-10"
+            />
             <span v-else class="text-muted-foreground text-xs">{{
               t('modules.branding.default')
             }}</span>
@@ -406,6 +424,16 @@ async function confirmResetImage(name: Image) {
             <p class="font-medium">{{ t(`modules.branding.image.${name}`) }}</p>
             <p class="text-muted-foreground text-xs">
               {{ t(`modules.branding.imageHint.${name}`) }}
+            </p>
+            <p
+              v-if="name === 'favicon' && !brand?.favicon"
+              class="text-muted-foreground mt-0.5 text-xs"
+            >
+              {{
+                brand?.logo
+                  ? t('modules.branding.faviconFollowsLogo')
+                  : t('modules.branding.faviconFollowsTheme')
+              }}
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">

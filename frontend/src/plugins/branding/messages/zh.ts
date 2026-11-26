@@ -24,11 +24,14 @@ export default {
   },
   imageHint: {
     logo: '正方形，显示在侧边栏和登录页；支持 SVG 矢量图或不超过 512 KiB 的位图。',
-    favicon: '浏览器标签页上的图标；支持 SVG 矢量图、ICO 或不超过 256 KiB 的位图。',
+    favicon:
+      '浏览器标签页上的图标，默认自动跟随 Logo 与主题色；支持 SVG 矢量图、ICO 或不超过 256 KiB 的位图。',
     login_background: '铺满登录页的背景；大图会在浏览器内裁剪并自动压缩至 4 MiB 以内。',
     background:
       '登录后铺在每个页面后面，叠一层主题底色以保证文字清晰；大图会在浏览器内裁剪并自动压缩至 4 MiB 以内。',
   },
+  faviconFollowsLogo: '当前自动跟随 Logo（已按标签页图标尺寸缩放）。上传图片可单独覆盖。',
+  faviconFollowsTheme: '当前自动跟随默认图标与当前主题色。上传图片可单独覆盖。',
   default: '默认',
   upload: '上传',
   uploaded: '图片已保存。',

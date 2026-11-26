@@ -4199,6 +4199,8 @@ export interface components {
                 favicon_type?: string;
                 login_background: string;
                 logo: string;
+                /** @description MIME type of the uploaded logo, e.g. image/svg+xml. */
+                logo_type?: string;
                 primary: string;
                 primary_dark: string;
             };
@@ -4578,6 +4580,8 @@ export interface components {
             favicon_type?: string;
             login_background: string;
             logo: string;
+            /** @description MIME type of the uploaded logo, e.g. image/svg+xml. */
+            logo_type?: string;
             primary: string;
             primary_dark: string;
         };

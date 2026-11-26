@@ -32,13 +32,16 @@ export type SettingsGroup = 'general' | 'access' | 'resources' | 'infrastructure
 
 /**
  * What a module paints every page with, the sign-in page's too: CSS custom
- * properties set on <html> in each theme, and the tab's icon.
+ * properties set on <html> in each theme, the tab's icon, and an optional
+ * logo that the tab's icon follows when no custom favicon is set.
  */
 export interface Paint {
   light: Record<string, string>
   dark: Record<string, string>
   favicon?: string
   faviconType?: string
+  logo?: string
+  logoType?: string
 }
 
 export interface ModuleTab {

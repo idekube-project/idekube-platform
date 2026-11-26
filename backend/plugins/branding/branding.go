@@ -135,6 +135,7 @@ type Public struct {
 	Primary         string `json:"primary"`
 	PrimaryDark     string `json:"primary_dark"`
 	Logo            string `json:"logo"`
+	LogoType        string `json:"logo_type,omitempty" doc:"MIME type of the uploaded logo, e.g. image/svg+xml."`
 	Favicon         string `json:"favicon"`
 	FaviconType     string `json:"favicon_type,omitempty" doc:"MIME type of the uploaded favicon, e.g. image/svg+xml."`
 	LoginBackground string `json:"login_background"`
@@ -176,19 +177,15 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
-func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
-	s := Section.Of(b.d.Settings)
+func buildPublic(s Settings, versions []store.VersionsRow) Public {
 	out := Public{Primary: s.Primary, PrimaryDark: s.PrimaryDark}
-	versions, err := store.New(q).Versions(ctx)
-	if err != nil {
-		return out, err
-	}
 	base := normalizeCDNURL(s.CDNURL)
 	for _, v := range versions {
 		path := imageURL(base, v.Name, v.Digest)
 		switch v.Name {
 		case "logo":
 			out.Logo = path
+			out.LogoType = v.ContentType
 		case "favicon":
 			out.Favicon = path
 			out.FaviconType = v.ContentType
@@ -198,7 +195,16 @@ func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
 			out.Background = path
 		}
 	}
-	return out, nil
+	return out
+}
+
+func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
+	s := Section.Of(b.d.Settings)
+	versions, err := store.New(q).Versions(ctx)
+	if err != nil {
+		return Public{Primary: s.Primary, PrimaryDark: s.PrimaryDark}, err
+	}
+	return buildPublic(s, versions), nil
 }
 
 type imagePath struct {

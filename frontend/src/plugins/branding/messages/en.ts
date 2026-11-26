@@ -25,12 +25,17 @@ export default {
   },
   imageHint: {
     logo: 'Square, in the sidebar and on the sign-in page; SVG vector or bitmap up to 512 KiB.',
-    favicon: 'The icon of the browser’s tab; SVG vector, ICO or bitmap up to 256 KiB.',
+    favicon:
+      'The icon of the browser’s tab; follows the logo and theme colour by default. SVG vector, ICO or bitmap up to 256 KiB.',
     login_background:
       'Behind the sign-in page, covering it; large images are cropped and compressed under 4 MiB.',
     background:
       'Behind every page once signed in, veiled in the theme’s colour; large images are cropped and compressed under 4 MiB.',
   },
+  faviconFollowsLogo:
+    'Following the logo (scaled for the browser tab). Upload an image to override.',
+  faviconFollowsTheme:
+    'Following the default logo and active theme colour. Upload an image to override.',
   default: 'Default',
   upload: 'Upload',
   uploaded: 'Image saved.',

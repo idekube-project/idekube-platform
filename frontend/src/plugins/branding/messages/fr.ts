@@ -26,12 +26,17 @@ export default {
   },
   imageHint: {
     logo: 'Carré, dans la barre latérale et sur la page de connexion ; SVG vectoriel ou image jusqu’à 512 Kio.',
-    favicon: 'L’icône de l’onglet du navigateur ; SVG vectoriel, ICO ou image jusqu’à 256 Kio.',
+    favicon:
+      'L’icône de l’onglet du navigateur ; suit le logo et la couleur du thème par défaut. SVG vectoriel, ICO ou image jusqu’à 256 Kio.',
     login_background:
       'Derrière la page de connexion, qu’il couvre ; les grandes images sont recadrées et compressées sous 4 Mio.',
     background:
       'Derrière chaque page une fois connecté, voilé de la couleur du thème ; les grandes images sont recadrées et compressées sous 4 Mio.',
   },
+  faviconFollowsLogo:
+    'Suit automatiquement le logo (redimensionné pour l’onglet). Téléversez une image pour le remplacer.',
+  faviconFollowsTheme:
+    'Suit automatiquement le logo par défaut et la couleur du thème actif. Téléversez une image pour le remplacer.',
   default: 'Par défaut',
   upload: 'Téléverser',
   uploaded: 'Image enregistrée.',

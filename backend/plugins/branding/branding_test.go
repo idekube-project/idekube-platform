@@ -386,3 +386,40 @@ func TestSettingsGoldenMatchesSection(t *testing.T) {
 		t.Fatalf("golden value = %v, want %v", golden.Value, wantVal)
 	}
 }
+
+func TestBuildPublicExposesLogoTypeAndFaviconType(t *testing.T) {
+	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	got := buildPublic(
+		Settings{Primary: "#aa3300", PrimaryDark: "#ff9966", CDNURL: "https://cdn.example.com/"},
+		[]store.VersionsRow{
+			{Name: "logo", ContentType: "image/svg+xml", Digest: digest},
+			{Name: "favicon", ContentType: "image/png", Digest: digest},
+			{Name: "login_background", ContentType: "image/webp", Digest: digest},
+			{Name: "background", ContentType: "image/jpeg", Digest: digest},
+		},
+	)
+	if got.Logo != "https://cdn.example.com/v1/branding/images/logo?v=0123456789abcdef" {
+		t.Fatalf("Logo = %q", got.Logo)
+	}
+	if got.LogoType != "image/svg+xml" {
+		t.Fatalf("LogoType = %q, want image/svg+xml", got.LogoType)
+	}
+	if got.Favicon != "https://cdn.example.com/v1/branding/images/favicon?v=0123456789abcdef" {
+		t.Fatalf("Favicon = %q", got.Favicon)
+	}
+	if got.FaviconType != "image/png" {
+		t.Fatalf("FaviconType = %q, want image/png", got.FaviconType)
+	}
+
+	empty := buildPublic(Settings{}, nil)
+	if empty.LogoType != "" || empty.FaviconType != "" {
+		t.Fatalf("expected empty types when no images set, got logo=%q favicon=%q", empty.LogoType, empty.FaviconType)
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "logo_type") || strings.Contains(string(raw), "favicon_type") {
+		t.Fatalf("expected logo_type and favicon_type omitted when empty, got %s", raw)
+	}
+}

@@ -21,9 +21,19 @@ Text on the colour is dark or white, whichever reads. The sign-in page's glow fo
 | Image | Shown | At most |
 |---|---|---|
 | Logo | In the sidebar and on the sign-in page, in a square. | 512 KiB |
-| Favicon | In the browser's tab. | 256 KiB |
+| Favicon | In the browser's tab; follows the logo and active theme colour when unset. | 256 KiB |
 | Sign-in backdrop | Behind the sign-in page, covering it. | 4 MiB |
 | Backdrop | Behind every page once signed in, covering it, under a veil of the theme's background so that what is on it stays legible in both themes. | 4 MiB |
+
+### Automatic default favicon
+
+When no custom **Favicon** is uploaded, the browser tab icon stays in sync with the logo and active theme automatically:
+
+- **With a custom Logo**: raster logos are scaled down cleanly in the browser to a 64×64 PNG (preserving aspect ratio inside the square frame), and SVG logos stay vector-sharp—automatically applying the active theme's primary colour when the SVG uses `currentColor`.
+- **Without a custom Logo**: the platform renders its default hexagonal mark coloured with the active theme's `--primary` and `--primary-foreground` tokens, updating live as light/dark mode, brand colours or the palette change.
+- **With a custom Favicon**: the uploaded favicon overrides the automatic behaviour; resetting it immediately restores following the logo and theme colour.
+
+The **Branding** page shows a live preview of the effective favicon in the **Favicon** row whenever no custom favicon is set.
 
 ### SVG vector logos and favicons
 

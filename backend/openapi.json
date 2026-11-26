@@ -3686,6 +3686,10 @@
               "logo": {
                 "type": "string"
               },
+              "logo_type": {
+                "description": "MIME type of the uploaded logo, e.g. image/svg+xml.",
+                "type": "string"
+              },
               "primary": {
                 "type": "string"
               },
@@ -5006,6 +5010,10 @@
             "type": "string"
           },
           "logo": {
+            "type": "string"
+          },
+          "logo_type": {
+            "description": "MIME type of the uploaded logo, e.g. image/svg+xml.",
             "type": "string"
           },
           "primary": {
