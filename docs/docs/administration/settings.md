@@ -35,7 +35,7 @@ settings:
 
 ## The Settings page
 
-The page lists the sections in groups and shows one as a form: numbers in a unit you pick, such as minutes or GiB, the fields few need folded under *Advanced*, and lists of objects, such as the volume classes, as rows or as a list whose items open beside it. A field set here shows *Reset*, which drops its override. *YAML* shows the whole section as YAML, to read or edit at once. Changes apply once saved.
+The page lists the sections in groups, each by its icon, and shows one as a form: numbers in a unit you pick, such as minutes or GiB, the fields few need folded under *Advanced*, and lists of objects, such as the volume classes, as rows or as a list whose items open beside it. A field set here shows *Reset*, which drops its override. *YAML* shows the whole section as YAML, to read or edit at once. Changes apply once saved.
 
 ## Hot reload
 
