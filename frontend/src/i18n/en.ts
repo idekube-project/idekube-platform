@@ -385,6 +385,20 @@ export default {
     mountsHint: 'Volumes of the team it mounts. Saving restarts it if it runs.',
     addVolume: 'Mount a volume',
     noVolumes: 'The team has no volumes to mount.',
+    id: 'ID',
+    bandwidth: 'Bandwidth',
+    uptime: 'Uptime',
+    lastStarted: 'Last started',
+    cappedByTeam: 'team limit',
+    strictIdleBadge: 'strict interactive',
+    disconnectTimeout: 'Stop after disconnect',
+    disconnectedSince: 'disconnected {when}',
+    maxRuntime: 'Maximum runtime',
+    idleCountdown: 'Stops for inactivity in {remaining}',
+    disconnectCountdown: 'No active connection — stops in {remaining}',
+    maxRuntimeCountdown: 'Max runtime limit reached in {remaining}',
+    stoppingSoon: 'less than a minute',
+    requiredRevisionShort: 'revision {revision} required',
   },
   volume: {
     deleteManyTitle: 'Delete {n} volume? | Delete {n} volumes?',
@@ -828,6 +842,10 @@ export default {
       withdrawn: 'Invitation withdrawn',
     },
     all: 'All teams',
+    mine: 'My teams',
+    scope: 'Which teams',
+    noMatch: 'No matching teams',
+    pendingInvitations: '{n} invitation | {n} invitations',
     idle: {
       title: 'Idle stop',
       hint: 'How long the team’s workspaces may stay idle before they stop; empty takes the platform’s.',
@@ -837,6 +855,16 @@ export default {
       platform: 'Platform: {value}',
       never: 'no limit',
       saved: 'Idle limits saved',
+      strict: 'Strict interactive idle detection',
+      strictHint:
+        'Only direct user traffic and active browser or SSH connections count as activity; background sidecar traffic is ignored.',
+      disconnectTimeout: 'Disconnect timeout',
+      disconnectHint:
+        'Stop a workspace this long after all active user connections close. Leave empty or 0 to disable.',
+      disabled: 'Disabled',
+      maxRuntime: 'Maximum runtime',
+      maxRuntimeHint:
+        'Hard cap on how long a workspace can run continuously from start. Leave empty or 0 for no limit.',
     },
     creditState: {
       low: 'It lasts less than a day at what the team spends now.',
@@ -1953,6 +1981,16 @@ export default {
         label: 'A workspace stopped for idleness',
         title: 'Your workspace {name} was stopped',
         body: 'Your workspace {name} was stopped because nobody used it for a while. Start it again whenever you need it.',
+      },
+      disconnected: {
+        label: 'A workspace stopped after disconnecting',
+        title: 'Your workspace {name} was stopped',
+        body: 'Your workspace {name} was stopped because no user remained connected to it. Start it again whenever you need it.',
+      },
+      max_runtime: {
+        label: 'A workspace stopped at its maximum runtime',
+        title: 'Your workspace {name} reached its maximum runtime',
+        body: 'Your workspace {name} was stopped because it reached its team’s maximum continuous runtime. Start it again whenever you need it.',
       },
       credit: {
         label: 'A workspace stopped for want of credit',

@@ -439,11 +439,15 @@ type Workspace struct {
 	AutoUpgrade        bool
 	RequiredRevision   *int32
 	BandwidthMbps      int32
+	DisconnectedAt     *time.Time
 }
 
 type WorkspaceIdleLimit struct {
-	TeamID          uuid.UUID
-	IdleTimeoutS    *int32
-	IdleTimeoutMaxS *int32
-	UpdatedAt       time.Time
+	TeamID             uuid.UUID
+	IdleTimeoutS       *int32
+	IdleTimeoutMaxS    *int32
+	UpdatedAt          time.Time
+	StrictIdle         bool
+	DisconnectTimeoutS int32
+	MaxRuntimeS        int32
 }

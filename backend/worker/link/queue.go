@@ -147,23 +147,44 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 		if earlier == nil {
 			return false
 		}
-		var dst map[string]uint64
+		var dst, wsDst map[string]uint64
+		var connDst map[string]uint32
 		if !e.owned {
 			dst = maps.Clone(earlier.Bytes)
-			if dst == nil {
-				dst = make(map[string]uint64, len(body.Activity.Bytes))
-			}
-			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: dst}}}
+			wsDst = maps.Clone(earlier.WsBytes)
+			connDst = maps.Clone(earlier.ActiveConnections)
+			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+				Bytes: dst, WsBytes: wsDst, ActiveConnections: connDst,
+			}}}
+			earlier = e.frame.GetActivity()
 			e.owned = true
 		} else {
-			dst = earlier.Bytes
+			dst, wsDst, connDst = earlier.Bytes, earlier.WsBytes, earlier.ActiveConnections
+		}
+		if len(body.Activity.Bytes) > 0 {
 			if dst == nil {
 				dst = make(map[string]uint64, len(body.Activity.Bytes))
 				earlier.Bytes = dst
 			}
+			for id, n := range body.Activity.Bytes {
+				dst[id] += n
+			}
 		}
-		for id, n := range body.Activity.Bytes {
-			dst[id] += n
+		if len(body.Activity.WsBytes) > 0 {
+			if wsDst == nil {
+				wsDst = make(map[string]uint64, len(body.Activity.WsBytes))
+				earlier.WsBytes = wsDst
+			}
+			for id, n := range body.Activity.WsBytes {
+				wsDst[id] += n
+			}
+		}
+		if len(body.Activity.ActiveConnections) > 0 {
+			if connDst == nil {
+				connDst = make(map[string]uint32, len(body.Activity.ActiveConnections))
+				earlier.ActiveConnections = connDst
+			}
+			maps.Copy(connDst, body.Activity.ActiveConnections)
 		}
 		size := proto.Size(e.frame)
 		l.bytes += size - e.size

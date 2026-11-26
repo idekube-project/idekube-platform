@@ -337,7 +337,14 @@ message Authorized {
   int64 expires_at = 3;
 }
 
-// Bytes the gateway passed to and from each workspace since the last report.
+// Traffic and open connections the gateway observed per workspace since the
+// last report.
 message Activity {
+  // Total bytes across workspace and sidecar upstreams (kept for older servers).
   map<string, uint64> bytes = 1;
+  // Bytes exchanged on the workspace's own upstream only (ws-<id>, excluding side-<id>).
+  map<string, uint64> ws_bytes = 2;
+  // Currently open upstream connections to each workspace's own upstream (ws-<id>);
+  // 0 means no client is connected.
+  map<string, uint32> active_connections = 3;
 }

@@ -21,8 +21,11 @@ import (
 // IdleLimits is how long the workspaces of a team may stay idle, as its
 // admins set it; unset takes the platform's.
 type IdleLimits struct {
-	IdleTimeoutS    *int32 `json:"idle_timeout_s" required:"false" nullable:"true" minimum:"0" doc:"Idle timeout of the team's new workspaces; null takes the platform's, 0 never stops them."`
-	IdleTimeoutMaxS *int32 `json:"idle_timeout_max_s" required:"false" nullable:"true" minimum:"0" doc:"The longest the team's workspaces may stay idle; null takes the platform's, 0 is no limit."`
+	IdleTimeoutS       *int32 `json:"idle_timeout_s" required:"false" nullable:"true" minimum:"0" doc:"Idle timeout of the team's new workspaces; null takes the platform's, 0 never stops them."`
+	IdleTimeoutMaxS    *int32 `json:"idle_timeout_max_s" required:"false" nullable:"true" minimum:"0" doc:"The longest the team's workspaces may stay idle; null takes the platform's, 0 is no limit."`
+	StrictIdle         bool   `json:"strict_idle" required:"false" doc:"Ignore sidecar traffic and track active user connections through the gateway."`
+	DisconnectTimeoutS int32  `json:"disconnect_timeout_s" required:"false" minimum:"0" doc:"Seconds after all active user connections close before a workspace is stopped when strict_idle is on; 0 disables disconnect reclamation."`
+	MaxRuntimeS        int32  `json:"max_runtime_s" required:"false" minimum:"0" doc:"Maximum continuous runtime in seconds from when a workspace starts; 0 is no limit."`
 }
 
 // IdleOut is a team's idle limits and what holds for its workspaces.
@@ -34,8 +37,11 @@ type IdleOut struct {
 	// The most the team's admins may allow.
 	CeilingS int32 `json:"ceiling_s" doc:"The longest the team's admins may let its workspaces stay idle; 0 is no limit."`
 	// The platform's, which the team's take the place of.
-	PlatformDefaultS int32 `json:"platform_default_s"`
-	PlatformMaxS     int32 `json:"platform_max_s"`
+	PlatformDefaultS   int32 `json:"platform_default_s"`
+	PlatformMaxS       int32 `json:"platform_max_s"`
+	StrictIdle         bool  `json:"strict_idle" doc:"Whether sidecar traffic is ignored and active gateway connections are tracked."`
+	DisconnectTimeoutS int32 `json:"disconnect_timeout_s" doc:"Seconds after all active user connections close before a workspace is stopped; 0 disables it."`
+	MaxRuntimeS        int32 `json:"max_runtime_s" doc:"Maximum continuous runtime in seconds; 0 is no limit."`
 }
 
 // shorter is the shorter of two idle timeouts.
@@ -49,18 +55,19 @@ func shorter(a, b int32) int32 {
 // within tells whether an idle timeout keeps to a most.
 func within(timeout, most int32) bool { return most == 0 || timeout != 0 && timeout <= most }
 
-func (s *Workspaces) idle(ctx context.Context, q db.DBTX, teamID uuid.UUID) (IdleOut, error) {
-	cfg := Section.Of(s.d.Settings)
+func idleFromRow(cfg Settings, row *store.WorkspaceIdleLimit) IdleOut {
 	out := IdleOut{
 		DefaultS: cfg.IdleTimeoutS, MaxS: cfg.IdleTimeoutMaxS, CeilingS: cfg.TeamIdleTimeoutMaxS,
 		PlatformDefaultS: cfg.IdleTimeoutS, PlatformMaxS: cfg.IdleTimeoutMaxS,
 	}
-	rows, err := store.New(q).IdleLimits(ctx, teamID)
-	if err != nil {
-		return out, err
-	}
-	for _, row := range rows {
-		out.Team = IdleLimits{IdleTimeoutS: row.IdleTimeoutS, IdleTimeoutMaxS: row.IdleTimeoutMaxS}
+	if row != nil {
+		out.Team = IdleLimits{
+			IdleTimeoutS:       row.IdleTimeoutS,
+			IdleTimeoutMaxS:    row.IdleTimeoutMaxS,
+			StrictIdle:         row.StrictIdle,
+			DisconnectTimeoutS: row.DisconnectTimeoutS,
+			MaxRuntimeS:        row.MaxRuntimeS,
+		}
 		if most := row.IdleTimeoutMaxS; most != nil {
 			// The ceiling lowered since holds all the same.
 			out.MaxS = shorter(*most, out.CeilingS)
@@ -68,11 +75,99 @@ func (s *Workspaces) idle(ctx context.Context, q db.DBTX, teamID uuid.UUID) (Idl
 		if row.IdleTimeoutS != nil {
 			out.DefaultS = *row.IdleTimeoutS
 		}
+		out.StrictIdle = row.StrictIdle
+		if row.StrictIdle {
+			out.DisconnectTimeoutS = row.DisconnectTimeoutS
+		}
+		out.MaxRuntimeS = row.MaxRuntimeS
 	}
 	if !within(out.DefaultS, out.MaxS) {
 		out.DefaultS = out.MaxS
 	}
+	return out
+}
+
+func (s *Workspaces) idle(ctx context.Context, q db.DBTX, teamID uuid.UUID) (IdleOut, error) {
+	cfg := Section.Of(s.d.Settings)
+	rows, err := store.New(q).IdleLimits(ctx, teamID)
+	if err != nil {
+		return idleFromRow(cfg, nil), err
+	}
+	if len(rows) > 0 {
+		return idleFromRow(cfg, &rows[0]), nil
+	}
+	return idleFromRow(cfg, nil), nil
+}
+
+func (s *Workspaces) idleByTeams(ctx context.Context, q db.DBTX, teamIDs []uuid.UUID) (map[uuid.UUID]IdleOut, error) {
+	cfg := Section.Of(s.d.Settings)
+	out := make(map[uuid.UUID]IdleOut, len(teamIDs))
+	if len(teamIDs) == 0 {
+		return out, nil
+	}
+	rows, err := store.New(q).IdleLimitsByTeams(ctx, teamIDs)
+	if err != nil {
+		return nil, err
+	}
+	byTeam := make(map[uuid.UUID]store.WorkspaceIdleLimit, len(rows))
+	for _, row := range rows {
+		byTeam[row.TeamID] = row
+	}
+	for _, id := range teamIDs {
+		if row, ok := byTeam[id]; ok {
+			out[id] = idleFromRow(cfg, &row)
+		} else {
+			out[id] = idleFromRow(cfg, nil)
+		}
+	}
 	return out, nil
+}
+
+type lifecycleOut struct {
+	EffectiveIdleTimeoutS int64
+	IdleStopAt            *time.Time
+	StrictIdle            bool
+	DisconnectTimeoutS    int64
+	DisconnectedAt        *time.Time
+	EffectiveMaxRuntimeS  int64
+	MaxRuntimeStopAt      *time.Time
+}
+
+func computeLifecycle(w store.Workspace, hasDomain bool, limits IdleOut) lifecycleOut {
+	out := lifecycleOut{
+		StrictIdle:           limits.StrictIdle,
+		EffectiveMaxRuntimeS: int64(limits.MaxRuntimeS),
+	}
+	if hasDomain {
+		out.EffectiveIdleTimeoutS = int64(shorter(w.IdleTimeoutS, limits.MaxS))
+		if limits.StrictIdle {
+			out.DisconnectTimeoutS = int64(limits.DisconnectTimeoutS)
+		}
+	}
+	if w.Desired != "running" || w.DeletedAt != nil {
+		return out
+	}
+	if hasDomain {
+		if out.EffectiveIdleTimeoutS > 0 {
+			t := w.LastActiveAt.Add(time.Duration(out.EffectiveIdleTimeoutS) * time.Second)
+			out.IdleStopAt = &t
+		}
+		if limits.StrictIdle && w.DisconnectedAt != nil {
+			dt := *w.DisconnectedAt
+			out.DisconnectedAt = &dt
+			if out.DisconnectTimeoutS > 0 {
+				stop := dt.Add(time.Duration(out.DisconnectTimeoutS) * time.Second)
+				if out.IdleStopAt == nil || stop.Before(*out.IdleStopAt) {
+					out.IdleStopAt = &stop
+				}
+			}
+		}
+	}
+	if out.EffectiveMaxRuntimeS > 0 && w.StartedAt != nil {
+		t := w.StartedAt.Add(time.Duration(out.EffectiveMaxRuntimeS) * time.Second)
+		out.MaxRuntimeStopAt = &t
+	}
+	return out
 }
 
 // IdleTimeout is the idle timeout a workspace of a team is to have: the one
@@ -128,11 +223,27 @@ func (s *Workspaces) setIdle(ctx context.Context, tx *db.Tx, actor *authz.Princi
 			"the default cannot be longer than the most, %s", time.Duration(most)*time.Second)
 	}
 	if err := store.New(tx).SetIdleLimits(ctx, store.SetIdleLimitsParams{
-		TeamID: teamID, IdleTimeoutS: in.IdleTimeoutS, IdleTimeoutMaxS: in.IdleTimeoutMaxS,
+		TeamID:             teamID,
+		IdleTimeoutS:       in.IdleTimeoutS,
+		IdleTimeoutMaxS:    in.IdleTimeoutMaxS,
+		StrictIdle:         in.StrictIdle,
+		DisconnectTimeoutS: in.DisconnectTimeoutS,
+		MaxRuntimeS:        in.MaxRuntimeS,
 	}); err != nil {
 		return IdleOut{}, err
 	}
-	detail := audit.Detail{"idle_timeout_s": in.IdleTimeoutS, "idle_timeout_max_s": in.IdleTimeoutMaxS}
+	if !in.StrictIdle {
+		if err := store.New(tx).ClearTeamDisconnected(ctx, teamID); err != nil {
+			return IdleOut{}, err
+		}
+	}
+	detail := audit.Detail{
+		"idle_timeout_s":       in.IdleTimeoutS,
+		"idle_timeout_max_s":   in.IdleTimeoutMaxS,
+		"strict_idle":          in.StrictIdle,
+		"disconnect_timeout_s": in.DisconnectTimeoutS,
+		"max_runtime_s":        in.MaxRuntimeS,
+	}
 	if err := s.d.Audit.Record(ctx, tx, actor, "workspace.set_idle_limits", teamID.String(), detail); err != nil {
 		return IdleOut{}, err
 	}

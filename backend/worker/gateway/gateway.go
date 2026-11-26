@@ -110,9 +110,17 @@ func (g *Gateway) Run(ctx context.Context) error {
 	return grpcServer.Serve(listener)
 }
 
-// Count reports, every half a minute, how many bytes Envoy passed to and from
-// each workspace since the last report.
-func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
+// Traffic is one observation from Envoy: total bytes (workspace + sidecar),
+// workspace-only bytes (excluding sidecar), and open workspace connections.
+type Traffic struct {
+	Bytes             map[string]uint64
+	WorkspaceBytes    map[string]uint64
+	ActiveConnections map[string]uint32
+}
+
+// Count reports, every half a minute, the traffic and open connections Envoy
+// saw for each workspace since the last report.
+func (g *Gateway) Count(ctx context.Context, report func(Traffic)) {
 	var m meter
 	ticker := time.NewTicker(statsEach)
 	defer ticker.Stop()
@@ -122,25 +130,42 @@ func (g *Gateway) Count(ctx context.Context, report func(map[string]uint64)) {
 			return
 		case <-ticker.C:
 		}
-		totals, err := traffic(ctx)
+		snapshot, err := traffic(ctx)
 		if err != nil {
 			g.log.Warn("reading the gateway's statistics failed", "error", err)
 			continue
 		}
-		if delta := m.read(totals); len(delta) > 0 {
-			report(delta)
+		if sample := m.read(snapshot); len(sample.Bytes) > 0 || len(sample.WorkspaceBytes) > 0 || len(sample.ActiveConnections) > 0 {
+			report(sample)
 		}
 	}
 }
 
-// meter turns Envoy's running totals into what passed since the reading
-// before. The first reading only sets where counting starts: Envoy's totals
-// go back to its own start, which may be long before the agent's.
-type meter struct{ last map[string]uint64 }
+type statsSnapshot struct {
+	bytes             map[string]uint64
+	wsBytes           map[string]uint64
+	activeConnections map[string]uint32
+}
 
-func (m *meter) read(totals map[string]uint64) map[string]uint64 {
-	last := m.last
-	m.last = totals
+// meter turns Envoy's running totals into what passed since the reading
+// before. The first reading only sets where byte counting starts: Envoy's
+// totals go back to its own start, which may be long before the agent's.
+// Active connection gauges are always reported immediately.
+type meter struct {
+	lastBytes map[string]uint64
+	lastWs    map[string]uint64
+}
+
+func (m *meter) read(s statsSnapshot) Traffic {
+	out := Traffic{ActiveConnections: s.activeConnections}
+	out.Bytes = diffTotals(&m.lastBytes, s.bytes)
+	out.WorkspaceBytes = diffTotals(&m.lastWs, s.wsBytes)
+	return out
+}
+
+func diffTotals(prev *map[string]uint64, totals map[string]uint64) map[string]uint64 {
+	last := *prev
+	*prev = totals
 	if last == nil {
 		return nil
 	}
@@ -154,41 +179,70 @@ func (m *meter) read(totals map[string]uint64) map[string]uint64 {
 			delta[id] = total
 		}
 	}
+	if len(delta) == 0 {
+		return nil
+	}
 	return delta
 }
 
-// traffic reads the bytes received and sent on every workspace's upstream.
-func traffic(ctx context.Context) (map[string]uint64, error) {
+// traffic reads the bytes received and sent on every workspace's upstream,
+// separating workspace traffic from sidecar traffic, and the active upstream
+// connections to each workspace.
+func traffic(ctx context.Context) (statsSnapshot, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		AdminURL+`/stats?filter=^cluster\.(ws|side)-[a-z0-9]+\.upstream_cx_(rx|tx)_bytes_total$`, nil)
+		AdminURL+`/stats?filter=^cluster\.(ws|side)-[a-z0-9]+\.upstream_cx_((rx|tx)_bytes_total|active)$`, nil)
 	if err != nil {
-		return nil, err
+		return statsSnapshot{}, err
 	}
 	response, err := adminClient.Do(request)
 	if err != nil {
-		return nil, err
+		return statsSnapshot{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("envoy answered %s", response.Status)
+		return statsSnapshot{}, fmt.Errorf("envoy answered %s", response.Status)
 	}
 	return parseStats(bufio.NewScanner(response.Body))
 }
 
-func parseStats(lines *bufio.Scanner) (map[string]uint64, error) {
-	totals := map[string]uint64{}
+func parseStats(lines *bufio.Scanner) (statsSnapshot, error) {
+	out := statsSnapshot{
+		bytes:             map[string]uint64{},
+		wsBytes:           map[string]uint64{},
+		activeConnections: map[string]uint32{},
+	}
 	for lines.Scan() {
 		name, value, ok := strings.Cut(lines.Text(), ": ")
 		if !ok {
 			continue
 		}
-		cluster, _, _ := strings.Cut(strings.TrimPrefix(name, "cluster."), ".")
-		_, id, ok := strings.Cut(cluster, "-")
-		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
-		if !ok || err != nil {
+		rest, ok := strings.CutPrefix(name, "cluster.")
+		if !ok {
 			continue
 		}
-		totals[id] += n
+		cluster, metric, ok := strings.Cut(rest, ".")
+		if !ok {
+			continue
+		}
+		kind, id, ok := strings.Cut(cluster, "-")
+		if !ok || id == "" || (kind != "ws" && kind != "side") {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch metric {
+		case "upstream_cx_rx_bytes_total", "upstream_cx_tx_bytes_total":
+			out.bytes[id] += n
+			if kind == "ws" {
+				out.wsBytes[id] += n
+			}
+		case "upstream_cx_active":
+			if kind == "ws" {
+				out.activeConnections[id] = uint32(min(n, uint64(^uint32(0))))
+			}
+		}
 	}
-	return totals, lines.Err()
+	return out, lines.Err()
 }

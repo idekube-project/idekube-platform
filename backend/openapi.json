@@ -2156,6 +2156,12 @@
       "IdleLimits": {
         "additionalProperties": false,
         "properties": {
+          "disconnect_timeout_s": {
+            "description": "Seconds after all active user connections close before a workspace is stopped when strict_idle is on; 0 disables disconnect reclamation.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "idle_timeout_max_s": {
             "description": "The longest the team's workspaces may stay idle; null takes the platform's, 0 is no limit.",
             "format": "int32",
@@ -2173,6 +2179,16 @@
               "integer",
               "null"
             ]
+          },
+          "max_runtime_s": {
+            "description": "Maximum continuous runtime in seconds from when a workspace starts; 0 is no limit.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "strict_idle": {
+            "description": "Ignore sidecar traffic and track active user connections through the gateway.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2190,6 +2206,16 @@
             "format": "int32",
             "type": "integer"
           },
+          "disconnect_timeout_s": {
+            "description": "Seconds after all active user connections close before a workspace is stopped; 0 disables it.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "max_runtime_s": {
+            "description": "Maximum continuous runtime in seconds; 0 is no limit.",
+            "format": "int32",
+            "type": "integer"
+          },
           "max_s": {
             "description": "The longest a workspace may stay idle; 0 is no limit.",
             "format": "int32",
@@ -2203,6 +2229,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "strict_idle": {
+            "description": "Whether sidecar traffic is ignored and active gateway connections are tracked.",
+            "type": "boolean"
+          },
           "team": {
             "$ref": "#/components/schemas/IdleLimits"
           }
@@ -2213,7 +2243,10 @@
           "max_s",
           "ceiling_s",
           "platform_default_s",
-          "platform_max_s"
+          "platform_max_s",
+          "strict_idle",
+          "disconnect_timeout_s",
+          "max_runtime_s"
         ],
         "type": "object"
       },
@@ -3863,6 +3896,8 @@
           "template.approved",
           "template.rejected",
           "workspace.idle",
+          "workspace.disconnected",
+          "workspace.max_runtime",
           "workspace.credit",
           "workspace.unreachable",
           "workspace.unschedulable",
@@ -7961,6 +7996,29 @@
           "desired": {
             "type": "string"
           },
+          "disconnect_timeout_s": {
+            "description": "Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "disconnected_at": {
+            "description": "When active user connections last dropped to zero while running under strict_idle; null when connected or stopped.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effective_idle_timeout_s": {
+            "description": "Effective idle timeout in seconds after applying team and platform caps; 0 is never.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "effective_max_runtime_s": {
+            "description": "Hard continuous runtime cap in seconds from its team policy; 0 is no limit.",
+            "format": "int64",
+            "type": "integer"
+          },
           "endpoints": {
             "description": "Paths worth opening directly, from the template.",
             "items": {
@@ -7978,6 +8036,14 @@
           },
           "id": {
             "type": "string"
+          },
+          "idle_stop_at": {
+            "description": "When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "idle_timeout_s": {
             "format": "int64",
@@ -8001,6 +8067,14 @@
           "managed": {
             "$ref": "#/components/schemas/Manager",
             "description": "What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."
+          },
+          "max_runtime_stop_at": {
+            "description": "When the workspace will be stopped for reaching max runtime; null when stopped or unlimited.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "memory_mb": {
             "format": "int64",
@@ -8055,6 +8129,10 @@
           },
           "status_message": {
             "type": "string"
+          },
+          "strict_idle": {
+            "description": "Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections).",
+            "type": "boolean"
           },
           "team_id": {
             "type": "string"
@@ -8113,6 +8191,13 @@
           "status_code",
           "status_message",
           "idle_timeout_s",
+          "effective_idle_timeout_s",
+          "idle_stop_at",
+          "strict_idle",
+          "disconnect_timeout_s",
+          "disconnected_at",
+          "effective_max_runtime_s",
+          "max_runtime_stop_at",
           "last_active_at",
           "started_at",
           "created_at",

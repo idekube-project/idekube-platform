@@ -37,7 +37,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt, Phase: w.Phase,
 		StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
-		BandwidthMbps: w.BandwidthMbps,
+		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt,
 	})
 }
 
@@ -434,7 +434,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, err
 	}
 	now := time.Now()
-	w.Desired, w.StartedAt, w.LastActiveAt = "running", &now, now
+	w.Desired, w.StartedAt, w.LastActiveAt, w.DisconnectedAt = "running", &now, now, nil
 	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
@@ -476,7 +476,7 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	// What its worker last said of it, which tells why it did not run.
 	message := w.StatusMessage
-	w.Desired = "stopped"
+	w.Desired, w.DisconnectedAt = "stopped", nil
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -634,38 +634,116 @@ func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) e
 	return nil
 }
 
-// Active records when workspaces were last seen in use.
-func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.Time) error {
-	if len(at) == 0 {
-		return nil
-	}
+// ActivityBatch is the gateway traffic and connection state observed since the
+// last sweep.
+type ActivityBatch struct {
+	// Total is workspaces with total gateway traffic (workspace + sidecar) above
+	// threshold, applied only to teams without strict idle.
+	Total map[string]time.Time
+	// Workspace is workspaces with direct workspace traffic (excluding sidecar)
+	// above threshold, applied to every team.
+	Workspace map[string]time.Time
+	// Connected is workspaces observed with active user connections or direct
+	// workspace traffic, clearing any disconnect timer.
+	Connected []string
+	// Disconnected is workspaces observed with zero active user connections across
+	// all reporting agents; stamps disconnected_at on strict-idle teams.
+	Disconnected map[string]time.Time
+}
+
+func splitTimestamps(at map[string]time.Time) ([]string, []int64) {
 	ids := slices.Sorted(maps.Keys(at))
 	seen := make([]int64, len(ids))
 	for i, id := range ids {
 		seen[i] = at[id].Unix()
 	}
+	return ids, seen
+}
+
+// Active records when workspaces were last seen in use.
+func (s *Workspaces) Active(ctx context.Context, tx *db.Tx, at map[string]time.Time) error {
+	if len(at) == 0 {
+		return nil
+	}
+	ids, seen := splitTimestamps(at)
 	return store.New(tx).RecordActivities(ctx, store.RecordActivitiesParams{Ids: ids, Seen: seen})
 }
 
-// StopIdle stops the workspaces left idle for longer than their timeout,
-// and says how many.
+// RecordActivity applies a sweep's gateway traffic and connection observations.
+func (s *Workspaces) RecordActivity(ctx context.Context, tx *db.Tx, batch ActivityBatch) error {
+	q := store.New(tx)
+	if len(batch.Total) > 0 {
+		ids, seen := splitTimestamps(batch.Total)
+		if err := q.RecordTotalActivities(ctx, store.RecordTotalActivitiesParams{Ids: ids, Seen: seen}); err != nil {
+			return err
+		}
+	}
+	if len(batch.Workspace) > 0 {
+		ids, seen := splitTimestamps(batch.Workspace)
+		if err := q.RecordActivities(ctx, store.RecordActivitiesParams{Ids: ids, Seen: seen}); err != nil {
+			return err
+		}
+	}
+	if len(batch.Connected) > 0 {
+		ids := slices.Clone(batch.Connected)
+		slices.Sort(ids)
+		if err := q.ClearDisconnected(ctx, ids); err != nil {
+			return err
+		}
+	}
+	if len(batch.Disconnected) > 0 {
+		ids, seen := splitTimestamps(batch.Disconnected)
+		if err := q.MarkDisconnected(ctx, store.MarkDisconnectedParams{Ids: ids, Seen: seen}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StopIdle stops the workspaces left idle, disconnected under a team's strict
+// idle policy, or running past their team's maximum runtime, and says how many.
 func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
 	cfg := Section.Of(s.d.Settings)
+	stopped := 0
+	stopAll := func(ids []string, reason string) error {
+		for _, id := range ids {
+			ws, err := q.GetWorkspace(ctx, id)
+			if err != nil {
+				return err
+			}
+			if ws.Workspace.Desired == "stopped" {
+				continue
+			}
+			if _, err := s.stop(ctx, tx, nil, ws, reason); err != nil {
+				return err
+			}
+			stopped++
+		}
+		return nil
+	}
 	idle, err := q.LockIdle(ctx, store.LockIdleParams{PlatformMaxS: cfg.IdleTimeoutMaxS, CeilingS: cfg.TeamIdleTimeoutMaxS})
 	if err != nil {
-		return 0, err
+		return stopped, err
 	}
-	for _, id := range idle {
-		ws, err := q.GetWorkspace(ctx, id)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := s.stop(ctx, tx, nil, ws, ReasonIdle); err != nil {
-			return 0, err
-		}
+	if err := stopAll(idle, ReasonIdle); err != nil {
+		return stopped, err
 	}
-	return len(idle), nil
+	disconnected, err := q.LockDisconnected(ctx)
+	if err != nil {
+		return stopped, err
+	}
+	if err := stopAll(disconnected, ReasonDisconnected); err != nil {
+		return stopped, err
+	}
+	capped, err := q.LockMaxRuntime(ctx)
+	if err != nil {
+		return stopped, err
+	}
+	if err := stopAll(capped, ReasonMaxRuntime); err != nil {
+		return stopped, err
+	}
+	return stopped, nil
 }
 
 // OnWorker keeps those of ids that are workspaces of worker.

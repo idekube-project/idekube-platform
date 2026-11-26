@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleAlert, ExternalLink, Pencil, Play, CircleStop, Trash2 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { CircleAlert, CircleStop, Clock, ExternalLink, Pencil, Play, Trash2 } from 'lucide-vue-next'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { apiQuery } from '@/api/query'
@@ -21,7 +21,7 @@ import { useAccelerators } from '@/composables/accelerators'
 import { useMe } from '@/composables/me'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
-import { cores, dateTime, duration, size } from '@/lib/format'
+import { cores, dateTime, duration, relativeTime, size } from '@/lib/format'
 import { TRANSITIONAL } from '@/lib/phase'
 
 const id = defineModel<string>('id', { required: true })
@@ -74,35 +74,162 @@ const attached = computed(() =>
 // A page served over HTTPS may not call a worker that is not: browsers block it.
 const insecure = (url: string) => window.location.protocol === 'https:' && url.startsWith('http:')
 
-const facts = computed(() => {
+// Ticks every second while the drawer is open and the workspace is running so
+// uptime and reclamation countdowns stay live.
+const now = ref(Date.now())
+let timer: ReturnType<typeof setInterval> | undefined
+watch(
+  () => shown.value && workspace.value?.desired === 'running',
+  (tick) => {
+    clearInterval(timer)
+    timer = undefined
+    if (!tick) return
+    now.value = Date.now()
+    timer = setInterval(() => {
+      now.value = Date.now()
+    }, 1000)
+  },
+  { immediate: true },
+)
+onUnmounted(() => clearInterval(timer))
+
+function remainingSeconds(iso: string | null | undefined): number | null {
+  if (!iso) return null
+  return Math.max(0, Math.floor((new Date(iso).getTime() - now.value) / 1000))
+}
+
+const disconnected = computed(
+  () =>
+    workspace.value?.desired === 'running' &&
+    workspace.value.strict_idle &&
+    !!workspace.value.disconnected_at,
+)
+const idleRemainingS = computed(() => remainingSeconds(workspace.value?.idle_stop_at))
+const maxRuntimeRemainingS = computed(() => remainingSeconds(workspace.value?.max_runtime_stop_at))
+const hasCountdown = computed(
+  () =>
+    workspace.value?.desired === 'running' &&
+    (!!workspace.value.idle_stop_at || !!workspace.value.max_runtime_stop_at),
+)
+const countdownUrgent = computed(() => {
+  const soonest = Math.min(
+    idleRemainingS.value ?? Number.POSITIVE_INFINITY,
+    maxRuntimeRemainingS.value ?? Number.POSITIVE_INFINITY,
+  )
+  return soonest <= 300 || (disconnected.value && (workspace.value?.disconnect_timeout_s ?? 0) > 0)
+})
+const formatRemaining = (seconds: number | null) =>
+  seconds && seconds > 0 ? duration(seconds, locale.value) : t('workspace.stoppingSoon')
+
+interface Fact {
+  label: string
+  value: string
+  mono?: boolean
+}
+
+const facts = computed<Fact[]>(() => {
   const ws = workspace.value
   if (!ws) return []
+  const idleParts: string[] = [
+    ws.effective_idle_timeout_s
+      ? duration(ws.effective_idle_timeout_s, locale.value)
+      : t('workspace.idleNever'),
+  ]
+  if (
+    ws.effective_idle_timeout_s > 0 &&
+    (ws.idle_timeout_s === 0 || ws.effective_idle_timeout_s < ws.idle_timeout_s)
+  ) {
+    idleParts.push(t('workspace.cappedByTeam'))
+  }
+  if (ws.strict_idle) idleParts.push(t('workspace.strictIdleBadge'))
+
+  const uptimeSeconds = ws.started_at
+    ? Math.max(0, Math.floor((now.value - new Date(ws.started_at).getTime()) / 1000))
+    : null
+
+  const templateValue = template.value
+    ? [
+        template.value.name,
+        ws.template_revision ? `#${ws.template_revision}` : '',
+        ws.latest_revision && ws.template_revision && ws.latest_revision > ws.template_revision
+          ? t('workspace.newerRevision', { revision: ws.latest_revision })
+          : '',
+        ws.required_revision
+          ? t('workspace.requiredRevisionShort', { revision: ws.required_revision })
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '—'
+
   return [
-    [t('resources.cpu_m'), `${cores(ws.cpu_m, locale.value)} vCPU`],
-    [t('resources.memory_mb'), size(ws.memory_mb, locale.value)],
-    ...(ws.gpu ? [[t('resources.gpu'), `${ws.gpu} × ${tierTitle(ws.accelerator)}`]] : []),
-    ...(ws.shm_mb ? [[t('workspace.shm'), size(ws.shm_mb, locale.value)]] : []),
-    [
-      t('workspace.idleTimeout'),
-      ws.idle_timeout_s ? duration(ws.idle_timeout_s, locale.value) : t('workspace.idleNever'),
-    ],
-    [
-      t('workspace.template'),
-      template.value
-        ? `${template.value.name}${ws.template_revision ? ` · #${ws.template_revision}` : ''}${
-            ws.latest_revision && ws.template_revision && ws.latest_revision > ws.template_revision
-              ? ` · ${t('workspace.newerRevision', { revision: ws.latest_revision })}`
-              : ''
-          }`
-        : '—',
-    ],
-    [t('workspace.image'), ws.image],
-    ...(ws.sidecar_outdated ? [[t('workspace.sidecar'), t('workspace.sidecarOutdated')]] : []),
-    [t('workspace.worker'), ws.worker.title || ws.worker.name],
-    [t('team.label'), ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name],
-    [t('workspace.creator'), ws.creator_name || '—'],
-    [t('common.created'), dateTime(ws.created_at, locale.value)],
-  ] as [string, string][]
+    { label: t('workspace.id'), value: ws.id, mono: true },
+    { label: t('resources.cpu_m'), value: `${cores(ws.cpu_m, locale.value)} vCPU` },
+    { label: t('resources.memory_mb'), value: size(ws.memory_mb, locale.value) },
+    ...(ws.gpu
+      ? [{ label: t('resources.gpu'), value: `${ws.gpu} × ${tierTitle(ws.accelerator)}` }]
+      : []),
+    ...(ws.shm_mb ? [{ label: t('workspace.shm'), value: size(ws.shm_mb, locale.value) }] : []),
+    ...(ws.bandwidth_mbps
+      ? [{ label: t('workspace.bandwidth'), value: `${ws.bandwidth_mbps} ${t('units.megabits')}` }]
+      : []),
+    { label: t('workspace.idleTimeout'), value: idleParts.join(' · ') },
+    ...(ws.strict_idle && ws.disconnect_timeout_s > 0
+      ? [
+          {
+            label: t('workspace.disconnectTimeout'),
+            value: [
+              duration(ws.disconnect_timeout_s, locale.value),
+              ws.disconnected_at
+                ? t('workspace.disconnectedSince', {
+                    when: relativeTime(ws.disconnected_at, locale.value, now.value),
+                  })
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          },
+        ]
+      : []),
+    ...(ws.effective_max_runtime_s > 0
+      ? [
+          {
+            label: t('workspace.maxRuntime'),
+            value: duration(ws.effective_max_runtime_s, locale.value),
+          },
+        ]
+      : []),
+    {
+      label: t('workspace.lastActive'),
+      value: `${relativeTime(ws.last_active_at, locale.value, now.value)} (${dateTime(ws.last_active_at, locale.value)})`,
+    },
+    ...(ws.started_at
+      ? [
+          ws.desired === 'running' && uptimeSeconds != null
+            ? {
+                label: t('workspace.uptime'),
+                value: `${duration(uptimeSeconds, locale.value)} (${dateTime(ws.started_at, locale.value)})`,
+              }
+            : {
+                label: t('workspace.lastStarted'),
+                value: dateTime(ws.started_at, locale.value),
+              },
+        ]
+      : []),
+    { label: t('workspace.template'), value: templateValue },
+    { label: t('workspace.autoUpgrade'), value: t(ws.auto_upgrade ? 'form.on' : 'form.off') },
+    { label: t('workspace.image'), value: ws.image, mono: true },
+    ...(ws.sidecar_outdated
+      ? [{ label: t('workspace.sidecar'), value: t('workspace.sidecarOutdated') }]
+      : []),
+    { label: t('workspace.worker'), value: ws.worker.title || ws.worker.name },
+    {
+      label: t('team.label'),
+      value: ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name,
+    },
+    { label: t('workspace.creator'), value: ws.creator_name || '—' },
+    { label: t('common.created'), value: dateTime(ws.created_at, locale.value) },
+  ]
 })
 
 const pages = computed(() =>
@@ -181,17 +308,64 @@ async function remove() {
             ><Trash2
           /></IconButton>
         </div>
+        <p v-if="workspace.description" class="text-muted-foreground whitespace-pre-line">
+          {{ workspace.description }}
+        </p>
         <p v-if="managed" class="bg-muted/50 rounded-lg p-3">{{ managed }}</p>
         <StatusNote :resource="workspace" block />
         <p v-if="!workspace.worker.online" class="bg-warning/10 text-warning rounded-lg p-3">
           {{ t('workspace.workerOffline') }}
         </p>
+        <div
+          v-if="hasCountdown"
+          class="space-y-1.5 rounded-lg border p-3 text-sm tabular-nums"
+          :class="
+            countdownUrgent
+              ? 'border-warning/30 bg-warning/10 text-warning'
+              : 'border-border bg-muted/50'
+          "
+        >
+          <p v-if="workspace.idle_stop_at" class="flex items-start gap-2">
+            <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>
+              <span class="font-medium">
+                {{
+                  disconnected && workspace.disconnect_timeout_s > 0
+                    ? t('workspace.disconnectCountdown', {
+                        remaining: formatRemaining(idleRemainingS),
+                      })
+                    : t('workspace.idleCountdown', {
+                        remaining: formatRemaining(idleRemainingS),
+                      })
+                }}
+              </span>
+              <span class="opacity-80"> · {{ dateTime(workspace.idle_stop_at, locale) }}</span>
+            </span>
+          </p>
+          <p v-if="workspace.max_runtime_stop_at" class="flex items-start gap-2">
+            <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>
+              <span class="font-medium">
+                {{
+                  t('workspace.maxRuntimeCountdown', {
+                    remaining: formatRemaining(maxRuntimeRemainingS),
+                  })
+                }}
+              </span>
+              <span class="opacity-80">
+                · {{ dateTime(workspace.max_runtime_stop_at, locale) }}</span
+              >
+            </span>
+          </p>
+        </div>
       </section>
 
       <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5">
-        <template v-for="[label, value] in facts" :key="label">
-          <dt class="text-muted-foreground">{{ label }}</dt>
-          <dd class="min-w-0 break-words">{{ value }}</dd>
+        <template v-for="fact in facts" :key="fact.label">
+          <dt class="text-muted-foreground">{{ fact.label }}</dt>
+          <dd class="min-w-0 break-words" :class="fact.mono && 'font-mono text-xs'">
+            {{ fact.value }}
+          </dd>
         </template>
       </dl>
 

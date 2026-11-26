@@ -395,6 +395,20 @@ export default {
     mountsHint: 'Volumes de l’équipe qu’il monte. L’enregistrer le redémarre s’il tourne.',
     addVolume: 'Monter un volume',
     noVolumes: 'L’équipe n’a aucun volume à monter.',
+    id: 'Identifiant',
+    bandwidth: 'Bande passante',
+    uptime: 'Temps de fonctionnement',
+    lastStarted: 'Dernier démarrage',
+    cappedByTeam: 'plafond d’équipe',
+    strictIdleBadge: 'détection interactive stricte',
+    disconnectTimeout: 'Arrêt après déconnexion',
+    disconnectedSince: 'déconnecté {when}',
+    maxRuntime: 'Durée maximale d’exécution',
+    idleCountdown: 'Arrêt pour inactivité dans {remaining}',
+    disconnectCountdown: 'Aucune connexion active — arrêt dans {remaining}',
+    maxRuntimeCountdown: 'Durée maximale atteinte dans {remaining}',
+    stoppingSoon: 'moins d’une minute',
+    requiredRevisionShort: 'révision {revision} requise',
   },
   volume: {
     deleteManyTitle: 'Supprimer {n} volume ? | Supprimer {n} volumes ?',
@@ -843,6 +857,10 @@ export default {
       withdrawn: 'Invitation retirée',
     },
     all: 'Toutes les équipes',
+    mine: 'Mes équipes',
+    scope: 'Quelles équipes',
+    noMatch: 'Aucune équipe correspondante',
+    pendingInvitations: '{n} invitation | {n} invitations',
     idle: {
       title: 'Arrêt en cas d’inactivité',
       hint: 'Combien de temps les espaces de l’équipe peuvent rester inactifs avant d’être arrêtés ; vide prend la valeur de la plateforme.',
@@ -852,6 +870,16 @@ export default {
       platform: 'Plateforme : {value}',
       never: 'sans limite',
       saved: 'Limites d’inactivité enregistrées',
+      strict: 'Détection stricte de l’inactivité interactive',
+      strictHint:
+        'Seuls le trafic direct de l’utilisateur et les connexions navigateur ou SSH actives comptent ; le trafic du sidecar est ignoré.',
+      disconnectTimeout: 'Délai après déconnexion',
+      disconnectHint:
+        'Arrête l’espace après ce délai une fois toutes les connexions fermées. Laissez vide ou 0 pour désactiver.',
+      disabled: 'Désactivé',
+      maxRuntime: 'Durée maximale d’exécution',
+      maxRuntimeHint:
+        'Limite stricte de fonctionnement continu depuis le démarrage. Laissez vide ou 0 pour aucune limite.',
     },
     creditState: {
       low: 'Il dure moins d’un jour au rythme actuel de l’équipe.',
@@ -2003,6 +2031,16 @@ export default {
         label: 'Un espace de travail arrêté faute d’utilisation',
         title: 'Votre espace de travail {name} a été arrêté',
         body: "Votre espace de travail {name} a été arrêté faute d'utilisation. Redémarrez-le quand vous en avez besoin.",
+      },
+      disconnected: {
+        label: 'Un espace de travail arrêté après déconnexion',
+        title: 'Votre espace de travail {name} a été arrêté',
+        body: "Votre espace de travail {name} a été arrêté car plus personne n'y était connecté. Redémarrez-le quand vous en avez besoin.",
+      },
+      max_runtime: {
+        label: 'Un espace de travail arrêté à sa durée maximale',
+        title: 'Votre espace de travail {name} a atteint sa durée maximale',
+        body: 'Votre espace de travail {name} a été arrêté car il a atteint la durée maximale continue fixée par son équipe. Redémarrez-le quand vous en avez besoin.',
       },
       credit: {
         label: 'Un espace de travail arrêté faute de crédit',

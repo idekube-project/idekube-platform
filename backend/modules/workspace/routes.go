@@ -21,41 +21,48 @@ import (
 )
 
 type WorkspaceOut struct {
-	ID               string        `json:"id"`
-	TeamID           uuid.UUID     `json:"team_id"`
-	TeamName         string        `json:"team_name"`
-	Personal         bool          `json:"personal" doc:"Whether the workspace belongs to a personal team."`
-	CreatedBy        *uuid.UUID    `json:"created_by"`
-	CreatorName      string        `json:"creator_name"`
-	Name             string        `json:"name"`
-	Description      string        `json:"description"`
-	TemplateID       *uuid.UUID    `json:"template_id"`
-	TemplateRevision *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
-	LatestRevision   *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
-	AutoUpgrade      bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
-	SidecarOutdated  bool          `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
-	Managed          *Manager      `json:"managed" doc:"What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."`
-	RequiredRevision *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
-	Image            string        `json:"image"`
-	CPUm             int64         `json:"cpu_m"`
-	MemoryMB         int64         `json:"memory_mb"`
-	GPU              int64         `json:"gpu"`
-	Desired          string        `json:"desired"`
-	Phase            string        `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
-	StatusCode       string        `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
-	StatusMessage    string        `json:"status_message"`
-	IdleTimeoutS     int64         `json:"idle_timeout_s"`
-	LastActiveAt     time.Time     `json:"last_active_at"`
-	StartedAt        *time.Time    `json:"started_at"`
-	CreatedAt        time.Time     `json:"created_at"`
-	URL              *string       `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
-	Endpoints        []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
-	ShmMB            int64         `json:"shm_mb"`
-	BandwidthMbps    int64         `json:"bandwidth_mbps" doc:"What it may send and receive each way, in Mbit/s; 0 is not limited."`
-	Accelerator      string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
-	Accelerators     []string      `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
-	Worker           WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
-	Extensions       Told          `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
+	ID                    string        `json:"id"`
+	TeamID                uuid.UUID     `json:"team_id"`
+	TeamName              string        `json:"team_name"`
+	Personal              bool          `json:"personal" doc:"Whether the workspace belongs to a personal team."`
+	CreatedBy             *uuid.UUID    `json:"created_by"`
+	CreatorName           string        `json:"creator_name"`
+	Name                  string        `json:"name"`
+	Description           string        `json:"description"`
+	TemplateID            *uuid.UUID    `json:"template_id"`
+	TemplateRevision      *int32        `json:"template_revision" doc:"The template revision the workspace runs, taken when it was created or last started."`
+	LatestRevision        *int32        `json:"latest_revision" doc:"The revision its template publishes now; null once the template is disabled or gone."`
+	AutoUpgrade           bool          `json:"auto_upgrade" doc:"Whether it takes the revision its template publishes when it starts."`
+	SidecarOutdated       bool          `json:"sidecar_outdated" doc:"Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one."`
+	Managed               *Manager      `json:"managed" doc:"What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own."`
+	RequiredRevision      *int32        `json:"required_revision" doc:"A revision of its template it takes when it next starts, whatever auto_upgrade says."`
+	Image                 string        `json:"image"`
+	CPUm                  int64         `json:"cpu_m"`
+	MemoryMB              int64         `json:"memory_mb"`
+	GPU                   int64         `json:"gpu"`
+	Desired               string        `json:"desired"`
+	Phase                 string        `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
+	StatusCode            string        `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
+	StatusMessage         string        `json:"status_message"`
+	IdleTimeoutS          int64         `json:"idle_timeout_s"`
+	EffectiveIdleTimeoutS int64         `json:"effective_idle_timeout_s" doc:"Effective idle timeout in seconds after applying team and platform caps; 0 is never."`
+	IdleStopAt            *time.Time    `json:"idle_stop_at" doc:"When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation."`
+	StrictIdle            bool          `json:"strict_idle" doc:"Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections)."`
+	DisconnectTimeoutS    int64         `json:"disconnect_timeout_s" doc:"Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation."`
+	DisconnectedAt        *time.Time    `json:"disconnected_at" doc:"When active user connections last dropped to zero while running under strict_idle; null when connected or stopped."`
+	EffectiveMaxRuntimeS  int64         `json:"effective_max_runtime_s" doc:"Hard continuous runtime cap in seconds from its team policy; 0 is no limit."`
+	MaxRuntimeStopAt      *time.Time    `json:"max_runtime_stop_at" doc:"When the workspace will be stopped for reaching max runtime; null when stopped or unlimited."`
+	LastActiveAt          time.Time     `json:"last_active_at"`
+	StartedAt             *time.Time    `json:"started_at"`
+	CreatedAt             time.Time     `json:"created_at"`
+	URL                   *string       `json:"url" doc:"Where the workspace is served; null when its worker serves no domain."`
+	Endpoints             []EndpointOut `json:"endpoints" doc:"Paths worth opening directly, from the template."`
+	ShmMB                 int64         `json:"shm_mb"`
+	BandwidthMbps         int64         `json:"bandwidth_mbps" doc:"What it may send and receive each way, in Mbit/s; 0 is not limited."`
+	Accelerator           string        `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
+	Accelerators          []string      `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
+	Worker                WorkerRef     `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
+	Extensions            Told          `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
 
 type WorkerRef struct {

@@ -3648,6 +3648,11 @@ export interface components {
         IdleLimits: {
             /**
              * Format: int32
+             * @description Seconds after all active user connections close before a workspace is stopped when strict_idle is on; 0 disables disconnect reclamation.
+             */
+            disconnect_timeout_s?: number;
+            /**
+             * Format: int32
              * @description The longest the team's workspaces may stay idle; null takes the platform's, 0 is no limit.
              */
             idle_timeout_max_s?: number | null;
@@ -3656,6 +3661,13 @@ export interface components {
              * @description Idle timeout of the team's new workspaces; null takes the platform's, 0 never stops them.
              */
             idle_timeout_s?: number | null;
+            /**
+             * Format: int32
+             * @description Maximum continuous runtime in seconds from when a workspace starts; 0 is no limit.
+             */
+            max_runtime_s?: number;
+            /** @description Ignore sidecar traffic and track active user connections through the gateway. */
+            strict_idle?: boolean;
         };
         IdleOut: {
             /**
@@ -3670,6 +3682,16 @@ export interface components {
             default_s: number;
             /**
              * Format: int32
+             * @description Seconds after all active user connections close before a workspace is stopped; 0 disables it.
+             */
+            disconnect_timeout_s: number;
+            /**
+             * Format: int32
+             * @description Maximum continuous runtime in seconds; 0 is no limit.
+             */
+            max_runtime_s: number;
+            /**
+             * Format: int32
              * @description The longest a workspace may stay idle; 0 is no limit.
              */
             max_s: number;
@@ -3677,6 +3699,8 @@ export interface components {
             platform_default_s: number;
             /** Format: int32 */
             platform_max_s: number;
+            /** @description Whether sidecar traffic is ignored and active gateway connections are tracked. */
+            strict_idle: boolean;
             team: components["schemas"]["IdleLimits"];
         };
         ImpersonatorOut: {
@@ -4163,7 +4187,7 @@ export interface components {
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "auth.password_reset" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "storage.volume_archived" | "cluster.unschedulable" | "cluster.idle" | "observability.volume_full";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "auth.password_reset" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.disconnected" | "workspace.max_runtime" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "storage.volume_lost" | "storage.volume_archived" | "cluster.unschedulable" | "cluster.idle" | "observability.volume_full";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -5413,6 +5437,26 @@ export interface components {
             creator_name: string;
             description: string;
             desired: string;
+            /**
+             * Format: int64
+             * @description Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation.
+             */
+            disconnect_timeout_s: number;
+            /**
+             * Format: date-time
+             * @description When active user connections last dropped to zero while running under strict_idle; null when connected or stopped.
+             */
+            disconnected_at: string | null;
+            /**
+             * Format: int64
+             * @description Effective idle timeout in seconds after applying team and platform caps; 0 is never.
+             */
+            effective_idle_timeout_s: number;
+            /**
+             * Format: int64
+             * @description Hard continuous runtime cap in seconds from its team policy; 0 is no limit.
+             */
+            effective_max_runtime_s: number;
             /** @description Paths worth opening directly, from the template. */
             endpoints: components["schemas"]["EndpointOut"][];
             /** @description What plugins that are on tell about it, by their keys. */
@@ -5420,6 +5464,11 @@ export interface components {
             /** Format: int64 */
             gpu: number;
             id: string;
+            /**
+             * Format: date-time
+             * @description When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation.
+             */
+            idle_stop_at: string | null;
             /** Format: int64 */
             idle_timeout_s: number;
             image: string;
@@ -5432,6 +5481,11 @@ export interface components {
             latest_revision: number | null;
             /** @description What it changes only with, e.g. the cluster it is a node of; null when it is changed on its own. */
             managed: components["schemas"]["Manager"];
+            /**
+             * Format: date-time
+             * @description When the workspace will be stopped for reaching max runtime; null when stopped or unlimited.
+             */
+            max_runtime_stop_at: string | null;
             /** Format: int64 */
             memory_mb: number;
             name: string;
@@ -5453,6 +5507,8 @@ export interface components {
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
             status_code: string;
             status_message: string;
+            /** @description Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections). */
+            strict_idle: boolean;
             team_id: string;
             team_name: string;
             template_id: string | null;
@@ -15355,7 +15411,7 @@ export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.disconnected", "workspace.max_runtime", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
 export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
 export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanIn"]["default_for"]> = ["personal", "shared", ""];
 export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];

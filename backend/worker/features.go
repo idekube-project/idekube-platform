@@ -89,6 +89,9 @@ var (
 	VolumeTransfers = Feature{"volume.transfer", 1}
 	// Bandwidth limits what a workspace's pod sends and receives.
 	Bandwidth = Feature{"bandwidth", 1}
+	// StrictIdle reports workspace-only traffic and active workspace connections
+	// from the gateway so teams can enforce strict interactive idle timeouts.
+	StrictIdle = Feature{"strict_idle", 1}
 )
 
 // Baseline is what the agents of the release before features were listed

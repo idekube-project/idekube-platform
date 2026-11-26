@@ -22,6 +22,10 @@ const (
 	ReasonVolumeLost = "volume_lost"
 	// It did not run within the start timeout, e.g. for want of room.
 	ReasonUnschedulable = "unschedulable"
+	// Nobody remained connected past the team's disconnect timeout.
+	ReasonDisconnected = "disconnected"
+	// It ran continuously past the team's maximum runtime limit.
+	ReasonMaxRuntime = "max_runtime"
 )
 
 // Whom what befalls a workspace concerns: whoever created it, or the
@@ -75,6 +79,16 @@ var notices = []notice.Kind{
 		"en": {Subject: "Your workspace {name} was stopped", Body: "Your workspace {name} was stopped because nobody used it for a while. Start it again whenever you need it."},
 		"zh": {Subject: "工作空间 {name} 已停止", Body: "你的工作空间 {name} 因一段时间无人使用而被停止，需要时可以随时重新启动。"},
 		"fr": {Subject: "Votre espace de travail {name} a été arrêté", Body: "Votre espace de travail {name} a été arrêté faute d'utilisation. Redémarrez-le quand vous en avez besoin."},
+	}},
+	{Name: "workspace.disconnected", On: "workspace.stop", Tell: stopped(ReasonDisconnected), Texts: map[string]notice.Text{
+		"en": {Subject: "Your workspace {name} was stopped after disconnecting", Body: "Your workspace {name} was stopped because no active connection remained within its team's disconnect timeout. Start it again whenever you need it."},
+		"zh": {Subject: "工作空间 {name} 因断开连接已停止", Body: "你的工作空间 {name} 在团队设置的断连超时内没有活跃连接，已被停止。需要时可以随时重新启动。"},
+		"fr": {Subject: "Votre espace de travail {name} a été arrêté après déconnexion", Body: "Votre espace de travail {name} a été arrêté car aucune connexion active n'est restée dans le délai fixé par l'équipe. Redémarrez-le quand vous en avez besoin."},
+	}},
+	{Name: "workspace.max_runtime", On: "workspace.stop", Tell: stopped(ReasonMaxRuntime), Texts: map[string]notice.Text{
+		"en": {Subject: "Your workspace {name} reached its maximum runtime", Body: "Your workspace {name} was stopped because it reached its team's maximum continuous runtime limit. Start it again whenever you need it."},
+		"zh": {Subject: "工作空间 {name} 已达到最长运行时间", Body: "你的工作空间 {name} 已达到团队设置的最长连续运行时间上限而被停止，需要时可以随时重新启动。"},
+		"fr": {Subject: "Votre espace de travail {name} a atteint sa durée maximale", Body: "Votre espace de travail {name} a été arrêté car il a atteint la durée maximale d'exécution continue fixée par l'équipe. Redémarrez-le quand vous en avez besoin."},
 	}},
 	{Name: "workspace.credit", Email: true, On: "workspace.stop", Tell: stopped(ReasonCredit), Texts: map[string]notice.Text{
 		"en": {Subject: "Your workspace {name} was stopped: no credit left", Body: "Your workspace {name} was stopped because its team ran out of credit. Ask the team's administrators for more."},

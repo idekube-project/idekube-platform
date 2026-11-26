@@ -288,12 +288,32 @@ func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace
 	}
 	described := make([]WorkspaceOut, len(rows))
 	ids := make([]string, len(rows))
+	seenTeams := make(map[uuid.UUID]struct{}, len(rows))
+	teamIDs := make([]uuid.UUID, 0, len(rows))
+	for _, ws := range rows {
+		if _, ok := seenTeams[ws.Workspace.TeamID]; !ok {
+			seenTeams[ws.Workspace.TeamID] = struct{}{}
+			teamIDs = append(teamIDs, ws.Workspace.TeamID)
+		}
+	}
+	limitsByTeam, err := s.idleByTeams(ctx, q, teamIDs)
+	if err != nil {
+		return nil, err
+	}
 	sidecars := map[uuid.UUID]string{}
 	for i, ws := range rows {
 		o, err := out(ws)
 		if err != nil {
 			return nil, err
 		}
+		lc := computeLifecycle(ws.Workspace, ws.Worker.Domain != "", limitsByTeam[ws.Workspace.TeamID])
+		o.EffectiveIdleTimeoutS = lc.EffectiveIdleTimeoutS
+		o.IdleStopAt = lc.IdleStopAt
+		o.StrictIdle = lc.StrictIdle
+		o.DisconnectTimeoutS = lc.DisconnectTimeoutS
+		o.DisconnectedAt = lc.DisconnectedAt
+		o.EffectiveMaxRuntimeS = lc.EffectiveMaxRuntimeS
+		o.MaxRuntimeStopAt = lc.MaxRuntimeStopAt
 		if ws.Workspace.Desired == "running" {
 			image, ok := sidecars[ws.Worker.ID]
 			if !ok {

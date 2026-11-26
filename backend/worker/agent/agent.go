@@ -1030,14 +1030,18 @@ func (a *Agent) Authorize(ctx context.Context, in *workerv1.Authorize) (*workerv
 	return authorized, nil
 }
 
-// active tells the control plane which workspaces saw traffic; what happens
-// while the link is down is not reported.
-func (a *Agent) active(bytes map[string]uint64) {
+// active tells the control plane which workspaces saw traffic or open
+// connections; what happens while the link is down is not reported.
+func (a *Agent) active(t gateway.Traffic) {
 	conn := a.link()
 	if conn == nil {
 		return
 	}
-	notice := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: bytes}}}
+	notice := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+		Bytes:             t.Bytes,
+		WsBytes:           t.WorkspaceBytes,
+		ActiveConnections: t.ActiveConnections,
+	}}}
 	if err := conn.Notify(notice); err != nil {
 		a.Log.Warn("reporting activity failed", "error", err)
 	}

@@ -63,8 +63,12 @@ func TestNoticesStillWaitingMerge(t *testing.T) {
 	inventory := func(cpu uint64) *workerv1.Frame {
 		return &workerv1.Frame{Body: &workerv1.Frame_Inventory{Inventory: &workerv1.Inventory{CpuM: cpu}}}
 	}
-	activity := func(id string, n uint64) *workerv1.Frame {
-		return &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{Bytes: map[string]uint64{id: n}}}}
+	activity := func(id string, n, ws uint64, conns uint32) *workerv1.Frame {
+		return &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			Bytes:             map[string]uint64{id: n},
+			WsBytes:           map[string]uint64{id: ws},
+			ActiveConnections: map[string]uint32{id: conns},
+		}}}
 	}
 	changed := func(ids ...string) *workerv1.Frame {
 		var objects []*workerv1.Object
@@ -74,8 +78,8 @@ func TestNoticesStillWaitingMerge(t *testing.T) {
 		return &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}
 	}
 	for _, f := range []*workerv1.Frame{
-		inventory(1), activity("a", 1), changed("a"), command("between"),
-		inventory(2), activity("a", 2), activity("b", 5), changed("a", "b"),
+		inventory(1), activity("a", 1, 1, 2), changed("a"), command("between"),
+		inventory(2), activity("a", 2, 0, 0), activity("b", 5, 4, 1), changed("a", "b"),
 	} {
 		if err := q.push(f, false); err != nil {
 			t.Fatal(err)
@@ -88,8 +92,16 @@ func TestNoticesStillWaitingMerge(t *testing.T) {
 	if got := frames[0].GetInventory().GetCpuM(); got != 2 {
 		t.Errorf("inventory %d, want the latest", got)
 	}
-	if got := frames[1].GetActivity().GetBytes(); got["a"] != 3 || got["b"] != 5 {
-		t.Errorf("activity %v", got)
+	act := frames[1].GetActivity()
+	if got := act.GetBytes(); got["a"] != 3 || got["b"] != 5 {
+		t.Errorf("activity bytes %v", got)
+	}
+	if got := act.GetWsBytes(); got["a"] != 1 || got["b"] != 4 {
+		t.Errorf("activity ws_bytes %v", got)
+	}
+	// Latest active connection count replaces the earlier one.
+	if got := act.GetActiveConnections(); got["a"] != 0 || got["b"] != 1 {
+		t.Errorf("activity active_connections %v", got)
 	}
 	if got := frames[2].GetChanged().GetObjects(); len(got) != 2 {
 		t.Errorf("changed %v", got)

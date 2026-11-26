@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,7 +37,11 @@ import (
 const (
 	ticketTTL = 60 * time.Second
 	// What the platform's pages call a workspace's sidecar with.
-	tokenTTL = 15 * time.Minute
+	tokenTTL        = 15 * time.Minute
+	keyActivity     = "activity"
+	keyWsActivity   = "ws_activity"
+	keyConnected    = "connected"
+	keyDisconnected = "disconnected"
 )
 
 type Settings struct {
@@ -76,12 +81,14 @@ func New(d *module.Deps, workspaces *workspace.Workspaces, fleet *workers.Worker
 	return a
 }
 
-// touch notes that workspaces are in use. Buffered in Valkey: every worker
-// reports every half a minute, which must not each write to PostgreSQL.
-func (a *Access) touch(ctx context.Context, ids ...string) error {
+// touchKey notes workspace observations in a Valkey hash. Buffered in Valkey:
+// every worker reports every half a minute, which must not each write to PostgreSQL.
+func (a *Access) touchKey(ctx context.Context, name, now string, ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	client := a.d.Bus.Client
-	now := strconv.FormatInt(time.Now().Unix(), 10)
-	fields := client.B().Hset().Key(a.d.Bus.Key("activity")).FieldValue()
+	fields := client.B().Hset().Key(a.d.Bus.Key(name)).FieldValue()
 	for _, id := range ids {
 		fields = fields.FieldValue(id, now)
 	}
@@ -98,36 +105,106 @@ for i = 1, #ARGV, 2 do
 end
 return 0`)
 
-// sweep records the buffered activity and has the workspaces left idle
-// for longer than their timeout stopped.
-func (a *Access) sweep(ctx context.Context, job *jobs.Job) error {
-	client := a.d.Bus.Client
-	seen, err := client.Do(ctx, client.B().Hgetall().Key(a.d.Bus.Key("activity")).Build()).AsStrMap()
-	if err != nil {
-		return err
-	}
-	at := map[string]time.Time{}
-	for id, unix := range seen {
+func parseTimeMap(raw map[string]string) map[string]time.Time {
+	out := make(map[string]time.Time, len(raw))
+	for id, unix := range raw {
 		if seconds, err := strconv.ParseInt(unix, 10, 64); err == nil {
-			at[id] = time.Unix(seconds, 0)
+			out[id] = time.Unix(seconds, 0)
 		}
 	}
-	err = db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
-		if err := a.workspaces.Active(ctx, tx, at); err != nil {
-			return err
+	return out
+}
+
+func resolveActivityBatch(totalRaw, wsRaw, connRaw, disconnRaw map[string]string) workspace.ActivityBatch {
+	connected := make([]string, 0, len(connRaw))
+	for id := range connRaw {
+		connected = append(connected, id)
+	}
+	// Across HA agent replicas on the same worker, any active connection wins
+	// over another replica reporting zero connections.
+	disconnected := map[string]time.Time{}
+	for id, unix := range disconnRaw {
+		if _, ok := connRaw[id]; ok {
+			continue
 		}
-		stopped, err := a.workspaces.StopIdle(ctx, tx)
-		job.Result = map[string]int{"recorded": len(seen), "stopped": stopped}
-		return err
-	})
-	if err != nil || len(seen) == 0 {
-		return err
+		if seconds, err := strconv.ParseInt(unix, 10, 64); err == nil {
+			disconnected[id] = time.Unix(seconds, 0)
+		}
+	}
+	return workspace.ActivityBatch{
+		Total:        parseTimeMap(totalRaw),
+		Workspace:    parseTimeMap(wsRaw),
+		Connected:    connected,
+		Disconnected: disconnected,
+	}
+}
+
+func (a *Access) forgetKey(ctx context.Context, name string, seen map[string]string) error {
+	if len(seen) == 0 {
+		return nil
 	}
 	args := make([]string, 0, 2*len(seen))
 	for id, at := range seen {
 		args = append(args, id, at)
 	}
-	return forget.Exec(ctx, client, []string{a.d.Bus.Key("activity")}, args).Error()
+	return forget.Exec(ctx, a.d.Bus.Client, []string{a.d.Bus.Key(name)}, args).Error()
+}
+
+// sweep records the buffered activity and has the workspaces left idle,
+// disconnected, or past their max runtime stopped.
+func (a *Access) sweep(ctx context.Context, job *jobs.Job) error {
+	client := a.d.Bus.Client
+	read := func(name string) (map[string]string, error) {
+		return client.Do(ctx, client.B().Hgetall().Key(a.d.Bus.Key(name)).Build()).AsStrMap()
+	}
+	totalRaw, err := read(keyActivity)
+	if err != nil {
+		return err
+	}
+	wsRaw, err := read(keyWsActivity)
+	if err != nil {
+		return err
+	}
+	connRaw, err := read(keyConnected)
+	if err != nil {
+		return err
+	}
+	disconnRaw, err := read(keyDisconnected)
+	if err != nil {
+		return err
+	}
+	batch := resolveActivityBatch(totalRaw, wsRaw, connRaw, disconnRaw)
+	recorded := len(totalRaw)
+	for id := range wsRaw {
+		if _, ok := totalRaw[id]; !ok {
+			recorded++
+		}
+	}
+	err = db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
+		if err := a.workspaces.RecordActivity(ctx, tx, batch); err != nil {
+			return err
+		}
+		stopped, err := a.workspaces.StopIdle(ctx, tx)
+		job.Result = map[string]int{"recorded": recorded, "stopped": stopped}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, item := range []struct {
+		key string
+		raw map[string]string
+	}{
+		{keyActivity, totalRaw},
+		{keyWsActivity, wsRaw},
+		{keyConnected, connRaw},
+		{keyDisconnected, disconnRaw},
+	} {
+		if err := a.forgetKey(ctx, item.key, item.raw); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // authorize decides whether a request to a workspace may pass; the gateway
@@ -254,24 +331,114 @@ func (a *Access) session(ws workspace.Workspace, account uuid.UUID) *http.Cookie
 	}
 }
 
-// observed records the activity a worker's gateway saw: workspaces that
-// passed enough traffic to tell a person at work from an idle browser tab.
-func (a *Access) observed(ctx context.Context, worker uuid.UUID, activity *workerv1.Activity) (proto.Message, error) {
-	threshold := uint64(Section.Of(a.d.Settings).ActivityBytes)
-	var busy []string
-	for id, n := range activity.Bytes {
-		if n >= threshold {
-			busy = append(busy, id)
+type observedActivity struct {
+	total        []string
+	workspace    []string
+	connected    []string
+	disconnected []string
+	all          []string
+}
+
+func classifyActivity(activity *workerv1.Activity, threshold uint64) observedActivity {
+	var out observedActivity
+	if activity == nil {
+		return out
+	}
+	seen := map[string]struct{}{}
+	add := func(id string) {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out.all = append(out.all, id)
 		}
 	}
-	if len(busy) == 0 {
+	for id, n := range activity.Bytes {
+		if n >= threshold {
+			out.total = append(out.total, id)
+			add(id)
+		}
+	}
+	// Legacy agents only send total bytes; treat them as workspace traffic too
+	// so un-upgraded agents do not starve strict-idle teams during rollout.
+	strictCapable := len(activity.ActiveConnections) > 0 || len(activity.WsBytes) > 0
+	if !strictCapable {
+		out.workspace = slices.Clone(out.total)
+		return out
+	}
+	wsActive := map[string]struct{}{}
+	for id, n := range activity.WsBytes {
+		if n >= threshold {
+			out.workspace = append(out.workspace, id)
+			wsActive[id] = struct{}{}
+			add(id)
+		}
+	}
+	connActive := map[string]struct{}{}
+	for id, conns := range activity.ActiveConnections {
+		if conns > 0 {
+			connActive[id] = struct{}{}
+		}
+	}
+	// Direct workspace traffic above threshold also counts as connected so
+	// short-lived HTTP apps without persistent WebSockets are not marked idle.
+	for id := range wsActive {
+		connActive[id] = struct{}{}
+	}
+	for id := range connActive {
+		out.connected = append(out.connected, id)
+		add(id)
+	}
+	for id, conns := range activity.ActiveConnections {
+		if conns == 0 {
+			if _, ok := connActive[id]; !ok {
+				out.disconnected = append(out.disconnected, id)
+				add(id)
+			}
+		}
+	}
+	return out
+}
+
+// observed records the activity a worker's gateway saw: workspaces that
+// passed enough traffic to tell a person at work from an idle browser tab,
+// plus active user connection state for strict-idle teams.
+func (a *Access) observed(ctx context.Context, worker uuid.UUID, activity *workerv1.Activity) (proto.Message, error) {
+	threshold := uint64(Section.Of(a.d.Settings).ActivityBytes)
+	obs := classifyActivity(activity, threshold)
+	if len(obs.all) == 0 {
 		return nil, nil
 	}
-	ours, err := a.workspaces.OnWorker(ctx, a.d.Pool, worker, busy)
+	ours, err := a.workspaces.OnWorker(ctx, a.d.Pool, worker, obs.all)
 	if err != nil || len(ours) == 0 {
 		return nil, err
 	}
-	return nil, a.touch(ctx, ours...)
+	allowed := make(map[string]struct{}, len(ours))
+	for _, id := range ours {
+		allowed[id] = struct{}{}
+	}
+	keep := func(ids []string) []string {
+		var kept []string
+		for _, id := range ids {
+			if _, ok := allowed[id]; ok {
+				kept = append(kept, id)
+			}
+		}
+		return kept
+	}
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	for _, entry := range []struct {
+		key string
+		ids []string
+	}{
+		{keyActivity, keep(obs.total)},
+		{keyWsActivity, keep(obs.workspace)},
+		{keyConnected, keep(obs.connected)},
+		{keyDisconnected, keep(obs.disconnected)},
+	} {
+		if err := a.touchKey(ctx, entry.key, now, entry.ids...); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 type SessionRequest struct {

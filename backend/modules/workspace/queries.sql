@@ -62,7 +62,8 @@ UPDATE workspaces
 SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
     gpu = $9, accelerator = $10, shm_mb = $11, desired = $12, idle_timeout_s = $13, started_at = $14,
     last_active_at = $15, deleted_at = $16, phase = $17, status_message = $18, access_token = $19,
-    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23, bandwidth_mbps = $24
+    sidecar_image = $20, sidecar_token = $21, auto_upgrade = $22, required_revision = $23, bandwidth_mbps = $24,
+    disconnected_at = $25
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -111,6 +112,42 @@ SET last_active_at = greatest(w.last_active_at, to_timestamp(a.seen))
 FROM (SELECT unnest(@ids::text[]) AS id, unnest(@seen::bigint[]) AS seen) AS a
 WHERE w.id = a.id AND w.last_active_at < to_timestamp(a.seen);
 
+-- name: RecordTotalActivities :exec
+-- Records total gateway traffic (workspace + sidecar) only for teams without strict idle.
+UPDATE workspaces w
+SET last_active_at = greatest(w.last_active_at, to_timestamp(a.seen))
+FROM (SELECT unnest(@ids::text[]) AS id, unnest(@seen::bigint[]) AS seen) AS a
+WHERE w.id = a.id
+  AND w.last_active_at < to_timestamp(a.seen)
+  AND NOT EXISTS (
+      SELECT 1 FROM workspace_idle_limits l
+      WHERE l.team_id = w.team_id AND l.strict_idle
+  );
+
+-- name: ClearDisconnected :exec
+UPDATE workspaces
+SET disconnected_at = NULL
+WHERE id = ANY(@ids::text[]) AND disconnected_at IS NOT NULL;
+
+-- name: ClearTeamDisconnected :exec
+UPDATE workspaces
+SET disconnected_at = NULL
+WHERE team_id = $1 AND disconnected_at IS NOT NULL;
+
+-- name: MarkDisconnected :exec
+UPDATE workspaces w
+SET disconnected_at = coalesce(w.disconnected_at, to_timestamp(a.seen))
+FROM (SELECT unnest(@ids::text[]) AS id, unnest(@seen::bigint[]) AS seen) AS a
+WHERE w.id = a.id
+  AND w.desired = 'running'
+  AND w.phase = 'running'
+  AND w.deleted_at IS NULL
+  AND w.disconnected_at IS NULL
+  AND EXISTS (
+      SELECT 1 FROM workspace_idle_limits l
+      WHERE l.team_id = w.team_id AND l.strict_idle
+  );
+
 -- name: LockIdle :many
 -- A workspace is stopped after its own idle timeout or its team's most,
 -- whichever is shorter: the team's own within the ceiling, else the
@@ -126,13 +163,43 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
   AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
 FOR UPDATE OF w SKIP LOCKED;
 
+-- name: LockDisconnected :many
+-- Workspaces whose team enables strict idle with a disconnect timeout and
+-- that have had zero active user connections for longer than that timeout.
+SELECT w.id FROM workspaces w
+JOIN workspace_idle_limits l ON l.team_id = w.team_id
+WHERE w.desired = 'running' AND w.deleted_at IS NULL
+  AND l.strict_idle AND l.disconnect_timeout_s > 0
+  AND w.disconnected_at IS NOT NULL
+  AND w.disconnected_at < now() - make_interval(secs => l.disconnect_timeout_s)
+  AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+FOR UPDATE OF w SKIP LOCKED;
+
+-- name: LockMaxRuntime :many
+-- Workspaces that have been running continuously past their team's hard cap.
+SELECT w.id FROM workspaces w
+JOIN workspace_idle_limits l ON l.team_id = w.team_id
+WHERE w.desired = 'running' AND w.deleted_at IS NULL
+  AND l.max_runtime_s > 0
+  AND w.started_at IS NOT NULL
+  AND w.started_at < now() - make_interval(secs => l.max_runtime_s)
+FOR UPDATE OF w SKIP LOCKED;
+
 -- name: IdleLimits :many
 SELECT * FROM workspace_idle_limits WHERE team_id = $1;
 
+-- name: IdleLimitsByTeams :many
+SELECT * FROM workspace_idle_limits WHERE team_id = ANY(@team_ids::uuid[]);
+
 -- name: SetIdleLimits :exec
-INSERT INTO workspace_idle_limits (team_id, idle_timeout_s, idle_timeout_max_s)
-VALUES ($1, $2, $3)
-ON CONFLICT (team_id) DO UPDATE SET idle_timeout_s = EXCLUDED.idle_timeout_s, idle_timeout_max_s = EXCLUDED.idle_timeout_max_s;
+INSERT INTO workspace_idle_limits (team_id, idle_timeout_s, idle_timeout_max_s, strict_idle, disconnect_timeout_s, max_runtime_s)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (team_id) DO UPDATE SET
+    idle_timeout_s = EXCLUDED.idle_timeout_s,
+    idle_timeout_max_s = EXCLUDED.idle_timeout_max_s,
+    strict_idle = EXCLUDED.strict_idle,
+    disconnect_timeout_s = EXCLUDED.disconnect_timeout_s,
+    max_runtime_s = EXCLUDED.max_runtime_s;
 
 -- name: MarkUnreachable :many
 UPDATE workspaces w SET phase = 'unreachable', status_code = '', status_message = ''

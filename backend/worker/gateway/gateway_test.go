@@ -263,27 +263,59 @@ func TestGuessesFromOneAddressAreHeldBack(t *testing.T) {
 
 func TestStatisticsAddUpPerWorkspace(t *testing.T) {
 	stats := "cluster.ws-abc.upstream_cx_rx_bytes_total: 100\ncluster.ws-abc.upstream_cx_tx_bytes_total: 50\n" +
-		"cluster.ws-def.upstream_cx_rx_bytes_total: 7\ncluster.side-abc.upstream_cx_tx_bytes_total: 50\ncluster.agent.upstream_cx_rx_bytes_total: 9\n"
-	totals, err := parseStats(bufio.NewScanner(strings.NewReader(stats)))
-	if err != nil || totals["abc"] != 200 || totals["def"] != 7 || len(totals) != 2 {
-		t.Fatalf("got %v, %v", totals, err)
+		"cluster.ws-abc.upstream_cx_active: 2\ncluster.side-abc.upstream_cx_active: 5\n" +
+		"cluster.ws-def.upstream_cx_rx_bytes_total: 7\ncluster.ws-def.upstream_cx_active: 0\n" +
+		"cluster.side-abc.upstream_cx_tx_bytes_total: 50\ncluster.agent.upstream_cx_rx_bytes_total: 9\n"
+	snap, err := parseStats(bufio.NewScanner(strings.NewReader(stats)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.bytes["abc"] != 200 || snap.bytes["def"] != 7 || len(snap.bytes) != 2 {
+		t.Fatalf("total bytes: got %v", snap.bytes)
+	}
+	// Sidecar bytes stay out of wsBytes, and sidecar connections stay out of activeConnections.
+	if snap.wsBytes["abc"] != 150 || snap.wsBytes["def"] != 7 || len(snap.wsBytes) != 2 {
+		t.Fatalf("workspace bytes: got %v", snap.wsBytes)
+	}
+	if snap.activeConnections["abc"] != 2 || snap.activeConnections["def"] != 0 || len(snap.activeConnections) != 2 {
+		t.Fatalf("active connections: got %v", snap.activeConnections)
 	}
 }
 
 // What a workspace passed since the agent started counts; what Envoy had
-// counted before, e.g. while the agent restarted, does not.
+// counted before, e.g. while the agent restarted, does not. Active connection
+// gauges are reported immediately.
 func TestTrafficCountsFromTheFirstReading(t *testing.T) {
 	var m meter
-	if got := m.read(map[string]uint64{"a": 1 << 30}); got != nil {
-		t.Fatalf("the first reading counted %v", got)
+	first := m.read(statsSnapshot{
+		bytes:             map[string]uint64{"a": 1 << 30},
+		wsBytes:           map[string]uint64{"a": 1 << 29},
+		activeConnections: map[string]uint32{"a": 1, "b": 0},
+	})
+	if first.Bytes != nil || first.WorkspaceBytes != nil {
+		t.Fatalf("the first reading counted bytes: %+v", first)
 	}
-	got := m.read(map[string]uint64{"a": 1<<30 + 500, "b": 300})
-	if got["a"] != 500 || got["b"] != 300 {
-		t.Fatalf("got %v", got)
+	if first.ActiveConnections["a"] != 1 || first.ActiveConnections["b"] != 0 {
+		t.Fatalf("the first reading dropped active connections: %+v", first.ActiveConnections)
+	}
+	got := m.read(statsSnapshot{
+		bytes:             map[string]uint64{"a": 1<<30 + 500, "b": 300},
+		wsBytes:           map[string]uint64{"a": 1<<29 + 100, "b": 300},
+		activeConnections: map[string]uint32{"a": 0, "b": 2},
+	})
+	if got.Bytes["a"] != 500 || got.Bytes["b"] != 300 || got.WorkspaceBytes["a"] != 100 || got.WorkspaceBytes["b"] != 300 {
+		t.Fatalf("got %+v", got)
+	}
+	if got.ActiveConnections["a"] != 0 || got.ActiveConnections["b"] != 2 {
+		t.Fatalf("got connections %+v", got.ActiveConnections)
 	}
 	// A recreated cluster starts again from nothing.
-	if got := m.read(map[string]uint64{"a": 200, "b": 300}); got["a"] != 200 || got["b"] != 0 {
-		t.Fatalf("got %v", got)
+	recreated := m.read(statsSnapshot{
+		bytes:   map[string]uint64{"a": 200, "b": 300},
+		wsBytes: map[string]uint64{"a": 50, "b": 300},
+	})
+	if recreated.Bytes["a"] != 200 || recreated.Bytes["b"] != 0 || recreated.WorkspaceBytes["a"] != 50 || recreated.WorkspaceBytes["b"] != 0 {
+		t.Fatalf("got %+v", recreated)
 	}
 }
 
