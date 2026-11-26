@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
   Dialog,
   DialogContent,
@@ -15,7 +16,18 @@ import {
 } from '@/components/ui/sheet'
 
 const open = defineModel<boolean>('open', { required: true })
-defineProps<{ title: string; description?: string; side?: 'center' | 'right' }>()
+const props = defineProps<{
+  title: string
+  description?: string
+  side?: 'center' | 'right'
+  size?: 'md' | 'lg' | 'xl'
+}>()
+
+const width = computed(() => {
+  if (props.size === 'xl') return 'sm:max-w-3xl'
+  if (props.size === 'lg') return 'sm:max-w-2xl'
+  return undefined
+})
 </script>
 
 <!-- A titled panel over the page: a dialog, or a sheet from the right for
@@ -31,12 +43,12 @@ defineProps<{ title: string; description?: string; side?: 'center' | 'right' }>(
     </SheetContent>
   </Sheet>
   <Dialog v-else v-model:open="open">
-    <DialogContent :aria-describedby="description ? undefined : ''">
-      <DialogHeader>
+    <DialogContent :class="width" :aria-describedby="description ? undefined : ''">
+      <DialogHeader class="min-w-0">
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>
       </DialogHeader>
-      <div><slot /></div>
+      <div class="min-w-0"><slot /></div>
     </DialogContent>
   </Dialog>
 </template>

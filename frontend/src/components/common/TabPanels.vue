@@ -7,13 +7,13 @@ defineProps<{ tabs: { value: string; label: string }[]; label: string }>()
 
 <!-- Panels of one place, a tab each; a panel is the slot named by its value. -->
 <template>
-  <Tabs v-model="model" class="gap-4">
+  <Tabs v-model="model" class="min-w-0 gap-4">
     <TabsList :aria-label="label">
       <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
         {{ tab.label }}
       </TabsTrigger>
     </TabsList>
-    <TabsContent v-for="tab in tabs" :key="tab.value" :value="tab.value">
+    <TabsContent v-for="tab in tabs" :key="tab.value" :value="tab.value" class="min-w-0">
       <slot :name="tab.value" />
     </TabsContent>
   </Tabs>
