@@ -196,10 +196,8 @@ func reply(ctx context.Context, q db.DBTX, c store.ClusterCluster, err error) (*
 	return api.Reply(out[0]), nil
 }
 
-// get returns a cluster actor may see; to change it, pass write, which
-// locks its team, then it.
-func (c *Clusters) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.ClusterCluster, error) {
-	return team.Fetch(ctx, tx, c.teams, actor, write, override, "cluster",
+func (c *Clusters) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (store.ClusterCluster, error) {
+	cl, err := team.Fetch(ctx, tx, c.teams, actor, write, ov, "cluster",
 		func(lock bool) (store.ClusterCluster, error) {
 			if lock {
 				return store.New(tx).LockCluster(ctx, id)
@@ -207,6 +205,21 @@ func (c *Clusters) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 			return store.New(tx).GetCluster(ctx, id)
 		},
 		func(cl store.ClusterCluster) team.Held { return team.Held{Team: cl.TeamID, Creator: cl.CreatedBy} })
+	if write && apierr.IsNotFound(err) && cl.ID != "" && (actor.Can(workspace.Read) || actor.Can(workspace.Maintain)) {
+		return cl, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this cluster", ov.Manage)
+	}
+	return cl, err
+}
+
+// get returns a cluster actor may see; to change it, pass write, which
+// locks its team, then it.
+func (c *Clusters) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.ClusterCluster, error) {
+	return c.fetch(ctx, tx, actor, id, write, workspace.ReadOverride(actor))
+}
+
+// maintain returns a cluster actor may start, stop or delete, locked with its team.
+func (c *Clusters) maintain(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (store.ClusterCluster, error) {
+	return c.fetch(ctx, tx, actor, id, true, workspace.MaintainOverride(actor))
 }
 
 // create makes a cluster of stopped nodes, placed where all of them fit,
@@ -503,12 +516,12 @@ func (c *Clusters) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q      string    `query:"q"`
-			All    bool      `query:"all" doc:"Every team's clusters instead of the caller's teams'; needs workspace:read."`
+			All    bool      `query:"all" doc:"Every team's clusters instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage."`
 			TeamID uuid.UUID `query:"team_id"`
 		},
 		) (*api.Body[api.Page[ClusterOut]], error) {
 			filter := store.ListClustersParams{Q: in.Q, Lim: in.Limit, Off: in.Offset}
-			if !in.All || !r.Actor.Can(workspace.Read) && !r.Actor.Can(workspace.Manage) {
+			if !in.All || !r.Actor.Can(workspace.Read) && !r.Actor.Can(workspace.Maintain) && !r.Actor.Can(workspace.Manage) {
 				filter.Member = &r.Actor.ID
 			}
 			if in.TeamID != uuid.Nil {
@@ -553,7 +566,7 @@ func (c *Clusters) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/start", "start_cluster"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
-			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
 				return nil, err
 			}
@@ -563,7 +576,7 @@ func (c *Clusters) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/stop", "stop_cluster"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
-			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
 				return nil, err
 			}
@@ -587,7 +600,7 @@ func (c *Clusters) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}", "delete_cluster"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*struct{}, error) {
-			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
 				return nil, err
 			}

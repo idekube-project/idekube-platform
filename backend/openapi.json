@@ -4555,6 +4555,7 @@
           "role:write",
           "settings:read",
           "settings:write",
+          "storage:maintain",
           "storage:manage",
           "storage:read",
           "team:create",
@@ -4569,6 +4570,7 @@
           "user:write",
           "worker:manage",
           "worker:read",
+          "workspace:maintain",
           "workspace:manage",
           "workspace:read"
         ],
@@ -6925,6 +6927,7 @@
           "role:write",
           "settings:read",
           "settings:write",
+          "storage:maintain",
           "storage:manage",
           "storage:read",
           "team:create",
@@ -6945,6 +6948,7 @@
           "volumes:write",
           "worker:manage",
           "worker:read",
+          "workspace:maintain",
           "workspace:manage",
           "workspace:read",
           "workspaces:read",
@@ -11767,12 +11771,12 @@
             }
           },
           {
-            "description": "Every team's clusters instead of the caller's teams'; needs workspace:read.",
+            "description": "Every team's clusters instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage.",
             "explode": false,
             "in": "query",
             "name": "all",
             "schema": {
-              "description": "Every team's clusters instead of the caller's teams'; needs workspace:read.",
+              "description": "Every team's clusters instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage.",
               "type": "boolean"
             }
           },
@@ -19571,12 +19575,12 @@
             }
           },
           {
-            "description": "Every team's volumes instead of the caller's teams'; needs storage:read.",
+            "description": "Every team's volumes instead of the caller's teams'; needs storage:read, storage:maintain or storage:manage.",
             "explode": false,
             "in": "query",
             "name": "all",
             "schema": {
-              "description": "Every team's volumes instead of the caller's teams'; needs storage:read.",
+              "description": "Every team's volumes instead of the caller's teams'; needs storage:read, storage:maintain or storage:manage.",
               "type": "boolean"
             }
           },
@@ -21042,12 +21046,12 @@
             }
           },
           {
-            "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read.",
+            "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage.",
             "explode": false,
             "in": "query",
             "name": "all",
             "schema": {
-              "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read.",
+              "description": "Every team's workspaces instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage.",
               "type": "boolean"
             }
           },

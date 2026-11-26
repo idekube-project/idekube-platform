@@ -32,7 +32,7 @@ import {
   workspaceFloor,
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
-import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
+import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 import { useTeamVolumes } from '@/composables/volumes'
 
@@ -40,6 +40,7 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { current: currentTeam } = useTeam()
+const { canAccess } = useWorkspaceAccess()
 const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
@@ -322,6 +323,7 @@ const projected = computed(() => {
   return projectUsage(usage.value, held.value, each, 1, id ? 0 : 1, running.value)
 })
 
+const canEdit = computed(() => !id || (!!workspace.value && canAccess(workspace.value)))
 const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }))
 const save = useAction(
   () => {
@@ -413,6 +415,7 @@ const save = useAction(
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
+    :disabled="!canEdit"
     :error
     @submit="save.mutate()"
   >
@@ -568,7 +571,7 @@ const save = useAction(
       </div>
     </template>
 
-    <template v-if="id && workspace" #after>
+    <template v-if="id && workspace && canEdit" #after>
       <div class="space-y-1 pt-2">
         <h3 class="text-sm font-semibold">{{ t('workspace.liveSections') }}</h3>
         <p class="text-muted-foreground text-xs">{{ t('workspace.liveSectionsHint') }}</p>

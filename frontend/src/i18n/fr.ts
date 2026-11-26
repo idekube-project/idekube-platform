@@ -1074,7 +1074,8 @@ export default {
     hints: {
       super_admin: 'Peut tout faire.',
       admin: 'Gère la plateforme : comptes, équipes, ressources, modèles et tâches.',
-      operator: 'Fait tourner les espaces de travail, volumes et tâches.',
+      operator:
+        'Démarre, arrête, archive et supprime les espaces de travail, volumes et tâches sans ouvrir les espaces des utilisateurs.',
       monitor: 'Observe tout sans rien modifier.',
       hr: 'Gère les comptes.',
       template_reviewer: 'Relit les modèles écrits par chacun et écarte ceux qui sont nuisibles.',

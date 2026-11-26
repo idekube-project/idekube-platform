@@ -29,12 +29,32 @@ import (
 var migrations embed.FS
 
 const (
-	Read   = "workspace:read"
-	Manage = "workspace:manage"
-	table  = "workspaces"
+	Read     = "workspace:read"
+	Maintain = "workspace:maintain"
+	Manage   = "workspace:manage"
+	table    = "workspaces"
 )
 
 var override = team.Override{Read: Read, Manage: Manage}
+
+// ReadOverride returns a team.Override that lets workspace:read and
+// workspace:maintain view workspaces while keeping write/open access on
+// workspace:manage (returning 403 rather than 404 when a reader tries to act).
+func ReadOverride(actor *authz.Principal) team.Override {
+	if actor.Can(Maintain) {
+		return team.Override{Read: Maintain, Manage: Manage}
+	}
+	return override
+}
+
+// MaintainOverride returns a team.Override that lets workspace:maintain (as
+// well as workspace:manage) perform operational lifecycle actions.
+func MaintainOverride(actor *authz.Principal) team.Override {
+	if actor.Can(Maintain) {
+		return team.Override{Read: Read, Manage: Maintain}
+	}
+	return override
+}
 
 type Settings struct {
 	IdleTimeoutS        int32 `json:"idle_timeout_s" unit:"seconds" minimum:"0" doc:"Default idle timeout of new workspaces; 0 never stops them."`
@@ -155,10 +175,11 @@ func (s *Workspaces) Module() *module.Module {
 		Settings: []settings.Entry{Section},
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the workspaces of every team."},
+			{Name: Maintain, Description: "Start, stop and delete the workspaces of every team without opening them or changing their configuration."},
 			{Name: Manage, Description: "Create, change, open and delete the workspaces of every team."},
 		},
 		Grants: map[string][]string{
-			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
+			"admin": {Read, Maintain, Manage}, "operator": {Read, Maintain}, "monitor": {Read}, "auditor": {Read},
 		},
 		Reconcilers: []*reconcile.Reconciler{s.Reconciler},
 		Jobs: []jobs.Kind{

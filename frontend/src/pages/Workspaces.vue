@@ -29,7 +29,7 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import WorkspaceDetail from '@/components/WorkspaceDetail.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
-import { useTeam, useTeamDetail } from '@/composables/team'
+import { useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { cores, relativeTime, size } from '@/lib/format'
@@ -95,13 +95,16 @@ const resources = (workspace: Workspace) =>
     .join(' · ')
 
 const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
+const { canAccess, canMaintain } = useWorkspaceAccess()
 
 const editRoute = (workspace: Workspace) => ({
   name: 'workspace-edit',
   params: { id: workspace.id },
 })
 const rowMenu = (workspace: Workspace) => [
-  { label: t('common.edit'), icon: Pencil, select: () => router.push(editRoute(workspace)) },
+  ...(canAccess(workspace)
+    ? [{ label: t('common.edit'), icon: Pencil, select: () => router.push(editRoute(workspace)) }]
+    : []),
   { label: t('common.delete'), icon: Trash2, danger: true, select: () => confirmRemove(workspace) },
 ]
 
@@ -153,7 +156,9 @@ function resetFilters() {
     :error
     :filtered="!!(q || phase)"
     selectable
-    :can-select="(workspace) => workspace.phase !== 'deleting' && !workspace.managed"
+    :can-select="
+      (workspace) => workspace.phase !== 'deleting' && !workspace.managed && canMaintain(workspace)
+    "
     clickable
     @open="(workspace) => (detailId = workspace.id)"
     @retry="refetch()"
@@ -226,33 +231,35 @@ function resetFilters() {
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">
         <Button
-          v-if="row.phase === 'running' && row.url"
+          v-if="row.phase === 'running' && row.url && canAccess(row)"
           variant="outline"
           size="sm"
           @click="open(row)"
         >
           <ExternalLink />{{ t('workspace.open') }}
         </Button>
-        <IconButton
-          v-if="row.desired === 'running'"
-          :label="t('workspace.stop')"
-          :blocked="managedNote(row)"
-          @click="stop.mutate(row)"
-        >
-          <CircleStop />
-        </IconButton>
-        <IconButton
-          v-else
-          :label="t('workspace.start')"
-          :blocked="managedNote(row)"
-          @click="start.mutate(row)"
-          ><Play
-        /></IconButton>
-        <ActionMenu v-if="!row.managed" :items="rowMenu(row)">
-          <IconButton :label="t('table.moreActions', { name: row.name })"
-            ><EllipsisVertical
+        <template v-if="canMaintain(row)">
+          <IconButton
+            v-if="row.desired === 'running'"
+            :label="t('workspace.stop')"
+            :blocked="managedNote(row)"
+            @click="stop.mutate(row)"
+          >
+            <CircleStop />
+          </IconButton>
+          <IconButton
+            v-else
+            :label="t('workspace.start')"
+            :blocked="managedNote(row)"
+            @click="start.mutate(row)"
+            ><Play
           /></IconButton>
-        </ActionMenu>
+          <ActionMenu v-if="!row.managed" :items="rowMenu(row)">
+            <IconButton :label="t('table.moreActions', { name: row.name })"
+              ><EllipsisVertical
+            /></IconButton>
+          </ActionMenu>
+        </template>
       </template>
     </template>
     <template #empty>

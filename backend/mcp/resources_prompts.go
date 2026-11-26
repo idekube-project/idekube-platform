@@ -55,7 +55,7 @@ func registerResources(srv *mcp.Server, c *client.Client, opts Options) {
 		})
 	}
 
-	if opts.canRead("workspaces:read", "workspace:read", "workspace:manage") {
+	if opts.canRead("workspaces:read", "workspace:read", "workspace:maintain", "workspace:manage") {
 		srv.AddResource(&mcp.Resource{
 			URI:         "idekube://locations",
 			Name:        "Worker Locations",

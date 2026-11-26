@@ -49,6 +49,7 @@ A volume created without a worker has no claim until a workspace mounts it (phas
 - **Upgrading.** Mounts moved from `volumes.workspace_id` to the `volume_mounts` table, and a volume's worker may be empty. During the rolling upgrade to this release, replicas of the previous one see no mounts and fail on unplaced volumes until they are replaced.
 - **Last use.** Every volume records when a running workspace last mounted it (`last_used_at`, to about five minutes), the basis for archiving volumes nobody uses.
 - **Deleting.** Deleting a volume deletes its claim. What happens to the underlying data follows the reclaim policy of the StorageClass.
+- **Permissions.** `storage:read` lists and inspects every team's volumes; `storage:maintain` (held by `operator`) additionally allows operational lifecycle actions — archiving, restoring, cancelling archives, and deleting — without permitting cloning, sharing, resizing, creating, or mounting another team's volume. Full cross-team volume management requires `storage:manage` (held by `admin`).
 - **Quota.** Volume sizes count against the owner's `storage_mb` quota. See [Quotas](quotas.md).
 
 ## Object storage

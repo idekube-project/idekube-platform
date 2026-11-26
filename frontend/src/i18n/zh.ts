@@ -990,7 +990,7 @@ export default {
     hints: {
       super_admin: '拥有一切权限。',
       admin: '管理平台：账号、团队、资源、模板和任务。',
-      operator: '保障工作空间、卷和任务的运行。',
+      operator: '启停、归档和删除工作空间、卷与任务，但不能打开用户工作空间。',
       monitor: '查看一切但不修改。',
       hr: '管理账号。',
       template_reviewer: '审核大家编写的模板，把有害的模板挡在外面。',

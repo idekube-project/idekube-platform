@@ -7,10 +7,15 @@ defineOptions({ inheritAttrs: false })
 // In the form that creates a workspace, each module is given what is asked
 // of it under its name, and sets only that: two modules that change theirs
 // at once cannot undo each other.
-const props = defineProps<{ name: SlotName; extensions?: Record<string, unknown> }>()
+const props = withDefaults(
+  defineProps<{ name: SlotName; extensions?: Record<string, unknown>; includePlugins?: boolean }>(),
+  { includePlugins: true },
+)
 const emit = defineEmits<{ ask: [module: string, asked: unknown] }>()
 const { parts } = useModules()
-const shown = computed(() => parts(props.name))
+const shown = computed(() =>
+  parts(props.name).filter((part) => props.includePlugins || !part.plugin),
+)
 </script>
 
 <template>

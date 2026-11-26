@@ -63,7 +63,7 @@ A failed workspace is retried automatically and returns to `running` once the ca
 
 Opening a workspace from the UI takes you to `<id>.<workspace domain>` and signs you in to it. The session on that workspace lasts 12 hours by default; after that, or if you visit the address directly without a session, you are sent through the platform's sign-in and back to the page you asked for.
 
-You, the admins and owners of its team, and administrators with `workspace:manage` or `team:manage` can open your workspace.
+You, the admins and owners of its team, and administrators with `workspace:manage` or `team:manage` can open your workspace. Operators with `workspace:maintain` can inspect status and usage and start, stop or delete workspaces across teams, but cannot open them, connect over SSH, access files or tasks, read or edit environment variables, or change workspace configuration.
 
 The workspace page lists the template's **endpoints**, such as VS Code at `/coder/` or a desktop at `/vnc/`, and opens each one directly.
 

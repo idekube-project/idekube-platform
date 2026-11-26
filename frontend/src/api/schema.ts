@@ -4438,7 +4438,7 @@ export interface components {
          * @description A permission some module declares.
          * @enum {string}
          */
-        PermissionName: "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:impersonate" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:manage" | "workspace:read";
+        PermissionName: "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:impersonate" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read";
         PermissionOut: {
             description: string;
             name: components["schemas"]["PermissionName"];
@@ -5201,7 +5201,7 @@ export interface components {
          * @description A capability an API token may restrict itself to.
          * @enum {string}
          */
-        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "clusters:read" | "clusters:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
+        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "clusters:read" | "clusters:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
         Tokens: {
             access_token: string;
             /**
@@ -7934,7 +7934,7 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 q?: string;
-                /** @description Every team's clusters instead of the caller's teams'; needs workspace:read. */
+                /** @description Every team's clusters instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage. */
                 all?: boolean;
                 team_id?: string;
             };
@@ -13910,7 +13910,7 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 q?: string;
-                /** @description Every team's volumes instead of the caller's teams'; needs storage:read. */
+                /** @description Every team's volumes instead of the caller's teams'; needs storage:read, storage:maintain or storage:manage. */
                 all?: boolean;
                 team_id?: string;
                 workspace_id?: string;
@@ -14996,7 +14996,7 @@ export interface operations {
                 offset?: number;
                 q?: string;
                 phase?: string;
-                /** @description Every team's workspaces instead of the caller's teams'; needs workspace:read. */
+                /** @description Every team's workspaces instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage. */
                 all?: boolean;
                 team_id?: string;
                 template_id?: string;
@@ -15795,7 +15795,7 @@ export const metaAuthCaptchaModeValues: ReadonlyArray<FlattenedDeepRequired<comp
 export const metaAuthCaptchaProviderValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["captcha"]["provider"]> = ["off", "turnstile"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
 export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.disconnected", "workspace.max_runtime", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "workspace.worker_drain", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
-export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];
+export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read"];
 export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanIn"]["default_for"]> = ["personal", "shared", ""];
 export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
@@ -15818,7 +15818,7 @@ export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<component
 export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateBatch"]["action"]> = ["enable", "disable", "delete"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
-export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
+export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
 export const volumeBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeBatch"]["action"]> = ["delete", "archive", "restore"];

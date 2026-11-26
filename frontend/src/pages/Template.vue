@@ -200,7 +200,13 @@ const menu = computed<MenuItem[]>(() => {
 // their own copy when it goes.
 const { data: made } = useQuery({
   ...apiQuery('/v1/workspaces', () => ({
-    params: { query: { template_id: path.template_id, all: can('workspace:read'), limit: 1 } },
+    params: {
+      query: {
+        template_id: path.template_id,
+        all: can('workspace:read') || can('workspace:maintain') || can('workspace:manage'),
+        limit: 1,
+      },
+    },
   })),
   enabled: writable,
 })

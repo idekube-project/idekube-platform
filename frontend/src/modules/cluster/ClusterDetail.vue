@@ -13,6 +13,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
+import { useMe } from '@/composables/me'
+import { useWorkspaceAccess } from '@/composables/team'
 import { TRANSITIONAL } from '@/lib/phase'
 
 type Cluster = Schemas['ClusterOut']
@@ -20,6 +22,8 @@ const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ close: []; start: [Cluster]; stop: [Cluster]; remove: [Cluster] }>()
 const { t } = useI18n()
 const router = useRouter()
+const { can } = useMe()
+const { canAccess: mayAccess, canMaintain: mayMaintain } = useWorkspaceAccess()
 
 const shown = computed({
   get: () => !!props.id,
@@ -33,7 +37,13 @@ const { data: cluster } = useQuery({
 // The volumes every node mounts, by their names.
 const { data: volumes } = useQuery({
   ...apiQuery('/v1/volumes', () => ({
-    params: { query: { team_id: cluster.value?.team_id, limit: 200 } },
+    params: {
+      query: {
+        team_id: cluster.value?.team_id,
+        all: can('storage:read') || can('storage:maintain') || can('storage:manage'),
+        limit: 200,
+      },
+    },
   })),
   enabled: () => !!cluster.value?.mounts.length,
 })
@@ -43,6 +53,8 @@ const mounts = computed(() =>
     name: volumes.value?.items.find(({ id }) => id === mount.volume_id)?.name,
   })),
 )
+const canAccess = computed(() => !!cluster.value && mayAccess(cluster.value))
+const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value))
 </script>
 
 <template>
@@ -51,22 +63,25 @@ const mounts = computed(() =>
       <div class="flex items-center gap-2">
         <PhaseBadge :phase="cluster.phase" />
         <span class="flex-1" />
-        <Button
-          v-if="cluster.desired === 'stopped'"
-          variant="outline"
-          size="sm"
-          @click="emit('start', cluster)"
-          ><Play />{{ t('workspace.start') }}</Button
-        >
-        <Button v-else variant="outline" size="sm" @click="emit('stop', cluster)"
-          ><CircleStop />{{ t('workspace.stop') }}</Button
-        >
+        <template v-if="canMaintain">
+          <Button
+            v-if="cluster.desired === 'stopped'"
+            variant="outline"
+            size="sm"
+            @click="emit('start', cluster)"
+            ><Play />{{ t('workspace.start') }}</Button
+          >
+          <Button v-else variant="outline" size="sm" @click="emit('stop', cluster)"
+            ><CircleStop />{{ t('workspace.stop') }}</Button
+          >
+        </template>
         <IconButton
+          v-if="canAccess"
           :label="t('common.edit')"
           @click="router.push({ name: 'cluster-edit', params: { id: cluster.id } })"
           ><Pencil
         /></IconButton>
-        <IconButton :label="t('common.delete')" @click="emit('remove', cluster)"
+        <IconButton v-if="canMaintain" :label="t('common.delete')" @click="emit('remove', cluster)"
           ><Trash2
         /></IconButton>
       </div>
@@ -114,6 +129,7 @@ const mounts = computed(() =>
       </section>
 
       <VariablesSection
+        v-if="canAccess"
         :cluster="cluster.id"
         :title="t('variables.workspaceTitle')"
         :hint="t('modules.cluster.variablesHint')"
@@ -123,6 +139,7 @@ const mounts = computed(() =>
         :owner="{ kind: 'cluster', id: cluster.id }"
         :team="cluster.team_id"
         :apart="cluster.nodes.map(({ workspace_id }) => workspace_id)"
+        :locked="!canAccess"
       />
     </div>
   </Modal>

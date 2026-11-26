@@ -31,9 +31,9 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/templates`, `/v1/template-language` | Templates, their revisions and the language they are written in. | Signed in for one's own and shared ones; `template:author` to write, `template:review` to approve or reject, `template:read`, `template:manage` for other teams'. |
 | `/v1/workers` | Workers: enroll, configure, cordon, rotate the token, remove. `/v1/workers/connect` is the agents' WebSocket. | `worker:read`, `worker:manage`; the worker's token for `connect`. |
 | `/v1/workers/locations` | The workers a new workspace or volume may be placed on. | Signed in. |
-| `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, set the volumes they mount, variables, and tokens for their sidecars. | Signed in; `workspace:manage` for other users' workspaces. |
-| `/v1/clusters` | Clusters of workspaces: create, change (their size too), start, stop, delete; their variables and network rules. | Signed in; `workspace:manage` for other users' clusters. |
-| `/v1/volumes` | Volumes. | Signed in; `storage:manage` for other users' volumes. |
+| `/v1/workspaces` | Workspaces: create, update, start, stop, delete, open, set the volumes they mount, variables, and tokens for their sidecars. | Signed in; `workspace:maintain` to start, stop or delete other teams' workspaces; `workspace:manage` for full cross-team access. |
+| `/v1/clusters` | Clusters of workspaces: create, change (their size too), start, stop, delete; their variables and network rules. | Signed in; `workspace:maintain` to start, stop or delete other teams' clusters; `workspace:manage` for full cross-team access. |
+| `/v1/volumes` | Volumes. | Signed in; `storage:maintain` to archive, restore or delete other teams' volumes; `storage:manage` for full cross-team access. |
 | `/v1/notifications`, `/v1/announcements` | One's notifications and preferences; announcements. | Signed in; `notification:send` to announce. |
 | `/v1/network/workers` | How each worker's network is checked. | `settings:read`, `settings:write`. |
 | `/v1/audit` | The audit log. | `audit:read`. |
@@ -112,7 +112,7 @@ List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and 
 {"items": [], "total": 0}
 ```
 
-`total` is the number of matches before paging. Most lists also take `q` for a text search; workspaces and volumes take `all=true` to include other users' resources, which is honoured only with the corresponding manage permission.
+`total` is the number of matches before paging. Most lists also take `q` for a text search; workspaces, clusters and volumes take `all=true` to include other teams' resources, which is honoured with the corresponding `:read`, `:maintain` or `:manage` permission.
 
 ## Batch operations
 

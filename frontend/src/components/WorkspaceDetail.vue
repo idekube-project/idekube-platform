@@ -19,6 +19,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import State from '@/components/common/State.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { useMe } from '@/composables/me'
+import { useWorkspaceAccess } from '@/composables/team'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
 import { cores, dateTime, duration, relativeTime, size } from '@/lib/format'
@@ -28,6 +29,7 @@ const id = defineModel<string>('id', { required: true })
 
 const { t, locale } = useI18n()
 const { can } = useMe()
+const { canAccess: mayAccess, canMaintain: mayMaintain } = useWorkspaceAccess()
 const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
 const { title: tierTitle } = useAccelerators()
 
@@ -53,7 +55,7 @@ const { data: volumes } = useQuery({
     params: {
       query: {
         workspace_id: id.value,
-        all: can('storage:read') || can('storage:manage'),
+        all: can('storage:read') || can('storage:maintain') || can('storage:manage'),
         limit: 100,
       },
     },
@@ -255,6 +257,8 @@ const sshConfig = computed(() => {
 })
 
 const managed = computed(() => (workspace.value ? managedNote(workspace.value) : undefined))
+const canAccess = computed(() => !!workspace.value && mayAccess(workspace.value))
+const canMaintain = computed(() => !!workspace.value && mayMaintain(workspace.value))
 
 async function remove() {
   if (await confirmRemove(workspace.value!)) id.value = ''
@@ -276,40 +280,47 @@ async function remove() {
           <PhaseBadge :phase="workspace.phase" />
           <span class="flex-1" />
           <Button
-            v-if="workspace.phase === 'running' && workspace.url"
+            v-if="workspace.phase === 'running' && workspace.url && canAccess"
             size="sm"
             @click="open(workspace)"
           >
             <ExternalLink />{{ t('workspace.open') }}
           </Button>
-          <Button
-            v-if="workspace.desired === 'running'"
-            variant="outline"
-            size="sm"
-            :disabled="!!managed"
-            :loading="stop.isPending.value"
-            @click="stop.mutate(workspace)"
-          >
-            <CircleStop />{{ t('workspace.stop') }}
-          </Button>
-          <Button
-            v-else
-            variant="outline"
-            size="sm"
-            :disabled="!!managed"
-            :loading="start.isPending.value"
-            @click="start.mutate(workspace)"
-          >
-            <Play />{{ t('workspace.start') }}
-          </Button>
+          <template v-if="canMaintain">
+            <Button
+              v-if="workspace.desired === 'running'"
+              variant="outline"
+              size="sm"
+              :disabled="!!managed"
+              :loading="stop.isPending.value"
+              @click="stop.mutate(workspace)"
+            >
+              <CircleStop />{{ t('workspace.stop') }}
+            </Button>
+            <Button
+              v-else
+              variant="outline"
+              size="sm"
+              :disabled="!!managed"
+              :loading="start.isPending.value"
+              @click="start.mutate(workspace)"
+            >
+              <Play />{{ t('workspace.start') }}
+            </Button>
+          </template>
           <IconButton
+            v-if="canAccess"
             :as="RouterLink"
             :to="{ name: 'workspace-edit', params: { id: workspace.id } }"
             :label="t('common.edit')"
             :blocked="managed"
             ><Pencil
           /></IconButton>
-          <IconButton :label="t('common.delete')" :blocked="managed" @click="remove"
+          <IconButton
+            v-if="canMaintain"
+            :label="t('common.delete')"
+            :blocked="managed"
+            @click="remove"
             ><Trash2
           /></IconButton>
         </div>
@@ -374,7 +385,7 @@ async function remove() {
         </template>
       </dl>
 
-      <section class="space-y-2.5">
+      <section v-if="canAccess" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('workspace.connect') }}</h3>
         <p v-if="!workspace.url" class="text-muted-foreground">{{ t('workspace.noDomain') }}</p>
         <template v-else>
@@ -402,7 +413,7 @@ async function remove() {
         <div class="flex items-center justify-between gap-2">
           <h3 class="font-semibold">{{ t('nav.volumes') }}</h3>
           <Button
-            v-if="!managed"
+            v-if="!managed && canAccess"
             variant="ghost"
             size="sm"
             :as="RouterLink"
@@ -436,7 +447,7 @@ async function remove() {
         </ul>
       </section>
 
-      <template v-if="workspace.phase === 'running' && workspace.url">
+      <template v-if="canAccess && workspace.phase === 'running' && workspace.url">
         <p v-if="insecure(workspace.url)" class="text-muted-foreground">
           {{ t('files.insecure') }}
         </p>
@@ -447,13 +458,20 @@ async function remove() {
       </template>
 
       <VariablesSection
+        v-if="canAccess"
         :workspace="workspace.id"
         :title="t('variables.workspaceTitle')"
         :hint="t('variables.workspaceHint')"
         :locked="!!managed"
       />
 
-      <ModuleSlot name="workspace.detail" :workspace="workspace" :mounts="writableMounts" />
+      <ModuleSlot
+        name="workspace.detail"
+        :workspace="workspace"
+        :mounts="writableMounts"
+        :locked="!!managed || !canAccess"
+        :include-plugins="canAccess"
+      />
     </div>
   </Modal>
 </template>

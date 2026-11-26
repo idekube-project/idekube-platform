@@ -91,15 +91,23 @@ func together(n workers.Need, count int64) workers.Need {
 	return n
 }
 
-// get returns a workspace the actor may see; to change or open it, pass
-// write, which locks its team, then it, and refuses a workspace under
-// deletion.
-func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
-	return team.Fetch(ctx, tx, s.teams, actor, write, override, "workspace",
+func (s *Workspaces) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, error) {
+	ws, err := team.Fetch(ctx, tx, s.teams, actor, write, ov, "workspace",
 		func(lock bool) (Workspace, error) { return read(ctx, tx, id, lock) },
 		func(ws Workspace) team.Held {
 			return team.Held{Team: ws.Workspace.TeamID, Creator: ws.Workspace.CreatedBy, Deleted: ws.Workspace.DeletedAt != nil}
 		})
+	if write && apierr.IsNotFound(err) && ws.Workspace.ID != "" && ws.Workspace.DeletedAt == nil && (actor.Can(Read) || actor.Can(Maintain)) {
+		return ws, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this workspace", ov.Manage)
+	}
+	return ws, err
+}
+
+// get returns a workspace the actor may see; to change or open it, pass
+// write, which locks its team, then it, and refuses a workspace under
+// deletion.
+func (s *Workspaces) get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (Workspace, error) {
+	return s.fetch(ctx, tx, actor, id, write, ReadOverride(actor))
 }
 
 // read reads a workspace, locked when it is to be written: the jobs and

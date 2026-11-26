@@ -255,14 +255,14 @@ func (s *Workspaces) routes(a *api.API) {
 			api.Paging
 			Q      string    `query:"q"`
 			Phase  string    `query:"phase"`
-			All    bool      `query:"all" doc:"Every team's workspaces instead of the caller's teams'; needs workspace:read."`
+			All    bool      `query:"all" doc:"Every team's workspaces instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage."`
 			TeamID uuid.UUID `query:"team_id"`
 			// Those made from a template, e.g. to tell what removing it would leave.
 			TemplateID uuid.UUID `query:"template_id"`
 		},
 		) (*api.Body[api.Page[WorkspaceOut]], error) {
 			filter := store.ListWorkspacesParams{Phase: in.Phase, Q: in.Q, Lim: in.Limit, Off: in.Offset}
-			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Manage) {
+			if !in.All || !r.Actor.Can(Read) && !r.Actor.Can(Maintain) && !r.Actor.Can(Manage) {
 				filter.Member = &r.Actor.ID
 			}
 			if in.TemplateID != uuid.Nil {
@@ -327,7 +327,7 @@ func (s *Workspaces) routes(a *api.API) {
 			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id string) bool { return slices.Contains(ids, id) })...)
 			result, err := api.Batch(ctx, r.Tx, ids, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
-					ws, err := s.act(ctx, tx, r.Actor, id)
+					ws, err := s.maintain(ctx, tx, r.Actor, id)
 					if err != nil {
 						return err
 					}
@@ -363,7 +363,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -373,7 +373,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
@@ -383,7 +383,7 @@ func (s *Workspaces) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*struct{}, error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}

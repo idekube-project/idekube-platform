@@ -13,7 +13,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
-import { useTeam } from '@/composables/team'
+import { useTeam, useWorkspaceAccess } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { TRANSITIONAL } from '@/lib/phase'
 import ClusterDetail from './ClusterDetail.vue'
@@ -23,6 +23,7 @@ const { t } = useI18n()
 const router = useRouter()
 const { page, pageSize, offset } = usePaging()
 const { current, everyone } = useTeam()
+const { canAccess, canMaintain } = useWorkspaceAccess()
 const selected = useFilter('c')
 
 const { data, error, refetch } = useQuery({
@@ -113,21 +114,26 @@ async function confirmRemove(cluster: Cluster) {
       <PhaseBadge :phase="row.phase" />
     </template>
     <template #actions="{ row }">
+      <template v-if="canMaintain(row)">
+        <IconButton
+          v-if="row.desired === 'stopped'"
+          :label="t('workspace.start')"
+          @click="start.mutate(row)"
+          ><Play
+        /></IconButton>
+        <IconButton v-else :label="t('workspace.stop')" @click="stop.mutate(row)"
+          ><CircleStop
+        /></IconButton>
+      </template>
       <IconButton
-        v-if="row.desired === 'stopped'"
-        :label="t('workspace.start')"
-        @click="start.mutate(row)"
-        ><Play
-      /></IconButton>
-      <IconButton v-else :label="t('workspace.stop')" @click="stop.mutate(row)"
-        ><CircleStop
-      /></IconButton>
-      <IconButton
+        v-if="canAccess(row)"
         :label="t('common.edit')"
         @click="router.push({ name: 'cluster-edit', params: { id: row.id } })"
         ><Pencil
       /></IconButton>
-      <IconButton :label="t('common.delete')" @click="confirmRemove(row)"><Trash2 /></IconButton>
+      <IconButton v-if="canMaintain(row)" :label="t('common.delete')" @click="confirmRemove(row)"
+        ><Trash2
+      /></IconButton>
     </template>
     <template #empty>
       <State

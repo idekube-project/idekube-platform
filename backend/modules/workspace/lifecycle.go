@@ -810,7 +810,11 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 // MayOpen tells whether someone may still open a workspace: whoever may
 // change it.
 func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
-	return team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, override)
+	err := team.Authorize(ctx, tx, actor, ws.Workspace.TeamID, ws.Workspace.CreatedBy, true, ReadOverride(actor))
+	if apierr.IsNotFound(err) && (actor.Can(Read) || actor.Can(Maintain)) {
+		return apierr.Forbidden("forbidden", "missing permission '%s'", Manage)
+	}
+	return err
 }
 
 // bandwidth is what a workspace may send and receive each way: what it

@@ -36,12 +36,27 @@ import (
 var migrations embed.FS
 
 const (
-	Read   = "storage:read"
-	Manage = "storage:manage"
-	table  = "volumes"
+	Read     = "storage:read"
+	Maintain = "storage:maintain"
+	Manage   = "storage:manage"
+	table    = "volumes"
 )
 
 var override = team.Override{Read: Read, Manage: Manage}
+
+func readOverride(actor *authz.Principal) team.Override {
+	if actor.Can(Maintain) {
+		return team.Override{Read: Maintain, Manage: Manage}
+	}
+	return override
+}
+
+func maintainOverride(actor *authz.Principal) team.Override {
+	if actor.Can(Maintain) {
+		return team.Override{Read: Read, Manage: Maintain}
+	}
+	return override
+}
 
 type VolumeOut struct {
 	ID     string    `json:"id"`
@@ -270,21 +285,7 @@ func (v *Volumes) requested(tx *db.Tx) {
 // created in a team is private to its creator and team admins unless shared.
 func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
 	if write {
-		volume, err := v.fetch(ctx, tx, actor, id, true)
-		if err != nil {
-			// Hide existence of another member's unshared private volume.
-			if apiErr, ok := errors.AsType[*apierr.Error](err); ok && apiErr.Status == http.StatusForbidden && !actor.Can(Read) {
-				shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
-				if serr != nil {
-					return volume, serr
-				}
-				if !shared {
-					return store.Volume{}, apierr.NotFound("not_found", "volume not found")
-				}
-			}
-			return volume, err
-		}
-		return volume, nil
+		return v.fetchWrite(ctx, tx, actor, id, readOverride(actor))
 	}
 	volume, err := store.New(tx).GetVolume(ctx, id)
 	if db.IsNotFound(err) {
@@ -293,7 +294,7 @@ func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id
 	if err != nil {
 		return volume, err
 	}
-	if actor.Can(Read) || actor.Can(Manage) {
+	if actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage) {
 		return volume, nil
 	}
 	level, err := team.LevelOf(ctx, tx, actor, volume.TeamID)
@@ -313,8 +314,35 @@ func (v *Volumes) Get(ctx context.Context, tx *db.Tx, actor *authz.Principal, id
 	return store.Volume{}, apierr.NotFound("not_found", "volume not found")
 }
 
-func (v *Volumes) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.Volume, error) {
-	return team.Fetch(ctx, tx, v.teams, actor, write, override, "volume",
+// maintain returns a volume actor may operate on (archive, restore or delete),
+// locked with its team and refusing a volume under deletion.
+func (v *Volumes) maintain(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (store.Volume, error) {
+	return v.fetchWrite(ctx, tx, actor, id, maintainOverride(actor))
+}
+
+func (v *Volumes) fetchWrite(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, ov team.Override) (store.Volume, error) {
+	volume, err := v.fetch(ctx, tx, actor, id, true, ov)
+	if err != nil {
+		if apierr.IsNotFound(err) && volume.ID != "" && volume.DeletedAt == nil && (actor.Can(Read) || actor.Can(Maintain)) {
+			return volume, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this volume", ov.Manage)
+		}
+		// Hide existence of another member's unshared private volume.
+		if apiErr, ok := errors.AsType[*apierr.Error](err); ok && apiErr.Status == http.StatusForbidden && !actor.Can(Read) && !actor.Can(Maintain) {
+			shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+			if serr != nil {
+				return volume, serr
+			}
+			if !shared {
+				return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+			}
+		}
+		return volume, err
+	}
+	return volume, nil
+}
+
+func (v *Volumes) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (store.Volume, error) {
+	return team.Fetch(ctx, tx, v.teams, actor, write, ov, "volume",
 		func(lock bool) (Volume, error) {
 			if lock {
 				return store.New(tx).LockVolume(ctx, id)
@@ -1086,14 +1114,14 @@ func (v *Volumes) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q           string    `query:"q"`
-			All         bool      `query:"all" doc:"Every team's volumes instead of the caller's teams'; needs storage:read."`
+			All         bool      `query:"all" doc:"Every team's volumes instead of the caller's teams'; needs storage:read, storage:maintain or storage:manage."`
 			TeamID      uuid.UUID `query:"team_id"`
 			WorkspaceID string    `query:"workspace_id"`
 			SharedWith  uuid.UUID `query:"shared_with" doc:"The volumes shared with this team, of whichever team."`
 			Archived    string    `query:"archived" enum:"exclude,only,all," doc:"Whether to include archived volumes: exclude (default, except when workspace_id is set), only, or all."`
 		},
 		) (*api.Body[api.Page[VolumeOut]], error) {
-			overseer := r.Actor.Can(Read) || r.Actor.Can(Manage)
+			overseer := r.Actor.Can(Read) || r.Actor.Can(Maintain) || r.Actor.Can(Manage)
 			archived := archivedFilter(in.Archived, in.WorkspaceID)
 			filter := store.ListVolumesParams{
 				Overseer: overseer, WorkspaceID: in.WorkspaceID, Archived: archived, Q: in.Q, Lim: in.Limit, Off: in.Offset,
@@ -1189,7 +1217,7 @@ func (v *Volumes) routes(a *api.API) {
 			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id string) bool { return slices.Contains(ids, id) })...)
 			result, err := api.Batch(ctx, r.Tx, ids, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
-					volume, err := v.Get(ctx, tx, r.Actor, id, true)
+					volume, err := v.maintain(ctx, tx, r.Actor, id)
 					if err != nil {
 						return err
 					}
@@ -1200,7 +1228,7 @@ func (v *Volumes) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*struct{}, error) {
-			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
 			}
@@ -1226,10 +1254,11 @@ func (v *Volumes) Module() *module.Module {
 		Routes:  v.routes,
 		Permissions: []authz.Permission{
 			{Name: Read, Description: "See the volumes of every team."},
+			{Name: Maintain, Description: "Archive, restore and delete the volumes of every team without cloning, sharing or resizing them."},
 			{Name: Manage, Description: "Create, change and delete the volumes of every team."},
 		},
 		Grants: map[string][]string{
-			"admin": {Read, Manage}, "operator": {Read, Manage}, "monitor": {Read}, "auditor": {Read},
+			"admin": {Read, Maintain, Manage}, "operator": {Read, Maintain}, "monitor": {Read}, "auditor": {Read},
 		},
 		Constraints: map[string]*apierr.Error{
 			"uq_volume_mounts_once": apierr.Conflict("volume_attached",

@@ -135,3 +135,79 @@ func TestBuildFiltersToolsByScopePermissionAndMode(t *testing.T) {
 		t.Fatalf("GetPrompt diagnose-workspace = %+v, err=%v", promptRes, err)
 	}
 }
+
+func TestBuildOperatorMaintainIsolation(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	apiSrv := httptest.NewServer(mux)
+	t.Cleanup(apiSrv.Close)
+	c := client.New(apiSrv.URL, "idk_test")
+
+	// workspace:maintain-only token exposes read, usage, and lifecycle tools,
+	// never content/shell/files/tasks/variables/config mutation tools.
+	wsOp := connectInMemory(t, c, Options{
+		AllowAdminTools:     true,
+		AllowWorkspaceFiles: true,
+		Permissions:         []string{"workspace:read", "workspace:maintain"},
+		TokenScopes:         []string{"workspace:maintain"},
+		Exec: func(_ context.Context, _, _ string, _ time.Duration) (ExecResult, error) {
+			return ExecResult{}, nil
+		},
+	})
+	wsTools := toolNames(t, wsOp)
+	for _, want := range []string{
+		"get_current_user", "list_locations", "list_workspaces", "get_workspace",
+		"set_workspace_power", "delete_workspace", "list_clusters", "manage_cluster",
+		"admin_inspect_usage",
+	} {
+		if !slices.Contains(wsTools, want) {
+			t.Errorf("workspace:maintain missing tool %q (got %v)", want, wsTools)
+		}
+	}
+	for _, forbid := range []string{
+		"create_workspace", "update_workspace", "list_variables", "set_variable",
+		"workspace_list_files", "workspace_read_file", "workspace_get_tasks",
+		"workspace_write_file", "workspace_delete_file", "workspace_exec",
+		"list_volumes", "manage_volume",
+	} {
+		if slices.Contains(wsTools, forbid) {
+			t.Errorf("workspace:maintain unexpectedly exposed %q", forbid)
+		}
+	}
+	for _, action := range []string{"create", "scale"} {
+		res, err := wsOp.CallTool(t.Context(), &mcp.CallToolParams{
+			Name:      "manage_cluster",
+			Arguments: map[string]any{"action": action, "cluster": "c1", "size": 3},
+		})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Errorf("workspace:maintain manage_cluster(%s) unexpectedly succeeded: %+v", action, res)
+		}
+	}
+
+	// storage:maintain-only token exposes volume listing, usage, and archive/restore/delete only.
+	volOp := connectInMemory(t, c, Options{
+		AllowAdminTools: true,
+		Permissions:     []string{"storage:read", "storage:maintain"},
+		TokenScopes:     []string{"storage:maintain"},
+	})
+	volTools := toolNames(t, volOp)
+	for _, want := range []string{"get_current_user", "list_locations", "list_volumes", "manage_volume", "admin_inspect_usage"} {
+		if !slices.Contains(volTools, want) {
+			t.Errorf("storage:maintain missing tool %q (got %v)", want, volTools)
+		}
+	}
+	for _, forbid := range []string{"list_workspaces", "set_workspace_power", "delete_workspace", "workspace_exec", "list_variables"} {
+		if slices.Contains(volTools, forbid) {
+			t.Errorf("storage:maintain unexpectedly exposed %q", forbid)
+		}
+	}
+	for _, action := range []string{"create", "resize", "clone"} {
+		res, err := volOp.CallTool(t.Context(), &mcp.CallToolParams{
+			Name:      "manage_volume",
+			Arguments: map[string]any{"action": action, "volume": "v1", "name": "copy", "size_mb": 1024},
+		})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Errorf("storage:maintain manage_volume(%s) unexpectedly succeeded: %+v", action, res)
+		}
+	}
+}

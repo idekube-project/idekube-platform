@@ -65,7 +65,7 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 		})
 	}
 
-	if opts.canRead("workspaces:read", "workspace:read", "workspace:manage", "worker:read") || opts.canRead("volumes:read") || opts.canRead("clusters:read") {
+	if opts.canRead("workspaces:read", "workspace:read", "workspace:maintain", "workspace:manage", "storage:read", "storage:maintain", "storage:manage", "worker:read") || opts.canRead("volumes:read") || opts.canRead("clusters:read") {
 		mcp.AddTool(srv, readOnlyTool(
 			"list_locations",
 			"List Worker Locations",
@@ -108,7 +108,7 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 		})
 	}
 
-	if opts.canRead("workspaces:read", "workspace:read", "workspace:manage") {
+	if opts.canRead("workspaces:read", "workspace:read", "workspace:maintain", "workspace:manage") {
 		type wsListIn struct {
 			Team  string `json:"team,omitempty" jsonschema:"Optional team name or UUID."`
 			Phase string `json:"phase,omitempty" jsonschema:"Optional phase filter: pending, starting, running, stopping, stopped, failed."`
@@ -312,6 +312,69 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 			return textResult(updated)
 		})
 
+		type varMutateIn struct {
+			Workspace string `json:"workspace,omitempty" jsonschema:"Target workspace ID or name (omit to edit profile variable)."`
+			Cluster   string `json:"cluster,omitempty" jsonschema:"Target cluster ID or name."`
+			Name      string `json:"name" jsonschema:"Environment variable name (letters, digits, underscores)."`
+			Value     string `json:"value,omitempty" jsonschema:"Variable value when setting; ignored when delete is true."`
+			Delete    bool   `json:"delete,omitempty" jsonschema:"Set true to delete the variable."`
+		}
+		mcp.AddTool(srv, writeTool(
+			"set_variable",
+			"Set or Delete Environment Variable",
+			"Set or remove an environment variable on a workspace, a cluster or the caller's profile.",
+			false, true,
+		), func(ctx context.Context, _ *mcp.CallToolRequest, in varMutateIn) (*mcp.CallToolResult, any, error) {
+			switch {
+			case in.Workspace != "":
+				ws, err := c.ResolveWorkspace(ctx, in.Workspace, opts.DefaultTeam)
+				if err != nil {
+					return nil, nil, err
+				}
+				if in.Delete {
+					if err := c.DeleteWorkspaceVariable(ctx, ws.ID, in.Name); err != nil {
+						return nil, nil, err
+					}
+					return textResult(map[string]string{"deleted": in.Name})
+				}
+				v, err := c.SetWorkspaceVariable(ctx, ws.ID, in.Name, in.Value)
+				if err != nil {
+					return nil, nil, err
+				}
+				return textResult(v)
+			case in.Cluster != "":
+				cl, err := c.ResolveCluster(ctx, in.Cluster, opts.DefaultTeam)
+				if err != nil {
+					return nil, nil, err
+				}
+				if in.Delete {
+					if err := c.DeleteClusterVariable(ctx, cl.ID, in.Name); err != nil {
+						return nil, nil, err
+					}
+					return textResult(map[string]string{"deleted": in.Name})
+				}
+				v, err := c.SetClusterVariable(ctx, cl.ID, in.Name, in.Value)
+				if err != nil {
+					return nil, nil, err
+				}
+				return textResult(v)
+			default:
+				if in.Delete {
+					if err := c.DeleteMyVariable(ctx, in.Name); err != nil {
+						return nil, nil, err
+					}
+					return textResult(map[string]string{"deleted": in.Name})
+				}
+				v, err := c.SetMyVariable(ctx, in.Name, in.Value)
+				if err != nil {
+					return nil, nil, err
+				}
+				return textResult(v)
+			}
+		})
+	}
+
+	if opts.canWrite("workspaces:write", "workspace:maintain", "workspace:manage") {
 		type wsPowerIn struct {
 			Workspace string `json:"workspace" jsonschema:"Workspace ID, name, or team/name."`
 			Action    string `json:"action" jsonschema:"Action to perform: start, stop, or restart."`
@@ -379,67 +442,6 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 				return nil, nil, err
 			}
 			return textResult(map[string]string{"deleted": ws.ID, "name": ws.Name})
-		})
-
-		type varMutateIn struct {
-			Workspace string `json:"workspace,omitempty" jsonschema:"Target workspace ID or name (omit to edit profile variable)."`
-			Cluster   string `json:"cluster,omitempty" jsonschema:"Target cluster ID or name."`
-			Name      string `json:"name" jsonschema:"Environment variable name (letters, digits, underscores)."`
-			Value     string `json:"value,omitempty" jsonschema:"Variable value when setting; ignored when delete is true."`
-			Delete    bool   `json:"delete,omitempty" jsonschema:"Set true to delete the variable."`
-		}
-		mcp.AddTool(srv, writeTool(
-			"set_variable",
-			"Set or Delete Environment Variable",
-			"Set or remove an environment variable on a workspace, a cluster or the caller's profile.",
-			false, true,
-		), func(ctx context.Context, _ *mcp.CallToolRequest, in varMutateIn) (*mcp.CallToolResult, any, error) {
-			switch {
-			case in.Workspace != "":
-				ws, err := c.ResolveWorkspace(ctx, in.Workspace, opts.DefaultTeam)
-				if err != nil {
-					return nil, nil, err
-				}
-				if in.Delete {
-					if err := c.DeleteWorkspaceVariable(ctx, ws.ID, in.Name); err != nil {
-						return nil, nil, err
-					}
-					return textResult(map[string]string{"deleted": in.Name})
-				}
-				v, err := c.SetWorkspaceVariable(ctx, ws.ID, in.Name, in.Value)
-				if err != nil {
-					return nil, nil, err
-				}
-				return textResult(v)
-			case in.Cluster != "":
-				cl, err := c.ResolveCluster(ctx, in.Cluster, opts.DefaultTeam)
-				if err != nil {
-					return nil, nil, err
-				}
-				if in.Delete {
-					if err := c.DeleteClusterVariable(ctx, cl.ID, in.Name); err != nil {
-						return nil, nil, err
-					}
-					return textResult(map[string]string{"deleted": in.Name})
-				}
-				v, err := c.SetClusterVariable(ctx, cl.ID, in.Name, in.Value)
-				if err != nil {
-					return nil, nil, err
-				}
-				return textResult(v)
-			default:
-				if in.Delete {
-					if err := c.DeleteMyVariable(ctx, in.Name); err != nil {
-						return nil, nil, err
-					}
-					return textResult(map[string]string{"deleted": in.Name})
-				}
-				v, err := c.SetMyVariable(ctx, in.Name, in.Value)
-				if err != nil {
-					return nil, nil, err
-				}
-				return textResult(v)
-			}
 		})
 	}
 
@@ -625,7 +627,7 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 	}
 
 	// Volumes
-	if opts.canRead("volumes:read", "storage:read", "storage:manage") {
+	if opts.canRead("volumes:read", "storage:read", "storage:maintain", "storage:manage") {
 		type volListIn struct {
 			Team  string `json:"team,omitempty" jsonschema:"Optional team name or UUID."`
 			Query string `json:"query,omitempty" jsonschema:"Optional search query."`
@@ -653,7 +655,8 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 		})
 	}
 
-	if opts.canWrite("volumes:write", "storage:manage") {
+	if opts.canWrite("volumes:write", "storage:maintain", "storage:manage") {
+		fullVolumeWrite := opts.canWrite("volumes:write", "storage:manage")
 		type volManageIn struct {
 			Action string `json:"action" jsonschema:"Operation: create, resize, clone, archive, restore, or delete."`
 			Volume string `json:"volume,omitempty" jsonschema:"Target volume ID or name (for resize, clone, archive, restore, delete)."`
@@ -664,15 +667,22 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 			Team   string `json:"team,omitempty" jsonschema:"Optional team for create."`
 			Worker string `json:"worker,omitempty" jsonschema:"Optional worker for create."`
 		}
+		volDesc := "Archive, restore or delete a persistent volume."
+		if fullVolumeWrite {
+			volDesc = "Create, resize, clone, archive, restore or delete a persistent volume."
+		}
 		mcp.AddTool(srv, writeTool(
 			"manage_volume",
 			"Create or Manage Volume",
-			"Create, resize, clone, archive, restore or delete a persistent volume.",
+			volDesc,
 			true, false,
 		), func(ctx context.Context, _ *mcp.CallToolRequest, in volManageIn) (*mcp.CallToolResult, any, error) {
 			teamRef := cmp.Or(in.Team, opts.DefaultTeam)
 			switch in.Action {
 			case "create":
+				if !fullVolumeWrite {
+					return nil, nil, errors.New("token lacks volumes:write scope or storage:manage permission to create volumes")
+				}
 				req := client.VolumeCreate{Name: in.Name, SizeMB: in.SizeMB, Class: in.Class, Shared: in.Shared}
 				if teamRef != "" {
 					tid, err := c.ResolveTeam(ctx, teamRef)
@@ -694,6 +704,9 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 				}
 				return textResult(vol)
 			case "resize":
+				if !fullVolumeWrite {
+					return nil, nil, errors.New("token lacks volumes:write scope or storage:manage permission to resize volumes")
+				}
 				vol, err := c.ResolveVolume(ctx, in.Volume, teamRef)
 				if err != nil {
 					return nil, nil, err
@@ -704,6 +717,9 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 				}
 				return textResult(updated)
 			case "clone":
+				if !fullVolumeWrite {
+					return nil, nil, errors.New("token lacks volumes:write scope or storage:manage permission to clone volumes")
+				}
 				vol, err := c.ResolveVolume(ctx, in.Volume, teamRef)
 				if err != nil {
 					return nil, nil, err
@@ -753,7 +769,7 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 	}
 
 	// Clusters
-	if opts.canRead("clusters:read", "workspace:read", "workspace:manage") {
+	if opts.canRead("clusters:read", "workspace:read", "workspace:maintain", "workspace:manage") {
 		type clListIn struct {
 			Team  string `json:"team,omitempty" jsonschema:"Optional team name or UUID."`
 			Query string `json:"query,omitempty" jsonschema:"Optional search query."`
@@ -781,7 +797,8 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 		})
 	}
 
-	if opts.canWrite("clusters:write", "workspace:manage") {
+	if opts.canWrite("clusters:write", "workspace:maintain", "workspace:manage") {
+		fullClusterWrite := opts.canWrite("clusters:write", "workspace:manage")
 		type clManageIn struct {
 			Action      string `json:"action" jsonschema:"Operation: create, scale, start, stop, or delete."`
 			Cluster     string `json:"cluster,omitempty" jsonschema:"Cluster ID or name (for scale, start, stop, delete)."`
@@ -794,15 +811,22 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 			Accelerator string `json:"accelerator,omitempty" jsonschema:"Accelerator class."`
 			Team        string `json:"team,omitempty" jsonschema:"Optional team name or UUID."`
 		}
+		clDesc := "Start, stop or delete a multi-node workspace cluster."
+		if fullClusterWrite {
+			clDesc = "Create, scale, start, stop or delete a multi-node workspace cluster."
+		}
 		mcp.AddTool(srv, writeTool(
 			"manage_cluster",
 			"Create or Manage Cluster",
-			"Create, scale, start, stop or delete a multi-node workspace cluster.",
+			clDesc,
 			true, false,
 		), func(ctx context.Context, _ *mcp.CallToolRequest, in clManageIn) (*mcp.CallToolResult, any, error) {
 			teamRef := cmp.Or(in.Team, opts.DefaultTeam)
 			switch in.Action {
 			case "create":
+				if !fullClusterWrite {
+					return nil, nil, errors.New("token lacks clusters:write scope or workspace:manage permission to create clusters")
+				}
 				tpl, err := c.ResolveTemplate(ctx, in.Template, teamRef)
 				if err != nil {
 					return nil, nil, err
@@ -824,6 +848,9 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 				}
 				return textResult(cl)
 			case "scale":
+				if !fullClusterWrite {
+					return nil, nil, errors.New("token lacks clusters:write scope or workspace:manage permission to scale clusters")
+				}
 				cl, err := c.ResolveCluster(ctx, in.Cluster, teamRef)
 				if err != nil {
 					return nil, nil, err
@@ -968,7 +995,7 @@ func registerTools(srv *mcp.Server, c *client.Client, opts Options) {
 			})
 		}
 
-		if opts.hasPerm("worker:read") || opts.hasPerm("workspace:read") || opts.hasPerm("storage:read") {
+		if opts.hasPerm("worker:read") || opts.hasPerm("workspace:read") || opts.hasPerm("workspace:maintain") || opts.hasPerm("storage:read") || opts.hasPerm("storage:maintain") {
 			type usageIn struct {
 				Kind string `json:"kind" jsonschema:"Resource usage view: nodes, workspaces, or volumes."`
 			}

@@ -65,7 +65,15 @@ export const atLeast = (role: TeamRole | null | undefined, wanted: TeamRole) =>
 export function useTeam() {
   const { data: teams } = useQuery(myTeamsQuery)
   const { can } = useMe()
-  const overseer = computed(() => can('workspace:read') || can('workspace:manage'))
+  const overseer = computed(
+    () =>
+      can('workspace:read') ||
+      can('workspace:maintain') ||
+      can('workspace:manage') ||
+      can('storage:read') ||
+      can('storage:maintain') ||
+      can('storage:manage'),
+  )
   const everyone = computed(() => chosen.value === ALL && overseer.value)
   const current = computed(
     () => teams.value?.find(({ id }) => id === last.value) ?? teams.value?.[0],
@@ -75,4 +83,25 @@ export function useTeam() {
     () => teams.value?.filter(({ my_role }) => atLeast(my_role, 'member')) ?? [],
   )
   return { teams, current, select, creatable, overseer, everyone }
+}
+
+/**
+ * Capabilities on a workspace or cluster:
+ * - `canAccess`: open/connect/SSH, read files/tasks/variables, edit config/mounts/network/repos.
+ * - `canMaintain`: operational lifecycle only (start, stop, delete).
+ */
+export function useWorkspaceAccess() {
+  const { me, can } = useMe()
+  const { teams } = useTeam()
+  const canAccess = (resource: { team_id: string; created_by?: string | null }) => {
+    if (can('workspace:manage') || can('team:manage')) return true
+    const role = teams.value?.find(({ id }) => id === resource.team_id)?.my_role
+    return (
+      atLeast(role, 'admin') ||
+      (atLeast(role, 'member') && (!resource.created_by || resource.created_by === me.value?.id))
+    )
+  }
+  const canMaintain = (resource: { team_id: string; created_by?: string | null }) =>
+    canAccess(resource) || can('workspace:maintain')
+  return { canAccess, canMaintain }
 }

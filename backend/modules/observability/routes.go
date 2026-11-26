@@ -451,7 +451,7 @@ func (o *Observability) routes(a *api.API) {
 				return nil, err
 			}
 			err = team.Authorize(ctx, r.Tx, r.Actor, row.TeamID, row.CreatedBy, false,
-				team.Override{Read: workspace.Read, Manage: workspace.Manage})
+				workspace.ReadOverride(r.Actor))
 			if apierr.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "workspace not found")
 			}

@@ -25,7 +25,7 @@ const { teams } = useTeam()
 const accessCtx = computed(() => ({
   userId: me.value?.id,
   teamRole: teams.value?.find(({ id }) => id === props.team)?.my_role,
-  manageAll: can('storage:manage'),
+  manageAll: can('storage:manage') || can('team:manage'),
 }))
 
 const accessOf = (id: string) => {

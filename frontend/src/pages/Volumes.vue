@@ -30,7 +30,7 @@ import State from '@/components/common/State.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
-import { useTeam } from '@/composables/team'
+import { atLeast, useTeam } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
 import {
   isVolumeOwner,
@@ -98,9 +98,15 @@ const restoringBatch = ref(false)
 const accessCtx = (volume: Volume): AccessContext => ({
   userId: me.value?.id,
   teamRole: teams.value?.find(({ id }) => id === volume.team_id)?.my_role,
-  manageAll: can('storage:manage'),
+  manageAll: can('storage:manage') || can('team:manage'),
 })
 const canManage = (volume: Volume) => isVolumeOwner(volume, accessCtx(volume))
+const canMaintain = (volume: Volume) => canManage(volume) || can('storage:maintain')
+const canClone = (volume: Volume) =>
+  canManage(volume) ||
+  volume.shares.some(({ team_id }) =>
+    teams.value?.some((team) => team.id === team_id && atLeast(team.my_role, 'member')),
+  )
 const rowShareAccess = (volume: Volume): ShareAccess | undefined => {
   if (everyone.value || !current.value) return undefined
   if (sharedView.value) {
@@ -247,7 +253,7 @@ async function confirmRemove(volume: Volume) {
     :error
     :filtered="!!q"
     :selectable="!sharedView"
-    :can-select="(volume) => volume.phase !== 'deleting' && canManage(volume)"
+    :can-select="(volume) => volume.phase !== 'deleting' && canMaintain(volume)"
     @retry="refetch()"
     @reset="q = ''"
   >
@@ -370,13 +376,13 @@ async function confirmRemove(volume: Volume) {
           <RotateCcw />
         </IconButton>
         <IconButton
-          v-if="row.phase === 'ready'"
+          v-if="row.phase === 'ready' && canClone(row)"
           :label="t('volume.clone.action')"
           @click="cloning = row"
         >
           <Copy />
         </IconButton>
-        <template v-if="canManage(row)">
+        <template v-if="canMaintain(row)">
           <IconButton
             v-if="archives && row.phase === 'ready' && !row.archive"
             :label="t('volume.archives.archive')"
@@ -399,6 +405,7 @@ async function confirmRemove(volume: Volume) {
             <Ban />
           </IconButton>
           <IconButton
+            v-if="canManage(row)"
             :as="RouterLink"
             :to="{ name: 'volume-edit', params: { id: row.id } }"
             :label="t('common.edit')"

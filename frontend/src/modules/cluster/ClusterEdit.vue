@@ -33,7 +33,7 @@ import {
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
 import { useTeamVolumes } from '@/composables/volumes'
-import { useIdleLimits, useTeam, useTeamDetail } from '@/composables/team'
+import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
 import { boundWorker, mountable } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
@@ -45,6 +45,7 @@ const router = useRouter()
 // With an id, the form changes that cluster; without, it creates one.
 const id = useRoute().params.id as string | undefined
 const { current } = useTeam()
+const { canAccess } = useWorkspaceAccess()
 const { data: cluster } = useQuery({
   ...apiQuery('/v1/clusters/{cluster_id}', () => ({ params: { path: { cluster_id: id! } } })),
   enabled: !!id,
@@ -378,6 +379,7 @@ async function submit() {
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
+    :disabled="!!id && !!cluster && !canAccess(cluster)"
     @submit="submit"
   >
     <template v-if="draft">

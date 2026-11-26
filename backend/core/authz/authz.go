@@ -253,22 +253,26 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 	switch {
 	case path == "/v1/workers/locations":
 		return read && (p.HasScope("workspaces:read") || p.HasScope("clusters:read") || p.HasScope("volumes:read") ||
-			p.Can("workspace:read") || p.Can("workspace:manage") || p.Can("worker:read"))
+			p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage") ||
+			p.Can("storage:read") || p.Can("storage:maintain") || p.Can("storage:manage") || p.Can("worker:read"))
 	case match("/v1/workspaces"):
 		if read {
-			return p.HasScope("workspaces:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+			return p.HasScope("workspaces:read") || p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage")
 		}
-		return p.HasScope("workspaces:write") || p.Can("workspace:manage")
+		return p.HasScope("workspaces:write") || p.Can("workspace:manage") ||
+			(p.Can("workspace:maintain") && isWorkspaceMaintainRoute(method, path))
 	case match("/v1/volumes"):
 		if read {
-			return p.HasScope("volumes:read") || p.Can("storage:read") || p.Can("storage:manage")
+			return p.HasScope("volumes:read") || p.Can("storage:read") || p.Can("storage:maintain") || p.Can("storage:manage")
 		}
-		return p.HasScope("volumes:write") || p.Can("storage:manage")
+		return p.HasScope("volumes:write") || p.Can("storage:manage") ||
+			(p.Can("storage:maintain") && isVolumeMaintainRoute(method, path))
 	case match("/v1/clusters"):
 		if read {
-			return p.HasScope("clusters:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+			return p.HasScope("clusters:read") || p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage")
 		}
-		return p.HasScope("clusters:write") || p.Can("workspace:manage")
+		return p.HasScope("clusters:write") || p.Can("workspace:manage") ||
+			(p.Can("workspace:maintain") && isClusterMaintainRoute(method, path))
 	case match("/v1/templates"), match("/v1/template-language"):
 		if strings.HasSuffix(path, "/require") {
 			return p.HasScope("templates:write") || p.HasScope("workspaces:write") || p.Can("template:manage") || p.Can("workspace:manage")
@@ -282,7 +286,7 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 		if strings.HasSuffix(path, "/idle") {
 			if read {
 				return p.HasScope("teams:read") || p.HasScope("workspaces:read") ||
-					p.Can("team:read") || p.Can("team:manage") || p.Can("workspace:read") || p.Can("workspace:manage")
+					p.Can("team:read") || p.Can("team:manage") || p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage")
 			}
 			return p.HasScope("teams:write") || p.HasScope("workspaces:write") || p.Can("team:manage") || p.Can("workspace:manage")
 		}
@@ -292,7 +296,7 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 		return p.HasScope("teams:write") || p.Can("team:manage")
 	case strings.HasPrefix(path, "/v1/canvas/activities/"):
 		if read {
-			return p.HasScope("workspaces:read") || p.HasScope("account:read") || p.Can("workspace:read") || p.Can("workspace:manage")
+			return p.HasScope("workspaces:read") || p.HasScope("account:read") || p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage")
 		}
 		return p.HasScope("workspaces:write") || p.Can("workspace:manage")
 	case match("/v1/users/me"), match("/v1/auth"), match("/v1/notifications"), match("/v1/announcements"), match("/v1/git"), match("/v1/canvas"):
@@ -300,6 +304,71 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 			return p.HasScope("account:read")
 		}
 		return p.HasScope("account:write")
+	default:
+		return false
+	}
+}
+
+func isWorkspaceMaintainRoute(method, path string) bool {
+	if method == http.MethodPost && path == "/v1/workspaces/batch" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/v1/workspaces/")
+	if !ok || rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if parts[0] == "" {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return method == http.MethodDelete && parts[0] != "batch"
+	case 2:
+		return method == http.MethodPost && (parts[1] == "start" || parts[1] == "stop")
+	default:
+		return false
+	}
+}
+
+func isClusterMaintainRoute(method, path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/clusters/")
+	if !ok || rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if parts[0] == "" {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return method == http.MethodDelete
+	case 2:
+		return method == http.MethodPost && (parts[1] == "start" || parts[1] == "stop")
+	default:
+		return false
+	}
+}
+
+func isVolumeMaintainRoute(method, path string) bool {
+	if method == http.MethodPost && path == "/v1/volumes/batch" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/v1/volumes/")
+	if !ok || rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if parts[0] == "" {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return method == http.MethodDelete && parts[0] != "batch"
+	case 2:
+		return method == http.MethodPost && (parts[1] == "archive" || parts[1] == "restore")
+	case 3:
+		return method == http.MethodPost && parts[1] == "archive" && parts[2] == "cancel"
 	default:
 		return false
 	}

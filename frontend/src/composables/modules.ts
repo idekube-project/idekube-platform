@@ -11,8 +11,8 @@ export function useModules() {
     modules.filter(({ name, plugin }) => !plugin || meta.value?.plugins.includes(name)),
   )
   const parts = (slot: SlotName) =>
-    enabled.value.flatMap(({ name, slots }) =>
-      slots?.[slot] ? [{ module: name, component: slots[slot] }] : [],
+    enabled.value.flatMap(({ name, plugin, slots }) =>
+      slots?.[slot] ? [{ module: name, plugin, component: slots[slot] }] : [],
     )
   const told = <T>(name: string) =>
     (meta.value as Record<string, unknown> | undefined)?.[name] as T | undefined

@@ -555,7 +555,7 @@ func (c *Canvas) activity(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			return ActivityOut{}, a, course, false, err
 		}
 	}
-	if !enrolled && boundLevel < team.Viewer && !actor.Can(Manage) && !actor.Can(workspace.Read) && !actor.Can(workspace.Manage) {
+	if !enrolled && boundLevel < team.Viewer && !actor.Can(Manage) && !actor.Can(workspace.Read) && !actor.Can(workspace.Maintain) && !actor.Can(workspace.Manage) {
 		return ActivityOut{}, a, course, false, notFound
 	}
 	teaches := enrolled && enrolledTeaches || boundLevel >= team.Admin || actor.Can(Manage)

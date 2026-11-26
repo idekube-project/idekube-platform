@@ -337,7 +337,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 	out.Description = "Move a ready volume's contents to the object store and free its storage. No workspace that runs may mount it."
 	api.Register(a, out, api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
-			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
 			}
@@ -353,7 +353,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			Body *VolumeRestore
 		},
 		) (*api.Body[VolumeOut], error) {
-			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
 			}
@@ -369,7 +369,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 	cancel.Description = "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was."
 	api.Register(a, cancel, api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
-			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
+			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
 			}

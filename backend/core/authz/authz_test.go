@@ -1,0 +1,151 @@
+package authz
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestMayAccessRouteMaintainScopes(t *testing.T) {
+	t.Parallel()
+	id := uuid.New()
+
+	makeScoped := func(perms, scopes []string) *Principal {
+		p := &Principal{
+			ID:          id,
+			Username:    "op",
+			Roles:       []string{"operator"},
+			permissions: map[string]bool{},
+		}
+		for _, perm := range perms {
+			p.permissions[perm] = true
+		}
+		return p.WithToken("idk_test", scopes)
+	}
+
+	wsMaintain := makeScoped(
+		[]string{"workspace:read", "workspace:maintain"},
+		[]string{"workspace:maintain"},
+	)
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		// Allowed read & operational lifecycle routes on workspaces and clusters.
+		{http.MethodGet, "/v1/workers/locations", true},
+		{http.MethodGet, "/v1/workspaces", true},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}", true},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}/usage", true},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}/network", true},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}/git/repositories", true},
+		{http.MethodPost, "/v1/workspaces/batch", true},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/start", true},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/stop", true},
+		{http.MethodDelete, "/v1/workspaces/{workspace_id}", true},
+		{http.MethodGet, "/v1/clusters", true},
+		{http.MethodGet, "/v1/clusters/{cluster_id}", true},
+		{http.MethodGet, "/v1/clusters/{cluster_id}/network", true},
+		{http.MethodPost, "/v1/clusters/{cluster_id}/start", true},
+		{http.MethodPost, "/v1/clusters/{cluster_id}/stop", true},
+		{http.MethodDelete, "/v1/clusters/{cluster_id}", true},
+		{http.MethodGet, "/v1/teams/{team_id}/idle", true},
+		{http.MethodGet, "/v1/canvas/activities/{id}", true},
+
+		// Explicitly denied: session, sidecar token, variables, config mutation, mounts, network write, git repos, cross-resource.
+		{http.MethodPost, "/v1/workspaces", false},
+		{http.MethodPatch, "/v1/workspaces/{workspace_id}", false},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/session", false},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/token", false},
+		{http.MethodPut, "/v1/workspaces/{workspace_id}/mounts", false},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}/variables", false},
+		{http.MethodPut, "/v1/workspaces/{workspace_id}/variables/{name}", false},
+		{http.MethodDelete, "/v1/workspaces/{workspace_id}/variables/{name}", false},
+		{http.MethodPut, "/v1/workspaces/{workspace_id}/network", false},
+		{http.MethodPut, "/v1/workspaces/{workspace_id}/git/repositories", false},
+		{http.MethodDelete, "/v1/workspaces/batch", false},
+		{http.MethodPost, "/v1/clusters", false},
+		{http.MethodPatch, "/v1/clusters/{cluster_id}", false},
+		{http.MethodGet, "/v1/clusters/{cluster_id}/variables", false},
+		{http.MethodPut, "/v1/clusters/{cluster_id}/variables/{name}", false},
+		{http.MethodDelete, "/v1/clusters/{cluster_id}/variables/{name}", false},
+		{http.MethodPut, "/v1/clusters/{cluster_id}/network", false},
+		{http.MethodPost, "/v1/templates/{template_id}/require", false},
+		{http.MethodPut, "/v1/teams/{team_id}/idle", false},
+		{http.MethodPost, "/v1/canvas/activities/{id}/workspace", false},
+		{http.MethodGet, "/v1/volumes", false},
+		{http.MethodPost, "/v1/volumes/{volume_id}/archive", false},
+		{http.MethodDelete, "/v1/volumes/{volume_id}", false},
+	} {
+		if got := wsMaintain.MayAccessRoute(tc.method, tc.path, ""); got != tc.want {
+			t.Errorf("workspace:maintain %s %s = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+
+	volMaintain := makeScoped(
+		[]string{"storage:read", "storage:maintain"},
+		[]string{"storage:maintain"},
+	)
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		// Allowed read & operational lifecycle routes on volumes.
+		{http.MethodGet, "/v1/workers/locations", true},
+		{http.MethodGet, "/v1/volumes", true},
+		{http.MethodGet, "/v1/volumes/{volume_id}", true},
+		{http.MethodPost, "/v1/volumes/batch", true},
+		{http.MethodPost, "/v1/volumes/{volume_id}/archive", true},
+		{http.MethodPost, "/v1/volumes/{volume_id}/restore", true},
+		{http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", true},
+		{http.MethodDelete, "/v1/volumes/{volume_id}", true},
+
+		// Explicitly denied: create, resize/rename, clone, recreate, shares, workspaces.
+		{http.MethodPost, "/v1/volumes", false},
+		{http.MethodPatch, "/v1/volumes/{volume_id}", false},
+		{http.MethodPost, "/v1/volumes/{volume_id}/clone", false},
+		{http.MethodPost, "/v1/volumes/{volume_id}/recreate", false},
+		{http.MethodPut, "/v1/volumes/{volume_id}/shares/{team_id}", false},
+		{http.MethodDelete, "/v1/volumes/{volume_id}/shares/{team_id}", false},
+		{http.MethodDelete, "/v1/volumes/batch", false},
+		{http.MethodGet, "/v1/workspaces", false},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/stop", false},
+	} {
+		if got := volMaintain.MayAccessRoute(tc.method, tc.path, ""); got != tc.want {
+			t.Errorf("storage:maintain %s %s = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+
+	// workspace:manage and storage:manage retain full access on scoped tokens.
+	wsManage := makeScoped([]string{"workspace:manage"}, []string{"workspace:manage"})
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/session"},
+		{http.MethodPost, "/v1/workspaces/{workspace_id}/token"},
+		{http.MethodGet, "/v1/workspaces/{workspace_id}/variables"},
+		{http.MethodPatch, "/v1/workspaces/{workspace_id}"},
+		{http.MethodPut, "/v1/workspaces/{workspace_id}/mounts"},
+	} {
+		if !wsManage.MayAccessRoute(tc.method, tc.path, "") {
+			t.Errorf("workspace:manage denied on %s %s", tc.method, tc.path)
+		}
+	}
+
+	volManage := makeScoped([]string{"storage:manage"}, []string{"storage:manage"})
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v1/volumes/{volume_id}/clone"},
+		{http.MethodPut, "/v1/volumes/{volume_id}/shares/{team_id}"},
+		{http.MethodPatch, "/v1/volumes/{volume_id}"},
+	} {
+		if !volManage.MayAccessRoute(tc.method, tc.path, "") {
+			t.Errorf("storage:manage denied on %s %s", tc.method, tc.path)
+		}
+	}
+}

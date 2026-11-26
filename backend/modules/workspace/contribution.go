@@ -17,6 +17,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
@@ -258,7 +259,17 @@ func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w Seen, asked map[s
 // act gets a workspace someone is to change, unless it is changed only
 // through what manages it.
 func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
-	ws, err := s.get(ctx, tx, actor, id, true)
+	return s.actWith(ctx, tx, actor, id, ReadOverride(actor))
+}
+
+// maintain gets a workspace someone may start, stop or delete, unless it is
+// changed only through what manages it.
+func (s *Workspaces) maintain(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	return s.actWith(ctx, tx, actor, id, MaintainOverride(actor))
+}
+
+func (s *Workspaces) actWith(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, ov team.Override) (Workspace, error) {
+	ws, err := s.fetch(ctx, tx, actor, id, true, ov)
 	if err != nil {
 		return ws, err
 	}
@@ -273,6 +284,12 @@ func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 // for a module that changes something of it, e.g. its variables.
 func (s *Workspaces) Act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
 	return s.act(ctx, tx, actor, id)
+}
+
+// Maintain gets a workspace actor may start, stop or delete, as the API does
+// for operational lifecycle routes.
+func (s *Workspaces) Maintain(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	return s.maintain(ctx, tx, actor, id)
 }
 
 // managers are what manage the workspaces among ids that are managed.

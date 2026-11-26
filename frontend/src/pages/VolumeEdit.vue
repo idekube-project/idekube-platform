@@ -18,12 +18,15 @@ import WorkerField from '@/components/WorkerField.vue'
 import VolumeShares from '@/components/volume/VolumeShares.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
+import { useMe } from '@/composables/me'
 import { useTeam, useTeamDetail } from '@/composables/team'
+import { isVolumeOwner } from '@/composables/volumes'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { current: currentTeam } = useTeam()
+const { me, can } = useMe()
+const { current: currentTeam, teams } = useTeam()
 const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
@@ -31,6 +34,16 @@ const { data: volume, error } = useQuery({
   ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id: id ?? '' } } })),
   enabled: !!id,
 })
+const canManage = computed(
+  () =>
+    !id ||
+    (!!volume.value &&
+      isVolumeOwner(volume.value, {
+        userId: me.value?.id,
+        teamRole: teams.value?.find(({ id }) => id === volume.value!.team_id)?.my_role,
+        manageAll: can('storage:manage') || can('team:manage'),
+      })),
+)
 
 interface Draft {
   team_id: string
@@ -130,6 +143,7 @@ const save = useAction(
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
+    :disabled="!canManage"
     :error
     @submit="save.mutate()"
   >
@@ -164,7 +178,11 @@ const save = useAction(
           />
         </FormField>
       </FormSection>
-      <FormSection v-if="volume" :title="t('volume.share.title')" :hint="t('volume.share.hint')">
+      <FormSection
+        v-if="volume && canManage"
+        :title="t('volume.share.title')"
+        :hint="t('volume.share.hint')"
+      >
         <VolumeShares :volume />
       </FormSection>
       <FormSection v-if="volume?.mounts.length" :title="t('volume.mountedBy')">

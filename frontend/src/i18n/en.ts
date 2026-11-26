@@ -1051,7 +1051,8 @@ export default {
     hints: {
       super_admin: 'May do everything.',
       admin: 'Runs the platform: accounts, teams, resources, templates and jobs.',
-      operator: 'Keeps workspaces, volumes and jobs running.',
+      operator:
+        'Starts, stops, archives and deletes workspaces, volumes and jobs without opening user workspaces.',
       monitor: 'Watches everything without changing anything.',
       hr: 'Manages accounts.',
       template_reviewer: 'Reviews the templates people write, and keeps harmful ones out.',
