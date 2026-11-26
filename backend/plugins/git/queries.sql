@@ -17,6 +17,13 @@ RETURNING *;
 -- name: DeleteAccount :one
 DELETE FROM git_accounts WHERE id = $1 AND user_id = $2 RETURNING host;
 
+-- name: DeleteAccountIfTokensMatch :one
+DELETE FROM git_accounts
+WHERE id = $1 AND user_id = $2
+  AND access_token = $3
+  AND refresh_token IS NOT DISTINCT FROM $4
+RETURNING host;
+
 -- name: Expiring :many
 -- Accounts whose token runs out soon and can be refreshed.
 SELECT id FROM git_accounts

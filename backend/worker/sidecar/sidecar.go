@@ -82,7 +82,7 @@ type Sidecar struct {
 }
 
 func New(o Options) *Sidecar {
-	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.TasksDir)}
+	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.Dir, o.TasksDir, o.Mounts)}
 }
 
 // HTTPAddr returns the bound address of the plain HTTP listener once started.

@@ -82,7 +82,7 @@ func parseGitURL(raw string, allowHTTP bool) (*url.URL, error) {
 		return nil, errInvalidURL
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.Hostname() == "" {
 		return nil, errInvalidURL
 	}
 	if u.User != nil {

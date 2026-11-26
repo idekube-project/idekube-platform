@@ -248,6 +248,115 @@ func TestGitCredentialsLiveInMemoryOverUDSAndNeverTouchDisk(t *testing.T) {
 	}
 }
 
+func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *testing.T) {
+	dir, tasks := t.TempDir(), t.TempDir()
+	homeDir := filepath.Join(t.TempDir(), "home", "idekube")
+	if err := os.MkdirAll(filepath.Join(dir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgFor := func(rev int64) *workerv1.SidecarConfig {
+		return &workerv1.SidecarConfig{
+			Revision: rev,
+			Provision: []*workerv1.Provision{
+				{Id: "git-once", Dir: "work/once", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{
+					Url: "https://git.example.org/alice/once.git", Mode: "clone_only",
+				}}},
+			},
+			GitRepoCredentials: []*workerv1.GitCredential{
+				{Protocol: "https", Host: "git.example.org", Path: "alice/once", Username: "alice", Password: "secret-once", Mode: "clone_only", StepId: "git-once"},
+			},
+		}
+	}
+	askStep := func(sock string) int {
+		t.Helper()
+		c := unixHTTPClient(sock)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/credential",
+			strings.NewReader("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n"))
+		req.Header.Set("X-IDEKube-Clone-Step", "git-once")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	markDone := func(sock string) {
+		t.Helper()
+		c := unixHTTPClient(sock)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/clone-done", nil)
+		req.Header.Set("X-IDEKube-Clone-Step", "git-once")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// 1. Initial clone completes and calls /clone-done. Deleting .exit + bumping revision
+	// must NOT reload the clone_only credential.
+	s := New(Options{Dir: dir, TasksDir: tasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	srv1, _, sock1, err := s.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apply(cfgFor(1)); err != nil {
+		t.Fatal(err)
+	}
+	if code := askStep(sock1); code != http.StatusOK {
+		t.Fatalf("initial clone_only lookup = %d, want 200", code)
+	}
+	markDone(sock1)
+	_ = os.Remove(filepath.Join(tasks, "git-once.exit"))
+	if err := s.apply(cfgFor(2)); err != nil {
+		t.Fatal(err)
+	}
+	if code := askStep(sock1); code != http.StatusNoContent {
+		t.Fatalf("clone_only recovered after revision bump + deleted .exit: %d, want 204", code)
+	}
+	_ = srv1.Close()
+
+	// 2. Sidecar restarts in the same pod (s.Dir persists, .exit deleted):
+	// re-pushing config must still keep git-once purged via RO clone-done marker.
+	restarted := New(Options{Dir: dir, TasksDir: tasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	srv2, _, sock2, err := restarted.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.apply(cfgFor(2)); err != nil {
+		t.Fatal(err)
+	}
+	if code := askStep(sock2); code != http.StatusNoContent {
+		t.Fatalf("clone_only recovered after sidecar restart: %d, want 204", code)
+	}
+	_ = srv2.Close()
+
+	// 3. Workspace restarts with persistent home volume (fresh s.Dir and tasksDir,
+	// but relative target dir work/once already exists under home mount):
+	// sidecar must never load the clone_only credential into memory.
+	freshDir, freshTasks := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(freshDir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(homeDir, "work/once"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsRestart := New(Options{Dir: freshDir, TasksDir: freshTasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	srv3, _, sock3, err := wsRestart.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsRestart.apply(cfgFor(1)); err != nil {
+		t.Fatal(err)
+	}
+	if code := askStep(sock3); code != http.StatusNoContent {
+		t.Fatalf("clone_only loaded despite existing relative dir on persistent home volume: %d, want 204", code)
+	}
+	_ = srv3.Close()
+}
+
 func TestSidecarRunInstallsGitHelperAndMountsList(t *testing.T) {
 	dir, tasks := t.TempDir(), t.TempDir()
 	s := New(Options{

@@ -283,7 +283,7 @@ func TestHostOfAndSettingsURLPolicy(t *testing.T) {
 	if err != nil || got != "http://git.local:3000" {
 		t.Errorf("hostOf http with allowHTTP=true = (%q, %v)", got, err)
 	}
-	for _, bad := range []string{"", "ftp://git.example.org", "https://user:pass@git.example.org", "http://user@git.local:3000", "not-a-url"} {
+	for _, bad := range []string{"", "ftp://git.example.org", "https://:443/org/repo.git", "https://user:pass@git.example.org", "http://user@git.local:3000", "not-a-url"} {
 		if got, err := hostOf(bad, true); err == nil {
 			t.Errorf("hostOf(%q, true) = %q, want error", bad, got)
 		}
@@ -858,5 +858,118 @@ func TestDeleteAccountRevokesUpstreamOutsideDBTxAndSupportsForce(t *testing.T) {
 	}
 	if !cleanOut.UpstreamRevoked || cleanOut.UpstreamNote != "" {
 		t.Fatalf("clean out = %+v, want {true \"\"}", cleanOut)
+	}
+}
+
+func TestDeleteAccountRetriesAndRevokesConcurrentlyRotatedTokens(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool := testPool(t)
+	signer := security.NewSigner("test-secret")
+	userID := uuid.New()
+	if _, err := pool.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	var acctID uuid.UUID
+	var mu sync.Mutex
+	var revokedTokens []string
+	var maxAcquiredDuringHTTP int32
+	rotated := false
+
+	glSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/revoke" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = r.ParseForm()
+		tok := r.Form.Get("token")
+		hint := r.Form.Get("token_type_hint")
+		acq := pool.Stat().AcquiredConns()
+		mu.Lock()
+		if acq > maxAcquiredDuringHTTP {
+			maxAcquiredDuringHTTP = acq
+		}
+		revokedTokens = append(revokedTokens, hint+":"+tok)
+		doRotate := !rotated && tok == "ref-1"
+		if doRotate {
+			rotated = true
+		}
+		mu.Unlock()
+		if doRotate {
+			// With pool_max_conns=1, this UPDATE proves zero DB connections are held
+			// across the HTTP revocation call AND simulates a concurrent git.refresh
+			// rotating the tokens mid-unlink.
+			if err := store.New(pool).Refreshed(r.Context(), store.RefreshedParams{
+				ID:           acctID,
+				AccessToken:  signer.Seal([]byte("tok-2")),
+				RefreshToken: signer.Seal([]byte("ref-2")),
+			}); err != nil {
+				t.Errorf("concurrent rotation failed: %v", err)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer glSrv.Close()
+
+	cfgFile := t.TempDir() + "/settings.yaml"
+	cfg := fmt.Sprintf("git:\n  allow_insecure_http: true\n  providers:\n    - name: gl\n      kind: gitlab\n      base_url: %s\n      client_id: cid\n      client_secret: csec\n", glSrv.URL)
+	if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	st := settings.NewStore(pool, cfgFile)
+	_ = st.Register(platform.Section)
+	_ = st.Register(Section)
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatalf("reload settings: %v", err)
+	}
+
+	acct, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID:       userID,
+		Host:         glSrv.URL,
+		Provider:     "gl",
+		Login:        "alice",
+		Username:     "oauth2",
+		AccessToken:  signer.Seal([]byte("tok-1")),
+		RefreshToken: signer.Seal([]byte("ref-1")),
+		Scope:        ModeRW,
+	})
+	if err != nil {
+		t.Fatalf("save account: %v", err)
+	}
+	acctID = acct.ID
+
+	g := &Git{d: &module.Deps{Pool: pool, Settings: st, Signer: signer}}
+	a := api.New(pool, st, apierr.NewErrors(), "test")
+	a.Authenticate(func(_ context.Context, _ db.DBTX, _ string) (*authz.Principal, error) {
+		return authz.NewPrincipal(userID, "alice", nil, nil), nil
+	})
+	g.routes(a)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/git/accounts/"+acct.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer test")
+	rec := httptest.NewRecorder()
+	a.Mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out AccountDeletedOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.UpstreamRevoked || out.UpstreamNote != "" {
+		t.Fatalf("out = %+v, want {true \"\"}", out)
+	}
+	if maxAcquiredDuringHTTP != 0 {
+		t.Errorf("max PG connections held during HTTP revoke = %d, want 0", maxAcquiredDuringHTTP)
+	}
+	want := []string{"refresh_token:ref-1", "access_token:tok-1", "refresh_token:ref-2", "access_token:tok-2"}
+	if !slices.Equal(revokedTokens, want) {
+		t.Fatalf("revokedTokens = %v, want %v", revokedTokens, want)
+	}
+	if _, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct.ID, UserID: userID}); !db.IsNotFound(err) {
+		t.Fatalf("account still exists after unlink: err=%v", err)
 	}
 }

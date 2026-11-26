@@ -288,4 +288,28 @@ func TestPlugins_GitRejectsPlainHTTPByDefault(t *testing.T) {
 	expect(t, e.PATCH("/v1/settings/git", admin, map[string]any{"allow_insecure_http": true}).status, http.StatusOK)
 	okPAT := e.POST("/v1/git/accounts", alice, map[string]any{"url": "http://git.local:3000", "username": "al", "token": "tok"})
 	expect(t, okPAT.status, http.StatusCreated, okPAT.body)
+
+	// Publish a template with an http:// repo while opted in, create a workspace,
+	// and also inject a legacy DB row with embedded userinfo.
+	httpTpl := e.publish(admin, `name: http template
+image: ghcr.io/idekube-project/idekube-container-coder:latest
+resources: {cpu: 1, memory: 1Gi, storage: 1Gi}
+git:
+  - {url: "http://git.local:3000/org/app.git"}
+`, "public")
+	ws := e.workspace(alice, httpTpl, nil)
+	e.exec(`INSERT INTO git_repositories (workspace_id, position, url, ref, dir, mode, shallow)
+		VALUES ($1, 0, 'https://alice:leaked@git.example.org/org/secret.git', '', 'secret', 'rw', false)`, ws["id"].(string))
+
+	// Turning allow_insecure_http back OFF blocks new workspaces created from the
+	// http:// template even when extensions.git is omitted, AND filters both http://
+	// and legacy userinfo rows out of sidecar provisioning and credentials.
+	expect(t, e.PATCH("/v1/settings/git", admin, map[string]any{"allow_insecure_http": false}).status, http.StatusOK)
+	blocked := e.POST("/v1/workspaces", alice, map[string]any{"name": "from-http-tpl", "template_id": httpTpl})
+	expect(t, blocked.status, http.StatusUnprocessableEntity, blocked.body)
+	expect(t, blocked.get("code").(string), "git_insecure_url")
+
+	cfg := e.sidecar(e.local, ws["id"].(string))
+	expect(t, len(cfg.Provision), 0)
+	expect(t, len(cfg.GitRepoCredentials), 0)
 }

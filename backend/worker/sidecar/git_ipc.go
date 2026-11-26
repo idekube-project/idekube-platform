@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +26,9 @@ const (
 	nobodyUID uint32 = 65534
 	// Maximum size of a single git-credential stdin request.
 	maxCredentialQuery = 16 << 10
+	// Non-secret marker file inside s.Dir (read-only to the workspace, survives
+	// sidecar restarts) recording clone_only step IDs already purged.
+	cloneDoneFile = "clone-done"
 )
 
 type gitCredKey struct {
@@ -52,25 +56,67 @@ type cloneOnlyCred struct {
 // gitCredStore keeps workspace Git credentials strictly in memory. Nothing is
 // ever written to disk.
 type gitCredStore struct {
-	mu        sync.RWMutex
-	tasksDir  string
-	revision  int64
-	runtime   map[gitCredKey]gitCredPair
-	cloneOnly map[string]cloneOnlyCred
-	purged    map[string]int64
+	mu             sync.RWMutex
+	dir            string
+	tasksDir       string
+	mounts         []string
+	runtime        map[gitCredKey]gitCredPair
+	cloneOnly      map[string]cloneOnlyCred
+	knownCloneOnly map[string]bool
+	purged         map[string]bool
 	// Populated only during rolling upgrades when an older control plane sends
 	// legacy git_credentials without git_repo_credentials.
 	legacy map[gitHostKey]gitCredPair
 }
 
-func newGitCredStore(tasksDir string) *gitCredStore {
-	return &gitCredStore{
-		tasksDir:  tasksDir,
-		runtime:   map[gitCredKey]gitCredPair{},
-		cloneOnly: map[string]cloneOnlyCred{},
-		purged:    map[string]int64{},
-		legacy:    map[gitHostKey]gitCredPair{},
+func newGitCredStore(dir, tasksDir string, mounts []string) *gitCredStore {
+	g := &gitCredStore{
+		dir:            dir,
+		tasksDir:       tasksDir,
+		mounts:         slices.Clone(mounts),
+		runtime:        map[gitCredKey]gitCredPair{},
+		cloneOnly:      map[string]cloneOnlyCred{},
+		knownCloneOnly: map[string]bool{},
+		purged:         map[string]bool{},
+		legacy:         map[gitHostKey]gitCredPair{},
 	}
+	g.loadPurged()
+	return g
+}
+
+func (g *gitCredStore) loadPurged() {
+	if g.dir == "" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(g.dir, cloneDoneFile))
+	if err != nil {
+		return
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if sid := strings.TrimSpace(line); sid != "" {
+			g.purged[sid] = true
+		}
+	}
+}
+
+func (g *gitCredStore) persistPurgedLocked() {
+	if g.dir == "" {
+		return
+	}
+	if _, err := os.Stat(g.dir); err != nil {
+		return
+	}
+	keys := make([]string, 0, len(g.purged))
+	for k := range g.purged {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k)
+		b.WriteByte('\n')
+	}
+	_ = write(filepath.Join(g.dir, cloneDoneFile), b.String(), 0o644)
 }
 
 func normalizeGitHost(protocol, host string) (string, string, bool) {
@@ -116,12 +162,45 @@ func isStepDone(tasksDir, stepID string) bool {
 	return err == nil && strings.TrimSpace(string(raw)) == "0"
 }
 
-func isAbsDirExisting(dir string) bool {
-	if !filepath.IsAbs(dir) {
+func isHomeMount(m string) bool {
+	m = filepath.Clean(m)
+	return m == "/root" || (strings.HasPrefix(m, "/home/") && len(m) > len("/home/"))
+}
+
+// isTargetDirExisting checks whether a provisioning step's target directory
+// already exists on disk, covering both absolute mount paths and relative paths
+// under a mounted home directory.
+func isTargetDirExisting(dir string, mounts []string) bool {
+	if dir == "" {
 		return false
 	}
-	_, err := os.Stat(dir)
-	return err == nil
+	if filepath.IsAbs(dir) {
+		_, err := os.Stat(dir)
+		return err == nil
+	}
+	clean := filepath.Clean(dir)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	var homeMounts []string
+	for _, m := range mounts {
+		if m != "" && isHomeMount(m) {
+			homeMounts = append(homeMounts, m)
+		}
+	}
+	candidates := homeMounts
+	if len(candidates) == 0 && len(mounts) > 0 {
+		candidates = mounts[:1]
+	}
+	for _, base := range candidates {
+		if base == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(base, clean)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
@@ -135,7 +214,25 @@ func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
 
 	runtime := map[gitCredKey]gitCredPair{}
 	cloneOnly := map[string]cloneOnlyCred{}
+	knownCloneOnly := map[string]bool{}
 	legacy := map[gitHostKey]gitCredPair{}
+	purgedChanged := false
+
+	for _, c := range cfg.GitRepoCredentials {
+		if c.Mode == "clone_only" {
+			if sid := strings.TrimSpace(c.StepId); sid != "" {
+				knownCloneOnly[sid] = true
+			}
+		}
+	}
+	// Keep purged step IDs permanently purged across revision bumps; drop an
+	// entry only after the repository is removed from the workspace config.
+	for sid := range g.purged {
+		if !knownCloneOnly[sid] {
+			delete(g.purged, sid)
+			purgedChanged = true
+		}
+	}
 
 	if len(cfg.GitRepoCredentials) > 0 {
 		for _, c := range cfg.GitRepoCredentials {
@@ -149,14 +246,13 @@ func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
 			pair := gitCredPair{username: c.Username, password: c.Password}
 			if c.Mode == "clone_only" {
 				stepID := strings.TrimSpace(c.StepId)
-				if stepID == "" || isStepDone(g.tasksDir, stepID) {
-					continue
-				}
-				if purgedRev, purged := g.purged[stepID]; purged && purgedRev >= cfg.Revision {
+				if stepID == "" || g.purged[stepID] {
 					continue
 				}
 				dir := dirByStep[stepID]
-				if isAbsDirExisting(dir) {
+				if isStepDone(g.tasksDir, stepID) || isTargetDirExisting(dir, g.mounts) {
+					g.purged[stepID] = true
+					purgedChanged = true
 					continue
 				}
 				cloneOnly[stepID] = cloneOnlyCred{key: key, cred: pair, dir: dir}
@@ -189,8 +285,11 @@ func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
 
 	g.runtime = runtime
 	g.cloneOnly = cloneOnly
+	g.knownCloneOnly = knownCloneOnly
 	g.legacy = legacy
-	g.revision = cfg.Revision
+	if purgedChanged {
+		g.persistPurgedLocked()
+	}
 }
 
 func (g *gitCredStore) lookup(protocol, host, repoPath, stepID string) (gitCredPair, bool) {
@@ -200,9 +299,12 @@ func (g *gitCredStore) lookup(protocol, host, repoPath, stepID string) (gitCredP
 		g.mu.Lock()
 		entry, exists := g.cloneOnly[stepID]
 		if exists && entry.key == key {
-			if isStepDone(g.tasksDir, stepID) || isAbsDirExisting(entry.dir) {
+			if g.purged[stepID] || isStepDone(g.tasksDir, stepID) || isTargetDirExisting(entry.dir, g.mounts) {
 				delete(g.cloneOnly, stepID)
-				g.purged[stepID] = g.revision
+				if !g.purged[stepID] {
+					g.purged[stepID] = true
+					g.persistPurgedLocked()
+				}
 				g.mu.Unlock()
 				return gitCredPair{}, false
 			}
@@ -236,9 +338,15 @@ func (g *gitCredStore) purgeCloneStep(stepID string) {
 		return
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.knownCloneOnly[stepID] {
+		return
+	}
 	delete(g.cloneOnly, stepID)
-	g.purged[stepID] = g.revision
-	g.mu.Unlock()
+	if !g.purged[stepID] {
+		g.purged[stepID] = true
+		g.persistPurgedLocked()
+	}
 }
 
 type peerUIDKey struct{}
@@ -356,7 +464,7 @@ func (s *Sidecar) gitIPCHandler() http.Handler {
 
 func (s *Sidecar) gitStore() *gitCredStore {
 	if s.git == nil {
-		s.git = newGitCredStore(s.TasksDir)
+		s.git = newGitCredStore(s.Dir, s.TasksDir, s.Mounts)
 	}
 	return s.git
 }

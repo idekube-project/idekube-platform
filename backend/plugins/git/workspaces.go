@@ -10,6 +10,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
@@ -183,10 +184,22 @@ func (g *Git) contribution() workspace.Contribution {
 	return workspace.Extend(workspace.Contribution{Plugin: Name, Provision: g.served}, workspace.Extension[Asked, Described]{
 		Key: "git",
 		Admit: func(_ context.Context, _ *db.Tx, a *workspace.Admission, asked *Asked) error {
+			allowHTTP := g.allowInsecureHTTP()
+			if len(a.Spec) > 0 {
+				tplRepos, _, err := template.Extract[[]Clone](a.Spec, "git")
+				if err != nil {
+					return err
+				}
+				for i, c := range tplRepos {
+					if err := validateCloneURL(c.URL, allowHTTP); err != nil {
+						return urlAPIError(fmt.Sprintf("template.git.%d.url", i), err)
+					}
+				}
+			}
 			if asked == nil {
 				return nil
 			}
-			return validateUserRepositories(a.Spec, asked.Repositories, "extensions.git.repositories", g.allowInsecureHTTP())
+			return validateUserRepositories(a.Spec, asked.Repositories, "extensions.git.repositories", allowHTTP)
 		},
 		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *Asked) error {
 			if asked == nil {
@@ -241,7 +254,15 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *works
 	if err != nil {
 		return err
 	}
+	allowHTTP := g.allowInsecureHTTP()
+	allowed := make([]Clone, 0, len(listed))
 	for _, c := range listed {
+		if err := validateCloneURL(c.URL, allowHTTP); err != nil {
+			// Do not log c.URL in case a legacy row carries embedded userinfo.
+			logging.For("git").WarnContext(ctx, "skipping disallowed repository URL", "workspace", ws.ID, "dir", c.dir(), "error", err)
+			continue
+		}
+		allowed = append(allowed, c)
 		p.CloneWith(c.step(), c.dir(), c.URL, c.Ref, workspace.GitCloneOptions{
 			Mode:    c.effectiveMode(),
 			Shallow: c.Shallow,
@@ -250,7 +271,7 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *works
 	if !ws.CreatorsOwn {
 		return nil
 	}
-	creds, name, email, err := g.repoCredentials(ctx, q, *ws.Creator, listed, g.allowInsecureHTTP())
+	creds, name, email, err := g.repoCredentials(ctx, q, *ws.Creator, allowed, allowHTTP)
 	if err != nil {
 		return err
 	}

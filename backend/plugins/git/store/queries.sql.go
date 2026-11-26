@@ -64,6 +64,33 @@ func (q *Queries) DeleteAccount(ctx context.Context, arg DeleteAccountParams) (s
 	return host, err
 }
 
+const deleteAccountIfTokensMatch = `-- name: DeleteAccountIfTokensMatch :one
+DELETE FROM git_accounts
+WHERE id = $1 AND user_id = $2
+  AND access_token = $3
+  AND refresh_token IS NOT DISTINCT FROM $4
+RETURNING host
+`
+
+type DeleteAccountIfTokensMatchParams struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) DeleteAccountIfTokensMatch(ctx context.Context, arg DeleteAccountIfTokensMatchParams) (string, error) {
+	row := q.db.QueryRow(ctx, deleteAccountIfTokensMatch,
+		arg.ID,
+		arg.UserID,
+		arg.AccessToken,
+		arg.RefreshToken,
+	)
+	var host string
+	err := row.Scan(&host)
+	return host, err
+}
+
 const expiring = `-- name: Expiring :many
 SELECT id FROM git_accounts
 WHERE refresh_token IS NOT NULL AND expires_at < now() + make_interval(secs => $1::double precision)

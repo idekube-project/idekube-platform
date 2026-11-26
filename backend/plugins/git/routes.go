@@ -120,63 +120,92 @@ func (g *Git) routes(a *api.API) {
 			Force     bool      `query:"force" doc:"Remove the account locally even if upstream token revocation fails."`
 		},
 		) (*api.Body[AccountDeletedOut], error) {
-			// Read the account and call the upstream forge outside r.Tx so no
-			// database connection or lock is held across external HTTP calls.
-			account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
-			if db.IsNotFound(err) {
-				return nil, apierr.NotFound("not_found", "no such account")
-			}
-			if err != nil {
-				return nil, err
-			}
-			var revoked bool
-			var note string
-			if account.Provider == "" {
-				note = "personal_token"
-			} else if p, ok := g.provider(account.Provider); !ok {
-				note = "provider_removed"
-			} else {
-				access, err := g.d.Signer.Open(account.AccessToken)
+			const maxUnlinkAttempts = 3
+			errAccountChanged := errors.New("account tokens rotated concurrently")
+
+			for range maxUnlinkAttempts {
+				// Read the account and call the upstream forge strictly outside
+				// any DB transaction so no connection is held across HTTP calls.
+				account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
+				if db.IsNotFound(err) {
+					return nil, apierr.NotFound("not_found", "no such account")
+				}
 				if err != nil {
 					return nil, err
 				}
-				var refresh []byte
-				if account.RefreshToken != nil {
-					refresh, err = g.d.Signer.Open(account.RefreshToken)
+				var revoked bool
+				var note string
+				if account.Provider == "" {
+					note = "personal_token"
+				} else if p, ok := g.provider(account.Provider); !ok {
+					note = "provider_removed"
+				} else {
+					access, err := g.d.Signer.Open(account.AccessToken)
 					if err != nil {
 						return nil, err
 					}
-				}
-				revoked, note, err = revokeToken(ctx, p, string(access), string(refresh))
-				if err != nil {
-					if !in.Force {
-						return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "%s could not revoke the token: %v", p.Name, err)
+					var refresh []byte
+					if account.RefreshToken != nil {
+						refresh, err = g.d.Signer.Open(account.RefreshToken)
+						if err != nil {
+							return nil, err
+						}
 					}
-					logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", p.Name, "error", err)
-					revoked, note = false, "forced_local"
+					revoked, note, err = revokeToken(ctx, p, string(access), string(refresh))
+					if err != nil {
+						if !in.Force {
+							return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "%s could not revoke the token: %v", p.Name, err)
+						}
+						logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", p.Name, "error", err)
+						revoked, note = false, "forced_local"
+					}
 				}
-			}
 
-			host, err := store.New(r.Tx).DeleteAccount(ctx, store.DeleteAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
-			if db.IsNotFound(err) {
-				return nil, apierr.NotFound("not_found", "no such account")
-			}
-			if err != nil {
-				return nil, err
-			}
-			if g.workspaces != nil {
-				if err := g.workspaces.Revise(ctx, r.Tx, r.Actor.ID); err != nil {
+				err = db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
+					var host string
+					var derr error
+					if in.Force {
+						host, derr = store.New(tx).DeleteAccount(ctx, store.DeleteAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
+						if db.IsNotFound(derr) {
+							return apierr.NotFound("not_found", "no such account")
+						}
+					} else {
+						host, derr = store.New(tx).DeleteAccountIfTokensMatch(ctx, store.DeleteAccountIfTokensMatchParams{
+							ID:           in.AccountID,
+							UserID:       r.Actor.ID,
+							AccessToken:  account.AccessToken,
+							RefreshToken: account.RefreshToken,
+						})
+						if db.IsNotFound(derr) {
+							return errAccountChanged
+						}
+					}
+					if derr != nil {
+						return derr
+					}
+					if g.workspaces != nil {
+						if err := g.workspaces.Revise(ctx, tx, r.Actor.ID); err != nil {
+							return err
+						}
+					}
+					if g.d.Audit != nil {
+						if err := g.d.Audit.Record(ctx, tx, r.Actor, "git.disconnect", host, audit.Detail{
+							"provider": account.Provider, "upstream_revoked": revoked, "forced": in.Force,
+						}); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+				if errors.Is(err, errAccountChanged) {
+					continue
+				}
+				if err != nil {
 					return nil, err
 				}
+				return api.Reply(AccountDeletedOut{UpstreamRevoked: revoked, UpstreamNote: note}), nil
 			}
-			if g.d.Audit != nil {
-				if err := g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.disconnect", host, audit.Detail{
-					"provider": account.Provider, "upstream_revoked": revoked, "forced": in.Force,
-				}); err != nil {
-					return nil, err
-				}
-			}
-			return api.Reply(AccountDeletedOut{UpstreamRevoked: revoked, UpstreamNote: note}), nil
+			return nil, apierr.Conflict("conflict", "account credentials changed concurrently; try again")
 		})
 
 	connect := op(http.MethodPost, "/v1/git/providers/{name}/connect", "connect_git_provider")
@@ -353,7 +382,7 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	}
 	host, err := hostOf(p.BaseURL, g.allowInsecureHTTP())
 	if err != nil {
-		return "", err
+		return "", urlAPIError("url", err)
 	}
 	access, refresh, expires := g.sealed(token)
 	err = db.In(ctx, g.d.Pool, func(tx *db.Tx) error {

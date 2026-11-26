@@ -118,6 +118,12 @@ provision() {
     case $dir in /*) ;; *) dir=$HOME/$dir ;; esac
     if [ -e "$dir" ]; then
         echo 0 > "$state/$id.exit"
+        if [ "${1:-}" = "git_clone" ] && [ "${5:-}" = "clone_only" ]; then
+            local sock=${IDEKUBE_GIT_SOCK:-/run/idekube/git.sock}
+            if [ -S "$sock" ]; then
+                curl -fsS --max-time 5 --unix-socket "$sock" -X POST -H "X-IDEKube-Clone-Step: $id" "http://localhost/clone-done" >/dev/null 2>&1 || true
+            fi
+        fi
         return
     fi
     rm -f "$state/$id.exit"

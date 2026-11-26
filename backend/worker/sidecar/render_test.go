@@ -815,4 +815,46 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	if !sawV1 || !sawV2 {
 		t.Fatalf("expected server to authenticate both tok-v1 and tok-v2, sawV1=%v sawV2=%v", sawV1, sawV2)
 	}
+
+	// Verify provision.sh also calls /clone-done when skipping a pre-existing clone_only dir
+	// (even if the sidecar had no Mounts configured to pre-stat the directory).
+	noMountDir, noMountTasks := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(noMountDir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	noMountSidecar := New(Options{Dir: noMountDir, TasksDir: noMountTasks, Log: slog.New(slog.DiscardHandler)})
+	nmSrv, _, nmSock, err := noMountSidecar.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nmSrv.Close(); _ = os.Remove(nmSock) })
+	if err := noMountSidecar.apply(&workerv1.SidecarConfig{
+		Revision: 1,
+		Provision: []*workerv1.Provision{
+			{Id: "git-starter", Dir: "work/starter", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{
+				Url: starterURL, Ref: "main", Mode: "clone_only",
+			}}},
+		},
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "http", Host: host, Path: "starter", Username: "oauth2", Password: "tok-v2", Mode: "clone_only", StepId: "git-starter"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	skipCmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(noMountDir, "provision.sh"))
+	skipCmd.Dir = homeDir
+	skipCmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + homeDir,
+		"IDEKUBE_TASKS_DIR=" + noMountTasks,
+		"IDEKUBE_GIT_SOCK=" + nmSock,
+	}
+	if out, err := skipCmd.CombinedOutput(); err != nil {
+		t.Fatalf("provision.sh skip-existing failed: %v: %s", err, out)
+	}
+	// Even after deleting .exit, the credential must remain purged.
+	_ = os.Remove(filepath.Join(noMountTasks, "git-starter.exit"))
+	if _, ok := noMountSidecar.gitStore().lookup("http", host, "starter", "git-starter"); ok {
+		t.Fatal("provision.sh failed to purge clone_only credential when skipping an existing directory")
+	}
 }
