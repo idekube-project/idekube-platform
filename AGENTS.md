@@ -92,6 +92,9 @@ fails names the rule; follow it rather than silencing it.
   flaky ordering means the model is wrong. No retry loop, sleep or swallowed
   conflict to hide it; remodel until it cannot happen: event-driven flow, an
   explicit state machine, idempotent operations.
+- **Docs move with the code.** A change people see, in the UI, the API, a
+  setting, a permission or the chart, updates the page of `docs/` that
+  describes it, and its pictures; docs/AGENTS.md says how.
 - **Always think production.** This is a production system, not a demo.
   Partial failure is always present: the call that times out after it
   succeeded, the dependency that is down, the step that ran while the next

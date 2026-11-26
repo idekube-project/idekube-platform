@@ -26,7 +26,7 @@ creds/
 kubeconfig*
 
 # Agent tooling
-.claude/
+.claude/settings.local.json
 .codegraph/
 
 TODO.md
