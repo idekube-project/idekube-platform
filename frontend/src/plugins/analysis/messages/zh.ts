@@ -1,7 +1,7 @@
 export default {
-  title: '用量分析',
+  title: '分析',
   description: '按天记录用户登录和工作空间的使用情况，供研究人员分析。',
-  nav: { analysis: '用量分析' },
+  nav: { analysis: '分析' },
   hint: '从启用插件起开始统计；工作空间的时长每 5 分钟采样一次。',
   span: '时间范围',
   days: '最近 {n} 天',
@@ -30,7 +30,7 @@ export default {
   exportFailed: '导出失败。',
   audit: { export: '导出用量数据' },
   settings: {
-    sections: { analysis: '用量分析' },
+    sections: { analysis: '分析' },
     fields: { analysis: { retention_days: '保留时长' } },
   },
 }
