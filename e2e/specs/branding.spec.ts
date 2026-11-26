@@ -15,6 +15,7 @@ test(
   async ({ platform }) => {
     await platform.plugin('branding', true)
     await platform.settings('branding', { primary: '', primary_dark: '' })
+    await platform.settings('platform', { cdn_url: '' })
     platform.later(async () => {
       // On again for a moment, the last step having turned it off: every
       // replica hears of it within moments.
@@ -54,6 +55,35 @@ test(
       await expect
         .poll(() => admin.locator('main > [aria-hidden="true"]').evaluate((el) => getComputedStyle(el).backgroundImage))
         .toContain('/v1/branding/images/background?v=')
+    })
+
+    await test.step('the administrator configures a platform CDN origin and resets it', async () => {
+      await admin.getByRole('link', { name: 'Platform settings' }).click()
+      await expect(admin).toHaveURL(/\/settings\?section=platform/)
+      const cdnInput = admin.getByLabel('CDN origin URL', { exact: true })
+      await cdnInput.fill('https://cdn.example.com/')
+      await admin.getByRole('button', { name: 'Save changes' }).click()
+      await until(
+        'platform cdn_url normalized and applied to branding meta',
+        async () => {
+          const meta = await platform.admin.get('/v1/meta')
+          return (
+            typeof meta.branding?.logo === 'string' &&
+            meta.branding.logo.startsWith('https://cdn.example.com/v1/branding/images/logo?v=')
+          )
+        },
+        30,
+      )
+      const cdnField = admin.locator('[data-slot="field"]', { has: cdnInput })
+      await cdnField.getByRole('button', { name: 'Reset' }).click()
+      await until(
+        'platform cdn_url reset to platform origin',
+        async () => {
+          const meta = await platform.admin.get('/v1/meta')
+          return typeof meta.branding?.logo === 'string' && meta.branding.logo.startsWith('/v1/branding/images/logo?v=')
+        },
+        30,
+      )
     })
 
     await test.step('a visitor sees it before signing in, and again at once next time', async () => {

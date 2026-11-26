@@ -1167,6 +1167,7 @@ export default {
       platform: {
         site_name: 'Nom du site',
         external_url: 'URL publique',
+        cdn_url: 'URL d’origine CDN',
         announcement: 'Annonce',
       },
       logging: {
@@ -1356,6 +1357,8 @@ export default {
       platform: {
         external_url:
           'Où l’on joint cette console ; l’authentification unique et la connexion aux espaces y renvoient.',
+        cdn_url:
+          'URL de base http:// ou https:// facultative pour les ressources statiques publiques telles que les images de marque et les avatars (ex. https://cdn.example.com) ; vide sert depuis la plateforme.',
         announcement: 'Affichée sur la page de connexion et en haut de chaque page.',
       },
       logging: {

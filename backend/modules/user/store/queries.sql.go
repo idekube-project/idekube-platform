@@ -484,14 +484,22 @@ func (q *Queries) DeleteWebAuthn(ctx context.Context, arg DeleteWebAuthnParams) 
 }
 
 const getAvatar = `-- name: GetAvatar :one
-SELECT image FROM avatars WHERE user_id = $1
+SELECT a.image, u.avatar_version
+FROM avatars a
+JOIN users u ON u.id = a.user_id
+WHERE a.user_id = $1
 `
 
-func (q *Queries) GetAvatar(ctx context.Context, userID uuid.UUID) ([]byte, error) {
+type GetAvatarRow struct {
+	Image         []byte
+	AvatarVersion int32
+}
+
+func (q *Queries) GetAvatar(ctx context.Context, userID uuid.UUID) (GetAvatarRow, error) {
 	row := q.db.QueryRow(ctx, getAvatar, userID)
-	var image []byte
-	err := row.Scan(&image)
-	return image, err
+	var i GetAvatarRow
+	err := row.Scan(&i.Image, &i.AvatarVersion)
+	return i, err
 }
 
 const getIdentity = `-- name: GetIdentity :one

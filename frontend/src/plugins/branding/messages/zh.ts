@@ -50,12 +50,8 @@ export default {
   siteNameReset: '平台名称已恢复默认。',
   remove: '移除图片',
   removed: '图片已移除。',
-  cdn: 'CDN 加速分发',
-  cdnHint: '通过 CDN 域名分发品牌图片，配合内容哈希强缓存与跨域头加速加载。',
-  cdnUrl: 'CDN 加速域名',
-  cdnUrlHint:
-    '可选的 http:// 或 https:// 前缀（如 https://cdn.example.com）；留空则由平台源站直接提供。',
-  cdnReset: 'CDN 域名已恢复默认。',
+  cdnTip: '如需通过 CDN 加速分发品牌图片和用户头像，请前往配置 CDN 加速域名：',
+  platformSettings: '平台设置',
   audit: { image_set: '设置品牌图片', image_delete: '移除品牌图片' },
   settings: {
     sections: { branding: '品牌' },
@@ -63,12 +59,6 @@ export default {
       branding: {
         primary: '主色',
         primary_dark: '夜间主色',
-        cdn_url: 'CDN 加速域名',
-      },
-    },
-    hints: {
-      branding: {
-        cdn_url: '可选的品牌图片 CDN 地址（如 https://cdn.example.com）；留空则由平台源站提供。',
       },
     },
   },

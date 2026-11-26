@@ -5,12 +5,15 @@ import (
 	"cmp"
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +28,9 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -216,11 +221,11 @@ func avatar(raw []byte) ([]byte, error) {
 
 // AvatarURL is where an account's avatar is served; nil when it has none.
 // The version makes the URL change with the image, so it can be cached forever.
-func AvatarURL(u store.User) *string {
+func AvatarURL(s *settings.Store, u store.User) *string {
 	if u.AvatarVersion == 0 {
 		return nil
 	}
-	url := fmt.Sprintf("/v1/users/%s/avatar?v=%d", u.ID, u.AvatarVersion)
+	url := platform.AssetURL(s, fmt.Sprintf("/v1/users/%s/avatar?v=%d", u.ID, u.AvatarVersion))
 	return &url
 }
 
@@ -229,10 +234,17 @@ type avatarIn struct {
 	RawBody     []byte `contentType:"image/png,image/jpeg,image/gif,image/webp" maxLength:"4194304"`
 }
 
-type imageOut struct {
-	ContentType  string `header:"Content-Type"`
-	CacheControl string `header:"Cache-Control"`
-	Body         []byte
+type avatarGetIn struct {
+	UserPath
+	Version     string `query:"v" doc:"Avatar version from the user response; matching values receive immutable caching."`
+	IfNoneMatch string `header:"If-None-Match"`
+}
+
+func buildAvatarResponse(data []byte, avatarVersion int32, version, ifNoneMatch string) *platform.PublicAsset {
+	sum := sha256.Sum256(data)
+	immutable := avatarVersion > 0 && version == strconv.Itoa(int(avatarVersion))
+	asset := platform.NewPublicAsset("image/png", data, hex.EncodeToString(sum[:]), immutable, ifNoneMatch)
+	return &asset
 }
 
 type SessionPath struct {
@@ -427,17 +439,17 @@ func (u *Users) accountRoutes(a *api.API) {
 		})
 
 	get := op(http.MethodGet, "/v1/users/{user_id}/avatar", "get_avatar")
-	get.Description = "An account's avatar. Public, so that it can be an image source; the URL in the account carries a version."
+	get.Description = "An account's avatar. Public, so that it can be an image source; versioned requests (?v=<version>) are cached immutably and support ETag/304 and cross-origin CDN delivery."
 	api.Register(a, get, api.Public,
-		func(ctx context.Context, r *api.Request, in *UserPath) (*imageOut, error) {
-			image, err := store.New(r.Tx).GetAvatar(ctx, in.UserID)
+		func(ctx context.Context, r *api.Request, in *avatarGetIn) (*platform.PublicAsset, error) {
+			row, err := store.New(r.Tx).GetAvatar(ctx, in.UserID)
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "no avatar")
 			}
 			if err != nil {
 				return nil, err
 			}
-			return &imageOut{ContentType: "image/png", CacheControl: "public, max-age=31536000, immutable", Body: image}, nil
+			return buildAvatarResponse(row.Image, row.AvatarVersion, in.Version, in.IfNoneMatch), nil
 		})
 }
 
@@ -458,5 +470,5 @@ func (u *Users) setAvatar(ctx context.Context, r *api.Request, image []byte) (*a
 	if user.AvatarVersion, err = q.BumpAvatar(ctx, store.BumpAvatarParams{ID: user.ID, Present: image != nil}); err != nil {
 		return nil, err
 	}
-	return me(ctx, r.Tx, r.Actor, user)
+	return u.me(ctx, r.Tx, r.Actor, user)
 }

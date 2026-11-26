@@ -17,8 +17,8 @@ func TestPlugins_BrandingDressesPlatform(t *testing.T) {
 	set := e.PATCH("/v1/settings/branding", admin, map[string]any{"primary": "#aa3300"})
 	expect(t, set.status, http.StatusOK, set.body)
 	expect(t, e.PATCH("/v1/settings/branding", admin, map[string]any{"primary": "red"}).status, http.StatusUnprocessableEntity)
-	expect(t, e.PATCH("/v1/settings/branding", admin, map[string]any{"cdn_url": "ftp://cdn.example.com"}).status, http.StatusUnprocessableEntity)
-	expect(t, e.PATCH("/v1/settings/branding", admin, map[string]any{"cdn_url": "https://cdn.example.com?bad=1"}).status, http.StatusUnprocessableEntity)
+	expect(t, e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": "ftp://cdn.example.com"}).status, http.StatusUnprocessableEntity)
+	expect(t, e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": "https://cdn.example.com?bad=1"}).status, http.StatusUnprocessableEntity)
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
@@ -87,14 +87,14 @@ func TestPlugins_BrandingDressesPlatform(t *testing.T) {
 	expect(t, logoHdr.Get("Content-Type"), "image/svg+xml")
 	expect(t, strings.Contains(string(logoBody), "<script"), false, string(logoBody))
 
-	// CDN URL prefixes versioned image URLs in /v1/meta without trailing slashes.
-	cdnSet := e.PATCH("/v1/settings/branding", admin, map[string]any{"cdn_url": "https://cdn.example.com/"})
+	// Platform CDN URL prefixes versioned image URLs in /v1/meta without trailing slashes.
+	cdnSet := e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": "https://cdn.example.com/"})
 	expect(t, cdnSet.status, http.StatusOK, cdnSet.body)
 	expect(t, cdnSet.get("value", "cdn_url"), any("https://cdn.example.com"))
 	cdnMeta := e.GET("/v1/meta", nil)
 	expect(t, strings.HasPrefix(cdnMeta.get("branding", "logo").(string), "https://cdn.example.com/v1/branding/images/logo?v="), true)
 	expect(t, strings.HasPrefix(cdnMeta.get("branding", "favicon").(string), "https://cdn.example.com/v1/branding/images/favicon?v="), true)
-	expect(t, e.PATCH("/v1/settings/branding", admin, map[string]any{"cdn_url": ""}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": ""}).status, http.StatusOK)
 
 	expect(t, e.DELETE("/v1/branding/images/logo", admin).status, http.StatusOK)
 	expect(t, e.GET("/v1/meta", nil).get("branding", "logo"), any(""))

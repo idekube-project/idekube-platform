@@ -2437,7 +2437,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description An account's avatar. Public, so that it can be an image source; the URL in the account carries a version. */
+        /** @description An account's avatar. Public, so that it can be an image source; versioned requests (?v=<version>) are cached immutably and support ETag/304 and cross-origin CDN delivery. */
         get: operations["get_avatar"];
         put?: never;
         post?: never;
@@ -13659,8 +13659,13 @@ export interface operations {
     };
     get_avatar: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Avatar version from the user response; matching values receive immutable caching. */
+                v?: string;
+            };
+            header?: {
+                "If-None-Match"?: string;
+            };
             path: {
                 user_id: string;
             };
@@ -13671,8 +13676,14 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Access-Control-Allow-Origin"?: string;
                     "Cache-Control"?: string;
+                    "Content-Security-Policy"?: string;
                     "Content-Type"?: string;
+                    "Cross-Origin-Resource-Policy"?: string;
+                    ETag?: string;
+                    Vary?: string;
+                    "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };
                 content: {

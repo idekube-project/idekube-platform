@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
 import { activeFavicon } from '@/composables/theme'
 import { toast } from '@/composables/toast'
@@ -27,10 +28,10 @@ const ACCEPT_ICON =
   '.svg,image/svg+xml,image/png,image/webp,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,.ico'
 const ACCEPT_BACKDROP = 'image/png,image/jpeg,image/webp,image/gif,.svg,image/svg+xml'
 const DEFAULT_SITE_NAME = 'IDEKube'
-const CDN_PLACEHOLDER = 'https://cdn.example.com'
 const ICO_TYPES = new Set(['image/x-icon', 'image/vnd.microsoft.icon'])
 
 const { t } = useI18n()
+const { can } = useMe()
 const { told } = useModules()
 const brand = computed(() => told<Brand>('branding'))
 const broken = reactive<Partial<Record<Image, boolean>>>({})
@@ -43,30 +44,26 @@ watch(
   () => (autoFaviconBroken.value = false),
 )
 
-// The colours, CDN origin and site name, as the settings hold them.
+// The colours and site name, as the settings hold them.
 const { data: stored } = useQuery({
   ...apiQuery('/v1/settings'),
   select: (all) => {
     const section = (name: string) => all.find((s) => s.name === name)
-    const brandingSection = section('branding')
-    const branding = (brandingSection?.value ?? {}) as {
+    const branding = (section('branding')?.value ?? {}) as {
       primary: string
       primary_dark: string
-      cdn_url: string
     }
     const platform = section('platform')
     return {
       primary: branding.primary ?? '',
       primary_dark: branding.primary_dark ?? '',
-      cdn_url: branding.cdn_url ?? '',
-      cdn_url_overridden: brandingSection?.overridden?.includes('cdn_url') ?? false,
       site_name:
         (platform?.value as { site_name: string } | undefined)?.site_name ?? DEFAULT_SITE_NAME,
       site_name_overridden: platform?.overridden?.includes('site_name') ?? false,
     }
   },
 })
-const form = reactive({ site_name: '', primary: '', primary_dark: '', cdn_url: '' })
+const form = reactive({ site_name: '', primary: '', primary_dark: '' })
 watch(
   stored,
   (s) =>
@@ -75,7 +72,6 @@ watch(
       site_name: s.site_name,
       primary: s.primary,
       primary_dark: s.primary_dark,
-      cdn_url: s.cdn_url,
     }),
   { immediate: true },
 )
@@ -84,13 +80,9 @@ const dirty = computed(
     !!stored.value &&
     (['site_name', 'primary', 'primary_dark'] as const).some((k) => form[k] !== stored.value![k]),
 )
-const cdnDirty = computed(
-  () => !!stored.value && form.cdn_url.trim().replace(/\/+$/, '') !== stored.value.cdn_url,
-)
 const canResetSiteName = computed(
   () => form.site_name !== DEFAULT_SITE_NAME || !!stored.value?.site_name_overridden,
 )
-const canResetCdn = computed(() => !!form.cdn_url || !!stored.value?.cdn_url_overridden)
 
 // What a colour picker shows for an empty colour: the one in use.
 const shown = (key: 'primary' | 'primary_dark') =>
@@ -109,20 +101,6 @@ const save = useAction(
   },
   { invalidate: ['settings', 'meta'], success: () => t('modules.branding.saved') },
 )
-
-const saveCdn = useAction(
-  () => patchSetting('branding', { cdn_url: form.cdn_url.trim().replace(/\/+$/, '') }),
-  { invalidate: ['settings', 'meta'], success: () => t('modules.branding.saved') },
-)
-
-const resetCdnAction = useAction(() => patchSetting('branding', { cdn_url: null }), {
-  invalidate: ['settings', 'meta'],
-  success: () => t('modules.branding.cdnReset'),
-})
-function resetCdn() {
-  if (stored.value?.cdn_url_overridden) resetCdnAction.mutate()
-  else form.cdn_url = ''
-}
 
 const resetSite = useAction(() => patchSetting('platform', { site_name: null }), {
   invalidate: ['settings', 'meta'],
@@ -470,40 +448,16 @@ async function confirmResetImage(name: Image) {
           </div>
         </li>
       </ul>
+      <p v-if="can('settings:read')" class="text-muted-foreground text-xs">
+        {{ t('modules.branding.cdnTip') }}
+        <RouterLink
+          to="/settings?section=platform"
+          class="text-primary font-medium underline-offset-4 hover:underline"
+        >
+          {{ t('modules.branding.platformSettings') }}
+        </RouterLink>
+      </p>
     </section>
-
-    <form
-      class="border-border bg-card space-y-4 rounded-xl border p-5"
-      @submit.prevent="saveCdn.mutate()"
-    >
-      <header>
-        <h2 class="text-base font-semibold">{{ t('modules.branding.cdn') }}</h2>
-        <p class="text-muted-foreground">{{ t('modules.branding.cdnHint') }}</p>
-      </header>
-      <FormField :label="t('modules.branding.cdnUrl')" :hint="t('modules.branding.cdnUrlHint')">
-        <div class="flex items-center gap-2">
-          <Input
-            v-model="form.cdn_url"
-            type="url"
-            class="font-mono"
-            :placeholder="CDN_PLACEHOLDER"
-          />
-          <IconButton
-            v-if="canResetCdn"
-            :label="t('modules.branding.reset')"
-            :disabled="resetCdnAction.isPending.value"
-            @click="resetCdn"
-          >
-            <RotateCcw />
-          </IconButton>
-        </div>
-      </FormField>
-      <div class="flex justify-end">
-        <Button type="submit" :disabled="!cdnDirty" :loading="saveCdn.isPending.value">
-          {{ t('common.save') }}
-        </Button>
-      </div>
-    </form>
 
     <ImageCropDialog
       v-model:open="cropping"

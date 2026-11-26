@@ -10,17 +10,15 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules"
@@ -33,9 +31,6 @@ const (
 	manage = "settings:write"
 
 	svgCSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-
-	immutableCacheControl  = "public, max-age=31536000, immutable"
-	revalidateCacheControl = "public, max-age=60, must-revalidate"
 )
 
 //go:embed migrations/*.sql
@@ -44,46 +39,6 @@ var migrations embed.FS
 type Settings struct {
 	Primary     string `json:"primary" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"The brand's colour in the light theme, e.g. #26707f; empty keeps the platform's." patternDescription:"a colour such as #26707f"`
 	PrimaryDark string `json:"primary_dark" pattern:"^(#[0-9a-fA-F]{6})?$" doc:"In the dark theme; empty lightens the light theme's." patternDescription:"a colour such as #26707f"`
-	CDNURL      string `json:"cdn_url" doc:"Optional CDN origin URL for branding images, e.g. https://cdn.example.com; empty serves from the platform origin."`
-}
-
-// NormalizeDoc trims whitespace and trailing slashes from cdn_url.
-func (s Settings) NormalizeDoc(doc settings.Doc) settings.Doc {
-	raw, ok := doc["cdn_url"].(string)
-	if !ok {
-		return doc
-	}
-	trimmed := normalizeCDNURL(raw)
-	if trimmed == raw {
-		return doc
-	}
-	out := maps.Clone(doc)
-	out["cdn_url"] = trimmed
-	return out
-}
-
-func (s Settings) Validate() error {
-	if s.CDNURL == "" {
-		return nil
-	}
-	if strings.ContainsAny(s.CDNURL, " \t\r\n\"'\\()<>") {
-		return fmt.Errorf("cdn_url must be a valid http or https URL without whitespace or unsafe characters")
-	}
-	u, err := url.Parse(s.CDNURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return fmt.Errorf("cdn_url must be an http:// or https:// URL with a host")
-	}
-	if u.User != nil {
-		return fmt.Errorf("cdn_url must not contain credentials")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("cdn_url must not contain a query string or fragment")
-	}
-	return nil
-}
-
-func normalizeCDNURL(raw string) string {
-	return strings.TrimRight(strings.TrimSpace(raw), "/")
 }
 
 var Section = settings.New(Name, "Branding", func() Settings { return Settings{} })
@@ -146,8 +101,8 @@ func shortDigest(digest string) string {
 	return digest[:min(len(digest), 16)]
 }
 
-func imageURL(cdnBase, name, digest string) string {
-	return fmt.Sprintf("%s/v1/branding/images/%s?v=%s", cdnBase, name, shortDigest(digest))
+func imagePathOf(name, digest string) string {
+	return fmt.Sprintf("/v1/branding/images/%s?v=%s", name, shortDigest(digest))
 }
 
 func versionMatches(version, digest string) bool {
@@ -157,31 +112,10 @@ func versionMatches(version, digest string) bool {
 	return version == shortDigest(digest) || version == digest
 }
 
-// etagMatches implements RFC 9110 §13.1.2 If-None-Match weak comparison against
-// a quoted strong ETag such as `"<sha256>"`.
-func etagMatches(header, etag string) bool {
-	header = strings.TrimSpace(header)
-	if header == "" {
-		return false
-	}
-	if header == "*" {
-		return true
-	}
-	for part := range strings.SplitSeq(header, ",") {
-		tag := strings.TrimSpace(part)
-		tag = strings.TrimPrefix(tag, "W/")
-		if tag == etag {
-			return true
-		}
-	}
-	return false
-}
-
-func buildPublic(s Settings, versions []store.VersionsRow) Public {
+func buildPublic(s Settings, settingsStore *settings.Store, versions []store.VersionsRow) Public {
 	out := Public{Primary: s.Primary, PrimaryDark: s.PrimaryDark}
-	base := normalizeCDNURL(s.CDNURL)
 	for _, v := range versions {
-		path := imageURL(base, v.Name, v.Digest)
+		path := platform.AssetURL(settingsStore, imagePathOf(v.Name, v.Digest))
 		switch v.Name {
 		case "logo":
 			out.Logo = path
@@ -204,7 +138,7 @@ func (b *Branding) public(ctx context.Context, q db.DBTX) (Public, error) {
 	if err != nil {
 		return Public{Primary: s.Primary, PrimaryDark: s.PrimaryDark}, err
 	}
-	return buildPublic(s, versions), nil
+	return buildPublic(s, b.d.Settings, versions), nil
 }
 
 type imagePath struct {
@@ -223,44 +157,18 @@ type imageIn struct {
 	RawBody     []byte `contentType:"image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/x-icon,image/vnd.microsoft.icon" maxLength:"4194304"`
 }
 
-type imageOut struct {
-	Status       int
-	ContentType  string `header:"Content-Type"`
-	ETag         string `header:"ETag"`
-	CacheControl string `header:"Cache-Control"`
-	Vary         string `header:"Vary"`
-	CORSOrigin   string `header:"Access-Control-Allow-Origin"`
-	CORP         string `header:"Cross-Origin-Resource-Policy"`
+func buildImageResponse(row store.BrandingImage, version, ifNoneMatch string) *platform.PublicAsset {
+	out := platform.NewPublicAsset(
+		row.ContentType,
+		row.Data,
+		row.Digest,
+		versionMatches(version, row.Digest),
+		ifNoneMatch,
+	)
 	// An SVG opened on its own is a page of the console's origin: it may
 	// run nothing.
-	Policy  string `header:"Content-Security-Policy"`
-	Sniffed string `header:"X-Content-Type-Options"`
-	Body    []byte
-}
-
-func buildImageResponse(row store.BrandingImage, version, ifNoneMatch string) *imageOut {
-	etag := fmt.Sprintf("%q", row.Digest)
-	cacheControl := revalidateCacheControl
-	if versionMatches(version, row.Digest) {
-		cacheControl = immutableCacheControl
-	}
-	out := &imageOut{
-		Status:       http.StatusOK,
-		ETag:         etag,
-		CacheControl: cacheControl,
-		Vary:         "Origin",
-		CORSOrigin:   "*",
-		CORP:         "cross-origin",
-		Policy:       svgCSP,
-		Sniffed:      "nosniff",
-	}
-	if etagMatches(ifNoneMatch, etag) {
-		out.Status = http.StatusNotModified
-		return out
-	}
-	out.ContentType = row.ContentType
-	out.Body = row.Data
-	return out
+	out.Policy = svgCSP
+	return &out
 }
 
 // kind reads what an image is from its bytes, not from what it is said to be.
@@ -335,7 +243,7 @@ func (b *Branding) routes(a *api.API) {
 	get := op(http.MethodGet, "/v1/branding/images/{name}", "get_branding_image")
 	get.Description = "An image of the branding. Public, since the sign-in page shows it; versioned requests (?v=<digest>) are cached immutably and support ETag/304 and cross-origin CDN delivery."
 	api.Register(a, get, api.Public,
-		func(ctx context.Context, r *api.Request, in *imageGetIn) (*imageOut, error) {
+		func(ctx context.Context, r *api.Request, in *imageGetIn) (*platform.PublicAsset, error) {
 			row, err := store.New(r.Tx).Image(ctx, in.Name)
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "no image %s", in.Name)

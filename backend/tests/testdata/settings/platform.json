@@ -7,6 +7,11 @@
         "title": "Announcement",
         "type": "string"
       },
+      "cdn_url": {
+        "description": "Optional CDN origin URL for public static assets such as branding images and user avatars, e.g. https://cdn.example.com; empty serves from the platform origin.",
+        "title": "Cdn Url",
+        "type": "string"
+      },
       "external_url": {
         "description": "Public URL of the web UI, e.g. https://idekube.example.org. Needed for single sign-on callbacks and to send visitors of a workspace to sign in.",
         "title": "External Url",
@@ -21,6 +26,7 @@
     "type": "object",
     "x-order": [
       "external_url",
+      "cdn_url",
       "site_name",
       "announcement"
     ]
@@ -28,6 +34,7 @@
   "title": "Platform",
   "value": {
     "announcement": "",
+    "cdn_url": "",
     "external_url": "",
     "site_name": "IDEKube"
   }

@@ -1143,6 +1143,7 @@ export default {
       platform: {
         site_name: 'Site name',
         external_url: 'External URL',
+        cdn_url: 'CDN origin URL',
         announcement: 'Announcement',
       },
       logging: {
@@ -1332,6 +1333,8 @@ export default {
       platform: {
         external_url:
           'Where people reach this console; single sign-on and workspace sign-in send them back here.',
+        cdn_url:
+          'Optional http:// or https:// origin URL for public static assets such as branding images and user avatars (e.g. https://cdn.example.com). Empty serves from the platform origin.',
         announcement: 'Shown on the sign-in page and above every page.',
       },
       logging: {

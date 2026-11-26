@@ -6,13 +6,12 @@ The Branding plugin dresses the platform as an installation's own: its name, the
 
 ## Name and colours
 
-The name is the platform's `site_name`, which titles the tab, the sidebar, the sign-in page and emails; the page edits it with the rest and provides a reset action to return it to the platform default (`IDEKube` or the deployment setting). The colours and optional CDN origin are the `branding` settings section:
+The name is the platform's `site_name`, which titles the tab, the sidebar, the sign-in page and emails; the page edits it with the rest and provides a reset action to return it to the platform default (`IDEKube` or the deployment setting). The colours are the `branding` settings section:
 
 | Field | Meaning |
 |---|---|
 | `primary` | The colour in the light theme, as `#rrggbb`; empty keeps the platform's. |
 | `primary_dark` | In the dark theme; empty lightens `primary`. |
-| `cdn_url` | Optional `http://` or `https://` CDN origin URL (without a trailing slash, e.g. `https://cdn.example.com`) used to prefix branding image URLs; empty serves directly from the platform origin. |
 
 Text on the colour is dark or white, whichever reads. The sign-in page's glow follows the colour too.
 
@@ -54,16 +53,16 @@ Setting and removing images is audited as `branding.image_set` and `branding.ima
 
 ## CDN distribution
 
-Images are stored in PostgreSQL and served publicly at `GET /v1/branding/images/<name>`, designed to act cleanly as a CDN origin:
+Images are stored in PostgreSQL and served publicly at `GET /v1/branding/images/<name>`, designed to act cleanly as a CDN origin alongside other platform public static assets (such as user avatars):
 
-- **Immutable versioned caching**: `/v1/meta` publishes versioned URLs (`/v1/branding/images/<name>?v=<digest>`, or `<cdn_url>/v1/branding/images/<name>?v=<digest>` when `cdn_url` is set). Requests whose `?v=` matches the current digest receive `Cache-Control: public, max-age=31536000, immutable`; unversioned or stale requests receive `Cache-Control: public, max-age=60, must-revalidate` so proxies never pin outdated assets forever.
+- **Immutable versioned caching**: `/v1/meta` publishes versioned URLs (`/v1/branding/images/<name>?v=<digest>`, or `<cdn_url>/v1/branding/images/<name>?v=<digest>` when `platform.cdn_url` is set). Requests whose `?v=` matches the current digest receive `Cache-Control: public, max-age=31536000, immutable`; unversioned or stale requests receive `Cache-Control: public, max-age=60, must-revalidate` so proxies never pin outdated assets forever.
 - **Conditional requests**: responses include a strong `ETag: "<sha256>"` and answer matching `If-None-Match` headers with `304 Not Modified`.
-- **Cross-origin headers**: responses include `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin` and `Vary: Origin` so CDN-served images work seamlessly in `<img>`, `<link rel="icon">` and cross-origin canvas operations.
+- **Cross-origin headers**: responses include `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, `Vary: Origin` and `X-Content-Type-Options: nosniff` so CDN-served images work seamlessly in `<img>`, `<link rel="icon">` and cross-origin canvas operations.
 
-Point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and the `v` query parameter in the cache key), then set `cdn_url` on the **Branding** page (or via `PATCH /v1/settings/branding`).
+Point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and the `v` query parameter in the cache key), then configure `cdn_url` under **Settings → Platform** (or via `PATCH /v1/settings/platform`; see [Runtime settings](../administration/settings.md#platform)).
 
 The browser keeps what it last showed and paints it before the page loads, so the platform's own colours and favicon do not flash at each visit.
 
 ## Turning it off
 
-The platform looks as it always does at once; the colours, CDN setting and images are kept for when it is turned on again.
+The platform looks as it always does at once; the colours and images are kept for when it is turned on again.

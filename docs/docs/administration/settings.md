@@ -65,8 +65,11 @@ Unknown fields in the deployment file or in a patch are ignored.
 | Field | Default | Meaning |
 |---|---|---|
 | `external_url` | `""` | Public URL of the web UI, for example `https://idekube.example.org`. Required for single sign-on callbacks and to send visitors of a workspace to sign in. |
+| `cdn_url` | `""` | Optional `http://` or `https://` CDN origin URL (without a trailing slash, e.g. `https://cdn.example.com`) used to prefix public static asset URLs such as branding images (`/v1/branding/images/*`) and user avatars (`/v1/users/*/avatar`). Empty serves them directly from the platform origin. |
 | `site_name` | `IDEKube` | Name shown by the UI. |
 | `announcement` | `""` | Text shown on the sign-in page. |
+
+When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and `/v1/users/*/avatar` with the `v` query parameter included in the cache key). Both public asset endpoints emit strong `ETag` / `304 Not Modified`, immutable `Cache-Control: public, max-age=31536000, immutable` on matching `?v=` requests (and `public, max-age=60, must-revalidate` for unversioned or stale requests), plus `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, `Vary: Origin` and `X-Content-Type-Options: nosniff`. Authenticated endpoints remain private and are never prefixed with `cdn_url`.
 
 ### `auth`
 

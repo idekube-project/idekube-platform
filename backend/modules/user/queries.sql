@@ -163,7 +163,10 @@ RETURNING *;
 DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2;
 
 -- name: GetAvatar :one
-SELECT image FROM avatars WHERE user_id = $1;
+SELECT a.image, u.avatar_version
+FROM avatars a
+JOIN users u ON u.id = a.user_id
+WHERE a.user_id = $1;
 
 -- name: SetAvatar :exec
 INSERT INTO avatars (user_id, image) VALUES ($1, $2)

@@ -246,7 +246,7 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			for i, row := range rows {
 				out[i] = Candidate{
 					ID: row.ID, Username: row.Username, DisplayName: row.DisplayName,
-					AvatarURL: user.AvatarURL(userstore.User{ID: row.ID, AvatarVersion: row.AvatarVersion}),
+					AvatarURL: user.AvatarURL(t.d.Settings, userstore.User{ID: row.ID, AvatarVersion: row.AvatarVersion}),
 				}
 			}
 			return api.Reply(out), err

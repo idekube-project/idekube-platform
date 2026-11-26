@@ -56,13 +56,9 @@ export default {
   siteNameReset: 'Site name reset to default.',
   remove: 'Remove the image',
   removed: 'Image removed.',
-  cdn: 'CDN distribution',
-  cdnHint:
-    'Accelerate branding images from a CDN origin with immutable content-hash caching and CORS support.',
-  cdnUrl: 'CDN origin URL',
-  cdnUrlHint:
-    'Optional http:// or https:// base URL (e.g. https://cdn.example.com). Empty serves from the platform origin.',
-  cdnReset: 'CDN URL reset to default.',
+  cdnTip:
+    'To accelerate branding images and avatars through a CDN, configure the CDN origin URL in',
+  platformSettings: 'Platform settings',
   audit: { image_set: 'Set a branding image', image_delete: 'Removed a branding image' },
   settings: {
     sections: { branding: 'Branding' },
@@ -70,13 +66,6 @@ export default {
       branding: {
         primary: 'Colour',
         primary_dark: 'Colour in the dark',
-        cdn_url: 'CDN origin URL',
-      },
-    },
-    hints: {
-      branding: {
-        cdn_url:
-          'Optional CDN origin URL for branding images (e.g. https://cdn.example.com); empty serves from the platform origin.',
       },
     },
   },

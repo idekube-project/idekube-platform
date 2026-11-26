@@ -373,7 +373,7 @@ func TestAuth_SSHKeysAreValidated(t *testing.T) {
 func TestAuth_AvatarsAreSquaredAndServed(t *testing.T) {
 	extended(t)
 	e := setup(t)
-	alice := e.alice()
+	admin, alice := e.admin(), e.alice()
 	img := image.NewRGBA(image.Rect(0, 0, 600, 400))
 	img.Set(10, 10, color.RGBA{R: 255, A: 255})
 	var buf bytes.Buffer
@@ -386,10 +386,36 @@ func TestAuth_AvatarsAreSquaredAndServed(t *testing.T) {
 	status, image, header := e.raw(http.MethodGet, served, nil, "", nil)
 	expect(t, status, http.StatusOK)
 	expect(t, header.Get("Content-Type"), "image/png")
+	expect(t, header.Get("Cache-Control"), "public, max-age=31536000, immutable")
+	expect(t, header.Get("Access-Control-Allow-Origin"), "*")
+	expect(t, header.Get("Cross-Origin-Resource-Policy"), "cross-origin")
+	expect(t, header.Get("Vary"), "Origin")
+	expect(t, header.Get("X-Content-Type-Options"), "nosniff")
+	etag := header.Get("ETag")
+	expect(t, strings.HasPrefix(etag, `"`), true, etag)
 	config, err := png.DecodeConfig(bytes.NewReader(image))
 	if err != nil || config.Width != 256 || config.Height != 256 {
 		t.Fatalf("got %v, %v", config, err)
 	}
+
+	// Unversioned or stale ?v= revalidates rather than caching immutably; matching ETag returns 304.
+	avatarBase, _, _ := strings.Cut(served, "?")
+	unversioned := e.GET(avatarBase, nil)
+	expect(t, unversioned.status, http.StatusOK)
+	expect(t, unversioned.header.Get("Cache-Control"), "public, max-age=60, must-revalidate")
+	stale := e.GET(avatarBase+"?v=999", nil)
+	expect(t, stale.status, http.StatusOK)
+	expect(t, stale.header.Get("Cache-Control"), "public, max-age=60, must-revalidate")
+	notModified := e.GET(served, headers{"If-None-Match": etag})
+	expect(t, notModified.status, http.StatusNotModified)
+	expect(t, notModified.header.Get("ETag"), etag)
+
+	// Platform CDN URL prefixes public avatar URLs.
+	cdnSet := e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": "https://cdn.example.com/"})
+	expect(t, cdnSet.status, http.StatusOK, cdnSet.body)
+	expect(t, e.GET("/v1/users/me", alice).get("avatar_url"), any("https://cdn.example.com"+served))
+	expect(t, e.PATCH("/v1/settings/platform", admin, map[string]any{"cdn_url": ""}).status, http.StatusOK)
+	expect(t, e.GET("/v1/users/me", alice).get("avatar_url"), any(served))
 
 	status, _, _ = e.raw(http.MethodPut, "/v1/users/me/avatar", alice, "image/png", []byte("not an image"))
 	expect(t, status, http.StatusUnprocessableEntity)

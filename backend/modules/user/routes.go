@@ -130,10 +130,10 @@ type UserBatch struct {
 }
 
 // outs describes accounts with their roles and personal teams.
-func outs(ctx context.Context, tx *db.Tx, actor *authz.Principal, users ...store.User) ([]UserOut, error) {
+func (u *Users) outs(ctx context.Context, tx *db.Tx, actor *authz.Principal, users ...store.User) ([]UserOut, error) {
 	ids := make([]uuid.UUID, len(users))
-	for i, u := range users {
-		ids[i] = u.ID
+	for i, user := range users {
+		ids[i] = user.ID
 	}
 	q := store.New(tx)
 	held, err := q.RolesOfUsers(ctx, ids)
@@ -153,33 +153,33 @@ func outs(ctx context.Context, tx *db.Tx, actor *authz.Principal, users ...store
 		personal[row.UserID] = &row.ID
 	}
 	out := make([]UserOut, len(users))
-	for i, u := range users {
+	for i, user := range users {
 		out[i] = UserOut{
-			ID: u.ID, Username: u.Username, Email: u.Email, DisplayName: u.DisplayName,
-			Roles: append([]string{}, roles[u.ID]...), Status: u.Status, Source: u.Source, CreatedAt: u.CreatedAt,
-			LastLoginAt: u.LastLoginAt, PersonalTeamID: personal[u.ID], AvatarURL: AvatarURL(u),
+			ID: user.ID, Username: user.Username, Email: user.Email, DisplayName: user.DisplayName,
+			Roles: append([]string{}, roles[user.ID]...), Status: user.Status, Source: user.Source, CreatedAt: user.CreatedAt,
+			LastLoginAt: user.LastLoginAt, PersonalTeamID: personal[user.ID], AvatarURL: AvatarURL(u.d.Settings, user),
 		}
 		if actor.Can(Write) {
-			out[i].Tags, out[i].Note = append([]string{}, u.Tags...), &u.Note
+			out[i].Tags, out[i].Note = append([]string{}, user.Tags...), &user.Note
 		}
 	}
 	return out, nil
 }
 
-func one(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*api.Body[UserOut], error) {
-	o, err := outs(ctx, tx, actor, u)
+func (u *Users) one(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) (*api.Body[UserOut], error) {
+	o, err := u.outs(ctx, tx, actor, user)
 	if err != nil {
 		return nil, err
 	}
 	return api.Reply(o[0]), nil
 }
 
-func me(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*api.Body[Me], error) {
-	o, err := outs(ctx, tx, &authz.Principal{}, u)
+func (u *Users) me(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User) (*api.Body[Me], error) {
+	o, err := u.outs(ctx, tx, &authz.Principal{}, user)
 	if err != nil {
 		return nil, err
 	}
-	principal, err := Principal(ctx, tx, u)
+	principal, err := Principal(ctx, tx, user)
 	if err != nil {
 		return nil, err
 	}
@@ -187,13 +187,13 @@ func me(ctx context.Context, tx *db.Tx, actor *authz.Principal, u store.User) (*
 	if actor != nil && len(actor.TokenScopes()) > 0 {
 		effective = principal.WithToken(actor.TokenPrefix, actor.TokenScopes())
 	}
-	mfa, err := MFAOf(ctx, tx, u)
+	mfa, err := MFAOf(ctx, tx, user)
 	if err != nil {
 		return nil, err
 	}
 	me := Me{
 		UserOut: o[0], Permissions: effective.Permissions(), TokenScopes: effective.TokenScopes(),
-		HasPassword: u.PasswordHash != nil, MFA: mfa, Locale: u.Locale,
+		HasPassword: user.PasswordHash != nil, MFA: mfa, Locale: user.Locale,
 	}
 	if by := actor.Impersonator; by != nil {
 		me.Impersonator = &ImpersonatorOut{ID: by.ID, Username: by.Username, Until: by.Until}
@@ -228,7 +228,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return me(ctx, r.Tx, r.Actor, user)
+			return u.me(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/users/me", "update_me"), api.Personal,
@@ -309,7 +309,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return me(ctx, r.Tx, r.Actor, updated)
+			return u.me(ctx, r.Tx, r.Actor, updated)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/users", "list_users"), api.Require(Read),
@@ -329,7 +329,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			items, err := outs(ctx, r.Tx, r.Actor, rows...)
+			items, err := u.outs(ctx, r.Tx, r.Actor, rows...)
 			return api.Reply(api.Page[UserOut]{Items: items, Total: total}), err
 		})
 
@@ -339,7 +339,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, r.Actor, user)
+			return u.one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/users/batch", "batch_users"), api.Require(Write),
@@ -385,7 +385,7 @@ func (u *Users) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, r.Actor, user)
+			return u.one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/users/{user_id}", "update_user"), api.Require(Write),
@@ -401,7 +401,7 @@ func (u *Users) routes(a *api.API) {
 			if user, err = u.Update(ctx, r.Tx, r.Actor, user, in.Body); err != nil {
 				return nil, err
 			}
-			return one(ctx, r.Tx, r.Actor, user)
+			return u.one(ctx, r.Tx, r.Actor, user)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/users/{user_id}/sign-in", "get_user_sign_in"), api.Require(Read),

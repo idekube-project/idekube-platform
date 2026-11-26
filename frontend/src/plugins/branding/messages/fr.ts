@@ -57,13 +57,9 @@ export default {
   siteNameReset: 'Le nom du site a été réinitialisé.',
   remove: 'Retirer l’image',
   removed: 'Image retirée.',
-  cdn: 'Distribution CDN',
-  cdnHint:
-    'Distribuez les images de marque via un CDN avec mise en cache immuable par empreinte et en-têtes CORS.',
-  cdnUrl: 'URL d’origine CDN',
-  cdnUrlHint:
-    'URL de base http:// ou https:// facultative (ex. https://cdn.example.com). Vide sert depuis l’origine de la plateforme.',
-  cdnReset: 'L’URL CDN a été réinitialisée.',
+  cdnTip:
+    'Pour distribuer les images de marque et les avatars via un CDN, configurez l’URL d’origine CDN dans',
+  platformSettings: 'Réglages de la plateforme',
   audit: {
     image_set: 'A défini une image de marque',
     image_delete: 'A retiré une image de marque',
@@ -74,13 +70,6 @@ export default {
       branding: {
         primary: 'Couleur',
         primary_dark: 'Couleur dans le sombre',
-        cdn_url: 'URL d’origine CDN',
-      },
-    },
-    hints: {
-      branding: {
-        cdn_url:
-          'URL CDN facultative pour les images de marque (ex. https://cdn.example.com) ; vide sert depuis la plateforme.',
       },
     },
   },

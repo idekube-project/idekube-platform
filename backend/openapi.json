@@ -19193,13 +19193,30 @@
     },
     "/v1/users/{user_id}/avatar": {
       "get": {
-        "description": "An account's avatar. Public, so that it can be an image source; the URL in the account carries a version.",
+        "description": "An account's avatar. Public, so that it can be an image source; versioned requests (?v=<version>) are cached immutably and support ETag/304 and cross-origin CDN delivery.",
         "operationId": "get_avatar",
         "parameters": [
           {
             "in": "path",
             "name": "user_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Avatar version from the user response; matching values receive immutable caching.",
+            "explode": false,
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "description": "Avatar version from the user response; matching values receive immutable caching.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
             "schema": {
               "type": "string"
             }
@@ -19217,12 +19234,42 @@
             },
             "description": "OK",
             "headers": {
+              "Access-Control-Allow-Origin": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Cache-Control": {
                 "schema": {
                   "type": "string"
                 }
               },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
                 "schema": {
                   "type": "string"
                 }

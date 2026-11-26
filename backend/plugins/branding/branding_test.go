@@ -19,6 +19,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/plugins/branding/store"
 )
@@ -208,48 +209,6 @@ func TestSanitizeSVG_RejectsMalformedOrNonSVG(t *testing.T) {
 	}
 }
 
-func TestSettingsCDNURL(t *testing.T) {
-	// NormalizeDoc trims whitespace and trailing slashes.
-	doc := Settings{}.NormalizeDoc(settings.Doc{"cdn_url": "  https://cdn.example.com/assets///  "})
-	if doc["cdn_url"] != "https://cdn.example.com/assets" {
-		t.Fatalf("normalized cdn_url = %q", doc["cdn_url"])
-	}
-
-	valid := []string{
-		"",
-		"https://cdn.example.com",
-		"http://cdn.local:8080",
-		"https://cdn.example.com/prefix",
-	}
-	for _, u := range valid {
-		if err := (Settings{CDNURL: u}).Validate(); err != nil {
-			t.Errorf("Validate(%q) unexpected error: %v", u, err)
-		}
-	}
-
-	invalid := []string{
-		"ftp://cdn.example.com",
-		"javascript:alert(1)",
-		"cdn.example.com",
-		"https://",
-		"https://user:pass@cdn.example.com",
-		"https://cdn.example.com?foo=bar",
-		"https://cdn.example.com#section",
-		"https://cdn.example.com/has space",
-		`https://cdn.example.com/a"b`,
-		`https://cdn.example.com/a'b`,
-		`https://cdn.example.com/a\b`,
-		"https://cdn.example.com/a)b",
-		"https://cdn.example.com/a(b",
-		"https://cdn.example.com/a<b>c",
-	}
-	for _, u := range invalid {
-		if err := (Settings{CDNURL: u}).Validate(); err == nil {
-			t.Errorf("Validate(%q) expected error", u)
-		}
-	}
-}
-
 func TestCDNOriginResponseAndHTTP304(t *testing.T) {
 	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	row := store.BrandingImage{
@@ -259,16 +218,22 @@ func TestCDNOriginResponseAndHTTP304(t *testing.T) {
 		Digest:      digest,
 	}
 
-	if got := imageURL("https://cdn.example.com", "logo", digest); got != "https://cdn.example.com/v1/branding/images/logo?v=0123456789abcdef" {
-		t.Fatalf("imageURL with CDN = %q", got)
+	cdnStore := settings.NewStore(nil, "")
+	if err := cdnStore.Register(settings.New("platform", "Platform", func() platform.Settings {
+		return platform.Settings{CDNURL: "https://cdn.example.com/"}
+	})); err != nil {
+		t.Fatal(err)
 	}
-	if got := imageURL("", "logo", digest); got != "/v1/branding/images/logo?v=0123456789abcdef" {
-		t.Fatalf("imageURL without CDN = %q", got)
+	if got := platform.AssetURL(cdnStore, imagePathOf("logo", digest)); got != "https://cdn.example.com/v1/branding/images/logo?v=0123456789abcdef" {
+		t.Fatalf("AssetURL with CDN = %q", got)
+	}
+	if got := platform.AssetURL(nil, imagePathOf("logo", digest)); got != "/v1/branding/images/logo?v=0123456789abcdef" {
+		t.Fatalf("AssetURL without CDN = %q", got)
 	}
 
 	a := api.New(nil, settings.NewStore(nil, ""), &apierr.Errors{}, "1")
 	api.Register(a, api.Operation(http.MethodGet, "/v1/branding/images/{name}", "get_branding_image", "branding"), api.Public,
-		func(_ context.Context, _ *api.Request, in *imageGetIn) (*imageOut, error) {
+		func(_ context.Context, _ *api.Request, in *imageGetIn) (*platform.PublicAsset, error) {
 			return buildImageResponse(row, in.Version, in.IfNoneMatch), nil
 		})
 	srv := httptest.NewServer(a.Mux)
@@ -300,7 +265,7 @@ func TestCDNOriginResponseAndHTTP304(t *testing.T) {
 	if hdr.Get("ETag") != `"`+digest+`"` {
 		t.Fatalf("ETag = %q", hdr.Get("ETag"))
 	}
-	if hdr.Get("Cache-Control") != immutableCacheControl {
+	if hdr.Get("Cache-Control") != platform.ImmutableCacheControl {
 		t.Fatalf("Cache-Control = %q", hdr.Get("Cache-Control"))
 	}
 	if hdr.Get("Access-Control-Allow-Origin") != "*" {
@@ -325,8 +290,8 @@ func TestCDNOriginResponseAndHTTP304(t *testing.T) {
 	// 2. Unversioned and stale ?v= receive short revalidating cache headers.
 	for _, path := range []string{"/v1/branding/images/logo", "/v1/branding/images/logo?v=stale00000000000"} {
 		_, h, _ := doGet(path, "")
-		if h.Get("Cache-Control") != revalidateCacheControl {
-			t.Fatalf("%s Cache-Control = %q, want %q", path, h.Get("Cache-Control"), revalidateCacheControl)
+		if h.Get("Cache-Control") != platform.RevalidateCacheControl {
+			t.Fatalf("%s Cache-Control = %q, want %q", path, h.Get("Cache-Control"), platform.RevalidateCacheControl)
 		}
 	}
 
@@ -342,7 +307,7 @@ func TestCDNOriginResponseAndHTTP304(t *testing.T) {
 		if h.Get("ETag") != `"`+digest+`"` {
 			t.Fatalf("304 ETag = %q", h.Get("ETag"))
 		}
-		if h.Get("Cache-Control") != immutableCacheControl {
+		if h.Get("Cache-Control") != platform.ImmutableCacheControl {
 			t.Fatalf("304 Cache-Control = %q", h.Get("Cache-Control"))
 		}
 	}
@@ -389,8 +354,15 @@ func TestSettingsGoldenMatchesSection(t *testing.T) {
 
 func TestBuildPublicExposesLogoTypeAndFaviconType(t *testing.T) {
 	digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	cdnStore := settings.NewStore(nil, "")
+	if err := cdnStore.Register(settings.New("platform", "Platform", func() platform.Settings {
+		return platform.Settings{CDNURL: "https://cdn.example.com/"}
+	})); err != nil {
+		t.Fatal(err)
+	}
 	got := buildPublic(
-		Settings{Primary: "#aa3300", PrimaryDark: "#ff9966", CDNURL: "https://cdn.example.com/"},
+		Settings{Primary: "#aa3300", PrimaryDark: "#ff9966"},
+		cdnStore,
 		[]store.VersionsRow{
 			{Name: "logo", ContentType: "image/svg+xml", Digest: digest},
 			{Name: "favicon", ContentType: "image/png", Digest: digest},
@@ -410,8 +382,14 @@ func TestBuildPublicExposesLogoTypeAndFaviconType(t *testing.T) {
 	if got.FaviconType != "image/png" {
 		t.Fatalf("FaviconType = %q, want image/png", got.FaviconType)
 	}
+	if got.LoginBackground != "https://cdn.example.com/v1/branding/images/login_background?v=0123456789abcdef" {
+		t.Fatalf("LoginBackground = %q", got.LoginBackground)
+	}
+	if got.Background != "https://cdn.example.com/v1/branding/images/background?v=0123456789abcdef" {
+		t.Fatalf("Background = %q", got.Background)
+	}
 
-	empty := buildPublic(Settings{}, nil)
+	empty := buildPublic(Settings{}, nil, nil)
 	if empty.LogoType != "" || empty.FaviconType != "" {
 		t.Fatalf("expected empty types when no images set, got logo=%q favicon=%q", empty.LogoType, empty.FaviconType)
 	}

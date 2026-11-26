@@ -1082,6 +1082,7 @@ export default {
       platform: {
         site_name: '站点名称',
         external_url: '外部访问地址',
+        cdn_url: 'CDN 加速域名',
         announcement: '公告',
       },
       logging: {
@@ -1269,6 +1270,8 @@ export default {
       },
       platform: {
         external_url: '用户访问本控制台的地址，单点登录和工作空间登录会跳转回这里。',
+        cdn_url:
+          '可选的 http:// 或 https:// 基础地址，用于分发品牌图片、用户头像等公开静态资源（如 https://cdn.example.com）；留空则由平台源站直接提供。',
         announcement: '显示在登录页和每个页面顶部。',
       },
       logging: {
