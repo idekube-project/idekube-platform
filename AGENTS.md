@@ -33,6 +33,7 @@ make hooks             # check commit messages before each commit, as CI does
 make images            # docker buildx bake, see docker-bake.hcl
 make minikube.up       # build, load and install the chart into minikube
 make e2e               # standard E2E suite against minikube (GROUP=<name>, TIER=extended)
+make docs.shots        # retake the docs' screenshots from minikube (SHOTS=<path>, UPDATE=all)
 ```
 
 `make gen` output is committed. CI fails when it is stale, so run it after

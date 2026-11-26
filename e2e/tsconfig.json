@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["playwright.config.ts", "lib", "specs"]
+  "include": ["playwright.config.ts", "shots.config.ts", "lib", "specs", "shots"]
 }

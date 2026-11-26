@@ -142,7 +142,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.accounts minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e
+.PHONY: minikube.network minikube.up minikube.accounts minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e docs.shots
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -213,3 +213,9 @@ minikube.delete: ## Delete the minikube node, a second worker's and their networ
 e2e: ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=standard|extended)
 	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \
 		GROUP=$(GROUP) TIER=$(TIER) pnpm exec playwright test $(SPECS)
+
+# SHOTS narrows to the pictures whose path under docs/docs matches, e.g.
+# SHOTS=using/; UPDATE=all retakes them even where they still match.
+docs.shots: ## Retake the documentation's screenshots from minikube (SHOTS=<path>, UPDATE=all)
+	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \
+		pnpm exec playwright test -c shots.config.ts $(if $(SHOTS),--grep '$(SHOTS)') $(if $(UPDATE),--update-snapshots=$(UPDATE))
