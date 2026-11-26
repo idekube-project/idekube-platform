@@ -2,45 +2,67 @@
   "name": "security",
   "schema": {
     "$defs": {
-      "Turnstile": {
+      "Captcha": {
         "properties": {
           "mode": {
-            "description": "When password sign-in asks for a challenge: never, after failed attempts, or always.",
+            "description": "When sign-in asks for a challenge: after failed attempts, or always.",
             "enum": [
-              "off",
               "failures",
               "always"
             ],
             "title": "Mode",
-            "type": "string"
-          },
-          "secret_key": {
-            "format": "password",
-            "title": "Secret Key",
             "type": "string",
-            "writeOnly": true,
             "x-when": {
-              "mode": [
-                "failures",
-                "always"
+              "provider": [
+                "turnstile"
               ]
             }
           },
-          "site_key": {
-            "title": "Site Key",
-            "type": "string",
+          "provider": {
+            "description": "Human verification provider; off disables challenges.",
+            "enum": [
+              "off",
+              "turnstile"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "turnstile": {
+            "$ref": "#/$defs/TurnstileConfig",
+            "description": "Cloudflare Turnstile keys.",
             "x-when": {
-              "mode": [
-                "failures",
-                "always"
+              "provider": [
+                "turnstile"
               ]
             }
           }
         },
-        "title": "Turnstile",
+        "title": "Captcha",
         "type": "object",
         "x-order": [
+          "provider",
           "mode",
+          "turnstile"
+        ]
+      },
+      "TurnstileConfig": {
+        "properties": {
+          "secret_key": {
+            "description": "Secret key used by the server to verify Turnstile responses.",
+            "format": "password",
+            "title": "Secret Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "site_key": {
+            "description": "Public site key from the Cloudflare Turnstile dashboard.",
+            "title": "Site Key",
+            "type": "string"
+          }
+        },
+        "title": "TurnstileConfig",
+        "type": "object",
+        "x-order": [
           "site_key",
           "secret_key"
         ]
@@ -48,7 +70,7 @@
     },
     "properties": {
       "account_failures": {
-        "description": "Failed passwords or codes for one account before it needs a challenge, or with Turnstile off waits.",
+        "description": "Failed passwords or codes for one account before it needs a challenge, or with human verification off waits.",
         "minimum": 1,
         "title": "Account Failures",
         "type": "integer"
@@ -66,11 +88,33 @@
         "type": "integer",
         "x-advanced": true
       },
+      "captcha": {
+        "$ref": "#/$defs/Captcha",
+        "description": "Human verification challenge for password sign-in, password reset, and device sign-in."
+      },
       "client_ip_header": {
-        "description": "Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy.",
+        "description": "Custom HTTP header set by the outermost proxy (do not use X-Forwarded-For here). Set it only if nothing can reach the ingress around that proxy.",
+        "pattern": "^([A-Za-z0-9-]+)?$",
+        "patternDescription": "an HTTP header name such as X-Client-IP",
         "title": "Client Ip Header",
         "type": "string",
-        "x-advanced": true
+        "x-when": {
+          "client_ip_source": [
+            "custom"
+          ]
+        }
+      },
+      "client_ip_source": {
+        "description": "How the client's IP address is read when a request arrives through a trusted proxy.",
+        "enum": [
+          "x_forwarded_for",
+          "cf_connecting_ip",
+          "x_real_ip",
+          "true_client_ip",
+          "custom"
+        ],
+        "title": "Client Ip Source",
+        "type": "string"
       },
       "credential_requests_per_minute": {
         "description": "Requests one token may make per minute. 0 does not limit.",
@@ -88,29 +132,26 @@
         "x-unit": "seconds"
       },
       "trusted_proxies": {
-        "description": "Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client.",
+        "description": "Networks (CIDR) of the proxies in front of the API; client address headers are trusted only when the peer belongs to one.",
         "items": {
           "type": "string"
         },
         "title": "Trusted Proxies",
-        "type": "array",
-        "x-advanced": true
-      },
-      "turnstile": {
-        "$ref": "#/$defs/Turnstile"
+        "type": "array"
       }
     },
     "title": "Settings",
     "type": "object",
     "x-order": [
-      "trusted_proxies",
+      "client_ip_source",
       "client_ip_header",
+      "trusted_proxies",
       "address_requests_per_minute",
       "credential_requests_per_minute",
       "account_failures",
       "address_failures",
       "failure_window_s",
-      "turnstile"
+      "captcha"
     ]
   },
   "title": "Security",
@@ -118,7 +159,16 @@
     "account_failures": 5,
     "address_failures": 30,
     "address_requests_per_minute": 3000,
+    "captcha": {
+      "mode": "failures",
+      "provider": "off",
+      "turnstile": {
+        "secret_key": "",
+        "site_key": ""
+      }
+    },
     "client_ip_header": "",
+    "client_ip_source": "x_forwarded_for",
     "credential_requests_per_minute": 600,
     "failure_window_s": 900,
     "trusted_proxies": [
@@ -128,11 +178,6 @@
       "127.0.0.0/8",
       "fc00::/7",
       "::1/128"
-    ],
-    "turnstile": {
-      "mode": "off",
-      "secret_key": "",
-      "site_key": ""
-    }
+    ]
   }
 }

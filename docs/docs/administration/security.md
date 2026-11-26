@@ -10,7 +10,7 @@ Limits and the audit log need the address of the real client, not of the ingress
 
 A pod of the cluster that reached the API directly would be a trusted proxy itself, and workspaces are pods of the cluster. The chart therefore gives the API servers a network policy that admits only the ingress controller (`networkPolicy.ingressNamespace`), the bundled worker's agents and the bundled Prometheus, and lets only the API servers reach PostgreSQL and Valkey; add other peers, such as your own Prometheus, under `networkPolicy.apiserverFrom`. Policies only hold where the cluster's network enforces them (see [Network](../administration/network.md#enforcement)): elsewhere, narrow `trusted_proxies` to the addresses of the ingress controller's pods. Valkey requires a password either way.
 
-Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies`, or set `security.client_ip_header` to the header it sets, for example `CF-Connecting-IP`. Set the header only if nothing can reach the ingress around that proxy: anyone who can is believed.
+Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies`, or set `security.client_ip_source` to a preset (`cf_connecting_ip`, `x_real_ip`, `true_client_ip`) or `custom` with `security.client_ip_header` (for example `Fly-Client-IP`; `X-Forwarded-For` is rejected as a custom header—use `x_forwarded_for` instead). Set a single-value header only if nothing can reach the ingress around that proxy: anyone who can is believed.
 
 ## Request rates
 
@@ -35,26 +35,28 @@ An address over its limit waits (`429`, `too_many_attempts`). An account over it
 
 An administrator sees on a user's page whether the account is blocked, and **Unblock sign-in** gives it its guesses back (`DELETE /v1/users/{user_id}/sign-in/failures`, recorded as `user.unblock`).
 
-## Cloudflare Turnstile
+## Human verification
 
-[Turnstile](https://developers.cloudflare.com/turnstile/) is Cloudflare's challenge that tells people from scripts, mostly without asking them anything. Create a widget for the platform's host name in the Cloudflare dashboard, then:
+Human verification protects password sign-in, password reset, and device sign-in against automated guessing. Providers are configured under `security.captcha`; [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) is supported first. Create a widget for the platform's host name in the Cloudflare dashboard, then:
 
 ```yaml title="values.yaml"
 settings:
   security:
-    turnstile:
-      mode: failures    # off, failures or always
-      site_key: 0x4AAAAAAA...
-      secret_key: 0x4AAAAAAA...
+    captcha:
+      provider: turnstile    # off or turnstile
+      mode: failures         # failures or always
+      turnstile:
+        site_key: 0x4AAAAAAA...
+        secret_key: 0x4AAAAAAA...
 ```
 
-| Mode | Password sign-in asks for a challenge |
+| Setting | Meaning |
 |---|---|
-| `off` | Never. Accounts guessed at wait instead. |
-| `failures` | Once the account has used its guesses. |
-| `always` | Every time. |
+| `provider: off` | Disabled. Accounts guessed at wait instead. |
+| `provider: turnstile` + `mode: failures` | Password sign-in asks for a challenge once the account has used its guesses. |
+| `provider: turnstile` + `mode: always` | Password sign-in, forgot-password, and device sign-in always ask for a challenge. |
 
-The API checks each token with Cloudflare, bound to the action `login`. When Cloudflare cannot be reached, the attempt is refused with `503` and `captcha_unavailable`: a challenge that cannot be checked was not passed. Sign-in through identity providers never asks for one. The sign-in page loads the widget from `challenges.cloudflare.com`, which browsers must be able to reach.
+The API checks each token with the configured provider, bound to the action (`login`, `forgot`, or `device`). When the verifier cannot be reached, the attempt is refused with `503` and `captcha_unavailable`: a challenge that cannot be checked was not passed. Sign-in through identity providers never asks for one. For Turnstile, the sign-in page loads the widget from `challenges.cloudflare.com`, which browsers must be able to reach.
 
 With `always`, a command-line client that starts a [device sign-in](../using/cli.md#sign-in) (`POST /v1/auth/device`) is asked for one too, bound to the action `device`. `idk login` cannot answer it: its users sign in with an API token they made (`idk login --token`).
 

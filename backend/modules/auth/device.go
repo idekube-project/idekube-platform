@@ -30,7 +30,7 @@ type DeviceStart struct {
 	Name          string            `json:"name" minLength:"1" maxLength:"128" doc:"Name given to the API token once approved."`
 	Scopes        []user.TokenScope `json:"scopes,omitempty" required:"false" maxItems:"64" doc:"Scopes requested for the token; empty asks for full access."`
 	ExpiresInDays *int              `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Requested lifetime of the token in days; null never expires."`
-	Captcha       string            `json:"captcha,omitempty" doc:"A Cloudflare Turnstile token, when required."`
+	Captcha       string            `json:"captcha,omitempty" doc:"A human verification token, when required."`
 }
 
 type DeviceChallenge struct {
@@ -115,7 +115,7 @@ func (a *Auth) deviceRoutes(r *api.API) {
 	start.Description = "Start a browser-assisted sign-in for a command-line or headless client."
 	api.Register(r, start, api.Public,
 		func(ctx context.Context, req *api.Request, in *struct{ Body DeviceStart }) (*api.Body[DeviceChallenge], error) {
-			if guard.Section.Of(a.d.Settings).Turnstile.Mode == "always" {
+			if guard.Section.Of(a.d.Settings).Captcha.EffectiveMode() == "always" {
 				if err := a.d.Guard.Challenge(ctx, in.Body.Captcha, api.ClientIP(ctx), "device"); err != nil {
 					return nil, err
 				}

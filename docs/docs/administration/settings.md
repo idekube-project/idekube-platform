@@ -182,12 +182,13 @@ The S3-compatible store plugins keep files in. See [Object storage](storage.md#o
 
 | Field | Default | Meaning |
 |---|---|---|
-| `trusted_proxies` | private ranges | Networks of the proxies in front of the API, followed through `X-Forwarded-For` to the client. |
-| `client_ip_header` | `""` | Header the outermost proxy sets to the client's address, e.g. `CF-Connecting-IP`. |
+| `client_ip_source` | `x_forwarded_for` | Where the client's address is read from behind trusted proxies: `x_forwarded_for`, `cf_connecting_ip`, `x_real_ip`, `true_client_ip`, or `custom`. |
+| `client_ip_header` | `""` | Custom HTTP header name when `client_ip_source` is `custom`, e.g. `Fly-Client-IP` (`X-Forwarded-For` is rejected). |
+| `trusted_proxies` | private ranges | Networks of the proxies in front of the API, honoured for client IP headers and `X-Forwarded-For`. |
 | `address_requests_per_minute` | `3000` | Requests per client address; `0` does not limit. |
 | `credential_requests_per_minute` | `600` | Requests per token; `0` does not limit. |
 | `account_failures`, `address_failures`, `failure_window_s` | `5`, `30`, `900` | Guesses of passwords and codes allowed per account and per address. |
-| `turnstile` | `mode: off` | Cloudflare Turnstile: `mode` (`off`, `failures`, `always`), `site_key`, `secret_key`. |
+| `captcha` | `provider: off` | Human verification: `provider` (`off`, `turnstile`), `mode` (`failures`, `always`), and provider settings such as `turnstile.site_key` and `turnstile.secret_key`. |
 
 See [Security](security.md).
 

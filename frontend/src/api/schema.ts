@@ -3485,7 +3485,7 @@ export interface components {
             name: string;
         };
         Credentials: {
-            /** @description A Cloudflare Turnstile token, when sign-in asks for one. */
+            /** @description A human verification token, when sign-in asks for one. */
             captcha?: string;
             password: string;
             username: string;
@@ -3586,7 +3586,7 @@ export interface components {
             user_code: string;
         };
         DeviceStart: {
-            /** @description A Cloudflare Turnstile token, when required. */
+            /** @description A human verification token, when required. */
             captcha?: string;
             /**
              * Format: int64
@@ -3663,7 +3663,7 @@ export interface components {
             kind: "workspace" | "volume";
         };
         Forgotten: {
-            /** @description A Cloudflare Turnstile token, when sign-in always asks for one. */
+            /** @description A human verification token, when sign-in always asks for one. */
             captcha?: string;
             /** @description The account's username or its email address. */
             login: string;
@@ -4095,6 +4095,13 @@ export interface components {
         /** @description Everything the UI needs before anyone is signed in. */
         Meta: {
             auth: {
+                captcha: {
+                    /** @enum {string} */
+                    mode: "off" | "failures" | "always";
+                    /** @enum {string} */
+                    provider: "off" | "turnstile";
+                    site_key: string;
+                };
                 password_login: boolean;
                 /** @description Whether a local account that forgot its password may be sent a link to set another. */
                 password_reset: boolean;
@@ -4102,11 +4109,6 @@ export interface components {
                     display_name: string;
                     name: string;
                 }[];
-                turnstile: {
-                    /** @enum {string} */
-                    mode: "off" | "failures" | "always";
-                    site_key: string;
-                };
             };
             branding?: {
                 /** @description Behind every page once signed in, veiled in the theme's background. */
@@ -15519,7 +15521,8 @@ export const meUpdateLocaleValues: ReadonlyArray<FlattenedDeepRequired<component
 export const memberAddRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberAdd"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const memberOutRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberOut"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MemberUpdate"]["role"]> = ["owner", "admin", "member", "viewer"];
-export const metaAuthTurnstileModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["turnstile"]["mode"]> = ["off", "failures", "always"];
+export const metaAuthCaptchaModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["captcha"]["mode"]> = ["off", "failures", "always"];
+export const metaAuthCaptchaProviderValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["captcha"]["provider"]> = ["off", "turnstile"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
 export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.disconnected", "workspace.max_runtime", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
 export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:manage", "workspace:read"];

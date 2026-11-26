@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -16,7 +17,7 @@ import (
 func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 	cfg := Section.Defaults()
 	for name, c := range map[string]struct {
-		peer, forwarded, header, headerValue, want string
+		peer, forwarded, source, header, headerName, headerValue, want string
 	}{
 		"direct":                {peer: "203.0.113.7:4000", want: "203.0.113.7"},
 		"a direct client lies":  {peer: "203.0.113.7:4000", forwarded: "1.1.1.1", want: "203.0.113.7"},
@@ -24,21 +25,27 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 		"spoofed on the left":   {peer: "10.0.0.5:4000", forwarded: "1.1.1.1, 203.0.113.7", want: "203.0.113.7"},
 		"two proxies":           {peer: "10.0.0.5:4000", forwarded: "203.0.113.7, 192.168.1.2", want: "203.0.113.7"},
 		"only proxies":          {peer: "10.0.0.5:4000", forwarded: "192.168.1.2", want: "192.168.1.2"},
-		"the outermost proxy":   {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", header: "CF-Connecting-IP", headerValue: "203.0.113.7", want: "203.0.113.7"},
-		"a header not believed": {peer: "203.0.113.9:4000", header: "CF-Connecting-IP", headerValue: "1.1.1.1", want: "203.0.113.9"},
+		"cloudflare preset":     {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "cf_connecting_ip", headerName: "CF-Connecting-IP", headerValue: "203.0.113.7", want: "203.0.113.7"},
+		"x-real-ip preset":      {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "x_real_ip", headerName: "X-Real-IP", headerValue: "203.0.113.8", want: "203.0.113.8"},
+		"true-client-ip preset": {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "true_client_ip", headerName: "True-Client-IP", headerValue: "203.0.113.9", want: "203.0.113.9"},
+		"custom header":         {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "custom", header: "Fly-Client-IP", headerName: "Fly-Client-IP", headerValue: "203.0.113.10", want: "203.0.113.10"},
+		"a header not believed": {peer: "203.0.113.9:4000", source: "cf_connecting_ip", headerName: "CF-Connecting-IP", headerValue: "1.1.1.1", want: "203.0.113.9"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			settings := cfg
-			settings.ClientIPHeader = c.header
-			r := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/meta", nil)
+			s := cfg
+			if c.source != "" {
+				s.ClientIPSource = c.source
+			}
+			s.ClientIPHeader = c.header
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
 			r.RemoteAddr = c.peer
 			if c.forwarded != "" {
 				r.Header.Set("X-Forwarded-For", c.forwarded)
 			}
-			if c.header != "" {
-				r.Header.Set(c.header, c.headerValue)
+			if c.headerName != "" {
+				r.Header.Set(c.headerName, c.headerValue)
 			}
-			if got := clientIP(r, settings); got != c.want {
+			if got := clientIP(r, s); got != c.want {
 				t.Errorf("got %s, want %s", got, c.want)
 			}
 		})
@@ -52,9 +59,90 @@ func TestSettingsCatchWhatTheSchemaCannot(t *testing.T) {
 		t.Error("an address is not a network")
 	}
 	s = Section.Defaults()
-	s.Turnstile.Mode = "failures"
+	s.Captcha.Provider = "turnstile"
+	s.Captcha.Mode = "failures"
 	if s.Validate() == nil {
 		t.Error("a challenge needs its keys")
+	}
+	s = Section.Defaults()
+	s.ClientIPSource = "custom"
+	if s.Validate() == nil {
+		t.Error("custom client IP source requires a header name")
+	}
+	s = Section.Defaults()
+	s.ClientIPSource = "custom"
+	s.ClientIPHeader = "X-Forwarded-For"
+	if s.Validate() == nil {
+		t.Error("custom client IP header must reject X-Forwarded-For")
+	}
+	s = Section.Defaults()
+	s.ClientIPSource = "custom"
+	s.ClientIPHeader = "Bad Header"
+	if s.Validate() == nil {
+		t.Error("custom client IP header must reject invalid characters")
+	}
+	s = Section.Defaults()
+	s.ClientIPSource = "custom"
+	s.ClientIPHeader = "Fly-Client-IP"
+	if err := s.Validate(); err != nil {
+		t.Errorf("valid custom header rejected: %v", err)
+	}
+}
+
+func TestLegacySecuritySettingsMigrate(t *testing.T) {
+	raw := []byte(`{
+		"client_ip_header": "CF-Connecting-IP",
+		"turnstile": {"mode": "always", "site_key": "site-1", "secret_key": "sec-1"}
+	}`)
+	s := Section.Defaults()
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("unmarshal legacy settings: %v", err)
+	}
+	if s.ClientIPSource != "cf_connecting_ip" || s.ClientIPHeader != "" {
+		t.Fatalf("client IP migration got source=%q header=%q", s.ClientIPSource, s.ClientIPHeader)
+	}
+	if s.Captcha.Provider != "turnstile" || s.Captcha.Mode != "always" ||
+		s.Captcha.Turnstile.SiteKey != "site-1" || s.Captcha.Turnstile.SecretKey != "sec-1" {
+		t.Fatalf("captcha migration got %+v", s.Captcha)
+	}
+
+	rawCustom := []byte(`{"client_ip_header": "Fly-Client-IP", "turnstile": {"mode": "off"}}`)
+	s2 := Section.Defaults()
+	if err := json.Unmarshal(rawCustom, &s2); err != nil {
+		t.Fatalf("unmarshal legacy custom header: %v", err)
+	}
+	if s2.ClientIPSource != "custom" || s2.ClientIPHeader != "Fly-Client-IP" {
+		t.Fatalf("custom header migration got source=%q header=%q", s2.ClientIPSource, s2.ClientIPHeader)
+	}
+	if s2.Captcha.Provider != "off" || s2.Captcha.EffectiveMode() != "off" {
+		t.Fatalf("legacy off mode got %+v", s2.Captcha)
+	}
+}
+
+func TestChallengeDispatchesToRegisteredProvider(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	sec := settings.New(Section.Name(), Section.Title(), func() Settings {
+		s := Section.Defaults()
+		s.Captcha = Captcha{Provider: "custom", Mode: "always"}
+		return s
+	})
+	if err := store.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(nil, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotToken, gotAddr, gotAction string
+	g.RegisterCaptcha("custom", CaptchaVerifierFunc(func(_ context.Context, _ Captcha, token, address, action string) error {
+		gotToken, gotAddr, gotAction = token, address, action
+		return nil
+	}))
+	if err := g.Challenge(t.Context(), "tok", "203.0.113.1", "login"); err != nil {
+		t.Fatalf("Challenge failed: %v", err)
+	}
+	if gotToken != "tok" || gotAddr != "203.0.113.1" || gotAction != "login" {
+		t.Fatalf("verifier received (%q, %q, %q)", gotToken, gotAddr, gotAction)
 	}
 }
 

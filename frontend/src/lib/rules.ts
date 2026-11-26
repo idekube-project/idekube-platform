@@ -28,6 +28,7 @@ export const forms: Record<string, string> = {
   '^https?://\\S+$': 'url',
   '^[^\\s~^:?*\\[\\\\]*$': 'gitRef',
   '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$': 'relativePath',
+  '^([A-Za-z0-9-]+)?$': 'httpHeader',
 }
 
 /** The rules of the strings that forms name by hand. */

@@ -100,7 +100,7 @@ type Tokens struct {
 type Credentials struct {
 	Username string `json:"username" maxLength:"256"`
 	Password string `json:"password" maxLength:"1024"`
-	Captcha  string `json:"captcha,omitempty" doc:"A Cloudflare Turnstile token, when sign-in asks for one."`
+	Captcha  string `json:"captcha,omitempty" doc:"A human verification token, when sign-in asks for one."`
 }
 
 type RefreshRequest struct {
@@ -186,10 +186,10 @@ func activeUser(ctx context.Context, tx *db.Tx, id string) (store.User, error) {
 
 // login checks a password. Every attempt takes one of the account's guesses
 // first; only a complete sign-in, second factor included, gives them back.
-// Accounts guessed at too often wait, or with Turnstile solve a challenge.
+// Accounts guessed at too often wait, or with human verification solve a challenge.
 func (a *Auth) login(ctx context.Context, tx *db.Tx, in Credentials) (LoginResult, error) {
 	username, password, address := in.Username, in.Password, api.ClientIP(ctx)
-	mode := guard.Section.Of(a.d.Settings).Turnstile.Mode
+	mode := guard.Section.Of(a.d.Settings).Captcha.EffectiveMode()
 	challenged := mode == "always" || mode == "failures" && in.Captcha != ""
 	if challenged {
 		if err := a.d.Guard.Challenge(ctx, in.Captcha, address, "login"); err != nil {
@@ -418,7 +418,7 @@ func (a *Auth) Module() *module.Module {
 type Public struct {
 	PasswordLogin bool            `json:"password_login"`
 	Providers     []LoginProvider `json:"providers"`
-	Turnstile     Turnstile       `json:"turnstile" doc:"When password sign-in asks for a Cloudflare Turnstile challenge."`
+	Captcha       Captcha         `json:"captcha" doc:"Human verification settings for password sign-in, password reset, and device sign-in."`
 	PasswordReset bool            `json:"password_reset" doc:"Whether a local account that forgot its password may be sent a link to set another."`
 }
 
@@ -427,15 +427,20 @@ type LoginProvider struct {
 	DisplayName string `json:"display_name"`
 }
 
-type Turnstile struct {
-	Mode    string `json:"mode" enum:"off,failures,always"`
-	SiteKey string `json:"site_key"`
+type Captcha struct {
+	Provider string `json:"provider" enum:"off,turnstile"`
+	Mode     string `json:"mode" enum:"off,failures,always"`
+	SiteKey  string `json:"site_key"`
 }
 
 func (a *Auth) public(context.Context, db.DBTX) (Public, error) {
-	s, challenge := Section.Of(a.d.Settings), guard.Section.Of(a.d.Settings).Turnstile
-	out := Public{PasswordLogin: s.PasswordLogin, Providers: make([]LoginProvider, len(s.Providers)),
-		Turnstile: Turnstile{Mode: challenge.Mode, SiteKey: challenge.SiteKey}, PasswordReset: a.resets()}
+	s, challenge := Section.Of(a.d.Settings), guard.Section.Of(a.d.Settings).Captcha
+	out := Public{
+		PasswordLogin: s.PasswordLogin,
+		Providers:     make([]LoginProvider, len(s.Providers)),
+		Captcha:       Captcha{Provider: challenge.Provider, Mode: challenge.EffectiveMode(), SiteKey: challenge.SiteKey()},
+		PasswordReset: a.resets(),
+	}
 	for i, p := range s.Providers {
 		out.Providers[i] = LoginProvider{Name: p.Name, DisplayName: cmp.Or(p.DisplayName, p.Name)}
 	}

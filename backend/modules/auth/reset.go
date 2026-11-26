@@ -39,7 +39,7 @@ const (
 
 type Forgotten struct {
 	Login   string `json:"login" minLength:"1" maxLength:"254" doc:"The account's username or its email address."`
-	Captcha string `json:"captcha,omitempty" required:"false" doc:"A Cloudflare Turnstile token, when sign-in always asks for one."`
+	Captcha string `json:"captcha,omitempty" required:"false" doc:"A human verification token, when sign-in always asks for one."`
 }
 
 type PasswordReset struct {
@@ -70,7 +70,7 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 	if !a.resets() {
 		return apierr.New(http.StatusUnprocessableEntity, "password_reset_off", "passwords are not reset by email here: ask an administrator")
 	}
-	if guard.Section.Of(a.d.Settings).Turnstile.Mode == "always" {
+	if guard.Section.Of(a.d.Settings).Captcha.EffectiveMode() == "always" {
 		if err := a.d.Guard.Challenge(ctx, in.Captcha, api.ClientIP(ctx), "forgot"); err != nil {
 			return err
 		}

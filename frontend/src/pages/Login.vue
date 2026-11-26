@@ -13,7 +13,7 @@ import Avatar from '@/components/profile/Avatar.vue'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { metaQuery } from '@/api/query'
 import AuthShell from '@/components/AuthShell.vue'
-import Turnstile from '@/components/Turnstile.vue'
+import Captcha from '@/components/Captcha.vue'
 import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
 import { Input } from '@/components/ui/input'
@@ -30,15 +30,16 @@ const next = computed(() => safeNext(route.query.next))
 watchEffect(() => signedIn.value && router.replace(next.value))
 
 const credentials = reactive({ username: '', password: '', captcha: '' })
-// Turnstile is shown always, or once the server asks for it after failed attempts.
+// Human verification is shown always, or once the server asks for it after failed attempts.
 const asked = ref(false)
-const turnstile = useTemplateRef<InstanceType<typeof Turnstile>>('turnstile')
+const captcha = useTemplateRef<InstanceType<typeof Captcha>>('captcha')
 const challenged = computed(
   () =>
-    meta.value?.auth.turnstile.mode === 'always' ||
-    (meta.value?.auth.turnstile.mode === 'failures' && asked.value),
+    meta.value?.auth.captcha.provider !== 'off' &&
+    (meta.value?.auth.captcha.mode === 'always' ||
+      (meta.value?.auth.captcha.mode === 'failures' && asked.value)),
 )
-const turnstileFailed = ref(false)
+const captchaFailed = ref(false)
 const challenge = ref<Schemas['MFAChallenge']>()
 const login = useMutation({
   mutationFn: () => unwrap(api.POST('/v1/auth/login', { body: credentials })),
@@ -46,7 +47,7 @@ const login = useMutation({
     if (failure instanceof ApiError && failure.code.startsWith('captcha_')) asked.value = true
   },
   // A token is good for one attempt.
-  onSettled: () => turnstile.value?.reset(),
+  onSettled: () => captcha.value?.reset(),
   onSuccess: (result) => {
     if (result.tokens) setTokens(result.tokens)
     else {
@@ -207,14 +208,15 @@ const providerUrl = (name: string) =>
         />
       </FormField>
       <template v-if="challenged && meta">
-        <Turnstile
-          ref="turnstile"
+        <Captcha
+          ref="captcha"
           v-model="credentials.captcha"
-          :site-key="meta.auth.turnstile.site_key"
+          :provider="meta.auth.captcha.provider"
+          :site-key="meta.auth.captcha.site_key"
           action="login"
-          @failed="turnstileFailed = true"
+          @failed="captchaFailed = true"
         />
-        <p v-if="turnstileFailed" class="text-destructive text-xs">
+        <p v-if="captchaFailed" class="text-destructive text-xs">
           {{ t('auth.challengeFailed') }}
         </p>
       </template>

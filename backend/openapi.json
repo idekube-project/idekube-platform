@@ -1622,7 +1622,7 @@
         "additionalProperties": false,
         "properties": {
           "captcha": {
-            "description": "A Cloudflare Turnstile token, when sign-in asks for one.",
+            "description": "A human verification token, when sign-in asks for one.",
             "type": "string"
           },
           "password": {
@@ -1924,7 +1924,7 @@
         "additionalProperties": false,
         "properties": {
           "captcha": {
-            "description": "A Cloudflare Turnstile token, when required.",
+            "description": "A human verification token, when required.",
             "type": "string"
           },
           "expires_in_days": {
@@ -2180,7 +2180,7 @@
         "additionalProperties": false,
         "properties": {
           "captcha": {
-            "description": "A Cloudflare Turnstile token, when sign-in always asks for one.",
+            "description": "A human verification token, when sign-in always asks for one.",
             "type": "string"
           },
           "login": {
@@ -3498,6 +3498,35 @@
           "auth": {
             "additionalProperties": false,
             "properties": {
+              "captcha": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "off",
+                      "failures",
+                      "always"
+                    ],
+                    "type": "string"
+                  },
+                  "provider": {
+                    "enum": [
+                      "off",
+                      "turnstile"
+                    ],
+                    "type": "string"
+                  },
+                  "site_key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "mode",
+                  "site_key"
+                ],
+                "type": "object"
+              },
               "password_login": {
                 "type": "boolean"
               },
@@ -3523,33 +3552,12 @@
                   "type": "object"
                 },
                 "type": "array"
-              },
-              "turnstile": {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "enum": [
-                      "off",
-                      "failures",
-                      "always"
-                    ],
-                    "type": "string"
-                  },
-                  "site_key": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "mode",
-                  "site_key"
-                ],
-                "type": "object"
               }
             },
             "required": [
               "password_login",
               "providers",
-              "turnstile",
+              "captcha",
               "password_reset"
             ],
             "type": "object"

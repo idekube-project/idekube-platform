@@ -55,6 +55,8 @@ export default {
       url: 'Une adresse http:// ou https://.',
       gitRef: 'Une branche ou une étiquette, sans espace ni ~ ^ : ? * [ \\.',
       relativePath: 'Un chemin relatif de lettres, chiffres et . _ -, ses parties séparées par /.',
+      httpHeader:
+        'Un nom d’en-tête HTTP composé de lettres, chiffres et tirets, p. ex. X-Client-IP.',
       other: 'Pas dans la forme attendue.',
     },
     basics: 'Général',
@@ -1156,16 +1158,21 @@ export default {
         },
       },
       security: {
+        client_ip_source: 'Source de l’adresse IP cliente',
+        client_ip_header: 'En-tête IP client personnalisé',
+        trusted_proxies: 'Proxys de confiance',
         account_failures: 'Échecs par compte',
         address_failures: 'Échecs par adresse',
-        turnstile: 'Cloudflare Turnstile',
-        trusted_proxies: 'Proxys de confiance',
-        client_ip_header: 'En-tête de l’adresse cliente',
         address_requests_per_minute: 'Requêtes par adresse et minute',
         credential_requests_per_minute: 'Requêtes par jeton et minute',
         failure_window_s: 'Compter les échecs pendant',
-        Turnstile: {
-          mode: 'Défi',
+        captcha: 'Vérification humaine',
+        Captcha: {
+          provider: 'Fournisseur',
+          mode: 'Quand demander un défi',
+          turnstile: 'Cloudflare Turnstile',
+        },
+        TurnstileConfig: {
           site_key: 'Clé du site',
           secret_key: 'Clé secrète',
         },
@@ -1322,13 +1329,18 @@ export default {
         },
       },
       security: {
+        client_ip_source:
+          'Choisissez comment l’API lit l’IP cliente derrière les proxys de confiance. N’utilisez un en-tête à valeur unique que si rien ne peut contourner ce proxy.',
+        client_ip_header:
+          'Nom d’en-tête HTTP personnalisé posé par le proxy le plus externe (p. ex. Fly-Client-IP). N’indiquez pas X-Forwarded-For ici.',
+        trusted_proxies:
+          'Réseaux (CIDR) des proxys devant l’API ; les en-têtes d’IP cliente ne sont crus que depuis ces pairs.',
         account_failures: 'Ensuite le compte doit passer un défi, ou attendre.',
         address_failures: 'Ensuite l’adresse attend.',
-        trusted_proxies: 'Réseaux (CIDR) des proxys placés devant l’API.',
-        client_ip_header:
-          'Où le proxy le plus externe met l’adresse du client, p. ex. CF-Connecting-IP ; vide suit X-Forwarded-For.',
         address_requests_per_minute: '0 ne limite pas.',
         credential_requests_per_minute: '0 ne limite pas.',
+        captcha:
+          'Protège la connexion par mot de passe, la réinitialisation du mot de passe et la connexion d’appareil.',
       },
       access: {
         session_ttl_s:
@@ -1430,9 +1442,19 @@ export default {
         },
       },
       security: {
-        Turnstile: {
+        client_ip_source: {
+          x_forwarded_for: 'X-Forwarded-For (parcourir les proxys de confiance)',
+          cf_connecting_ip: 'Cloudflare (CF-Connecting-IP)',
+          x_real_ip: 'Nginx / proxy inverse (X-Real-IP)',
+          true_client_ip: 'Akamai / Cloudflare Enterprise (True-Client-IP)',
+          custom: 'En-tête HTTP personnalisé',
+        },
+        Captcha: {
+          provider: {
+            off: 'Désactivé',
+            turnstile: 'Cloudflare Turnstile',
+          },
           mode: {
-            off: 'Jamais',
             failures: 'Après des échecs',
             always: 'Toujours',
           },

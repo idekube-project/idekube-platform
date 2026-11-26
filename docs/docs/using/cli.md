@@ -21,7 +21,7 @@ idk login https://idekube.example.org
 - `--scopes workspaces:write,volumes:read` asks for a token limited to those scopes; without it, the token has full access.
 - `--days` sets how long it lasts, 90 days unless you say otherwise; `0` never expires.
 - `--no-browser` only prints the page's address, for a machine without a browser.
-- `--token idk_…` signs in with a token you made yourself. It is the only way when the platform asks for a [challenge](../administration/security.md#cloudflare-turnstile) at every sign-in, which a terminal cannot answer.
+- `--token idk_…` signs in with a token you made yourself. It is the only way when the platform asks for a [challenge](../administration/security.md#human-verification) at every sign-in, which a terminal cannot answer.
 
 Each installation you sign in to is a context, named after its host and kept in `idekube/config.json` in your user configuration directory (`~/.config` on Linux), or in the file `IDEKUBE_CONFIG` names. `idk context ls` lists the contexts and `idk context use <name>` switches between them. `idk logout` forgets the current one; its token works until you delete it, on the Developer tab or with `idk token rm`. The flags `--url`, `--token`, `--context` and `--team`, or `IDEKUBE_URL`, `IDEKUBE_TOKEN`, `IDEKUBE_CONTEXT` and `IDEKUBE_TEAM`, take the place of what the context holds, in a CI job for example.
 

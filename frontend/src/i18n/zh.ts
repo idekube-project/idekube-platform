@@ -53,6 +53,7 @@ export default {
       url: '须为 http:// 或 https:// 开头的地址。',
       gitRef: '须为分支或标签名，不含空格和 ~ ^ : ? * [ \\。',
       relativePath: '须为相对路径，由字母、数字和 . _ - 组成，用 / 分隔。',
+      httpHeader: '须为 HTTP 请求头名称，由字母、数字和连字符组成，例如 X-Client-IP。',
       other: '格式不符合要求。',
     },
     basics: '基本信息',
@@ -1081,16 +1082,21 @@ export default {
         },
       },
       security: {
+        client_ip_source: '客户端 IP 来源',
+        client_ip_header: '自定义客户端 IP 请求头',
+        trusted_proxies: '可信代理',
         account_failures: '每个账号允许失败次数',
         address_failures: '每个地址允许失败次数',
-        turnstile: 'Cloudflare Turnstile 人机验证',
-        trusted_proxies: '可信代理',
-        client_ip_header: '客户端地址请求头',
         address_requests_per_minute: '每个地址每分钟请求数',
         credential_requests_per_minute: '每个令牌每分钟请求数',
         failure_window_s: '失败计数窗口',
-        Turnstile: {
-          mode: '何时验证',
+        captcha: '人机验证',
+        Captcha: {
+          provider: '验证服务商',
+          mode: '触发策略',
+          turnstile: 'Cloudflare Turnstile',
+        },
+        TurnstileConfig: {
           site_key: '站点密钥',
           secret_key: '私钥',
         },
@@ -1244,13 +1250,17 @@ export default {
         },
       },
       security: {
+        client_ip_source:
+          '选择在可信代理后读取客户端 IP 的方式。仅当流量无法绕过最外层代理直达入口时，才应选用单值代理请求头。',
+        client_ip_header:
+          '最外层代理写入客户端 IP 的自定义请求头名称（例如 Fly-Client-IP），请勿填写 X-Forwarded-For。',
+        trusted_proxies:
+          '位于 API 前面的代理所在网段（CIDR）；仅对来自这些网段的请求信任客户端 IP 请求头。',
         account_failures: '超过后需要人机验证，或等待。',
         address_failures: '超过后该地址需要等待。',
-        trusted_proxies: '位于 API 前面的代理所在网段（CIDR）。',
-        client_ip_header:
-          '最外层代理写入客户端地址的请求头，例如 CF-Connecting-IP；留空则按 X-Forwarded-For。',
         address_requests_per_minute: '0 表示不限制。',
         credential_requests_per_minute: '0 表示不限制。',
+        captcha: '为密码登录、找回密码和设备登录提供人机验证保护。',
       },
       access: {
         session_ttl_s: '打开的工作空间在要求重新登录前保持可用的时长。',
@@ -1346,9 +1356,19 @@ export default {
         },
       },
       security: {
-        Turnstile: {
+        client_ip_source: {
+          x_forwarded_for: 'X-Forwarded-For（按可信代理逐跳解析）',
+          cf_connecting_ip: 'Cloudflare（CF-Connecting-IP）',
+          x_real_ip: 'Nginx / 反向代理（X-Real-IP）',
+          true_client_ip: 'Akamai / Cloudflare Enterprise（True-Client-IP）',
+          custom: '自定义 HTTP 请求头',
+        },
+        Captcha: {
+          provider: {
+            off: '关闭',
+            turnstile: 'Cloudflare Turnstile',
+          },
           mode: {
-            off: '从不',
             failures: '失败之后',
             always: '始终',
           },

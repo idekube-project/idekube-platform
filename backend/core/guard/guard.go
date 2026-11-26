@@ -1,8 +1,8 @@
 // Package guard defends the API against floods and guessing: it tells the
 // client's address behind proxies, limits request rates per address and per
 // credential, slows password and code guessing per account and per address,
-// and checks Cloudflare Turnstile challenges. Counters live in Valkey, so
-// every replica enforces the same limits.
+// and checks human verification challenges (e.g. Cloudflare Turnstile).
+// Counters live in Valkey, so every replica enforces the same limits.
 package guard
 
 import (
@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -32,23 +33,147 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
-type Turnstile struct {
-	Mode      string          `json:"mode" enum:"off,failures,always" doc:"When password sign-in asks for a challenge: never, after failed attempts, or always."`
-	SiteKey   string          `json:"site_key" when:"mode=failures|always"`
-	SecretKey settings.Secret `json:"secret_key" when:"mode=failures|always"`
+// TurnstileConfig holds Cloudflare Turnstile credentials.
+type TurnstileConfig struct {
+	SiteKey   string          `json:"site_key" doc:"Public site key from the Cloudflare Turnstile dashboard."`
+	SecretKey settings.Secret `json:"secret_key" doc:"Secret key used by the server to verify Turnstile responses."`
+}
+
+// Captcha configures human verification challenges across supported providers.
+type Captcha struct {
+	Provider  string          `json:"provider" enum:"off,turnstile" doc:"Human verification provider; off disables challenges."`
+	Mode      string          `json:"mode" enum:"failures,always" when:"provider=turnstile" doc:"When sign-in asks for a challenge: after failed attempts, or always."`
+	Turnstile TurnstileConfig `json:"turnstile" when:"provider=turnstile" doc:"Cloudflare Turnstile keys."`
+}
+
+// Active reports whether a human verification provider is enabled.
+func (c Captcha) Active() bool { return c.Provider != "" && c.Provider != "off" }
+
+// EffectiveMode returns "off" when no provider is active, otherwise "failures" or "always".
+func (c Captcha) EffectiveMode() string {
+	if !c.Active() {
+		return "off"
+	}
+	if c.Mode == "" {
+		return "failures"
+	}
+	return c.Mode
+}
+
+// SiteKey returns the public site key for the active provider.
+func (c Captcha) SiteKey() string {
+	switch c.Provider {
+	case "turnstile":
+		return c.Turnstile.SiteKey
+	default:
+		return ""
+	}
 }
 
 type Settings struct {
-	TrustedProxies []string `json:"trusted_proxies" advanced:"true" doc:"Networks (CIDR) of the proxies in front of the API; X-Forwarded-For is followed through them to the client."`
-	ClientIPHeader string   `json:"client_ip_header" advanced:"true" doc:"Header in which the outermost proxy puts the client's address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For. Set it only if nothing can reach the ingress around that proxy."`
+	ClientIPSource string   `json:"client_ip_source" enum:"x_forwarded_for,cf_connecting_ip,x_real_ip,true_client_ip,custom" doc:"How the client's IP address is read when a request arrives through a trusted proxy."`
+	ClientIPHeader string   `json:"client_ip_header" when:"client_ip_source=custom" pattern:"^([A-Za-z0-9-]+)?$" patternDescription:"an HTTP header name such as X-Client-IP" doc:"Custom HTTP header set by the outermost proxy (do not use X-Forwarded-For here). Set it only if nothing can reach the ingress around that proxy."`
+	TrustedProxies []string `json:"trusted_proxies" doc:"Networks (CIDR) of the proxies in front of the API; client address headers are trusted only when the peer belongs to one."`
 	// Request rates, per minute; 0 does not limit.
 	AddressRequests    int `json:"address_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
 	CredentialRequests int `json:"credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
 	// Guessing: failed passwords and codes within FailureWindowS.
-	AccountFailures int       `json:"account_failures" minimum:"1" doc:"Failed passwords or codes for one account before it needs a challenge, or with Turnstile off waits."`
-	AddressFailures int       `json:"address_failures" minimum:"1" doc:"Failed passwords or codes from one address before it waits."`
-	FailureWindowS  int       `json:"failure_window_s" unit:"seconds" advanced:"true" minimum:"60" doc:"Failures count for this long; afterwards one more attempt is allowed every window divided by the limit."`
-	Turnstile       Turnstile `json:"turnstile"`
+	AccountFailures int     `json:"account_failures" minimum:"1" doc:"Failed passwords or codes for one account before it needs a challenge, or with human verification off waits."`
+	AddressFailures int     `json:"address_failures" minimum:"1" doc:"Failed passwords or codes from one address before it waits."`
+	FailureWindowS  int     `json:"failure_window_s" unit:"seconds" advanced:"true" minimum:"60" doc:"Failures count for this long; afterwards one more attempt is allowed every window divided by the limit."`
+	Captcha         Captcha `json:"captcha" doc:"Human verification challenge for password sign-in, password reset, and device sign-in."`
+}
+
+var clientIPSourceHeaders = map[string]string{
+	"cf_connecting_ip": "CF-Connecting-IP",
+	"x_real_ip":        "X-Real-IP",
+	"true_client_ip":   "True-Client-IP",
+}
+
+func validHeaderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeDoc migrates legacy security settings (top-level turnstile and bare
+// client_ip_header) into the current schema before unmasking or decoding.
+func (Settings) NormalizeDoc(doc settings.Doc) settings.Doc {
+	if doc == nil {
+		return nil
+	}
+	out := maps.Clone(doc)
+	if raw, ok := out["turnstile"]; ok {
+		if _, hasCaptcha := out["captcha"]; !hasCaptcha {
+			if legacy, ok := raw.(settings.Doc); ok {
+				mode, _ := legacy["mode"].(string)
+				siteKey, _ := legacy["site_key"].(string)
+				secretKey, _ := legacy["secret_key"].(string)
+				provider, effectiveMode := "off", "failures"
+				if mode == "failures" || mode == "always" {
+					provider, effectiveMode = "turnstile", mode
+				}
+				out["captcha"] = settings.Doc{
+					"provider": provider,
+					"mode":     effectiveMode,
+					"turnstile": settings.Doc{
+						"site_key":   siteKey,
+						"secret_key": secretKey,
+					},
+				}
+			}
+		}
+		delete(out, "turnstile")
+	}
+	if raw, ok := out["client_ip_header"]; ok {
+		if _, hasSource := out["client_ip_source"]; !hasSource {
+			if header, ok := raw.(string); ok {
+				trimmed := strings.TrimSpace(header)
+				switch strings.ToLower(trimmed) {
+				case "", "x-forwarded-for":
+					out["client_ip_source"] = "x_forwarded_for"
+					out["client_ip_header"] = ""
+				case "cf-connecting-ip":
+					out["client_ip_source"] = "cf_connecting_ip"
+					out["client_ip_header"] = ""
+				case "x-real-ip":
+					out["client_ip_source"] = "x_real_ip"
+					out["client_ip_header"] = ""
+				case "true-client-ip":
+					out["client_ip_source"] = "true_client_ip"
+					out["client_ip_header"] = ""
+				default:
+					out["client_ip_source"] = "custom"
+					out["client_ip_header"] = trimmed
+				}
+			}
+		}
+	}
+	return out
+}
+
+// UnmarshalJSON migrates legacy turnstile and client_ip_header JSON configs on load.
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	var doc settings.Doc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	if doc == nil {
+		return nil
+	}
+	normalized, err := json.Marshal(Settings{}.NormalizeDoc(doc))
+	if err != nil {
+		return err
+	}
+	type plain Settings
+	return json.Unmarshal(normalized, (*plain)(s))
 }
 
 func (s Settings) Validate() error {
@@ -57,19 +182,42 @@ func (s Settings) Validate() error {
 			return fmt.Errorf("trusted_proxies: %q is not a network such as 10.0.0.0/8", network)
 		}
 	}
-	if s.Turnstile.Mode != "off" && (s.Turnstile.SiteKey == "" || s.Turnstile.SecretKey == "") {
-		return errors.New("turnstile: a site key and a secret key are needed unless mode is off")
+	if s.ClientIPSource == "custom" {
+		hdr := strings.TrimSpace(s.ClientIPHeader)
+		if hdr == "" {
+			return errors.New("client_ip_header: header name is required when client_ip_source is custom")
+		}
+		if !validHeaderName(hdr) {
+			return fmt.Errorf("client_ip_header: %q is not a valid HTTP header name", hdr)
+		}
+		if strings.EqualFold(hdr, "X-Forwarded-For") {
+			return errors.New("client_ip_header: select x_forwarded_for as client_ip_source instead of setting X-Forwarded-For")
+		}
+	}
+	if s.Captcha.Active() {
+		if s.Captcha.Mode != "failures" && s.Captcha.Mode != "always" {
+			return fmt.Errorf("captcha.mode: must be failures or always, got %q", s.Captcha.Mode)
+		}
+		switch s.Captcha.Provider {
+		case "turnstile":
+			if s.Captcha.Turnstile.SiteKey == "" || s.Captcha.Turnstile.SecretKey == "" {
+				return errors.New("captcha.turnstile: a site key and a secret key are needed when Cloudflare Turnstile is enabled")
+			}
+		default:
+			return fmt.Errorf("captcha.provider: unknown provider %q", s.Captcha.Provider)
+		}
 	}
 	return nil
 }
 
 var Section = settings.New("security", "Security", func() Settings {
 	return Settings{
+		ClientIPSource: "x_forwarded_for",
 		// Clusters reach the API through private addresses.
 		TrustedProxies:  []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128"},
 		AddressRequests: 3000, CredentialRequests: 600,
 		AccountFailures: 5, AddressFailures: 30, FailureWindowS: 900,
-		Turnstile: Turnstile{Mode: "off"},
+		Captcha: Captcha{Provider: "off", Mode: "failures"},
 	}
 })
 
@@ -125,6 +273,17 @@ func isTrustedAddr(addr string, trusted []netip.Prefix) bool {
 	return false
 }
 
+func effectiveClientIPHeader(cfg Settings) string {
+	switch cfg.ClientIPSource {
+	case "", "x_forwarded_for":
+		return ""
+	case "custom":
+		return strings.TrimSpace(cfg.ClientIPHeader)
+	default:
+		return clientIPSourceHeaders[cfg.ClientIPSource]
+	}
+}
+
 func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -133,8 +292,8 @@ func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string 
 	if !isTrustedAddr(peer, trusted) {
 		return peer
 	}
-	if cfg.ClientIPHeader != "" {
-		if client := strings.TrimSpace(r.Header.Get(cfg.ClientIPHeader)); client != "" {
+	if header := effectiveClientIPHeader(cfg); header != "" {
+		if client := strings.TrimSpace(r.Header.Get(header)); client != "" {
 			return client
 		}
 	}
@@ -157,11 +316,24 @@ func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string 
 	return client
 }
 
+// CaptchaVerifier checks a solved human-verification response for one provider.
+type CaptchaVerifier interface {
+	Verify(ctx context.Context, cfg Captcha, token, address, action string) error
+}
+
+// CaptchaVerifierFunc adapts a function to CaptchaVerifier.
+type CaptchaVerifierFunc func(ctx context.Context, cfg Captcha, token, address, action string) error
+
+func (f CaptchaVerifierFunc) Verify(ctx context.Context, cfg Captcha, token, address, action string) error {
+	return f(ctx, cfg, token, address, action)
+}
+
 // Guard holds the counters; without Valkey it limits nothing.
 type Guard struct {
-	limiter valkeylimiter.RateLimiterClient
-	store   *settings.Store
-	trusted atomic.Pointer[trustedCache]
+	limiter          valkeylimiter.RateLimiterClient
+	store            *settings.Store
+	trusted          atomic.Pointer[trustedCache]
+	captchaProviders map[string]CaptchaVerifier
 	// Where Turnstile tokens are verified; replaced in tests.
 	TurnstileURL string
 	HTTP         *http.Client
@@ -175,6 +347,9 @@ func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 		HTTP:         &http.Client{Timeout: 10 * time.Second},
 		log:          logging.For("guard"),
 	}
+	g.captchaProviders = map[string]CaptchaVerifier{
+		"turnstile": CaptchaVerifierFunc(g.verifyTurnstile),
+	}
 	if b == nil {
 		return g, nil
 	}
@@ -186,6 +361,14 @@ func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	})
 	g.limiter = limiter
 	return g, err
+}
+
+// RegisterCaptcha registers a human-verification provider verifier; called at setup only.
+func (g *Guard) RegisterCaptcha(provider string, verifier CaptchaVerifier) {
+	if g.captchaProviders == nil {
+		g.captchaProviders = map[string]CaptchaVerifier{}
+	}
+	g.captchaProviders[provider] = verifier
 }
 
 func digest(value string) string {
@@ -358,15 +541,25 @@ func (g *Guard) Busy(ctx context.Context, account string) (bool, error) {
 	return err == nil && !result.Allowed, err
 }
 
-// Challenge checks a Cloudflare Turnstile token solved for action. Turnstile
-// being unreachable refuses the attempt: a challenge that cannot be checked
-// was not passed.
+// Challenge checks a human-verification token solved for action using the
+// configured provider. An unreachable verifier refuses the attempt: a
+// challenge that cannot be checked was not passed.
 func (g *Guard) Challenge(ctx context.Context, token, address, action string) error {
 	if token == "" {
 		return apierr.BadRequest("captcha_required", "solve the challenge first")
 	}
+	cfg := Section.Of(g.store).Captcha
+	verifier, ok := g.captchaProviders[cfg.Provider]
+	if !ok {
+		g.log.WarnContext(ctx, "captcha provider unavailable", "provider", cfg.Provider)
+		return apierr.New(http.StatusServiceUnavailable, "captcha_unavailable", "the challenge cannot be checked now; try again later")
+	}
+	return verifier.Verify(ctx, cfg, token, address, action)
+}
+
+func (g *Guard) verifyTurnstile(ctx context.Context, cfg Captcha, token, address, action string) error {
 	form := url.Values{
-		"secret":   {string(Section.Of(g.store).Turnstile.SecretKey)},
+		"secret":   {string(cfg.Turnstile.SecretKey)},
 		"response": {token},
 		"remoteip": {address},
 	}

@@ -53,6 +53,7 @@ export default {
       url: 'An http:// or https:// address.',
       gitRef: 'A branch or tag, without spaces or ~ ^ : ? * [ \\.',
       relativePath: 'A relative path of letters, digits and . _ -, parts split by /.',
+      httpHeader: 'An HTTP header name of letters, digits and hyphens, e.g. X-Client-IP.',
       other: 'Not in the form expected.',
     },
     basics: 'Basics',
@@ -1133,16 +1134,21 @@ export default {
         },
       },
       security: {
+        client_ip_source: 'Client IP address source',
+        client_ip_header: 'Custom client IP header',
+        trusted_proxies: 'Trusted proxies',
         account_failures: 'Failed attempts per account',
         address_failures: 'Failed attempts per address',
-        turnstile: 'Cloudflare Turnstile',
-        trusted_proxies: 'Trusted proxies',
-        client_ip_header: 'Client address header',
         address_requests_per_minute: 'Requests per address and minute',
         credential_requests_per_minute: 'Requests per token and minute',
         failure_window_s: 'Count failures for',
-        Turnstile: {
-          mode: 'Challenge',
+        captcha: 'Human verification',
+        Captcha: {
+          provider: 'Provider',
+          mode: 'When to challenge',
+          turnstile: 'Cloudflare Turnstile',
+        },
+        TurnstileConfig: {
           site_key: 'Site key',
           secret_key: 'Secret key',
         },
@@ -1298,13 +1304,18 @@ export default {
         },
       },
       security: {
+        client_ip_source:
+          'Choose how the API reads the client’s IP behind trusted proxies. Use a single-value proxy header only if nothing can bypass that proxy.',
+        client_ip_header:
+          'Custom HTTP header name set by the outermost proxy (e.g. Fly-Client-IP). Do not enter X-Forwarded-For here.',
+        trusted_proxies:
+          'Networks (CIDR) of proxies in front of the API; client IP headers are only honoured from these peers.',
         account_failures: 'Then the account needs a challenge, or waits.',
         address_failures: 'Then the address waits.',
-        trusted_proxies: 'Networks (CIDR) of the proxies in front of the API.',
-        client_ip_header:
-          'Where the outermost proxy puts the client’s address, e.g. CF-Connecting-IP; empty follows X-Forwarded-For.',
         address_requests_per_minute: '0 does not limit.',
         credential_requests_per_minute: '0 does not limit.',
+        captcha:
+          'Protect password sign-in, password reset, and device sign-in against automated attacks.',
       },
       access: {
         session_ttl_s: 'How long an opened workspace stays open before asking to sign in again.',
@@ -1403,9 +1414,19 @@ export default {
         },
       },
       security: {
-        Turnstile: {
+        client_ip_source: {
+          x_forwarded_for: 'X-Forwarded-For (walk trusted proxies)',
+          cf_connecting_ip: 'Cloudflare (CF-Connecting-IP)',
+          x_real_ip: 'Nginx / reverse proxy (X-Real-IP)',
+          true_client_ip: 'Akamai / Cloudflare Enterprise (True-Client-IP)',
+          custom: 'Custom HTTP header',
+        },
+        Captcha: {
+          provider: {
+            off: 'Disabled',
+            turnstile: 'Cloudflare Turnstile',
+          },
           mode: {
-            off: 'Never',
             failures: 'After failed attempts',
             always: 'Always',
           },

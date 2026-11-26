@@ -112,7 +112,11 @@ func (e *env) turnstile(mode string) {
 	e.app.Deps.Guard.TurnstileURL = server.URL
 	e.security(map[string]any{
 		"account_failures": 2,
-		"turnstile":        map[string]any{"mode": mode, "site_key": "site", "secret_key": "secret"},
+		"captcha": map[string]any{
+			"provider":  "turnstile",
+			"mode":      mode,
+			"turnstile": map[string]any{"site_key": "site", "secret_key": "secret"},
+		},
 	})
 }
 
@@ -120,7 +124,10 @@ func TestAuth_AccountGuessedAtIsChallengedInstead(t *testing.T) {
 	e := setup(t)
 	e.alice()
 	e.turnstile("failures")
-	expect(t, e.GET("/v1/meta", nil).get("auth", "turnstile", "site_key").(string), "site")
+	meta := e.GET("/v1/meta", nil)
+	expect(t, meta.get("auth", "captcha", "provider").(string), "turnstile")
+	expect(t, meta.get("auth", "captcha", "mode").(string), "failures")
+	expect(t, meta.get("auth", "captcha", "site_key").(string), "site")
 	for range 2 {
 		expect(t, e.POST("/v1/auth/login", nil, login("alice", "wrong")).status, http.StatusUnauthorized)
 	}

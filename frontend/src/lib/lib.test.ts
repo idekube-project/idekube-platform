@@ -137,5 +137,9 @@ describe('rules', () => {
     expect(violation('a'.repeat(64), rules.label)).toBe(t('form.tooLong', { n: 63 }))
     expect(violation('ada.admin@lab', rules.username)).toBeUndefined()
     expect(violation('/data dir', rules.absolutePath)).toBe(t('form.rules.absolutePath'))
+    expect(violation('Fly-Client-IP', { pattern: '^([A-Za-z0-9-]+)?$' })).toBeUndefined()
+    expect(violation('Bad Header', { pattern: '^([A-Za-z0-9-]+)?$' })).toBe(
+      t('form.rules.httpHeader'),
+    )
   })
 })
