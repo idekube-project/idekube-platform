@@ -199,6 +199,22 @@ type WorkerUpdate struct {
 	Overrides *map[string]any `json:"overrides,omitempty" nullable:"true" doc:"Replaces every override; {} inherits all the worker settings."`
 }
 
+type WorkerResume struct {
+	State *string `json:"state,omitempty" nullable:"true" enum:"active,cordoned" doc:"Scheduling state after resuming; defaults to active."`
+}
+
+func resolveResumeState(in *WorkerResume) (string, error) {
+	if in == nil || in.State == nil {
+		return "active", nil
+	}
+	switch *in.State {
+	case "active", "cordoned":
+		return *in.State, nil
+	default:
+		return "", apierr.Invalid("resume state must be 'active' or 'cordoned'")
+	}
+}
+
 type WorkerPath struct {
 	WorkerID uuid.UUID `path:"worker_id"`
 }
@@ -507,8 +523,18 @@ func (w *Workers) routes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/resume", "resume_worker"), api.Require(Manage),
-		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[WorkerOut], error) {
+	resume := op(http.MethodPost, "/v1/workers/{worker_id}/resume", "resume_worker")
+	resume.Description = "Release a worker from maintenance into active or cordoned state (defaults to active)."
+	api.Register(a, resume, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Body *WorkerResume
+		},
+		) (*api.Body[WorkerOut], error) {
+			targetState, err := resolveResumeState(in.Body)
+			if err != nil {
+				return nil, err
+			}
 			q := store.New(r.Tx)
 			row, err := q.LockWorker(ctx, in.WorkerID)
 			if db.IsNotFound(err) {
@@ -527,13 +553,13 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := q.Resume(ctx, row.ID); err != nil {
+			if _, err := q.Resume(ctx, store.ResumeParams{ID: row.ID, State: targetState}); err != nil {
 				return nil, err
 			}
 			r.Tx.OnCommit(func(context.Context) { w.invalidateState() })
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.resume", row.ID.String(),
-				audit.Detail{"name": row.Name, "reason": row.MaintenanceReason, "epoch": epoch}); err != nil {
+				audit.Detail{"name": row.Name, "state": targetState, "reason": row.MaintenanceReason, "epoch": epoch}); err != nil {
 				return nil, err
 			}
 			resumed, err := w.find(ctx, r.Tx, row.ID)

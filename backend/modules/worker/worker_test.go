@@ -337,3 +337,36 @@ func TestRunDrainTransitionsAndFailureEscape(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveResumeState(t *testing.T) {
+	str := func(s string) *string { return &s }
+
+	cases := []struct {
+		name    string
+		in      *WorkerResume
+		want    string
+		wantErr bool
+	}{
+		{name: "nil body defaults to active", in: nil, want: "active"},
+		{name: "nil state defaults to active", in: &WorkerResume{}, want: "active"},
+		{name: "active", in: &WorkerResume{State: str("active")}, want: "active"},
+		{name: "cordoned", in: &WorkerResume{State: str("cordoned")}, want: "cordoned"},
+		{name: "empty string rejected", in: &WorkerResume{State: str("")}, wantErr: true},
+		{name: "maintenance rejected", in: &WorkerResume{State: str("maintenance")}, wantErr: true},
+		{name: "draining rejected", in: &WorkerResume{State: str("draining")}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveResumeState(tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolveResumeState(%+v) = %q, want error", tc.in, got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("resolveResumeState(%+v) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+			}
+		})
+	}
+}

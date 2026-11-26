@@ -7893,6 +7893,23 @@
         ],
         "type": "object"
       },
+      "WorkerResume": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "description": "Scheduling state after resuming; defaults to active.",
+            "enum": [
+              "active",
+              "cordoned"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "WorkerUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -20667,6 +20684,7 @@
     },
     "/v1/workers/{worker_id}/resume": {
       "post": {
+        "description": "Release a worker from maintenance into active or cordoned state (defaults to active).",
         "operationId": "resume_worker",
         "parameters": [
           {
@@ -20678,6 +20696,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerResume"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

@@ -137,7 +137,7 @@ UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
 UPDATE workers SET state = 'maintenance', maintenance_reason = @reason WHERE id = @id AND state <> 'maintenance';
 
 -- name: Resume :one
-UPDATE workers SET state = 'active', maintenance_reason = '', drain_status = '{}', resumed_at = now() WHERE id = @id RETURNING *;
+UPDATE workers SET state = @state, maintenance_reason = '', drain_status = '{}', resumed_at = now() WHERE id = @id RETURNING *;
 
 -- name: StartDrain :one
 UPDATE workers SET state = 'draining', drain_status = @drain_status

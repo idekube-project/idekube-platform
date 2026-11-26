@@ -890,11 +890,16 @@ func (q *Queries) ReportStrangers(ctx context.Context, arg ReportStrangersParams
 }
 
 const resume = `-- name: Resume :one
-UPDATE workers SET state = 'active', maintenance_reason = '', drain_status = '{}', resumed_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status
+UPDATE workers SET state = $1, maintenance_reason = '', drain_status = '{}', resumed_at = now() WHERE id = $2 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status
 `
 
-func (q *Queries) Resume(ctx context.Context, id uuid.UUID) (Worker, error) {
-	row := q.db.QueryRow(ctx, resume, id)
+type ResumeParams struct {
+	State string
+	ID    uuid.UUID
+}
+
+func (q *Queries) Resume(ctx context.Context, arg ResumeParams) (Worker, error) {
+	row := q.db.QueryRow(ctx, resume, arg.State, arg.ID)
 	var i Worker
 	err := row.Scan(
 		&i.ID,

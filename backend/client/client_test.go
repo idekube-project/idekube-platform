@@ -103,3 +103,54 @@ func TestSidecarReadFileTruncationAndTokenReuse(t *testing.T) {
 		t.Fatalf("expected cached workspace token reuse, got %d mints", tokenMints.Load())
 	}
 }
+
+func TestResumeWorkerAndResumeWorkerTo(t *testing.T) {
+	t.Parallel()
+	id := uuid.New()
+	var seenBodies []string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workers/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != id.String() {
+			http.NotFound(w, r)
+			return
+		}
+		var raw map[string]any
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		state := "active"
+		if raw == nil {
+			seenBodies = append(seenBodies, "<empty>")
+		} else {
+			encoded, _ := json.Marshal(raw)
+			seenBodies = append(seenBodies, string(encoded))
+			if s, ok := raw["state"].(string); ok {
+				state = s
+			}
+		}
+		_ = json.NewEncoder(w).Encode(Worker{ID: id, Name: "remote", State: state})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
+
+	w1, err := c.ResumeWorker(t.Context(), id)
+	if err != nil || w1.State != "active" {
+		t.Fatalf("ResumeWorker = (%+v, %v)", w1, err)
+	}
+	w2, err := c.ResumeWorkerTo(t.Context(), id, "cordoned")
+	if err != nil || w2.State != "cordoned" {
+		t.Fatalf("ResumeWorkerTo(cordoned) = (%+v, %v)", w2, err)
+	}
+	w3, err := c.ResumeWorkerTo(t.Context(), id, "active")
+	if err != nil || w3.State != "active" {
+		t.Fatalf("ResumeWorkerTo(active) = (%+v, %v)", w3, err)
+	}
+	want := []string{"<empty>", `{"state":"cordoned"}`, `{"state":"active"}`}
+	if strings.Join(seenBodies, "|") != strings.Join(want, "|") {
+		t.Fatalf("seen bodies = %v, want %v", seenBodies, want)
+	}
+}

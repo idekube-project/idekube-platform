@@ -1723,12 +1723,22 @@ export default {
     removed: 'Worker removed',
     rotated: 'Token rotated',
     resume: 'Resume',
+    resumeActive: 'Resume as active',
+    resumeCordoned: 'Resume as cordoned',
     resumed: 'Worker resumed',
+    resumedCordoned: 'Worker resumed as cordoned',
     resumeTitle: 'Resume {name}?',
     resumeBody:
       'Its agents take the control plane’s state from now on, and what differs in the cluster is reconciled to it: what was created since a restored backup may be stopped or removed. Resume once the database is right.',
+    resumeTarget: 'State after resume',
+    resumeActiveHint:
+      'Existing workspaces and volumes resume reconciling, and the worker accepts new placements.',
+    resumeCordonedHint:
+      'Existing workspaces and volumes resume reconciling, while the worker stays cordoned and accepts no new workspaces or volumes.',
     maintenanceHint:
       'In maintenance the worker is held as it is: its agents apply and remove nothing, and its workspaces go on running.',
+    maintenanceSchedulingHint:
+      'Leaving maintenance requires resuming the worker: choose Active or Cordoned to confirm.',
     maintenanceByHand: 'Put in maintenance by an administrator.',
     agents: 'Agents',
     agentsHint: 'Each agent of the worker of the last day, by its pod.',

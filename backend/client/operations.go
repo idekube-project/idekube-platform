@@ -499,9 +499,18 @@ func (c *Client) UpdateWorker(ctx context.Context, id uuid.UUID, patch map[strin
 	return DoJSON[Worker](ctx, c, http.MethodPatch, "/v1/workers/"+id.String(), nil, patch)
 }
 
-// ResumeWorker resumes a worker held in maintenance.
+// ResumeWorker resumes a worker held in maintenance into the active state.
 func (c *Client) ResumeWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
-	return DoJSON[Worker](ctx, c, http.MethodPost, "/v1/workers/"+id.String()+"/resume", nil, nil)
+	return c.ResumeWorkerTo(ctx, id, "")
+}
+
+// ResumeWorkerTo resumes a worker held in maintenance into the given state ("active" or "cordoned"; empty defaults to "active").
+func (c *Client) ResumeWorkerTo(ctx context.Context, id uuid.UUID, state string) (Worker, error) {
+	var body any
+	if state != "" {
+		body = map[string]string{"state": state}
+	}
+	return DoJSON[Worker](ctx, c, http.MethodPost, "/v1/workers/"+id.String()+"/resume", nil, body)
 }
 
 // RotateWorkerToken rotates or revokes a worker's connection token.

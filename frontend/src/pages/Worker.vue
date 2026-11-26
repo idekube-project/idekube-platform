@@ -2,6 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import {
   ArrowLeft,
+  Ban,
   ChevronRight,
   CircleAlert,
   KeyRound,
@@ -65,6 +66,7 @@ const connected = computed(() => worker.value?.agents.filter((a) => a.connected)
 const gone = computed(() => worker.value?.agents.filter((a) => !a.connected) ?? [])
 
 const scheduling = ref({ state: 'active', weight: 1 as number | null })
+const statePickerKey = ref(0)
 const overrides = ref<Record<string, unknown>>({})
 watch(
   () => worker.value?.id,
@@ -75,6 +77,12 @@ watch(
   },
   { immediate: true },
 )
+watch(
+  () => worker.value?.state,
+  (state) => {
+    if (state) scheduling.value.state = state
+  },
+)
 
 const update = useAction(
   (body: Record<string, unknown>) =>
@@ -83,6 +91,13 @@ const update = useAction(
     ),
   { invalidate: ['workers'], success: () => t('worker.saved') },
 )
+function saveScheduling() {
+  const body: Record<string, unknown> = { weight: scheduling.value.weight }
+  if (worker.value?.state !== 'maintenance') {
+    body.state = scheduling.value.state
+  }
+  update.mutate(body)
+}
 const fieldText = useSettingsText().fieldText(() => 'worker')
 
 const installing = ref(false)
@@ -112,20 +127,39 @@ async function rotateToken(revoke: boolean) {
   })
 }
 
+type ResumeState = 'active' | 'cordoned'
+const resuming = ref(false)
+const resumeTarget = ref<ResumeState>('active')
 const resume = useAction(
-  () =>
+  (state: ResumeState) =>
     unwrap(
-      api.POST('/v1/workers/{worker_id}/resume', { params: { path: { worker_id: id.value } } }),
+      api.POST('/v1/workers/{worker_id}/resume', {
+        params: { path: { worker_id: id.value } },
+        body: { state },
+      }),
     ),
-  { invalidate: ['workers'], success: () => t('worker.resumed') },
+  {
+    invalidate: ['workers'],
+    success: (state) => (state === 'cordoned' ? t('worker.resumedCordoned') : t('worker.resumed')),
+    done: () => {
+      resuming.value = false
+    },
+  },
 )
-async function resumeWorker() {
-  const ok = await confirm({
-    title: t('worker.resumeTitle', { name: worker.value?.title || worker.value?.name }),
-    body: t('worker.resumeBody'),
-    action: t('worker.resume'),
-  })
-  if (ok) resume.mutate()
+function openResume(target: ResumeState) {
+  resumeTarget.value = target
+  resuming.value = true
+}
+function onStateSelect(next: string) {
+  if (worker.value?.state === 'maintenance') {
+    if (next === 'active' || next === 'cordoned') {
+      openResume(next)
+    }
+    // Reset Segmented back to maintenance: leaving maintenance goes through resume confirmation.
+    statePickerKey.value++
+    return
+  }
+  scheduling.value.state = next
 }
 const held = computed(
   () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
@@ -288,8 +322,19 @@ const remove = useAction(
           >
             <LogOut aria-hidden="true" />{{ t('worker.drain') }}
           </Button>
-          <Button variant="outline" :loading="resume.isPending.value" @click="resumeWorker">
-            <Play aria-hidden="true" />{{ t('worker.resume') }}
+          <Button
+            variant="outline"
+            :loading="resume.isPending.value && resumeTarget === 'cordoned'"
+            @click="openResume('cordoned')"
+          >
+            <Ban aria-hidden="true" />{{ t('worker.resumeCordoned') }}
+          </Button>
+          <Button
+            variant="outline"
+            :loading="resume.isPending.value && resumeTarget === 'active'"
+            @click="openResume('active')"
+          >
+            <Play aria-hidden="true" />{{ t('worker.resumeActive') }}
           </Button>
         </div>
       </section>
@@ -426,21 +471,27 @@ const remove = useAction(
         </dl>
       </FormSection>
 
-      <form @submit.prevent="update.mutate(scheduling)">
-        <FormSection :title="t('worker.scheduling')" :hint="t('worker.schedulingHint')">
+      <form @submit.prevent="saveScheduling">
+        <FormSection
+          :title="t('worker.scheduling')"
+          :hint="
+            worker.state === 'maintenance'
+              ? t('worker.maintenanceSchedulingHint')
+              : t('worker.schedulingHint')
+          "
+        >
           <fieldset :disabled="!manage || draining" class="flex flex-wrap items-end gap-4">
-            <FormField
-              v-if="worker.state !== 'maintenance' && worker.state !== 'draining'"
-              :label="t('worker.state')"
-            >
+            <FormField :label="t('worker.state')">
               <Segmented
-                v-model="scheduling.state"
+                :key="statePickerKey"
+                :model-value="scheduling.state"
                 :label="t('worker.state')"
                 :options="[
                   { value: 'active', label: t('worker.active') },
                   { value: 'cordoned', label: t('worker.cordoned') },
                   { value: 'maintenance', label: t('worker.maintenance') },
                 ]"
+                @update:model-value="onStateSelect"
               />
             </FormField>
             <FormField :label="t('worker.weight')" class="w-28">
@@ -558,6 +609,31 @@ const remove = useAction(
     :token
     :domain="worker.domain"
   />
+  <FormDialog
+    v-if="worker"
+    v-model:open="resuming"
+    :title="t('worker.resumeTitle', { name: worker.title || worker.name })"
+    :description="t('worker.resumeBody')"
+    :action="resumeTarget === 'cordoned' ? t('worker.resumeCordoned') : t('worker.resumeActive')"
+    :loading="resume.isPending.value"
+    @submit="resume.mutate(resumeTarget)"
+  >
+    <FormField :label="t('worker.resumeTarget')">
+      <Segmented
+        v-model="resumeTarget"
+        :label="t('worker.resumeTarget')"
+        :options="[
+          { value: 'active', label: t('worker.active') },
+          { value: 'cordoned', label: t('worker.cordoned') },
+        ]"
+      />
+    </FormField>
+    <p class="text-muted-foreground text-sm">
+      {{
+        resumeTarget === 'cordoned' ? t('worker.resumeCordonedHint') : t('worker.resumeActiveHint')
+      }}
+    </p>
+  </FormDialog>
   <FormDialog
     v-model:open="removing"
     :title="t('worker.remove')"

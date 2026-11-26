@@ -1757,12 +1757,22 @@ export default {
     removed: 'Nœud retiré',
     rotated: 'Jeton renouvelé',
     resume: 'Reprendre',
+    resumeActive: 'Reprendre en actif',
+    resumeCordoned: 'Reprendre en isolé',
     resumed: 'Nœud repris',
+    resumedCordoned: 'Nœud repris en état isolé',
     resumeTitle: 'Reprendre {name} ?',
     resumeBody:
       'Ses agents prennent dès lors l’état du plan de contrôle, et ce qui en diffère dans le cluster y est ramené : ce qui a été créé depuis une sauvegarde restaurée peut être arrêté ou supprimé. Reprenez-le une fois la base de données correcte.',
+    resumeTarget: 'État après reprise',
+    resumeActiveHint:
+      'Les espaces de travail et volumes existants reprennent leur réconciliation, et le nœud accepte de nouveaux placements.',
+    resumeCordonedHint:
+      'Les espaces de travail et volumes existants reprennent leur réconciliation, tandis que le nœud reste isolé et n’accepte aucun nouvel espace ni volume.',
     maintenanceHint:
       'En maintenance, le nœud est gardé tel quel : ses agents n’appliquent et ne suppriment rien, et ses espaces de travail continuent de tourner.',
+    maintenanceSchedulingHint:
+      'Quitter la maintenance nécessite de reprendre le nœud : choisissez Actif ou Isolé pour confirmer.',
     maintenanceByHand: 'Mis en maintenance par un administrateur.',
     agents: 'Agents',
     agentsHint: 'Chaque agent du nœud du dernier jour, par son pod.',

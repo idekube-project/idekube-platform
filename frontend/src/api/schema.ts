@@ -2820,6 +2820,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Release a worker from maintenance into active or cordoned state (defaults to active). */
         post: operations["resume_worker"];
         delete?: never;
         options?: never;
@@ -5453,6 +5454,13 @@ export interface components {
             name: string;
             online: boolean;
             title: string;
+        };
+        WorkerResume: {
+            /**
+             * @description Scheduling state after resuming; defaults to active.
+             * @enum {string|null}
+             */
+            state?: "active" | "cordoned" | null;
         };
         WorkerUpdate: {
             /** @description Replaces every override; {} inherits all the worker settings. */
@@ -14827,7 +14835,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorkerResume"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -15734,6 +15746,7 @@ export const volumeOutArchiveValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["unbound", "pending", "ready", "failed", "lost", "deleting", "archiving", "archived", "restoring"];
 export const webhookInFormatValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WebhookIn"]["format"]> = ["json", "slack", "feishu", "dingtalk"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned", "maintenance", "draining"];
+export const workerResumeStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerResume"]["state"]> = ["active", "cordoned"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned", "maintenance"];
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];
 export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];

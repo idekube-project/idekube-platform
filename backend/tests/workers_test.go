@@ -775,6 +775,70 @@ func TestWorkers_RestoredDatabaseHoldsWorkersAsTheyAre(t *testing.T) {
 	e.eventually("the agent leaves maintenance", func() bool { return remote.kept().Maintenance == "" })
 }
 
+// Resuming a worker from maintenance accepts an optional target state ("active"
+// or "cordoned"): resuming into cordoned releases the maintenance hold so
+// existing resources reconcile, while continuing to block new placements.
+func TestWorkers_ResumeToActiveOrCordoned(t *testing.T) {
+	e := setup(t)
+	alice, root := e.alice(), e.admin()
+	template := e.template()
+	remote := e.enroll("remote", "ws.remote.example.org")
+	wsID := e.workspace(alice, template, map[string]any{"worker_id": remote.id})["id"].(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase").(string), "running")
+
+	// Put worker in maintenance with a safety reason to confirm resume clears it.
+	expect(t, e.PATCH("/v1/workers/"+remote.id, root, map[string]any{"state": "maintenance"}).status, http.StatusOK)
+	e.exec("UPDATE workers SET maintenance_reason = 'cluster check' WHERE id = $1", remote.id)
+	e.eventually("the agent holds its cluster", func() bool { return remote.kept().Maintenance != "" })
+
+	// Invalid resume target states are rejected.
+	invalid := e.POST("/v1/workers/"+remote.id+"/resume", root, map[string]any{"state": "maintenance"})
+	expect(t, invalid.status, http.StatusUnprocessableEntity, invalid.body)
+
+	// Queue a stop while held in maintenance: it does not apply yet.
+	before := remote.applied()
+	expect(t, e.POST("/v1/workspaces/"+wsID+"/stop", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	if remote.applied() != before || !remote.workspace(wsID).Running {
+		t.Fatal("a worker in maintenance was acted on before resume")
+	}
+
+	// Resume directly into cordoned: maintenance hold clears and existing work reconciles...
+	resumedCordoned := e.POST("/v1/workers/"+remote.id+"/resume", root, map[string]any{"state": "cordoned"})
+	expect(t, resumedCordoned.status, http.StatusOK, resumedCordoned.body)
+	expect(t, resumedCordoned.get("state").(string), "cordoned")
+	expect(t, resumedCordoned.get("maintenance_reason").(string), "")
+	e.eventually("the agent leaves maintenance", func() bool { return remote.kept().Maintenance == "" })
+	e.eventually("existing workspace stop reconciles while cordoned", func() bool {
+		e.reconcile()
+		return !remote.workspace(wsID).Running
+	})
+
+	// ...while new placements remain blocked on the cordoned worker.
+	refused := e.POST("/v1/workspaces", alice, map[string]any{"name": "blocked", "template_id": template, "worker_id": remote.id})
+	expect(t, refused.status, http.StatusConflict, refused.body)
+	expect(t, refused.get("code").(string), "worker_cordoned", refused.body)
+
+	auditCordoned := e.GET("/v1/audit?action=worker.resume", root)
+	expect(t, auditCordoned.get("items", 0, "detail", "state").(string), "cordoned")
+	expect(t, auditCordoned.get("items", 0, "detail", "reason").(string), "cluster check")
+
+	// Put back in maintenance and resume with explicit active (and verify omitted body defaults to active).
+	expect(t, e.PATCH("/v1/workers/"+remote.id, root, map[string]any{"state": "maintenance"}).status, http.StatusOK)
+	e.eventually("the agent holds its cluster again", func() bool { return remote.kept().Maintenance != "" })
+	resumedActive := e.POST("/v1/workers/"+remote.id+"/resume", root, map[string]any{"state": "active"})
+	expect(t, resumedActive.status, http.StatusOK, resumedActive.body)
+	expect(t, resumedActive.get("state").(string), "active")
+	e.eventually("the agent leaves maintenance again", func() bool { return remote.kept().Maintenance == "" })
+
+	placed := e.POST("/v1/workspaces", alice, map[string]any{"name": "allowed", "template_id": template, "worker_id": remote.id})
+	expect(t, placed.status, http.StatusCreated, placed.body)
+
+	auditActive := e.GET("/v1/audit?action=worker.resume", root)
+	expect(t, auditActive.get("items", 0, "detail", "state").(string), "active")
+}
+
 // A cluster holding resources of a later generation than their rows tells
 // the control plane its database went back: the worker goes in maintenance.
 func TestWorkers_ClusterAheadOfDatabasePutsWorkerInMaintenance(t *testing.T) {
