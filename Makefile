@@ -152,7 +152,9 @@ minikube.network: ## Create the node's Docker network, reachable through a route
 		mode=nat-unprotected; }; \
 	[ "$$mode" = nat-unprotected ] || { echo "the network $(PROFILE) drops routed traffic; run make minikube.delete first" >&2; exit 1; }
 
-minikube.up: TAG := dev-$(shell date +%s)
+# A fresh tag per build, naming the commit it was built from (-dirty: with
+# uncommitted changes), which GET /v1/meta answers as the version.
+minikube.up: TAG := dev-$(shell date +%s)-$(shell git describe --always --dirty --exclude '*')
 minikube.up: minikube.network ## Build, load and install everything into minikube
 	@$(if $(DEV_HOST),,echo 'Serving on nip.io names; copy .env.local.example to .env.local to use your own domain.')
 	$(MINIKUBE) status >/dev/null 2>&1 || $(MINIKUBE) start --addons=ingress --cni=calico --network=$(PROFILE)
