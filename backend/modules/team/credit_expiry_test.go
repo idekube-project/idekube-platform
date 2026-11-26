@@ -22,43 +22,56 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
 )
 
-func TestNormalizeValidityAndExpiryAt(t *testing.T) {
+func TestExpirySpecAndRelativeDuration(t *testing.T) {
 	base := time.Date(2026, 5, 10, 8, 30, 0, 0, time.UTC)
 
-	v, err := normalizeValidity("")
-	if err != nil || v != ValidityPermanent {
-		t.Fatalf("normalizeValidity(\"\") = (%q, %v), want (%q, nil)", v, err, ValidityPermanent)
-	}
-	if exp := expiryAt(v, base); exp != nil {
-		t.Fatalf("expiryAt(permanent) = %v, want nil", exp)
+	if exp, err := (ExpirySpec{}).Resolve(base); err != nil || exp != nil {
+		t.Fatalf("empty ExpirySpec.Resolve = (%v, %v), want (nil, nil)", exp, err)
 	}
 
-	v, err = normalizeValidity(ValidityPermanent)
-	if err != nil || v != ValidityPermanent {
-		t.Fatalf("normalizeValidity(permanent) = (%q, %v)", v, err)
+	cases := []struct {
+		spec string
+		want time.Time
+	}{
+		{"24h", base.Add(24 * time.Hour)},
+		{"12h", base.Add(12 * time.Hour)},
+		{"7d", time.Date(2026, 5, 17, 8, 30, 0, 0, time.UTC)},
+		{"14d", time.Date(2026, 5, 24, 8, 30, 0, 0, time.UTC)},
+		{"2w", time.Date(2026, 5, 24, 8, 30, 0, 0, time.UTC)},
+		{"30d", time.Date(2026, 6, 9, 8, 30, 0, 0, time.UTC)},
+		{"1m", time.Date(2026, 6, 10, 8, 30, 0, 0, time.UTC)},
+		{"3m", time.Date(2026, 8, 10, 8, 30, 0, 0, time.UTC)},
+		{"90d", time.Date(2026, 8, 8, 8, 30, 0, 0, time.UTC)},
+		{"1y", time.Date(2027, 5, 10, 8, 30, 0, 0, time.UTC)},
+	}
+	for _, tc := range cases {
+		exp, err := (ExpirySpec{ExpiresIn: tc.spec}).Resolve(base)
+		if err != nil || exp == nil || !exp.Equal(tc.want) {
+			t.Fatalf("ExpirySpec{%q}.Resolve = (%v, %v), want %v", tc.spec, exp, err, tc.want)
+		}
 	}
 
-	v, err = normalizeValidity(Validity7Days)
-	if err != nil || v != Validity7Days {
-		t.Fatalf("normalizeValidity(7d) = (%q, %v)", v, err)
+	future := base.Add(48 * time.Hour)
+	if exp, err := (ExpirySpec{ExpiresAt: &future}).Resolve(base); err != nil || exp == nil || !exp.Equal(future) {
+		t.Fatalf("ExpirySpec{ExpiresAt: future} = (%v, %v), want %v", exp, err, future)
 	}
-	want7d := time.Date(2026, 5, 17, 8, 30, 0, 0, time.UTC)
-	if exp := expiryAt(v, base); exp == nil || !exp.Equal(want7d) {
-		t.Fatalf("expiryAt(7d) = %v, want %v", exp, want7d)
+	if _, err := (ExpirySpec{ExpiresAt: &base}).Resolve(base); err == nil {
+		t.Fatal("expected error for expires_at equal to now")
+	}
+	past := base.Add(-time.Minute)
+	if _, err := (ExpirySpec{ExpiresAt: &past}).Resolve(base); err == nil {
+		t.Fatal("expected error for expires_at in the past")
+	}
+	if _, err := (ExpirySpec{ExpiresIn: "7d", ExpiresAt: &future}).Resolve(base); err == nil {
+		t.Fatal("expected error when both expires_in and expires_at are set")
+	}
+	if _, err := (ExpirySpec{}).ResolveRequired(base); err == nil {
+		t.Fatal("expected error from ResolveRequired on empty ExpirySpec")
 	}
 
-	v, err = normalizeValidity(Validity1Month)
-	if err != nil || v != Validity1Month {
-		t.Fatalf("normalizeValidity(1m) = (%q, %v)", v, err)
-	}
-	want1m := time.Date(2026, 6, 10, 8, 30, 0, 0, time.UTC)
-	if exp := expiryAt(v, base); exp == nil || !exp.Equal(want1m) {
-		t.Fatalf("expiryAt(1m) = %v, want %v", exp, want1m)
-	}
-
-	for _, bad := range []string{"30d", "1y", "forever", "7D"} {
-		if _, err := normalizeValidity(bad); err == nil {
-			t.Fatalf("expected error for invalid validity %q", bad)
+	for _, bad := range []string{"0d", "-7d", "+7d", "07d", "7D", "forever", "permanent", "100y", "99999h", "abc", "7"} {
+		if _, err := ParseRelativeDuration(bad); err == nil {
+			t.Fatalf("expected error for invalid expires_in %q", bad)
 		}
 	}
 }
@@ -126,6 +139,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		"00006_balance_and_indexes.sql",
 		"00007_max_owned_teams.sql",
 		"00008_credit_expiry.sql",
+		"00009_billing_v2.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -156,9 +170,6 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO credit_ledger (team_id, kind, amount, expires_at, remaining) VALUES ($1, 'grant', 1000, now() + interval '7 days', -1)`, teamCheck.ID); err == nil {
 		t.Fatal("expected CHECK violation for negative remaining")
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO team_requests (team_id, kind, credits, reason, requested_by_name, credit_validity) VALUES ($1, 'credits', 1000, 'x', 'admin', '99d')`, teamCheck.ID); err == nil {
-		t.Fatal("expected CHECK violation for invalid credit_validity")
 	}
 
 	// Setup Teams service with injectable clock, billing settings, ownership mock and events.
@@ -249,41 +260,42 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		clock: getTime,
 	}
 
-	grant := func(team store.Team, amount float64, note, validity string) (*time.Time, error) {
+	grant := func(team store.Team, amount float64, note string, expiry ExpirySpec) (*time.Time, error) {
 		var exp *time.Time
 		err := db.In(ctx, pool, func(tx *db.Tx) error {
 			locked, err := teams.Lock(ctx, tx, team.ID)
 			if err != nil {
 				return err
 			}
-			exp, err = teams.Grant(ctx, tx, actor, locked, amount, note, validity)
+			exp, err = teams.Grant(ctx, tx, actor, locked, amount, note, expiry)
 			return err
 		})
 		return exp, err
 	}
 
-	// 1. Validation: negative clawback with non-permanent validity is rejected.
+	// 1. Validation: negative clawback with expiration is rejected.
 	teamA := makeTeam("fefo-usage")
-	if _, err := grant(teamA, -5, "bad clawback", Validity7Days); err == nil {
-		t.Fatal("expected error for negative grant with 7d validity")
+	if _, err := grant(teamA, -5, "bad clawback", ExpirySpec{ExpiresIn: "7d"}); err == nil {
+		t.Fatal("expected error for negative grant with expires_in")
 	}
-	if _, err := grant(teamA, -5, "bad clawback", Validity1Month); err == nil {
-		t.Fatal("expected error for negative grant with 1m validity")
+	futureAt := getTime().Add(24 * time.Hour)
+	if _, err := grant(teamA, -5, "bad clawback", ExpirySpec{ExpiresAt: &futureAt}); err == nil {
+		t.Fatal("expected error for negative grant with expires_at")
 	}
-	if _, err := grant(teamA, 0, "zero", ValidityPermanent); err == nil {
+	if _, err := grant(teamA, 0, "zero", ExpirySpec{}); err == nil {
 		t.Fatal("expected error for zero grant")
 	}
 
 	// 2. FEFO usage consumption across permanent + 7d + 1m grants.
 	t0 := getTime()
-	if exp, err := grant(teamA, 50, "perm", ValidityPermanent); err != nil || exp != nil {
+	if exp, err := grant(teamA, 50, "perm", ExpirySpec{}); err != nil || exp != nil {
 		t.Fatalf("grant permanent = (%v, %v)", exp, err)
 	}
-	exp7d, err := grant(teamA, 10, "week", Validity7Days)
+	exp7d, err := grant(teamA, 10, "week", ExpirySpec{ExpiresIn: "7d"})
 	if err != nil || exp7d == nil || !exp7d.Equal(t0.AddDate(0, 0, 7)) {
 		t.Fatalf("grant 7d = (%v, %v), want %v", exp7d, err, t0.AddDate(0, 0, 7))
 	}
-	exp1m, err := grant(teamA, 20, "month", Validity1Month)
+	exp1m, err := grant(teamA, 20, "month", ExpirySpec{ExpiresIn: "1m"})
 	if err != nil || exp1m == nil || !exp1m.Equal(t0.AddDate(0, 1, 0)) {
 		t.Fatalf("grant 1m = (%v, %v), want %v", exp1m, err, t0.AddDate(0, 1, 0))
 	}
@@ -334,16 +346,16 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 
 	// 3. Clawback interaction & FEFO tie-break by id ASC when expires_at is identical.
 	teamB := makeTeam("clawback-tie")
-	if _, err := grant(teamB, 30, "perm", ""); err != nil {
+	if _, err := grant(teamB, 30, "perm", ExpirySpec{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant(teamB, 10, "lot-1", Validity7Days); err != nil {
+	if _, err := grant(teamB, 10, "lot-1", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant(teamB, 15, "lot-2", Validity7Days); err != nil {
+	if _, err := grant(teamB, 15, "lot-2", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant(teamB, -12, "clawback", ""); err != nil {
+	if _, err := grant(teamB, -12, "clawback", ExpirySpec{}); err != nil {
 		t.Fatalf("clawback: %v", err)
 	}
 	credit, err = teams.credit(ctx, pool, teamB)
@@ -368,10 +380,10 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 
 	// 4. Debt payoff before expiring balance accrues.
 	teamC := makeTeam("debt-partial")
-	if _, err := grant(teamC, -4, "prior-debt", ""); err != nil {
+	if _, err := grant(teamC, -4, "prior-debt", ExpirySpec{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant(teamC, 10, "topup-7d", Validity7Days); err != nil {
+	if _, err := grant(teamC, 10, "topup-7d", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
 	credit, err = teams.credit(ctx, pool, teamC)
@@ -383,10 +395,10 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 	}
 
 	teamD := makeTeam("debt-deep")
-	if _, err := grant(teamD, -15, "deep-debt", ""); err != nil {
+	if _, err := grant(teamD, -15, "deep-debt", ExpirySpec{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant(teamD, 10, "topup-7d", Validity7Days); err != nil {
+	if _, err := grant(teamD, 10, "topup-7d", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
 	credit, err = teams.credit(ctx, pool, teamD)
@@ -399,7 +411,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 
 	// 5. Team with only expiring credits and a running workspace -> enforcement on expiry.
 	teamE := makeTeam("expire-suspend")
-	if _, err := grant(teamE, 20, "trial", Validity7Days); err != nil {
+	if _, err := grant(teamE, 20, "trial", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
 	runMu.Lock()
@@ -408,7 +420,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 
 	// 6. Team for Admit check before periodic job runs.
 	teamF := makeTeam("admit-expired")
-	if _, err := grant(teamF, 15, "short-trial", Validity7Days); err != nil {
+	if _, err := grant(teamF, 15, "short-trial", ExpirySpec{ExpiresIn: "7d"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -481,71 +493,70 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		t.Fatalf("ExpireCredits #2 result = %+v; want all zeros", res2)
 	}
 
-	// 7. Request approval validity inheritance, override, and default.
+	// 7. Request approval expiration is controlled exclusively by the approver.
 	teamReq := makeTeam("requests")
-	v7d := Validity7Days
 	amount := millis(25)
-	reqInherit, err := q.CreateRequest(ctx, store.CreateRequestParams{
-		TeamID: teamReq.ID, Kind: "credits", Credits: &amount, CreditValidity: &v7d,
-		Reason: "need 7d credits", RequestedBy: &adminID, RequestedByName: "admin",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotVal *string
-	var gotExp *time.Time
-	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		locked, err := teams.Lock(ctx, tx, teamReq.ID)
-		if err != nil {
-			return err
-		}
-		gotVal, gotExp, err = teams.grantRequest(ctx, tx, actor, locked, reqInherit, "")
-		if err != nil {
-			return err
-		}
-		_, err = store.New(tx).DecideRequest(ctx, store.DecideRequestParams{
-			ID: reqInherit.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
-			Note: "ok", CreditValidity: gotVal, CreditExpiresAt: gotExp,
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("approve inherit: %v", err)
-	}
-	if gotVal == nil || *gotVal != Validity7Days || gotExp == nil || !gotExp.Equal(getTime().AddDate(0, 0, 7)) {
-		t.Fatalf("approve inherit = (%v, %v), want 7d", gotVal, gotExp)
-	}
-
-	reqOverride, err := q.CreateRequest(ctx, store.CreateRequestParams{
-		TeamID: teamReq.ID, Kind: "credits", Credits: &amount, CreditValidity: &v7d,
-		Reason: "override to 1m", RequestedBy: &adminID, RequestedByName: "admin",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		locked, err := teams.Lock(ctx, tx, teamReq.ID)
-		if err != nil {
-			return err
-		}
-		gotVal, gotExp, err = teams.grantRequest(ctx, tx, actor, locked, reqOverride, Validity1Month)
-		if err != nil {
-			return err
-		}
-		_, err = store.New(tx).DecideRequest(ctx, store.DecideRequestParams{
-			ID: reqOverride.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
-			Note: "extended", CreditValidity: gotVal, CreditExpiresAt: gotExp,
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("approve override: %v", err)
-	}
-	if gotVal == nil || *gotVal != Validity1Month || gotExp == nil || !gotExp.Equal(getTime().AddDate(0, 1, 0)) {
-		t.Fatalf("approve override = (%v, %v), want 1m", gotVal, gotExp)
-	}
-
-	reqDefault, err := q.CreateRequest(ctx, store.CreateRequestParams{
+	reqRelative, err := q.CreateRequest(ctx, store.CreateRequestParams{
 		TeamID: teamReq.ID, Kind: "credits", Credits: &amount,
-		Reason: "legacy default", RequestedBy: &adminID, RequestedByName: "admin",
+		Reason: "need credits", RequestedBy: &adminID, RequestedByName: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotCreditExp *time.Time
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, teamReq.ID)
+		if err != nil {
+			return err
+		}
+		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqRelative, "ok", ExpirySpec{ExpiresIn: "14d"})
+		if err != nil {
+			return err
+		}
+		_, err = store.New(tx).DecideRequest(ctx, store.DecideRequestParams{
+			ID: reqRelative.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
+			Note: "ok", CreditExpiresAt: gotCreditExp,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("approve relative: %v", err)
+	}
+	if gotCreditExp == nil || !gotCreditExp.Equal(getTime().AddDate(0, 0, 14)) {
+		t.Fatalf("approve relative = %v, want +14d", gotCreditExp)
+	}
+
+	reqExact, err := q.CreateRequest(ctx, store.CreateRequestParams{
+		TeamID: teamReq.ID, Kind: "credits", Credits: &amount,
+		Reason: "sprint", RequestedBy: &adminID, RequestedByName: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactExp := getTime().Add(72 * time.Hour)
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, teamReq.ID)
+		if err != nil {
+			return err
+		}
+		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqExact, "exact", ExpirySpec{ExpiresAt: &exactExp})
+		if err != nil {
+			return err
+		}
+		_, err = store.New(tx).DecideRequest(ctx, store.DecideRequestParams{
+			ID: reqExact.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
+			Note: "exact", CreditExpiresAt: gotCreditExp,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("approve exact: %v", err)
+	}
+	if gotCreditExp == nil || !gotCreditExp.Equal(exactExp) {
+		t.Fatalf("approve exact = %v, want %v", gotCreditExp, exactExp)
+	}
+
+	reqPermanent, err := q.CreateRequest(ctx, store.CreateRequestParams{
+		TeamID: teamReq.ID, Kind: "credits", Credits: &amount,
+		Reason: "permanent", RequestedBy: &adminID, RequestedByName: "admin",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -555,36 +566,41 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		gotVal, gotExp, err = teams.grantRequest(ctx, tx, actor, locked, reqDefault, "")
+		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqPermanent, "permanent", ExpirySpec{})
 		if err != nil {
 			return err
 		}
 		_, err = store.New(tx).DecideRequest(ctx, store.DecideRequestParams{
-			ID: reqDefault.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
-			Note: "permanent", CreditValidity: gotVal, CreditExpiresAt: gotExp,
+			ID: reqPermanent.ID, Status: "approved", DecidedBy: &adminID, DecidedByName: "admin",
+			Note: "permanent", CreditExpiresAt: gotCreditExp,
 		})
 		return err
 	}); err != nil {
-		t.Fatalf("approve default: %v", err)
+		t.Fatalf("approve permanent: %v", err)
 	}
-	if gotVal == nil || *gotVal != ValidityPermanent || gotExp != nil {
-		t.Fatalf("approve default = (%v, %v), want permanent, nil", gotVal, gotExp)
+	if gotCreditExp != nil {
+		t.Fatalf("approve permanent = %v, want nil", gotCreditExp)
 	}
 
-	// 8. Verify Down + Up migration symmetry for 00008_credit_expiry.sql.
-	if _, err := pool.Exec(ctx, `DELETE FROM credit_ledger WHERE kind = 'expire'`); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := migrations.ReadFile("migrations/00008_credit_expiry.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, down, ok := strings.Cut(string(raw), "-- +goose Down")
-	if !ok {
-		t.Fatal("missing -- +goose Down in 00008_credit_expiry.sql")
-	}
-	if _, err := pool.Exec(ctx, down); err != nil {
-		t.Fatalf("goose Down 00008 failed: %v", err)
+	// 8. Verify Down + Up migration symmetry for 00009_billing_v2.sql and 00008_credit_expiry.sql.
+	for _, f := range []string{"00009_billing_v2.sql", "00008_credit_expiry.sql"} {
+		if f == "00008_credit_expiry.sql" {
+			if _, err := pool.Exec(ctx, `DELETE FROM credit_ledger WHERE kind = 'expire'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, err := migrations.ReadFile("migrations/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, down, ok := strings.Cut(string(raw), "-- +goose Down")
+		if !ok {
+			t.Fatalf("missing -- +goose Down in %s", f)
+		}
+		if _, err := pool.Exec(ctx, down); err != nil {
+			t.Fatalf("goose Down %s failed: %v", f, err)
+		}
 	}
 	execMigration(t, pool, "00008_credit_expiry.sql")
+	execMigration(t, pool, "00009_billing_v2.sql")
 }

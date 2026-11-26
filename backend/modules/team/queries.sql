@@ -287,8 +287,8 @@ DELETE FROM team_plans WHERE id = $1;
 UPDATE teams SET plan_id = $2 WHERE id = $1;
 
 -- name: CreateRequest :one
-INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams, credit_validity)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
 
 -- name: ListRequests :many
 -- The requests of a team, or of every team, newest first.
@@ -312,10 +312,127 @@ SELECT * FROM team_requests WHERE id = $1 FOR UPDATE;
 -- name: DecideRequest :one
 UPDATE team_requests
 SET status = @status, decided_by = @decided_by, decided_by_name = @decided_by_name, note = @note, decided_at = now(),
-    credit_validity = coalesce(sqlc.narg('credit_validity')::varchar(16), credit_validity),
-    credit_expires_at = coalesce(sqlc.narg('credit_expires_at')::timestamptz, credit_expires_at)
+    credit_expires_at = coalesce(sqlc.narg('credit_expires_at')::timestamptz, credit_expires_at),
+    quota_expires_at = coalesce(sqlc.narg('quota_expires_at')::timestamptz, quota_expires_at)
 WHERE id = @id AND status = 'pending'
 RETURNING *;
 
 -- name: AllPlans :many
 SELECT * FROM team_plans;
+
+-- name: ActiveQuotaOverride :one
+SELECT * FROM team_quota_overrides
+WHERE team_id = @team_id
+  AND status = 'active'
+  AND starts_at <= @at::timestamptz
+  AND expires_at > @at::timestamptz
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: RevokeActiveQuotaOverride :many
+UPDATE team_quota_overrides
+SET status = 'revoked', ended_by = sqlc.narg('ended_by'), ended_name = @ended_name, ended_at = @at::timestamptz
+WHERE team_id = @team_id AND status = 'active'
+RETURNING *;
+
+-- name: CreateQuotaOverride :one
+INSERT INTO team_quota_overrides (team_id, quota, max_owned_teams, note, starts_at, expires_at, created_by, created_name, request_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING *;
+
+-- name: TeamsWithExpiredQuotaOverrides :many
+SELECT DISTINCT o.team_id
+FROM team_quota_overrides o
+JOIN teams t ON t.id = o.team_id
+WHERE t.status = 'active'
+  AND o.status = 'active'
+  AND o.expires_at <= @at::timestamptz
+  AND o.team_id > @after
+ORDER BY o.team_id
+LIMIT @lim;
+
+-- name: ExpireDueQuotaOverrides :many
+UPDATE team_quota_overrides
+SET status = 'expired', ended_name = 'system', ended_at = @at::timestamptz
+WHERE team_id = @team_id
+  AND status = 'active'
+  AND expires_at <= @at::timestamptz
+RETURNING *;
+
+-- name: ListCreditSchedules :many
+SELECT s.*, t.name AS target_team_name, p.name AS target_plan_name
+FROM credit_schedules s
+LEFT JOIN teams t ON t.id = s.target_team_id
+LEFT JOIN team_plans p ON p.id = s.target_plan_id
+ORDER BY lower(s.name), s.id;
+
+-- name: GetCreditSchedule :one
+SELECT s.*, t.name AS target_team_name, p.name AS target_plan_name
+FROM credit_schedules s
+LEFT JOIN teams t ON t.id = s.target_team_id
+LEFT JOIN team_plans p ON p.id = s.target_plan_id
+WHERE s.id = $1;
+
+-- name: CreateCreditSchedule :one
+INSERT INTO credit_schedules (
+    name, description, enabled, target_kind, target_team_id, target_plan_id,
+    cron_expr, timezone, credits, validity_spec, note, next_run_at, created_by, created_name
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+RETURNING *;
+
+-- name: UpdateCreditSchedule :one
+UPDATE credit_schedules
+SET name = $2, description = $3, enabled = $4, target_kind = $5, target_team_id = $6, target_plan_id = $7,
+    cron_expr = $8, timezone = $9, credits = $10, validity_spec = $11, note = $12, next_run_at = $13, last_error = ''
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteCreditSchedule :execrows
+DELETE FROM credit_schedules WHERE id = $1;
+
+-- name: ClaimDueCreditSchedules :many
+SELECT * FROM credit_schedules
+WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= @at::timestamptz
+ORDER BY next_run_at, id
+LIMIT @lim
+FOR UPDATE SKIP LOCKED;
+
+-- name: AdvanceCreditSchedule :exec
+UPDATE credit_schedules
+SET next_run_at = sqlc.narg('next_run_at'), last_slot_at = sqlc.narg('last_slot_at'), last_error = @last_error
+WHERE id = @id;
+
+-- name: RecordCreditScheduleRun :exec
+UPDATE credit_schedules
+SET last_run_at = @last_run_at::timestamptz, last_granted_teams = @last_granted_teams, last_error = @last_error
+WHERE id = @id;
+
+-- name: RecordCreditScheduleError :exec
+UPDATE credit_schedules
+SET last_error = @last_error
+WHERE id = @id;
+
+-- name: ActiveTeamIDsByKindAfter :many
+SELECT id FROM teams
+WHERE status = 'active'
+  AND (@kind::text = 'all_teams'
+       OR (@kind = 'all_personal' AND personal_user_id IS NOT NULL)
+       OR (@kind = 'all_shared' AND personal_user_id IS NULL))
+  AND id > @after
+ORDER BY id
+LIMIT @lim;
+
+-- name: ActiveTeamIDsByPlanAfter :many
+SELECT t.id
+FROM teams t
+JOIN team_plans p ON p.id = @plan_id
+WHERE t.status = 'active'
+  AND (
+      t.plan_id = p.id
+      OR (t.plan_id IS NULL AND p.default_for = 'personal' AND t.personal_user_id IS NOT NULL)
+      OR (t.plan_id IS NULL AND p.default_for = 'shared' AND t.personal_user_id IS NULL)
+  )
+  AND t.id > @after
+ORDER BY t.id
+LIMIT @lim;

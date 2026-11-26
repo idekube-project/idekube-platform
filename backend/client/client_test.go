@@ -155,7 +155,7 @@ func TestResumeWorkerAndResumeWorkerTo(t *testing.T) {
 	}
 }
 
-func TestGrantTeamCreditsWithValidityAndLedger(t *testing.T) {
+func TestGrantTeamCreditsWithExpiryAndLedger(t *testing.T) {
 	t.Parallel()
 	teamID := uuid.New()
 	exp := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
@@ -169,8 +169,8 @@ func TestGrantTeamCreditsWithValidityAndLedger(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if body["validity"] != "7d" {
-			t.Errorf("validity = %v, want 7d", body["validity"])
+		if body["expires_in"] != "7d" {
+			t.Errorf("expires_in = %v, want 7d", body["expires_in"])
 		}
 		_ = json.NewEncoder(w).Encode(TeamDetail{
 			Team: Team{ID: teamID, Name: "alpha"},
@@ -193,9 +193,9 @@ func TestGrantTeamCreditsWithValidityAndLedger(t *testing.T) {
 	})
 
 	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
-	detail, err := c.GrantTeamCreditsWithValidity(t.Context(), teamID, 10, "promo", "7d")
+	detail, err := c.GrantTeamCreditsWithExpiry(t.Context(), teamID, 10, "promo", CreditExpiry{ExpiresIn: "7d"})
 	if err != nil {
-		t.Fatalf("GrantTeamCreditsWithValidity: %v", err)
+		t.Fatalf("GrantTeamCreditsWithExpiry: %v", err)
 	}
 	if detail.Credit.ExpiringCredits != 10 || detail.Credit.NextExpiresAt == nil || !detail.Credit.NextExpiresAt.Equal(exp) {
 		t.Fatalf("unexpected credit summary: %+v", detail.Credit)

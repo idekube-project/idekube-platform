@@ -81,7 +81,7 @@ async function submit() {
           :to="{
             name: 'team',
             params: { id: personalId },
-            query: { tab: 'credits', ask: 'quota' },
+            query: { tab: 'quota', ask: 'quota' },
           }"
         >
           <HandCoins />{{ t('team.requestHigherLimit') }}
@@ -126,7 +126,7 @@ async function submit() {
           :to="{
             name: 'team',
             params: { id: personalId },
-            query: { tab: 'credits', ask: 'quota' },
+            query: { tab: 'quota', ask: 'quota' },
           }"
         >
           <HandCoins />{{ t('team.requestHigherLimit') }}

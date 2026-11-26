@@ -31,9 +31,12 @@ type TeamOut struct {
 
 type TeamDetail struct {
 	TeamOut
-	Usage       Usage  `json:"usage"`
-	Credit      Credit `json:"credit"`
-	CustomQuota bool   `json:"custom_quota" doc:"Whether the quota is the team's own rather than its plan's or the platform default."`
+	Usage         Usage             `json:"usage"`
+	BaselineQuota Quota             `json:"baseline_quota" doc:"The team's baseline resource quota without any active temporary override."`
+	QuotaSource   string            `json:"quota_source" enum:"override,custom,plan,default" doc:"Where the effective resource quota comes from."`
+	QuotaOverride *QuotaOverrideOut `json:"quota_override" doc:"Active temporary quota override, if any; automatically reverts to baseline when expires_at is reached."`
+	Credit        Credit            `json:"credit"`
+	CustomQuota   bool              `json:"custom_quota" doc:"Whether the team has its own permanent quota rather than inheriting its plan or the platform default."`
 	// Its plan, given or the default of its kind; null when it has none.
 	Plan *PlanRef `json:"plan" doc:"The team's plan: the one it was given, or the default of its kind; null when it has none."`
 	// What each member may make unless they have limits of their own.
@@ -50,10 +53,10 @@ type TeamCreate struct {
 type TeamUpdate struct {
 	Name          *string              `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
 	Description   *string              `json:"description,omitempty" nullable:"true" maxLength:"1024"`
-	Quota         api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
-	CreditPolicy  api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+	Quota         api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires billing:quota or team:manage; null returns to its plan or the platform default."`
+	CreditPolicy  api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires billing:quota or team:manage; null returns to its plan or the platform default."`
 	MemberQuota   api.Nullable[Limits] `json:"member_quota,omitzero" doc:"What each member who is not an admin may make; null limits nobody."`
-	MaxOwnedTeams api.Nullable[int]    `json:"max_owned_teams,omitzero" minimum:"0" doc:"Requires team:manage, personal teams only; null returns to its plan or the platform default."`
+	MaxOwnedTeams api.Nullable[int]    `json:"max_owned_teams,omitzero" minimum:"0" doc:"Requires billing:quota or team:manage, personal teams only; null returns to its plan or the platform default."`
 }
 
 type MemberOut struct {
@@ -78,9 +81,9 @@ type MemberUpdate struct {
 }
 
 type CreditGrant struct {
-	Credits  float64 `json:"credits" doc:"Negative takes credit back."`
-	Note     string  `json:"note" maxLength:"512"`
-	Validity string  `json:"validity,omitempty" required:"false" enum:"permanent,7d,1m," doc:"How long positive credits last before expiring: permanent (default), 7d, or 1m."`
+	Credits float64 `json:"credits" doc:"Negative takes credit back."`
+	Note    string  `json:"note" maxLength:"512"`
+	ExpirySpec
 }
 
 type LedgerEntry struct {
@@ -133,6 +136,20 @@ func visible(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUI
 	return team, level, nil
 }
 
+// visibleForRead returns an active team readable by a team viewer, team:read
+// holder, or any billing permission holder.
+func visibleForRead(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (store.Team, error) {
+	if canReadBilling(actor) {
+		team, err := store.New(tx).GetTeam(ctx, id)
+		if db.IsNotFound(err) || err == nil && team.Status != "active" {
+			return team, notFound()
+		}
+		return team, err
+	}
+	team, _, err := visible(ctx, tx, actor, id, Viewer)
+	return team, err
+}
+
 func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team) (*api.Body[TeamDetail], error) {
 	q := store.New(tx)
 	var role *string
@@ -145,10 +162,28 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err != nil {
 		return nil, err
 	}
-	usage, err := t.usage(ctx, tx, team)
+	baseline, baselineSource, err := t.baselineQuota(ctx, tx, team)
 	if err != nil {
 		return nil, err
 	}
+	effectiveQuota, quotaSource := baseline, baselineSource
+	var activeOverride *QuotaOverrideOut
+	if ov, err := t.activeQuotaOverride(ctx, tx, team.ID); err != nil {
+		return nil, err
+	} else if ov != nil {
+		activeOverride, err = quotaOverrideOut(*ov)
+		if err != nil {
+			return nil, err
+		}
+		if activeOverride.Quota != nil {
+			effectiveQuota, quotaSource = *activeOverride.Quota, "override"
+		}
+	}
+	used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+	if err != nil {
+		return nil, err
+	}
+	usage := Usage{Quota: effectiveQuota, Used: quotaOf(used)}
 	credit, err := t.credit(ctx, tx, team)
 	if err != nil {
 		return nil, err
@@ -179,7 +214,8 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 		}
 	}
 	return api.Reply(TeamDetail{
-		TeamOut: teamOut(team, role, members), Usage: usage, Credit: credit,
+		TeamOut: teamOut(team, role, members), Usage: usage, BaselineQuota: baseline,
+		QuotaSource: quotaSource, QuotaOverride: activeOverride, Credit: credit,
 		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan, TeamLimit: teamLimit,
 	}), nil
 }
@@ -189,9 +225,11 @@ func (t *Teams) routes(a *api.API) {
 	t.invitationRoutes(a)
 	t.planRoutes(a)
 	t.requestRoutes(a)
+	t.quotaOverrideRoutes(a)
+	t.scheduleRoutes(a)
 
 	list := op(http.MethodGet, "/v1/teams", "list_teams")
-	list.Description = "The caller's teams, personal team first; with `all` and team:read, every team."
+	list.Description = "The caller's teams, personal team first; with `all` and team:read or any billing permission, every team."
 	api.Register(a, list, api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
@@ -200,7 +238,7 @@ func (t *Teams) routes(a *api.API) {
 			Kind string `query:"kind" enum:"personal,shared,"`
 		},
 		) (*api.Body[api.Page[TeamOut]], error) {
-			mine := !in.All || !r.Actor.Can(Read)
+			mine := !in.All || !canReadAllTeams(r.Actor)
 			q := store.New(r.Tx)
 			rows, err := q.ListTeams(ctx, store.ListTeamsParams{
 				Actor: r.Actor.ID, Mine: mine, Q: in.Q, Kind: in.Kind, Lim: in.Limit, Off: in.Offset,
@@ -250,7 +288,7 @@ func (t *Teams) routes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}", "get_team"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *TeamPath) (*api.Body[TeamDetail], error) {
-			team, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer)
+			team, err := visibleForRead(ctx, r.Tx, r.Actor, in.TeamID)
 			if err != nil {
 				return nil, err
 			}
@@ -263,11 +301,23 @@ func (t *Teams) routes(a *api.API) {
 			Body TeamUpdate
 		},
 		) (*api.Body[TeamDetail], error) {
-			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
-				return nil, err
+			wantsTeamEdit := in.Body.Name != nil || in.Body.Description != nil || in.Body.MemberQuota.Set
+			wantsQuotaEdit := in.Body.Quota.Set || in.Body.CreditPolicy.Set || in.Body.MaxOwnedTeams.Set
+			if wantsQuotaEdit && !canManageQuota(r.Actor) {
+				return nil, apierr.Forbidden("forbidden", "missing permission '%s'", BillingQuota)
 			}
-			if (in.Body.Quota.Set || in.Body.CreditPolicy.Set || in.Body.MaxOwnedTeams.Set) && !r.Actor.Can(Manage) {
-				return nil, apierr.Forbidden("forbidden", "missing permission '%s'", Manage)
+			if wantsTeamEdit || !wantsQuotaEdit {
+				if !r.Actor.HasScope("teams:write") && !r.Actor.Can(Manage) {
+					return nil, apierr.Forbidden("insufficient_scope", "this token does not have the scope required to edit team settings")
+				}
+				if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
+					if apierr.IsNotFound(err) && canReadBilling(r.Actor) {
+						if _, readErr := visibleForRead(ctx, r.Tx, r.Actor, in.TeamID); readErr == nil {
+							return nil, apierr.Forbidden("forbidden", "requires team admin")
+						}
+					}
+					return nil, err
+				}
 			}
 			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
@@ -497,10 +547,8 @@ func (t *Teams) routes(a *api.API) {
 			api.Paging
 		},
 		) (*api.Body[api.Page[LedgerEntry]], error) {
-			if !r.Actor.Can(BillingRead) {
-				if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer); err != nil {
-					return nil, err
-				}
+			if _, err := visibleForRead(ctx, r.Tx, r.Actor, in.TeamID); err != nil {
+				return nil, err
 			}
 			q := store.New(r.Tx)
 			rows, err := q.ListLedger(ctx, store.ListLedgerParams{TeamID: in.TeamID, Lim: in.Limit, Off: in.Offset})
@@ -539,17 +587,13 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			expiresAt, err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note, in.Body.Validity)
+			expiresAt, err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note, in.Body.ExpirySpec)
 			if err != nil {
 				return nil, err
 			}
 			detail := audit.Detail{"name": team.Name, "credits": in.Body.Credits, "note": in.Body.Note}
-			if millis(in.Body.Credits) > 0 {
-				v, _ := normalizeValidity(in.Body.Validity)
-				detail["validity"] = v
-				if expiresAt != nil {
-					detail["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
-				}
+			if millis(in.Body.Credits) > 0 && expiresAt != nil {
+				detail["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
 			}
 			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(), detail); err != nil {
 				return nil, err

@@ -1,5 +1,6 @@
 // Billing in Chinese: an administrator makes a plan that shared teams have by
-// default, a team asks for credits, and the administrator approves.
+// default, a team asks for credits (without picking expiry), and the
+// administrator approves with an expiry.
 import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, type Json } from '../lib/fixtures'
 
@@ -9,7 +10,9 @@ test(
   async ({ platform, admin }) => {
     const plan = `Course ${unique()}`
     const owner = await platform.user('pia')
-    const operator = await platform.page(administrator.username, administrator.password, { locale: 'zh-CN' })
+    const operator = await platform.page(administrator.username, administrator.password, {
+      locale: 'zh-CN',
+    })
     const user = await platform.page(owner.username, owner.password, { locale: 'zh-CN' })
     platform.later(async () => {
       const made = (await admin.get('/v1/plans')).find((p: Json) => p.name === plan)
@@ -35,12 +38,13 @@ test(
     const team = await owner.client.post('/v1/teams', { name: `Lab ${unique()}` }, 201)
     platform.later(() => admin.delete(`/v1/teams/${team.id}`))
 
-    await test.step('a new shared team has it, and asks for credits', async () => {
-      await user.goto(`/teams/${team.id}?tab=credits`)
+    await test.step('a new shared team has it, and asks for credits without choosing expiry', async () => {
+      await user.goto(`/teams/${team.id}?tab=quota`)
       await user.getByText(`套餐 ${plan}`).waitFor()
       await user.getByText('该类团队的默认套餐').waitFor()
-      await user.getByRole('button', { name: '申请提额' }).click()
+      await user.getByRole('button', { name: '发起申请' }).click()
       const dialog = user.getByRole('dialog')
+      await expect(dialog.getByLabel('有效期')).toHaveCount(0)
       await dialog.getByLabel('额度数量').fill('100')
       await dialog.getByLabel('理由').fill('课程下周开始')
       await dialog.getByRole('button', { name: '提交申请' }).click()
@@ -55,8 +59,9 @@ test(
       await operator.goto('/billing?tab=requests')
       const row = operator.getByRole('row', { name: new RegExp(team.name) })
       await row.getByRole('button', { name: '批准' }).click()
-      await operator.getByRole('dialog').getByLabel('备注').fill('祝顺利')
-      await operator.getByRole('dialog').getByRole('button', { name: '批准' }).click()
+      const dialog = operator.getByRole('dialog')
+      await dialog.getByLabel('备注').fill('祝顺利')
+      await dialog.getByRole('button', { name: '批准' }).click()
       await operator.getByText('已批准，申请的资源已生效。').waitFor()
       expect((await owner.client.get(`/v1/teams/${team.id}`)).credit.balance).toBeGreaterThanOrEqual(100)
       await user.reload()

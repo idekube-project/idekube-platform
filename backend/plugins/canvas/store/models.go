@@ -134,6 +134,30 @@ type CreditLedger struct {
 	Remaining int64
 }
 
+type CreditSchedule struct {
+	ID               uuid.UUID
+	Name             string
+	Description      string
+	Enabled          bool
+	TargetKind       string
+	TargetTeamID     *uuid.UUID
+	TargetPlanID     *uuid.UUID
+	CronExpr         string
+	Timezone         string
+	Credits          int64
+	ValiditySpec     string
+	Note             string
+	NextRunAt        *time.Time
+	LastSlotAt       *time.Time
+	LastRunAt        *time.Time
+	LastGrantedTeams int32
+	LastError        string
+	CreatedBy        *uuid.UUID
+	CreatedName      string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 type Event struct {
 	ID          string
 	Type        string
@@ -251,6 +275,25 @@ type TeamPlan struct {
 	MaxOwnedTeams *int32
 }
 
+type TeamQuotaOverride struct {
+	ID            uuid.UUID
+	TeamID        uuid.UUID
+	Quota         json.RawMessage
+	MaxOwnedTeams *int32
+	Note          string
+	StartsAt      time.Time
+	ExpiresAt     time.Time
+	Status        string
+	CreatedBy     *uuid.UUID
+	CreatedName   string
+	EndedBy       *uuid.UUID
+	EndedName     string
+	EndedAt       *time.Time
+	RequestID     *uuid.UUID
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 type TeamRequest struct {
 	ID              uuid.UUID
 	TeamID          uuid.UUID
@@ -270,6 +313,7 @@ type TeamRequest struct {
 	MaxOwnedTeams   *int32
 	CreditValidity  *string
 	CreditExpiresAt *time.Time
+	QuotaExpiresAt  *time.Time
 }
 
 type Template struct {

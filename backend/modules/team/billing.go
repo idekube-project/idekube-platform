@@ -23,6 +23,7 @@ import (
 const (
 	BillingRead   = "billing:read"
 	BillingCredit = "billing:credit"
+	BillingQuota  = "billing:quota"
 
 	// Ledger amounts are in millicredits.
 	milli = 1000
@@ -30,39 +31,7 @@ const (
 	maxMetered = 15 * time.Minute
 	meterBatch = 100
 	pageSize   = 500
-
-	// Credit validity periods for positive grants.
-	ValidityPermanent = "permanent"
-	Validity7Days     = "7d"
-	Validity1Month    = "1m"
 )
-
-// normalizeValidity validates a credit validity option, defaulting empty to permanent.
-func normalizeValidity(v string) (string, error) {
-	switch v {
-	case "", ValidityPermanent:
-		return ValidityPermanent, nil
-	case Validity7Days, Validity1Month:
-		return v, nil
-	default:
-		return "", apierr.Invalid("validity: must be one of permanent, 7d, 1m")
-	}
-}
-
-// expiryAt returns when a positive grant with a normalized validity expires,
-// or nil when the grant is permanent.
-func expiryAt(validity string, at time.Time) *time.Time {
-	switch validity {
-	case Validity7Days:
-		exp := at.UTC().AddDate(0, 0, 7)
-		return &exp
-	case Validity1Month:
-		exp := at.UTC().AddDate(0, 1, 0)
-		return &exp
-	default:
-		return nil
-	}
-}
 
 // Traffic is the dimension of what a team's workspaces send and receive,
 // in bytes a second: it is charged, never held against a quota.
@@ -254,23 +223,23 @@ func (t *Teams) grantInitial(ctx context.Context, tx *db.Tx, team store.Team) er
 }
 
 // Grant changes a team's balance by hand; a negative amount takes credit back.
-// Positive grants may carry a validity ("permanent", "7d", or "1m"); negative
-// clawbacks deduct from active expiring lots first (FEFO) before permanent
-// credit. It returns the expiration timestamp when time-limited, or nil.
-// The caller holds the team's lock.
-func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, amount float64, note, validity string) (*time.Time, error) {
+// Positive grants may carry an optional ExpirySpec (relative duration or
+// explicit expires_at); negative clawbacks deduct from active expiring lots
+// first (FEFO) before permanent credit. It returns the expiration timestamp
+// when time-limited, or nil. The caller holds the team's lock.
+func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, amount float64, note string, expiry ExpirySpec) (*time.Time, error) {
 	delta := millis(amount)
 	if delta == 0 {
 		return nil, apierr.Invalid("credits must not be zero")
 	}
-	v, err := normalizeValidity(validity)
+	if delta < 0 && !expiry.IsZero() {
+		return nil, apierr.Invalid("expiration applies only to positive credit grants")
+	}
+	now := t.now()
+	expiresAt, err := expiry.Resolve(now)
 	if err != nil {
 		return nil, err
 	}
-	if delta < 0 && v != ValidityPermanent {
-		return nil, apierr.Invalid("validity: expiration applies only to positive credit grants")
-	}
-	now := t.now()
 	if _, err := t.expireTeam(ctx, tx, team.ID, now); err != nil {
 		return nil, err
 	}
@@ -281,7 +250,6 @@ func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, te
 		actorID = &actor.ID
 		actorName = actor.Username
 	}
-	expiresAt := expiryAt(v, now)
 	remaining := int64(0)
 	if delta > 0 && expiresAt != nil {
 		bal, err := q.Balance(ctx, team.ID)

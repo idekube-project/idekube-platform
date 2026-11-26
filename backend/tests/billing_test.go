@@ -351,28 +351,29 @@ func TestTeams_MaxOwnedTeamsInPlansRequestsAndGracefulLowering(t *testing.T) {
 	expect(t, num(cleared.get("team_limit", "limit")), 1)
 }
 
-func TestTeams_CreditExpiryFEFOAndRequestValidity(t *testing.T) {
+func TestTeams_CreditExpiryFEFOAndRequestApproval(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}})
 	root, alice := e.admin(), e.alice()
 	personal := e.personal(alice)
 
-	// Negative clawback rejects non-permanent validity.
+	// Negative clawback rejects expiration.
 	badClawback := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
-		"credits": -5, "note": "bad", "validity": "7d",
+		"credits": -5, "note": "bad", "expires_in": "7d",
 	})
 	expect(t, badClawback.status, http.StatusUnprocessableEntity, badClawback.body)
 
-	// Grant permanent (+5), 7d (+2), and 1m (+3) credits.
+	// Grant permanent (+5), 7d (+2), and custom exact expires_at (+3) credits.
 	expect(t, e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
 		"credits": 5, "note": "perm",
 	}).status, http.StatusOK)
 	g7 := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
-		"credits": 2, "note": "week", "validity": "7d",
+		"credits": 2, "note": "week", "expires_in": "7d",
 	})
 	expect(t, g7.status, http.StatusOK, g7.body)
+	customExp := time.Now().UTC().AddDate(0, 1, 0).Truncate(time.Second)
 	g1m := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
-		"credits": 3, "note": "month", "validity": "1m",
+		"credits": 3, "note": "month", "expires_at": customExp.Format(time.RFC3339),
 	})
 	expect(t, g1m.status, http.StatusOK, g1m.body)
 	expect(t, g1m.get("credit", "balance").(json.Number).String(), "10")
@@ -422,28 +423,149 @@ func TestTeams_CreditExpiryFEFOAndRequestValidity(t *testing.T) {
 	}
 	expect(t, expireRows, 1)
 
-	// Credit request with validity requested by user and overridden on approval by admin.
-	badReq := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
-		"kind": "quota", "quota": map[string]any{"workspaces": 15}, "validity": "7d", "reason": "invalid",
-	})
-	expect(t, badReq.status, http.StatusUnprocessableEntity, badReq.body)
-
+	// Credit request has no requester-chosen expiry; only the approver sets expiration.
 	asked := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
-		"kind": "credits", "credits": 10, "validity": "7d", "reason": "sprint",
+		"kind": "credits", "credits": 10, "reason": "sprint",
 	})
 	expect(t, asked.status, http.StatusCreated, asked.body)
-	expect(t, asked.get("validity"), any("7d"))
 	expect(t, asked.get("expires_at"), nil)
 
 	approved := e.POST("/v1/requests/"+asked.get("id").(string)+"/approve", root, map[string]any{
-		"note": "granted for a month", "validity": "1m",
+		"note": "granted for 14 days", "expires_in": "14d",
 	})
 	expect(t, approved.status, http.StatusOK, approved.body)
-	expect(t, approved.get("validity"), any("1m"))
 	reqExpiry := approved.get("expires_at").(string)
 
 	final := e.GET("/v1/teams/"+personal, alice)
 	expect(t, final.get("credit", "balance").(json.Number).String(), "15")
 	expect(t, final.get("credit", "expiring_credits").(json.Number).String(), "10")
 	expect(t, final.get("credit", "next_expires_at").(string), reqExpiry)
+}
+
+func TestTeams_BillingV2PermissionsQuotaOverridesAndSchedules(t *testing.T) {
+	extended(t)
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+
+	// Custom role with ONLY billing:quota (no team:manage, no team:read).
+	expect(t, e.POST("/v1/roles", admin, map[string]any{
+		"name":        "quota_ops",
+		"permissions": []string{"billing:quota"},
+	}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/users", admin, map[string]any{
+		"username": "qops", "password": "qops-password", "roles": []string{"quota_ops"},
+	}).status, http.StatusCreated)
+	qops := e.login("qops", "qops-password")
+
+	// quota_ops can read all teams, read team details, edit quota/policy/max_owned_teams,
+	// and set/revoke temporary quota overrides, but CANNOT rename/delete teams or grant credits.
+	expect(t, e.GET("/v1/teams?all=true", qops).status, http.StatusOK)
+	expect(t, e.GET("/v1/teams/"+personal, qops).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/teams/"+personal, qops, map[string]any{"name": "hijacked"}).status, http.StatusForbidden)
+	expect(t, e.POST("/v1/teams/"+personal+"/credits", qops, map[string]any{"credits": 5, "note": "no"}).status, http.StatusForbidden)
+
+	// A scoped API token with only billing:quota cannot create/delete teams or
+	// rename even its own team, while still allowed to update quota and overrides.
+	e.confirm(qops, "qops-password")
+	tokRes := e.POST("/v1/users/me/tokens", qops, map[string]any{
+		"name":   "quota-only",
+		"scopes": []string{"billing:quota"},
+	})
+	expect(t, tokRes.status, http.StatusCreated, tokRes.body)
+	quotaToken := headers{"Authorization": "Bearer " + tokRes.get("token").(string)}
+	qopsPersonal := e.personal(qops)
+	expect(t, e.POST("/v1/teams", quotaToken, map[string]any{"name": "nope"}).status, http.StatusForbidden)
+	expect(t, e.DELETE("/v1/teams/"+personal, quotaToken).status, http.StatusForbidden)
+	renameOwn := e.PATCH("/v1/teams/"+qopsPersonal, quotaToken, map[string]any{"name": "hijacked"})
+	expect(t, renameOwn.status, http.StatusForbidden, renameOwn.body)
+	expect(t, renameOwn.get("code"), any("insufficient_scope"))
+	expect(t, e.PATCH("/v1/teams/"+personal, quotaToken, map[string]any{"quota": map[string]any{"workspaces": 7}}).status, http.StatusOK)
+
+	patched := e.PATCH("/v1/teams/"+personal, qops, map[string]any{
+		"quota":           map[string]any{"workspaces": 6},
+		"max_owned_teams": 2,
+	})
+	expect(t, patched.status, http.StatusOK, patched.body)
+	expect(t, num(patched.get("usage", "quota", "workspaces")), 6)
+	expect(t, patched.get("quota_source"), any("custom"))
+
+	// Set a temporary quota override preserving the baseline (6 workspaces).
+	ov := e.PUT("/v1/teams/"+personal+"/quota-override", qops, map[string]any{
+		"quota":           map[string]any{"workspaces": 15},
+		"max_owned_teams": 5,
+		"expires_in":      "7d",
+		"note":            "temporary boost",
+	})
+	expect(t, ov.status, http.StatusOK, ov.body)
+	expect(t, num(ov.get("usage", "quota", "workspaces")), 15)
+	expect(t, num(ov.get("baseline_quota", "workspaces")), 6)
+	expect(t, ov.get("quota_source"), any("override"))
+	expect(t, ov.get("team_limit", "source"), any("override"))
+	expect(t, num(ov.get("team_limit", "limit")), 5)
+
+	// Revoking reverts immediately to baseline.
+	revoked := e.DELETE("/v1/teams/"+personal+"/quota-override", qops)
+	expect(t, revoked.status, http.StatusOK, revoked.body)
+	expect(t, num(revoked.get("usage", "quota", "workspaces")), 6)
+	expect(t, revoked.get("quota_override"), nil)
+	expect(t, revoked.get("quota_source"), any("custom"))
+
+	// Approving a quota request temporarily creates an override without clobbering baseline.
+	qreq := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
+		"kind": "quota", "quota": map[string]any{"workspaces": 20}, "reason": "workshop",
+	})
+	expect(t, qreq.status, http.StatusCreated, qreq.body)
+	qapp := e.POST("/v1/requests/"+qreq.get("id").(string)+"/approve", admin, map[string]any{
+		"note": "7d workshop boost", "expires_in": "7d",
+	})
+	expect(t, qapp.status, http.StatusOK, qapp.body)
+	if qapp.get("expires_at") == nil {
+		t.Fatalf("expected expires_at on temporary quota approval: %s", qapp.body)
+	}
+	afterTemp := e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(afterTemp.get("usage", "quota", "workspaces")), 20)
+	expect(t, num(afterTemp.get("baseline_quota", "workspaces")), 6)
+
+	// Expire the temporary override via job -> reverts to baseline and notifies owner.
+	e.exec(`UPDATE team_quota_overrides SET starts_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE team_id = $1 AND status = 'active'`, personal)
+	e.run("team.expire_quota_overrides")
+	e.work()
+	reverted := e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(reverted.get("usage", "quota", "workspaces")), 6)
+	expect(t, reverted.get("quota_override"), nil)
+	expect(t, e.GET("/v1/notifications", alice).get("items", 0, "kind"), any("team.quota_override_expired"))
+
+	// Cron credit schedules: preview, create, dispatch, execute, delete.
+	prev := e.GET("/v1/billing/schedules/preview?cron=0+9+1+*+*&timezone=Asia/Shanghai&count=3", admin)
+	expect(t, prev.status, http.StatusOK, prev.body)
+	expect(t, len(prev.get("next_runs").([]any)), 3)
+
+	expect(t, e.POST("/v1/billing/schedules", admin, map[string]any{
+		"name": "   ", "target_kind": "all_teams", "cron_expr": "0 0 * * *", "timezone": "UTC", "credits": 5,
+	}).status, http.StatusUnprocessableEntity)
+
+	created := e.POST("/v1/billing/schedules", admin, map[string]any{
+		"name":           "personal-boost",
+		"target_kind":    "team",
+		"target_team_id": personal,
+		"cron_expr":      "0 0 * * *",
+		"timezone":       "UTC",
+		"credits":        12.5,
+		"validity_spec":  "30d",
+		"note":           "daily scheduled grant",
+	})
+	expect(t, created.status, http.StatusCreated, created.body)
+	schedID := created.get("id").(string)
+	expect(t, e.GET("/v1/billing/schedules", qops).status, http.StatusForbidden)
+	expect(t, e.GET("/v1/billing/schedules", admin).status, http.StatusOK)
+
+	e.exec(`UPDATE credit_schedules SET next_run_at = now() - interval '1 minute' WHERE id = $1`, schedID)
+	e.run("team.credit_schedules")
+	e.work()
+
+	afterSched := e.GET("/v1/teams/"+personal, alice)
+	expect(t, afterSched.get("credit", "balance").(json.Number).String(), "12.5")
+	expect(t, afterSched.get("credit", "expiring_credits").(json.Number).String(), "12.5")
+	expect(t, e.DELETE("/v1/billing/schedules/"+schedID, admin).status, http.StatusNoContent)
 }

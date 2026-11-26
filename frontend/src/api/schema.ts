@@ -441,6 +441,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List recurring cron-scheduled credit grant rules. */
+        get: operations["list_credit_schedules"];
+        put?: never;
+        /** @description Create a recurring cron-scheduled credit grant rule. */
+        post: operations["create_credit_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/schedules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Validate a 5-field cron expression and preview its upcoming run times in the chosen IANA time zone. */
+        get: operations["preview_credit_schedule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Get one recurring credit grant schedule. */
+        get: operations["get_credit_schedule"];
+        /** @description Update a recurring credit grant schedule. */
+        put: operations["update_credit_schedule"];
+        post?: never;
+        /** @description Delete a recurring credit grant schedule. */
+        delete: operations["delete_credit_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/branding/images/{name}": {
         parameters: {
             query?: never;
@@ -1392,7 +1446,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Approve a request: the team has what it asked for at once. */
+        /** @description Approve a request: the team has what it asked for at once. Credit and quota requests may optionally be time-limited. */
         post: operations["approve_request"];
         delete?: never;
         options?: never;
@@ -1522,7 +1576,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The caller's teams, personal team first; with `all` and team:read, every team. */
+        /** @description The caller's teams, personal team first; with `all` and team:read or any billing permission, every team. */
         get: operations["list_teams"];
         put?: never;
         post: operations["create_team"];
@@ -1725,6 +1779,24 @@ export interface paths {
         put: operations["set_team_plan"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/teams/{team_id}/quota-override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Set or replace a temporary quota override for a team; automatically reverts to baseline when it expires. */
+        put: operations["set_team_quota_override"];
+        post?: never;
+        /** @description Revoke a team's active temporary quota override, immediately reverting to its baseline quota. */
+        delete: operations["revoke_team_quota_override"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3276,12 +3348,14 @@ export interface components {
             title: string;
         };
         ApproveDecision: {
-            note?: string;
             /**
-             * @description Validity of granted credits, for credit requests: permanent (default), 7d, or 1m.
-             * @enum {string}
+             * Format: date-time
+             * @description Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.
              */
-            validity?: "permanent" | "7d" | "1m" | "";
+            expires_at?: string | null;
+            /** @description Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at. */
+            expires_in?: string;
+            note?: string;
         };
         Audience: {
             /** @description Team or user IDs, or role or tag names: whoever is in one of them. */
@@ -3293,7 +3367,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_update" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.drain" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.credit_schedule_create" | "team.credit_schedule_delete" | "team.credit_schedule_update" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_update" | "team.quota_override_revoke" | "team.quota_override_set" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.drain" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -3584,12 +3658,82 @@ export interface components {
              * @description Negative takes credit back.
              */
             credits: number;
-            note: string;
             /**
-             * @description How long positive credits last before expiring: permanent (default), 7d, or 1m.
+             * Format: date-time
+             * @description Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.
+             */
+            expires_at?: string | null;
+            /** @description Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at. */
+            expires_in?: string;
+            note: string;
+        };
+        CreditScheduleIn: {
+            /**
+             * Format: double
+             * @description Positive credits granted to each matching team on every run.
+             */
+            credits: number;
+            /** @description Standard 5-field cron expression (minute hour day-of-month month day-of-week) or descriptor (@daily, @weekly, @monthly). */
+            cron_expr: string;
+            description?: string;
+            /** @default true */
+            enabled: boolean;
+            name: string;
+            /** @description Ledger note recorded on each grant; defaults to the schedule name. */
+            note?: string;
+            /**
+             * @description Which teams receive credits on each run.
              * @enum {string}
              */
-            validity?: "permanent" | "7d" | "1m" | "";
+            target_kind: "team" | "plan" | "all_personal" | "all_shared" | "all_teams";
+            /** @description Required when target_kind is plan. */
+            target_plan_id?: string | null;
+            /** @description Required when target_kind is team. */
+            target_team_id?: string | null;
+            /**
+             * @description IANA time zone used to evaluate cron_expr, e.g. UTC or Asia/Shanghai.
+             * @default UTC
+             */
+            timezone: string;
+            /** @description Optional relative expiration duration for each granted lot (e.g. 24h, 7d, 30d, 1m, 90d, 1y); empty grants permanent credits. */
+            validity_spec?: string;
+        };
+        CreditScheduleOut: {
+            /** Format: date-time */
+            created_at: string;
+            created_by_name: string;
+            /** Format: double */
+            credits: number;
+            cron_expr: string;
+            description: string;
+            enabled: boolean;
+            id: string;
+            last_error: string;
+            /** Format: int32 */
+            last_granted_teams: number;
+            /** Format: date-time */
+            last_run_at: string | null;
+            /** Format: date-time */
+            last_slot_at: string | null;
+            name: string;
+            /** Format: date-time */
+            next_run_at: string | null;
+            note: string;
+            /** @enum {string} */
+            target_kind: "team" | "plan" | "all_personal" | "all_shared" | "all_teams";
+            target_plan_id: string | null;
+            target_plan_name: string | null;
+            target_team_id: string | null;
+            target_team_name: string | null;
+            timezone: string;
+            /** Format: date-time */
+            updated_at: string;
+            validity_spec: string;
+        };
+        CreditSchedulePreview: {
+            cron_expr: string;
+            next_runs: string[];
+            timezone: string;
         };
         Day: {
             /**
@@ -4368,7 +4512,7 @@ export interface components {
          * @description What people are told of, and choose whether by email too.
          * @enum {string}
          */
-        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "auth.password_reset" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.disconnected" | "workspace.max_runtime" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "workspace.worker_drain" | "storage.volume_lost" | "storage.volume_archived" | "cluster.unschedulable" | "cluster.idle" | "observability.volume_full";
+        NotificationKind: "announcement" | "worker.short" | "worker.offline" | "team.credit_low" | "team.credit_exhausted" | "team.credit_frozen" | "team.quota_override_expired" | "team.invited" | "team.requested" | "team.request_approved" | "team.request_rejected" | "auth.password_reset" | "template.approved" | "template.rejected" | "workspace.idle" | "workspace.disconnected" | "workspace.max_runtime" | "workspace.credit" | "workspace.unreachable" | "workspace.unschedulable" | "workspace.revision_required" | "workspace.failed" | "workspace.worker_drain" | "storage.volume_lost" | "storage.volume_archived" | "cluster.unschedulable" | "cluster.idle" | "observability.volume_full";
         NotificationOut: {
             body: string;
             /** Format: date-time */
@@ -4462,7 +4606,7 @@ export interface components {
          * @description A permission some module declares.
          * @enum {string}
          */
-        PermissionName: "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:impersonate" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read";
+        PermissionName: "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:quota" | "billing:read" | "canvas:manage" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "template:author" | "template:manage" | "template:read" | "template:review" | "user:impersonate" | "user:read" | "user:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read";
         PermissionOut: {
             description: string;
             name: components["schemas"]["PermissionName"];
@@ -4652,6 +4796,37 @@ export interface components {
              */
             workspaces: number;
         };
+        QuotaOverrideIn: {
+            /**
+             * Format: date-time
+             * @description Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.
+             */
+            expires_at?: string | null;
+            /** @description Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at. */
+            expires_in?: string;
+            /**
+             * Format: int64
+             * @description Temporary shared-team ownership limit on a personal team until expires_at; null leaves it at baseline.
+             */
+            max_owned_teams?: number | null;
+            note?: string;
+            /** @description Temporary resource quota replacing the team's baseline quota until expires_at; null leaves resource quota at baseline. */
+            quota?: components["schemas"]["Quota"];
+        };
+        QuotaOverrideOut: {
+            /** Format: date-time */
+            created_at: string;
+            created_by_name: string;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            /** Format: int64 */
+            max_owned_teams: number | null;
+            note: string;
+            quota: components["schemas"]["Quota"];
+            /** Format: date-time */
+            starts_at: string;
+        };
         ReadIn: {
             /** @description Every notification, instead of those in ids. */
             all?: boolean;
@@ -4698,11 +4873,6 @@ export interface components {
             /** @description The quota asked for, with kind quota. */
             quota?: components["schemas"]["Quota"];
             reason: string;
-            /**
-             * @description Requested validity of credits, with kind credits: permanent (default), 7d, or 1m.
-             * @enum {string}
-             */
-            validity?: "permanent" | "7d" | "1m" | "";
         };
         RequestOut: {
             /** Format: date-time */
@@ -4714,7 +4884,7 @@ export interface components {
             decided_by: string;
             /**
              * Format: date-time
-             * @description When approved expiring credits expire; null unless approved with a limited validity.
+             * @description When approved expiring credits or temporary quota override expire; null when permanent, pending, or another kind.
              */
             expires_at: string | null;
             id: string;
@@ -4737,11 +4907,6 @@ export interface components {
             status: "pending" | "approved" | "rejected" | "withdrawn";
             team_id: string;
             team_name: string;
-            /**
-             * @description Validity of requested or approved credits; null for other request kinds or legacy requests.
-             * @enum {string|null}
-             */
-            validity: "permanent" | "7d" | "1m" | null;
         };
         Require_template_revisionRequest: {
             /** @description Also restart the running ones on it now, rather than at their next start. */
@@ -5085,10 +5250,12 @@ export interface components {
             name: string;
         };
         TeamDetail: {
+            /** @description The team's baseline resource quota without any active temporary override. */
+            baseline_quota: components["schemas"]["Quota"];
             /** Format: date-time */
             created_at: string;
             credit: components["schemas"]["Credit"];
-            /** @description Whether the quota is the team's own rather than its plan's or the platform default. */
+            /** @description Whether the team has its own permanent quota rather than inheriting its plan or the platform default. */
             custom_quota: boolean;
             description: string;
             id: string;
@@ -5105,6 +5272,13 @@ export interface components {
             personal: boolean;
             /** @description The team's plan: the one it was given, or the default of its kind; null when it has none. */
             plan: components["schemas"]["PlanRef"];
+            /** @description Active temporary quota override, if any; automatically reverts to baseline when expires_at is reached. */
+            quota_override: components["schemas"]["QuotaOverrideOut"];
+            /**
+             * @description Where the effective resource quota comes from.
+             * @enum {string}
+             */
+            quota_source: "override" | "custom" | "plan" | "default";
             /** @description For personal teams: how many shared teams its owner has and may create; null for shared teams. */
             team_limit: components["schemas"]["TeamLimit"];
             usage: components["schemas"]["Usage"];
@@ -5112,7 +5286,7 @@ export interface components {
         TeamLimit: {
             /**
              * Format: int64
-             * @description The personal team's own override; null inherits its plan or the platform default.
+             * @description The personal team's own permanent override; null inherits its plan or the platform default.
              */
             custom: number | null;
             /**
@@ -5126,10 +5300,10 @@ export interface components {
              */
             owned: number;
             /**
-             * @description Where the limit comes from: custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).
+             * @description Where the limit comes from: override (an active temporary override), custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).
              * @enum {string}
              */
-            source: "custom" | "plan" | "default";
+            source: "override" | "custom" | "plan" | "default";
         };
         TeamOut: {
             /** Format: date-time */
@@ -5147,18 +5321,18 @@ export interface components {
             personal: boolean;
         };
         TeamUpdate: {
-            /** @description Requires team:manage; null returns to the platform default. */
+            /** @description Requires billing:quota or team:manage; null returns to its plan or the platform default. */
             credit_policy?: components["schemas"]["Policy"] | null;
             description?: string | null;
             /**
              * Format: int64
-             * @description Requires team:manage, personal teams only; null returns to its plan or the platform default.
+             * @description Requires billing:quota or team:manage, personal teams only; null returns to its plan or the platform default.
              */
             max_owned_teams?: number | null;
             /** @description What each member who is not an admin may make; null limits nobody. */
             member_quota?: components["schemas"]["Limits"] | null;
             name?: string | null;
-            /** @description Requires team:manage; null returns to the platform default. */
+            /** @description Requires billing:quota or team:manage; null returns to its plan or the platform default. */
             quota?: components["schemas"]["Quota"] | null;
         };
         TemplateBatch: {
@@ -5230,7 +5404,7 @@ export interface components {
          * @description A capability an API token may restrict itself to.
          * @enum {string}
          */
-        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:read" | "canvas:manage" | "clusters:read" | "clusters:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
+        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:quota" | "billing:read" | "canvas:manage" | "clusters:read" | "clusters:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
         Tokens: {
             access_token: string;
             /**
@@ -7044,6 +7218,252 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BodyStruct { URL string \"json:\\\"url\\\"\" }Body"];
                 };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_credit_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditScheduleOut"][];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_credit_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreditScheduleIn"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditScheduleOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    preview_credit_schedule: {
+        parameters: {
+            query: {
+                /** @description 5-field cron expression or descriptor (@hourly, @daily, @weekly, @monthly). */
+                cron: string;
+                /** @description IANA time zone, e.g. UTC or Asia/Shanghai. */
+                timezone?: string;
+                count?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditSchedulePreview"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_credit_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditScheduleOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_credit_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreditScheduleIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditScheduleOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_credit_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
@@ -11298,6 +11718,90 @@ export interface operations {
                 "application/json": components["schemas"]["Set_team_planRequest"];
             };
         };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_team_quota_override: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuotaOverrideIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revoke_team_quota_override: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {
@@ -15821,15 +16325,15 @@ export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
-export const approveDecisionValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApproveDecision"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.credit_schedule_create", "team.credit_schedule_delete", "team.credit_schedule_update", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.quota_override_revoke", "team.quota_override_set", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const cloneModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Clone"]["mode"]> = ["rw", "ro", "clone_only"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];
 export const creditStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Credit"]["state"]> = ["ok", "low", "exhausted", "frozen"];
-export const creditGrantValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreditGrant"]["validity"]> = ["permanent", "7d", "1m", ""];
+export const creditScheduleInTarget_kindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreditScheduleIn"]["target_kind"]> = ["team", "plan", "all_personal", "all_shared", "all_teams"];
+export const creditScheduleOutTarget_kindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreditScheduleOut"]["target_kind"]> = ["team", "plan", "all_personal", "all_shared", "all_teams"];
 export const drainStatusPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["DrainStatus"]["phase"]> = ["", "evicting", "archiving", "done", "failed"];
 export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Endpoint"]["protocol"]> = ["http", "ssh"];
 export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
@@ -15849,16 +16353,14 @@ export const memberUpdateRoleValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const metaAuthCaptchaModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["captcha"]["mode"]> = ["off", "failures", "always"];
 export const metaAuthCaptchaProviderValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Meta"]["auth"]["captcha"]["provider"]> = ["off", "turnstile"];
 export const networkCheckStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NetworkCheck"]["state"]> = ["enforced", "unenforced", "unknown"];
-export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.disconnected", "workspace.max_runtime", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "workspace.worker_drain", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
-export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read"];
+export const notificationKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["NotificationKind"]> = ["announcement", "worker.short", "worker.offline", "team.credit_low", "team.credit_exhausted", "team.credit_frozen", "team.quota_override_expired", "team.invited", "team.requested", "team.request_approved", "team.request_rejected", "auth.password_reset", "template.approved", "template.rejected", "workspace.idle", "workspace.disconnected", "workspace.max_runtime", "workspace.credit", "workspace.unreachable", "workspace.unschedulable", "workspace.revision_required", "workspace.failed", "workspace.worker_drain", "storage.volume_lost", "storage.volume_archived", "cluster.unschedulable", "cluster.idle", "observability.volume_full"];
+export const permissionNameValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PermissionName"]> = ["analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:quota", "billing:read", "canvas:manage", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "template:author", "template:manage", "template:read", "template:review", "user:impersonate", "user:read", "user:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read"];
 export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanIn"]["default_for"]> = ["personal", "shared", ""];
 export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const requestInKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestIn"]["kind"]> = ["plan", "quota", "credits"];
-export const requestInValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestIn"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const requestOutKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["kind"]> = ["plan", "quota", "credits"];
 export const requestOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["status"]> = ["pending", "approved", "rejected", "withdrawn"];
-export const requestOutValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["validity"]> = ["permanent", "7d", "1m"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
 export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["action"]> = ["allow", "deny"];
 export const ruleDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["direction"]> = ["ingress", "egress"];
@@ -15868,13 +16370,14 @@ export const shareInAccessValues: ReadonlyArray<FlattenedDeepRequired<components
 export const shareOutAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareOut"]["access"]> = ["ro", "rw", "clone"];
 export const teamBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamBatch"]["action"]> = ["delete"];
 export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["my_role"]> = ["owner", "admin", "member", "viewer"];
-export const teamLimitSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamLimit"]["source"]> = ["custom", "plan", "default"];
+export const teamDetailQuota_sourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["quota_source"]> = ["override", "custom", "plan", "default"];
+export const teamLimitSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamLimit"]["source"]> = ["override", "custom", "plan", "default"];
 export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateBatch"]["action"]> = ["enable", "disable", "delete"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
 export const tokenInScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenIn"]["scope"]> = ["rw", "ro"];
-export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
+export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:quota", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
 export const volumeBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeBatch"]["action"]> = ["delete", "archive", "restore"];

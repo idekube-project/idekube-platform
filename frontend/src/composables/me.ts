@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/vue-query'
 import { meQuery } from '@/api/query'
-import { allows, type Permission } from '@/lib/permissions'
+import { allows, type PermissionRequirement } from '@/lib/permissions'
 
 export function useMe() {
   const { data: me } = useQuery(meQuery)
-  const can = (permission: Permission) => allows(me.value?.permissions ?? [], permission)
+  const can = (permission: PermissionRequirement) => allows(me.value?.permissions ?? [], permission)
   return { me, can }
 }

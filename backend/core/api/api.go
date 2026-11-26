@@ -76,7 +76,7 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 // Access says who may call an operation.
 type Access struct {
 	authenticated bool
-	permission    string
+	permissions   []string
 	personal      bool
 }
 
@@ -89,7 +89,19 @@ var (
 )
 
 func Require(permission string) Access {
-	return Access{authenticated: true, permission: permission}
+	return Access{authenticated: true, permissions: []string{permission}}
+}
+
+// RequireAny allows any caller holding at least one of permissions.
+func RequireAny(permissions ...string) Access {
+	return Access{authenticated: true, permissions: slices.Clone(permissions)}
+}
+
+func (a Access) primaryPermission() string {
+	if len(a.permissions) > 0 {
+		return a.permissions[0]
+	}
+	return ""
 }
 
 // Request is what a handler gets besides its input.
@@ -234,8 +246,10 @@ func Register[I, O any](a *API, op Op, access Access,
 		"4XX": failed("The request cannot be served as it stands; code says why."),
 		"5XX": failed("The server or what it depends on failed; trying again may help."),
 	}
-	if access.permission != "" {
-		a.required[access.permission] = true
+	for _, p := range access.permissions {
+		if p != "" {
+			a.required[p] = true
+		}
 	}
 	isRead := op.Method == http.MethodGet || op.Method == http.MethodHead
 	gate := a.gate
@@ -251,7 +265,7 @@ func Register[I, O any](a *API, op Op, access Access,
 		if access.authenticated {
 			var err error
 			actor, err = a.principal(ctx.Context(), ctx.Header("Authorization"), access)
-			if err == nil && !actor.MayAccessRoute(op.Method, op.Path, access.permission) {
+			if err == nil && !actor.MayAccessRoute(op.Method, op.Path, access.primaryPermission()) {
 				err = apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", op.Method, op.Path)
 			}
 			if err != nil {
@@ -402,8 +416,8 @@ func (a *API) principal(ctx context.Context, header string, access Access) (*aut
 	if err != nil {
 		return nil, err
 	}
-	if access.permission != "" && !actor.Can(access.permission) {
-		return nil, apierr.Forbidden("forbidden", "missing permission '%s'", access.permission)
+	if len(access.permissions) > 0 && !slices.ContainsFunc(access.permissions, actor.Can) {
+		return nil, apierr.Forbidden("forbidden", "missing permission '%s'", strings.Join(access.permissions, "' or '"))
 	}
 	if access.personal && actor.Impersonator != nil {
 		return nil, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)

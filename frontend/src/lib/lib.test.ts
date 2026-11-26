@@ -11,6 +11,9 @@ test('permission check honours the wildcard and exact grants only', () => {
   expect(allows(['user:read'], 'user:read')).toBe(true)
   expect(allows(['user:read'], 'user:write')).toBe(false)
   expect(allows([], 'workspace:manage')).toBe(false)
+  expect(allows(['billing:quota'], ['billing:read', 'billing:quota'])).toBe(true)
+  expect(allows(['user:read'], ['billing:read', 'billing:quota'])).toBe(false)
+  expect(allows(['*'], ['billing:read', 'billing:quota'])).toBe(true)
 })
 
 test('units are formatted for people', () => {

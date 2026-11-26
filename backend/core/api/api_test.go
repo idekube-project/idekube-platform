@@ -288,6 +288,41 @@ func TestEveryProblemOfARequestIsTold(t *testing.T) {
 	}
 }
 
+func TestRequireAnyAllowsAnyListedPermission(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "test")
+
+	a.Authenticate(func(_ context.Context, _ db.DBTX, token string) (*authz.Principal, error) {
+		switch token {
+		case "reader":
+			return authz.NewPrincipal(uuid.New(), "reader", []string{"r"}, map[string][]string{"r": {"billing:read"}}), nil
+		case "manager":
+			return authz.NewPrincipal(uuid.New(), "manager", []string{"m"}, map[string][]string{"m": {"billing:manage"}}), nil
+		case "other":
+			return authz.NewPrincipal(uuid.New(), "other", []string{"o"}, map[string][]string{"o": {"user:read"}}), nil
+		default:
+			return nil, apierr.Unauthorized("unauthorized", "bad token")
+		}
+	})
+
+	Register(a, Operation(http.MethodGet, "/v1/any", "get_any", "test"), RequireAny("billing:read", "billing:manage"),
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+
+	for _, tok := range []string{"reader", "manager"} {
+		if rec := doReq(t, a.Mux, http.MethodGet, "/v1/any", tok); rec.Code != http.StatusOK {
+			t.Fatalf("token %q status = %d, want 200: %s", tok, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/any", "other"); rec.Code != http.StatusForbidden {
+		t.Fatalf("other status = %d, want 403", rec.Code)
+	}
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/any", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", rec.Code)
+	}
+}
+
 func TestReadPoolRoutingAndReadAfterWriteStickiness(t *testing.T) {
 	if testing.Short() {
 		t.Skip("extended test")

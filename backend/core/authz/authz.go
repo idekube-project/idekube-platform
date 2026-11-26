@@ -282,7 +282,7 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 				p.Can("template:read") || p.Can("template:author") || p.Can("template:review") || p.Can("template:manage")
 		}
 		return p.HasScope("templates:write") || p.Can("template:author") || p.Can("template:review") || p.Can("template:manage")
-	case match("/v1/teams"), match("/v1/invitations"), match("/v1/plans"), match("/v1/requests"):
+	case match("/v1/teams"), match("/v1/invitations"), match("/v1/plans"), match("/v1/requests"), match("/v1/billing"):
 		if strings.HasSuffix(path, "/idle") {
 			if read {
 				return p.HasScope("teams:read") || p.HasScope("workspaces:read") ||
@@ -291,7 +291,11 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 			return p.HasScope("teams:write") || p.HasScope("workspaces:write") || p.Can("team:manage") || p.Can("workspace:manage")
 		}
 		if read {
-			return p.HasScope("teams:read") || p.Can("team:read") || p.Can("team:manage") || p.Can("billing:read") || p.Can("billing:manage")
+			return p.HasScope("teams:read") || p.Can("team:read") || p.Can("team:manage") ||
+				p.Can("billing:read") || p.Can("billing:manage") || p.Can("billing:credit") || p.Can("billing:quota")
+		}
+		if method == http.MethodPatch && isSingleTeamPath(path) && p.Can("billing:quota") {
+			return true
 		}
 		return p.HasScope("teams:write") || p.Can("team:manage")
 	case strings.HasPrefix(path, "/v1/canvas/activities/"):
@@ -372,6 +376,12 @@ func isVolumeMaintainRoute(method, path string) bool {
 	default:
 		return false
 	}
+}
+
+// isSingleTeamPath reports whether path is /v1/teams/{team_id}, excluding /v1/teams/batch and subpaths.
+func isSingleTeamPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/v1/teams/")
+	return ok && rest != "" && rest != "batch" && !strings.Contains(rest, "/")
 }
 
 func (p *Principal) Can(permission string) bool {

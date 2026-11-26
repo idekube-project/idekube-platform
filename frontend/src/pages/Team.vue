@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import {
+  Clock,
   Coins,
   Gauge,
+  HandCoins,
   LogOut,
   Plus,
   Trash2,
@@ -15,6 +17,14 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
+import ExpiryPicker from '@/components/billing/ExpiryPicker.vue'
+import RequestDialog from '@/components/billing/RequestDialog.vue'
+import {
+  emptyExpiry,
+  expiryPayload,
+  useBillingText,
+  type ExpiryValue,
+} from '@/components/billing/text'
 import ResourceFields, { type ResourceValues } from '@/components/ResourceFields.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,11 +41,11 @@ import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
-import { useBillingText, type CreditValidity } from '@/components/billing/text'
 import TeamPlan from '@/components/team/TeamPlan.vue'
 import InviteDialog from '@/components/team/InviteDialog.vue'
 import MemberLimits from '@/components/team/MemberLimits.vue'
 import Modal from '@/components/common/Modal.vue'
+import QuotaOverrideDialog from '@/components/team/QuotaOverrideDialog.vue'
 import TeamIdle from '@/components/team/TeamIdle.vue'
 import TeamInvitations from '@/components/team/TeamInvitations.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -56,18 +66,37 @@ const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
 const { select } = useTeam()
+const { quota: quotaText, teamLimit: teamLimitText } = useBillingText()
 const id = route.params.id as string
 const tab = useQueryParam('tab')
-const active = computed({ get: () => tab.value || 'overview', set: (value) => (tab.value = value) })
 
 const { data: team, error } = useTeamDetail(() => id)
 const role = computed(() => team.value?.my_role)
 const admin = computed(() => atLeast(role.value, 'admin') || can('team:manage'))
 const owner = computed(() => atLeast(role.value, 'owner') || can('team:manage'))
+const canManageQuota = computed(() => can(['billing:quota', 'team:manage']))
 const shared = computed(() => team.value && !team.value.personal)
 const title = computed(() =>
   team.value?.personal ? t('team.personalOf', { name: team.value.name }) : team.value?.name,
 )
+
+const tabs = computed(() => [
+  { value: 'overview', label: t('team.overview') },
+  ...(shared.value && (!!role.value || can(['team:read', 'team:manage']))
+    ? [{ value: 'members', label: t('team.members') }]
+    : []),
+  { value: 'quota', label: t('team.quotaTab') },
+  { value: 'credits', label: t('team.credits') },
+  ...(admin.value ? [{ value: 'settings', label: t('team.settings') }] : []),
+])
+const active = computed({
+  get: () => {
+    const requested = tab.value
+    if (requested && tabs.value.some((item) => item.value === requested)) return requested
+    return 'overview'
+  },
+  set: (value) => (tab.value = value),
+})
 
 const members = useQuery({
   ...apiQuery('/v1/teams/{team_id}/members', () => ({ params: { path: { team_id: id } } })),
@@ -82,17 +111,50 @@ const ledger = useQuery({
   placeholderData: keepPreviousData,
 })
 
-const tabs = computed(() => [
-  { value: 'overview', label: t('team.overview') },
-  ...(shared.value ? [{ value: 'members', label: t('team.members') }] : []),
-  { value: 'credits', label: t('team.credits') },
-  ...(admin.value ? [{ value: 'settings', label: t('team.settings') }] : []),
-])
-
 const path = { params: { path: { team_id: id } } }
 const invalidate: Resource[] = ['teams']
 
 const inviting = ref(false)
+const overriding = ref(false)
+const asking = ref(false)
+const askKind = ref<Schemas['RequestIn']['kind']>('credits')
+
+function openAsk(kind: Schemas['RequestIn']['kind'] = 'credits') {
+  askKind.value = kind
+  asking.value = true
+}
+
+watch(
+  [() => route.query.ask, admin],
+  ([val, isAdmin]) => {
+    if (!isAdmin) return
+    if (val === 'credits' || val === 'quota' || val === 'plan') {
+      openAsk(val)
+      const query = { ...route.query }
+      delete query.ask
+      router.replace({ query })
+    }
+  },
+  { immediate: true },
+)
+
+const isOverResourceQuota = computed(() => {
+  const usage = team.value?.usage
+  if (!usage) return false
+  const { used, quota: lim } = usage
+  if (
+    used.workspaces > lim.workspaces ||
+    used.cpu_m > lim.cpu_m ||
+    used.memory_mb > lim.memory_mb ||
+    used.storage_mb > lim.storage_mb ||
+    used.gpu > lim.gpu
+  )
+    return true
+  for (const [tier, limit] of Object.entries(lim.accelerators ?? {})) {
+    if ((used.accelerators?.[tier] ?? 0) > limit) return true
+  }
+  return false
+})
 
 // What a member made, against what they may: their own limits or the team's.
 const limited = (member: Member) => member.role === 'member' || member.role === 'viewer'
@@ -174,16 +236,15 @@ async function confirmRemove(member: Member) {
   if (self) router.push({ name: 'workspaces' })
 }
 
-const { validityOptions } = useBillingText()
 const granting = reactive({
   open: false,
   credits: null as number | null,
-  validity: 'permanent' as CreditValidity,
+  expiry: emptyExpiry() as ExpiryValue,
   note: '',
 })
 const isClawback = computed(() => (granting.credits ?? 0) < 0)
 function openGrant() {
-  Object.assign(granting, { open: true, credits: null, validity: 'permanent', note: '' })
+  Object.assign(granting, { open: true, credits: null, expiry: emptyExpiry(), note: '' })
 }
 const grant = useAction(
   () =>
@@ -193,7 +254,7 @@ const grant = useAction(
         body: {
           credits: granting.credits ?? 0,
           note: granting.note,
-          ...(!isClawback.value && { validity: granting.validity }),
+          ...(!isClawback.value ? expiryPayload(granting.expiry) : {}),
         },
       }),
     ),
@@ -201,9 +262,22 @@ const grant = useAction(
     invalidate,
     success: () => t('team.granted'),
     done: () =>
-      Object.assign(granting, { open: false, credits: null, validity: 'permanent', note: '' }),
+      Object.assign(granting, { open: false, credits: null, expiry: emptyExpiry(), note: '' }),
   },
 )
+
+const revokeOverride = useAction(
+  () => unwrap(api.DELETE('/v1/teams/{team_id}/quota-override', path)),
+  { invalidate, success: () => t('team.quotaOverride.revoked') },
+)
+async function confirmRevokeOverride() {
+  const confirmed = await confirm({
+    title: t('team.quotaOverride.revokeTitle'),
+    body: t('team.quotaOverride.revokeBody'),
+    action: t('team.quotaOverride.revoke'),
+  })
+  if (confirmed) revokeOverride.mutate()
+}
 
 const settings = reactive({ name: '', description: '' })
 const quota = ref<ResourceValues>({})
@@ -213,7 +287,7 @@ const tierLimits = ref<Record<string, number | null>>({})
 const policy = ref<Record<string, unknown>>({})
 // A team's credit policy reads as the billing settings' do.
 const policyText = useSettingsText().fieldText(() => 'billing')
-// The forms take the team's values when another team is shown, not
+// The forms take the team's baseline values when another team is shown, not
 // whenever it is read again, e.g. as the window gets focus: what is being
 // edited stays until it is saved.
 watch(
@@ -222,17 +296,19 @@ watch(
     const value = team.value
     if (!value) return
     Object.assign(settings, { name: value.name, description: value.description })
-    quota.value = { ...value.usage.quota }
-    maxOwnedTeams.value = value.team_limit?.limit ?? null
-    tierLimits.value = { ...value.usage.quota.accelerators }
+    quota.value = { ...value.baseline_quota }
+    maxOwnedTeams.value = value.team_limit?.custom ?? value.team_limit?.limit ?? null
+    tierLimits.value = { ...value.baseline_quota.accelerators }
     policy.value = clone(value.credit.policy)
   },
   { immediate: true },
 )
 watch(
-  () => team.value?.team_limit?.limit,
-  (limit) => {
-    if (limit != null) maxOwnedTeams.value = limit
+  () => [team.value?.team_limit?.custom, team.value?.team_limit?.limit] as const,
+  ([custom, limit]) => {
+    if (custom != null) maxOwnedTeams.value = custom
+    else if (limit != null && team.value?.team_limit?.source !== 'override')
+      maxOwnedTeams.value = limit
   },
 )
 const update = useAction(
@@ -327,8 +403,20 @@ const breakdown = (detail: Record<string, number>) =>
       <template #overview>
         <div class="grid gap-5 lg:grid-cols-2">
           <section class="border-border bg-card space-y-4 rounded-xl border p-5">
-            <h3 class="font-semibold">{{ t('usage.title') }}</h3>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-semibold">{{ t('usage.title') }}</h3>
+              <Badge v-if="team.quota_override" variant="warning">
+                {{
+                  t('team.quotaOverride.activeBadge', {
+                    when: dateTime(team.quota_override.expires_at, locale),
+                  })
+                }}
+              </Badge>
+            </div>
             <UsageMeters :usage="team.usage" :team-limit="team.team_limit" />
+            <p v-if="isOverResourceQuota" class="text-warning text-xs" role="status">
+              {{ t('team.overQuotaHint') }}
+            </p>
             <p
               v-if="team.team_limit && team.team_limit.owned > team.team_limit.limit"
               class="text-warning text-xs"
@@ -459,104 +547,267 @@ const breakdown = (detail: Record<string, number>) =>
         </DataTable>
       </template>
 
-      <template #credits>
-        <TeamPlan :team :admin class="mb-4" />
-        <DataTable
-          v-model:page="page"
-          :columns="ledgerColumns"
-          :rows="ledger.data.value?.items"
-          :row-key="(entry) => String(entry.id)"
-          :row-label="(entry) => entry.kind"
-          :total="ledger.data.value?.total ?? 0"
-          :page-size
-          :error="ledger.error.value"
-          @retry="ledger.refetch()"
-        >
-          <template #toolbar>
-            <div class="space-y-0.5">
-              <p class="text-muted-foreground">
-                {{ t('team.balance') }}:
-                <strong class="text-foreground tabular-nums">{{
-                  credits(team.credit.balance, locale)
-                }}</strong>
+      <template #quota>
+        <div class="space-y-5">
+          <TeamPlan :team :admin @ask="openAsk" />
+
+          <section
+            v-if="team.quota_override || can('billing:quota')"
+            class="border-border bg-card space-y-3 rounded-xl border p-5"
+          >
+            <header class="flex flex-wrap items-start justify-between gap-3">
+              <div class="space-y-1">
+                <h3 class="flex items-center gap-2 font-semibold">
+                  {{ t('team.quotaOverride.title') }}
+                  <Badge v-if="team.quota_override" variant="warning">
+                    {{
+                      t('team.expiresAt', {
+                        when: dateTime(team.quota_override.expires_at, locale),
+                      })
+                    }}
+                  </Badge>
+                </h3>
+                <p class="text-muted-foreground text-xs">
+                  {{ t('team.quotaOverride.hint') }}
+                </p>
+              </div>
+              <div v-if="can('billing:quota')" class="flex gap-2">
+                <Button variant="outline" @click="overriding = true">
+                  <Clock />{{
+                    team.quota_override ? t('team.quotaOverride.edit') : t('team.quotaOverride.set')
+                  }}
+                </Button>
+                <Button
+                  v-if="team.quota_override"
+                  variant="outline"
+                  :loading="revokeOverride.isPending.value"
+                  @click="confirmRevokeOverride"
+                >
+                  {{ t('team.quotaOverride.revoke') }}
+                </Button>
+              </div>
+            </header>
+            <div v-if="team.quota_override" class="space-y-1 text-sm">
+              <p v-if="team.quota_override.quota">
+                {{ quotaText(team.quota_override.quota) }}
               </p>
-              <p
-                v-if="team.credit.expiring_credits > 0 && team.credit.next_expires_at"
-                class="text-muted-foreground text-xs"
-              >
-                {{
-                  t('team.expiringSummary', {
-                    credits: credits(team.credit.expiring_credits, locale),
-                    when: dateTime(team.credit.next_expires_at, locale),
-                  })
-                }}
+              <p v-if="team.quota_override.max_owned_teams != null">
+                {{ teamLimitText(team.quota_override.max_owned_teams) }}
+              </p>
+              <p v-if="team.quota_override.note" class="text-muted-foreground text-xs">
+                {{ team.quota_override.note }}
+                <template v-if="team.quota_override.created_by_name">
+                  · {{ team.quota_override.created_by_name }}
+                </template>
               </p>
             </div>
-            <Button v-if="can('billing:credit')" class="ml-auto" @click="openGrant">
-              <Coins />{{ t('team.grant') }}
-            </Button>
-          </template>
-          <template #cell-at="{ row }">
-            <span class="text-muted-foreground whitespace-nowrap">{{
-              dateTime(row.at, locale)
-            }}</span>
-          </template>
-          <template #cell-kind="{ row }">
-            <p class="font-medium">{{ t(`team.kind.${row.kind}`) }}</p>
-            <p v-if="row.kind === 'usage'" class="text-muted-foreground text-xs">
-              {{ breakdown(row.detail) }}
+            <p v-else class="text-muted-foreground text-sm">
+              {{ t('team.quotaOverride.none') }}
             </p>
-          </template>
-          <template #cell-credits="{ row }">
-            <span
-              class="tabular-nums"
-              :class="row.credits < 0 ? 'text-destructive' : 'text-primary'"
+          </section>
+
+          <div v-if="canManageQuota" class="max-w-2xl space-y-5">
+            <form
+              class="border-border bg-card space-y-4 rounded-xl border p-5"
+              @submit.prevent="saveQuota"
             >
-              {{ row.credits > 0 ? '+' : '' }}{{ credits(row.credits, locale) }}
-            </span>
-          </template>
-          <template #cell-validity="{ row }">
-            <template v-if="row.kind === 'grant' && row.credits > 0">
-              <div v-if="row.expires_at" class="space-y-0.5">
-                <Badge :variant="expiryStatus(row) === 'active' ? 'warning' : 'muted'">
-                  {{
-                    expiryStatus(row) === 'active'
-                      ? t('team.expiresAt', { when: dateTime(row.expires_at, locale) })
-                      : t(`team.expiryStatus.${expiryStatus(row)}`)
-                  }}
-                </Badge>
+              <h3 class="font-semibold">{{ t('team.baselineQuota') }}</h3>
+              <p class="text-muted-foreground">
+                {{ t(`team.quotaSource.${team.quota_source}`) }}
+              </p>
+              <ResourceFields
+                v-model="quota"
+                :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
+              />
+              <fieldset v-if="tiers.length" class="space-y-3">
+                <legend class="text-muted-foreground text-xs font-medium">
+                  {{ t('team.tierLimits') }}
+                </legend>
+                <p class="text-muted-foreground text-xs">{{ t('team.tierLimitsHint') }}</p>
+                <div class="grid grid-cols-2 gap-4">
+                  <FormField
+                    v-for="tier in tiers"
+                    :key="tier.name"
+                    :label="tier.title || tier.name"
+                  >
+                    <Input
+                      v-model="tierLimits[tier.name]"
+                      type="number"
+                      min="0"
+                      step="1"
+                      :placeholder="t('team.unlimited')"
+                    />
+                  </FormField>
+                </div>
+              </fieldset>
+              <div class="flex gap-2">
+                <Button type="submit" :loading="update.isPending.value">{{
+                  t('common.save')
+                }}</Button>
+                <Button
+                  v-if="team.custom_quota"
+                  variant="outline"
+                  @click="update.mutate({ quota: null })"
+                  >{{ t('team.useInherited') }}</Button
+                >
+              </div>
+            </form>
+
+            <form
+              v-if="team.personal && team.team_limit"
+              class="border-border bg-card space-y-4 rounded-xl border p-5"
+              @submit.prevent="update.mutate({ max_owned_teams: maxOwnedTeams })"
+            >
+              <div class="space-y-1">
+                <h3 class="font-semibold">{{ t('team.ownedTeams') }}</h3>
+                <p class="text-muted-foreground">
+                  {{ t(`team.ownedTeamsSource.${team.team_limit.source}`) }}
+                  ({{ team.team_limit.owned }} / {{ team.team_limit.limit }})
+                </p>
+              </div>
+              <FormField :label="t('billing.maxOwnedTeams')" :hint="t('team.ownedTeamsLowerHint')">
+                <Input v-model="maxOwnedTeams" type="number" min="0" step="1" required />
+              </FormField>
+              <div class="flex gap-2">
+                <Button type="submit" :loading="update.isPending.value">{{
+                  t('common.save')
+                }}</Button>
+                <Button
+                  v-if="team.team_limit.custom != null"
+                  variant="outline"
+                  @click="update.mutate({ max_owned_teams: null })"
+                  >{{ t('team.ownedTeamsUseInherited') }}</Button
+                >
+              </div>
+            </form>
+          </div>
+        </div>
+      </template>
+
+      <template #credits>
+        <div class="space-y-5">
+          <DataTable
+            v-model:page="page"
+            :columns="ledgerColumns"
+            :rows="ledger.data.value?.items"
+            :row-key="(entry) => String(entry.id)"
+            :row-label="(entry) => entry.kind"
+            :total="ledger.data.value?.total ?? 0"
+            :page-size
+            :error="ledger.error.value"
+            @retry="ledger.refetch()"
+          >
+            <template #toolbar>
+              <div class="space-y-0.5">
+                <p class="text-muted-foreground">
+                  {{ t('team.balance') }}:
+                  <strong class="text-foreground tabular-nums">{{
+                    credits(team.credit.balance, locale)
+                  }}</strong>
+                </p>
                 <p
-                  v-if="expiryStatus(row) === 'active'"
-                  class="text-muted-foreground text-xs tabular-nums"
+                  v-if="team.credit.expiring_credits > 0 && team.credit.next_expires_at"
+                  class="text-muted-foreground text-xs"
                 >
                   {{
-                    t('team.remaining', {
-                      remaining: credits(row.remaining ?? 0, locale),
-                      total: credits(row.credits, locale),
+                    t('team.expiringSummary', {
+                      credits: credits(team.credit.expiring_credits, locale),
+                      when: dateTime(team.credit.next_expires_at, locale),
                     })
                   }}
                 </p>
-                <p v-else class="text-muted-foreground text-xs">
-                  {{ dateTime(row.expires_at, locale) }}
-                </p>
               </div>
-              <Badge v-else variant="muted">{{ t('billing.validity.permanent') }}</Badge>
+              <div class="ml-auto flex gap-2">
+                <Button v-if="admin" variant="outline" @click="openAsk('credits')">
+                  <HandCoins />{{ t('team.requestCredits') }}
+                </Button>
+                <Button v-if="can('billing:credit')" @click="openGrant">
+                  <Coins />{{ t('team.grant') }}
+                </Button>
+              </div>
             </template>
-            <span v-else-if="row.kind === 'allowance'" class="text-muted-foreground text-xs">
-              {{ t('billing.validity.permanent') }}
-            </span>
-            <span v-else class="text-muted-foreground">—</span>
-          </template>
-          <template #cell-note="{ row }">
-            <span class="text-muted-foreground"
-              >{{ row.note
-              }}<template v-if="row.kind === 'grant'"> · {{ row.actor_name }}</template></span
-            >
-          </template>
-          <template #empty>
-            <State :icon="Coins" :title="t('team.noEntries')" />
-          </template>
-        </DataTable>
+            <template #cell-at="{ row }">
+              <span class="text-muted-foreground whitespace-nowrap">{{
+                dateTime(row.at, locale)
+              }}</span>
+            </template>
+            <template #cell-kind="{ row }">
+              <p class="font-medium">{{ t(`team.kind.${row.kind}`) }}</p>
+              <p v-if="row.kind === 'usage'" class="text-muted-foreground text-xs">
+                {{ breakdown(row.detail) }}
+              </p>
+            </template>
+            <template #cell-credits="{ row }">
+              <span
+                class="tabular-nums"
+                :class="row.credits < 0 ? 'text-destructive' : 'text-primary'"
+              >
+                {{ row.credits > 0 ? '+' : '' }}{{ credits(row.credits, locale) }}
+              </span>
+            </template>
+            <template #cell-validity="{ row }">
+              <template
+                v-if="(row.kind === 'grant' || row.kind === 'allowance') && row.credits > 0"
+              >
+                <div v-if="row.expires_at" class="space-y-0.5">
+                  <Badge :variant="expiryStatus(row) === 'active' ? 'warning' : 'muted'">
+                    {{
+                      expiryStatus(row) === 'active'
+                        ? t('team.expiresAt', { when: dateTime(row.expires_at, locale) })
+                        : t(`team.expiryStatus.${expiryStatus(row)}`)
+                    }}
+                  </Badge>
+                  <p
+                    v-if="expiryStatus(row) === 'active'"
+                    class="text-muted-foreground text-xs tabular-nums"
+                  >
+                    {{
+                      t('team.remaining', {
+                        remaining: credits(row.remaining ?? 0, locale),
+                        total: credits(row.credits, locale),
+                      })
+                    }}
+                  </p>
+                  <p v-else class="text-muted-foreground text-xs">
+                    {{ dateTime(row.expires_at, locale) }}
+                  </p>
+                </div>
+                <Badge v-else variant="muted">{{ t('billing.validity.permanent') }}</Badge>
+              </template>
+              <span v-else class="text-muted-foreground">—</span>
+            </template>
+            <template #cell-note="{ row }">
+              <span class="text-muted-foreground"
+                >{{ row.note
+                }}<template v-if="row.kind === 'grant'"> · {{ row.actor_name }}</template></span
+              >
+            </template>
+            <template #empty>
+              <State :icon="Coins" :title="t('team.noEntries')" />
+            </template>
+          </DataTable>
+
+          <form
+            v-if="canManageQuota"
+            class="border-border bg-card max-w-2xl space-y-4 rounded-xl border p-5"
+            @submit.prevent="update.mutate({ credit_policy: policy as Schemas['Policy'] })"
+          >
+            <h3 class="font-semibold">{{ t('team.policy') }}</h3>
+            <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
+            <SchemaForm v-model="policy" :schema="policySchema" def="Policy" :text="policyText" />
+            <div class="flex gap-2">
+              <Button type="submit" :loading="update.isPending.value">{{
+                t('common.save')
+              }}</Button>
+              <Button
+                v-if="team.credit.custom"
+                variant="outline"
+                @click="update.mutate({ credit_policy: null })"
+                >{{ t('team.useInherited') }}</Button
+              >
+            </div>
+          </form>
+        </div>
       </template>
 
       <template #settings>
@@ -596,98 +847,6 @@ const breakdown = (detail: Record<string, number>) =>
             />
           </section>
 
-          <form
-            v-if="can('team:manage') && team.personal && team.team_limit"
-            class="border-border bg-card space-y-4 rounded-xl border p-5"
-            @submit.prevent="update.mutate({ max_owned_teams: maxOwnedTeams })"
-          >
-            <div class="space-y-1">
-              <h3 class="font-semibold">{{ t('team.ownedTeams') }}</h3>
-              <p class="text-muted-foreground">
-                {{ t(`team.ownedTeamsSource.${team.team_limit.source}`) }}
-                ({{ team.team_limit.owned }} / {{ team.team_limit.limit }})
-              </p>
-            </div>
-            <FormField :label="t('billing.maxOwnedTeams')" :hint="t('team.ownedTeamsLowerHint')">
-              <Input v-model="maxOwnedTeams" type="number" min="0" step="1" required />
-            </FormField>
-            <div class="flex gap-2">
-              <Button type="submit" :loading="update.isPending.value">{{
-                t('common.save')
-              }}</Button>
-              <Button
-                v-if="team.team_limit.custom != null"
-                variant="outline"
-                @click="update.mutate({ max_owned_teams: null })"
-                >{{ t('team.ownedTeamsUseInherited') }}</Button
-              >
-            </div>
-          </form>
-
-          <form
-            v-if="can('team:manage')"
-            class="border-border bg-card space-y-4 rounded-xl border p-5"
-            @submit.prevent="saveQuota"
-          >
-            <h3 class="font-semibold">{{ t('team.quota') }}</h3>
-            <p class="text-muted-foreground">
-              {{ t(team.custom_quota ? 'team.quotaCustom' : 'team.quotaDefault') }}
-            </p>
-            <ResourceFields
-              v-model="quota"
-              :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
-            />
-            <fieldset v-if="tiers.length" class="space-y-3">
-              <legend class="text-muted-foreground text-xs font-medium">
-                {{ t('team.tierLimits') }}
-              </legend>
-              <p class="text-muted-foreground text-xs">{{ t('team.tierLimitsHint') }}</p>
-              <div class="grid grid-cols-2 gap-4">
-                <FormField v-for="tier in tiers" :key="tier.name" :label="tier.title || tier.name">
-                  <Input
-                    v-model="tierLimits[tier.name]"
-                    type="number"
-                    min="0"
-                    step="1"
-                    :placeholder="t('team.unlimited')"
-                  />
-                </FormField>
-              </div>
-            </fieldset>
-            <div class="flex gap-2">
-              <Button type="submit" :loading="update.isPending.value">{{
-                t('common.save')
-              }}</Button>
-              <Button
-                v-if="team.custom_quota"
-                variant="outline"
-                @click="update.mutate({ quota: null })"
-                >{{ t('team.useDefault') }}</Button
-              >
-            </div>
-          </form>
-
-          <form
-            v-if="can('team:manage')"
-            class="border-border bg-card space-y-4 rounded-xl border p-5"
-            @submit.prevent="update.mutate({ credit_policy: policy as Schemas['Policy'] })"
-          >
-            <h3 class="font-semibold">{{ t('team.policy') }}</h3>
-            <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
-            <SchemaForm v-model="policy" :schema="policySchema" def="Policy" :text="policyText" />
-            <div class="flex gap-2">
-              <Button type="submit" :loading="update.isPending.value">{{
-                t('common.save')
-              }}</Button>
-              <Button
-                v-if="team.credit.custom"
-                variant="outline"
-                @click="update.mutate({ credit_policy: null })"
-                >{{ t('team.useDefault') }}</Button
-              >
-            </div>
-          </form>
-
           <section
             v-if="shared && owner"
             class="border-destructive/40 bg-card space-y-3 rounded-xl border p-5"
@@ -703,6 +862,14 @@ const breakdown = (detail: Record<string, number>) =>
     </TabPanels>
 
     <InviteDialog v-model:open="inviting" :team-id="id" :roles="assignable" />
+    <QuotaOverrideDialog v-if="can('billing:quota')" v-model:open="overriding" :team="team" />
+    <RequestDialog
+      v-model:open="asking"
+      :team-id="team.id"
+      :quota="team.usage.quota"
+      :team-limit="team.team_limit"
+      :initial-kind="askKind"
+    />
     <Modal
       :open="!!limiting"
       :title="t('team.memberQuota.edit', { name: limiting?.username ?? '' })"
@@ -734,7 +901,7 @@ const breakdown = (detail: Record<string, number>) =>
         :label="t('billing.validityLabel')"
         :hint="t('billing.validityGrantHint')"
       >
-        <OptionSelect v-model="granting.validity" :options="validityOptions" />
+        <ExpiryPicker v-model="granting.expiry" />
       </FormField>
       <FormField :label="t('team.note')">
         <Input v-model="granting.note" required maxlength="512" />

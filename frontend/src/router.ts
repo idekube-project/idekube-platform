@@ -16,13 +16,13 @@ import type { Component } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { refresh, signedIn } from './api/auth'
 import { meQuery, metaQuery, queryClient } from './api/query'
-import { allows, type Permission } from './lib/permissions'
+import { allows, type PermissionRequirement } from './lib/permissions'
 import { modules } from './modules'
 
 declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
-    permission?: Permission
+    permission?: PermissionRequirement
     nav?: string
     /** The module whose page it is, which labels it among its messages. */
     module?: string
@@ -169,7 +169,10 @@ export const pages: RouteRecordRaw[] = [
     path: 'billing',
     name: 'billing',
     component: () => import('./pages/Billing.vue'),
-    meta: { menu: { group: 'people', icon: HandCoins }, permission: 'billing:read' },
+    meta: {
+      menu: { group: 'people', icon: HandCoins },
+      permission: ['billing:read', 'billing:manage', 'billing:credit', 'billing:quota'],
+    },
   },
   {
     path: 'audit',

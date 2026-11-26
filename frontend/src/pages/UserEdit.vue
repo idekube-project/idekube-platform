@@ -26,7 +26,7 @@ import { useTeamDetail } from '@/composables/team'
 const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { me } = useMe()
+const { me, can } = useMe()
 const id = route.params.id as string | undefined
 const path = { user_id: id! }
 
@@ -243,7 +243,8 @@ const save = useAction(
         <h3 class="text-muted-foreground mb-3 text-xs">{{ t('user.personalUsage') }}</h3>
         <UsageMeters :usage="team.usage" />
         <RouterLink
-          :to="{ name: 'team', params: { id: team.id }, query: { tab: 'settings' } }"
+          v-if="can(['billing:quota', 'team:manage'])"
+          :to="{ name: 'team', params: { id: team.id }, query: { tab: 'quota' } }"
           class="text-primary mt-3 inline-block text-xs font-medium"
         >
           {{ t('user.manageQuota') }}

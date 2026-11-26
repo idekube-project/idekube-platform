@@ -149,3 +149,60 @@ func TestMayAccessRouteMaintainScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestMayAccessRouteBillingScopedTokens(t *testing.T) {
+	t.Parallel()
+	Declare(
+		Permission{Name: "billing:read"},
+		Permission{Name: "billing:credit"},
+		Permission{Name: "billing:quota"},
+		Permission{Name: "billing:manage"},
+		Permission{Name: "team:read"},
+		Permission{Name: "team:manage"},
+	)
+
+	makeScoped := func(scopes ...string) *Principal {
+		base := NewPrincipal(uuid.New(), "tester", []string{SuperAdmin}, nil)
+		return base.WithToken("idk_test", scopes)
+	}
+
+	cases := []struct {
+		name   string
+		scopes []string
+		method string
+		path   string
+		req    string
+		want   bool
+	}{
+		{"billing:quota allows PATCH team", []string{"billing:quota"}, http.MethodPatch, "/v1/teams/123", "", true},
+		{"billing:quota allows PUT quota-override via required permission", []string{"billing:quota"}, http.MethodPut, "/v1/teams/123/quota-override", "billing:quota", true},
+		{"billing:quota allows DELETE quota-override via required permission", []string{"billing:quota"}, http.MethodDelete, "/v1/teams/123/quota-override", "billing:quota", true},
+		{"billing:quota blocks POST create team", []string{"billing:quota"}, http.MethodPost, "/v1/teams", "", false},
+		{"billing:quota blocks DELETE team", []string{"billing:quota"}, http.MethodDelete, "/v1/teams/123", "", false},
+		{"billing:quota blocks POST batch teams", []string{"billing:quota"}, http.MethodPost, "/v1/teams/batch", "", false},
+		{"billing:quota blocks PATCH teams/batch", []string{"billing:quota"}, http.MethodPatch, "/v1/teams/batch", "", false},
+		{"billing:quota blocks POST team members", []string{"billing:quota"}, http.MethodPost, "/v1/teams/123/members", "", false},
+		{"billing:quota blocks PATCH team member", []string{"billing:quota"}, http.MethodPatch, "/v1/teams/123/members/456", "", false},
+		{"billing:quota blocks POST team invitations", []string{"billing:quota"}, http.MethodPost, "/v1/teams/123/invitations", "", false},
+		{"billing:quota blocks POST team requests", []string{"billing:quota"}, http.MethodPost, "/v1/teams/123/requests", "", false},
+		{"billing:quota blocks POST withdraw request", []string{"billing:quota"}, http.MethodPost, "/v1/requests/123/withdraw", "", false},
+		{"billing:quota blocks POST invitations accept", []string{"billing:quota"}, http.MethodPost, "/v1/invitations/accept", "", false},
+		{"billing:quota blocks PUT team idle", []string{"billing:quota"}, http.MethodPut, "/v1/teams/123/idle", "", false},
+		{"billing:quota allows GET team", []string{"billing:quota"}, http.MethodGet, "/v1/teams/123", "", true},
+		{"billing:read allows GET team", []string{"billing:read"}, http.MethodGet, "/v1/teams/123", "", true},
+		{"billing:credit allows GET team", []string{"billing:credit"}, http.MethodGet, "/v1/teams/123", "", true},
+		{"billing:read blocks PATCH team", []string{"billing:read"}, http.MethodPatch, "/v1/teams/123", "", false},
+		{"billing:credit blocks PATCH team", []string{"billing:credit"}, http.MethodPatch, "/v1/teams/123", "", false},
+		{"explicit required permission passes route scope gate", []string{"billing:credit"}, http.MethodPost, "/v1/billing/schedules", "billing:credit", true},
+		{"billing:read allows GET billing schedules", []string{"billing:read"}, http.MethodGet, "/v1/billing/schedules", "", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := makeScoped(tc.scopes...)
+			if got := p.MayAccessRoute(tc.method, tc.path, tc.req); got != tc.want {
+				t.Fatalf("MayAccessRoute(%s, %s, %q) = %v, want %v", tc.method, tc.path, tc.req, got, tc.want)
+			}
+		})
+	}
+}

@@ -2,7 +2,7 @@
 title: Quotas
 ---
 
-A quota limits what one [team](teams.md) may hold at once. It has eight dimensions, and optional limits per device class:
+A quota limits what one [team](teams.md) may hold at once (concurrent resource ceiling, distinct from consumption [credits](billing.md)). It has seven resource dimensions, optional limits per device class, and (for personal teams) `max_owned_teams`:
 
 | Dimension | Unit | What counts |
 |---|---|---|
@@ -16,17 +16,41 @@ A quota limits what one [team](teams.md) may hold at once. It has eight dimensio
 
 Stopping a workspace releases its CPU, memory, GPU and bandwidth. It still counts as a workspace and its volumes still count as storage.
 
-## Default and individual quotas
+## Precedence and baseline quotas
 
-- `teams.personal_quota` and `teams.team_quota` in the [runtime settings](settings.md) apply to personal and shared teams without a quota of their own.
-- A team's own quota replaces the default entirely. Fields left out take the built-in defaults: 10 workspaces, 8000 millicores, 16384 MiB memory, 51200 MiB storage, 0 GPUs, 512000 MiB of archives, 10000 Mbit/s.
-- Setting it to `null` returns the team to the default.
+A team's effective resource quota is resolved in this order:
 
-Set a team's quota on its Settings tab, or with `PATCH /v1/teams/{team_id}` and `team:manage`:
+1. An active [temporary quota override](#temporary-quota-overrides), if set and not yet expired.
+2. The team's own permanent baseline quota (`PATCH /v1/teams/{team_id}`).
+3. Its assigned [plan](billing.md#plans).
+4. The default plan for its kind (`personal` or `shared`).
+5. `teams.personal_quota` or `teams.team_quota` in the [runtime settings](settings.md).
+
+A team's own quota replaces the inherited baseline entirely. Fields left out take the built-in defaults: 10 workspaces, 8000 millicores, 16384 MiB memory, 51200 MiB storage, 0 GPUs, 512000 MiB of archives, 10000 Mbit/s. Setting it to `null` returns the team to its plan or platform default.
+
+Set a team's baseline quota on its **Quota & Plan** tab, or with `PATCH /v1/teams/{team_id}` holding `billing:quota` or `team:manage`:
 
 ```json
 {"quota": {"workspaces": 20, "cpu_m": 32000, "memory_mb": 65536, "storage_mb": 204800, "gpu": 2}}
 ```
+
+## Temporary quota overrides
+
+Holders of `billing:quota` can grant a team a temporary quota override without modifying its permanent baseline quota or plan — on the team's **Quota & Plan** tab, by approving a quota request with an expiry, or with `PUT /v1/teams/{team_id}/quota-override`:
+
+```json
+{
+  "quota": {"workspaces": 40, "cpu_m": 64000, "memory_mb": 131072, "storage_mb": 409600, "gpu": 4},
+  "expires_in": "14d",
+  "note": "Course finals week boost"
+}
+```
+
+- Specify either a relative duration (`expires_in`, e.g. `24h`, `7d`, `14d`, `30d`, `90d`, `1y` or `<N><h|d|w|m|y>`) or an exact future RFC 3339 timestamp (`expires_at`).
+- A team has at most one active temporary override at a time; `PUT` replaces any existing active override, and `DELETE /v1/teams/{team_id}/quota-override` revokes it immediately.
+- Expiration is enforced live at admission time, and the periodic `team.expire_quota_overrides` job runs every minute to mark due overrides expired and notify the team's owners (`team.quota_override_expired`).
+- **Graceful revert:** when a temporary override expires or is revoked, the team reverts to its baseline quota. Existing workspaces, volumes and owned shared teams are never stopped or deleted; only new allocations or growth exceeding the reverted quota are blocked.
+- Changes are audited as `team.quota_override_set` and `team.quota_override_revoke`.
 
 ## Bandwidth
 
@@ -56,6 +80,6 @@ This team runs up to four devices, at most one of them an A100 and none an H100.
 
 A request that would exceed a limit fails with `422` and the code `quota_exceeded.<dimension>`. The check locks the team's row, so concurrent requests cannot overspend.
 
-Only additions are checked. Lowering a quota or an account's `max_owned_teams` limit below current usage stops or deletes nothing; it only blocks further growth or creating new teams.
+Only additions are checked. Lowering a quota, expiring a temporary override, or lowering an account's `max_owned_teams` limit below current usage stops or deletes nothing; it only blocks further growth or creating new teams.
 
-`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`, and for personal teams returns `team_limit` with the account's owned shared teams count, effective limit, source (`custom`, `plan`, or `default`) and custom override.
+`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`, its permanent `baseline_quota`, `quota_source` (`override`, `custom`, `plan`, or `default`), any active `quota_override`, and for personal teams returns `team_limit` with the account's owned shared teams count, effective limit, source (`override`, `custom`, `plan`, or `default`) and custom override.

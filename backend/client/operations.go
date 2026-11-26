@@ -468,17 +468,63 @@ func (c *Client) ListTeamLedger(ctx context.Context, id uuid.UUID, opts ListOpti
 
 // GrantTeamCredits grants or deducts credits on a team (requires billing:credit).
 func (c *Client) GrantTeamCredits(ctx context.Context, id uuid.UUID, credits float64, note string) (TeamDetail, error) {
-	return c.GrantTeamCreditsWithValidity(ctx, id, credits, note, "")
+	return c.GrantTeamCreditsWithExpiry(ctx, id, credits, note, CreditExpiry{})
 }
 
-// GrantTeamCreditsWithValidity grants credits with an optional validity ("permanent", "7d", or "1m"),
-// or deducts credits when credits is negative (requires billing:credit).
-func (c *Client) GrantTeamCreditsWithValidity(ctx context.Context, id uuid.UUID, credits float64, note, validity string) (TeamDetail, error) {
+// GrantTeamCreditsWithExpiry grants credits with an optional relative duration
+// (expires_in) or explicit timestamp (expires_at), or deducts credits when
+// credits is negative (requires billing:credit).
+func (c *Client) GrantTeamCreditsWithExpiry(ctx context.Context, id uuid.UUID, credits float64, note string, expiry CreditExpiry) (TeamDetail, error) {
 	body := map[string]any{"credits": credits, "note": note}
-	if validity != "" {
-		body["validity"] = validity
+	if expiry.ExpiresIn != "" {
+		body["expires_in"] = expiry.ExpiresIn
+	}
+	if expiry.ExpiresAt != nil {
+		body["expires_at"] = expiry.ExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return DoJSON[TeamDetail](ctx, c, http.MethodPost, "/v1/teams/"+id.String()+"/credits", nil, body)
+}
+
+// SetTeamQuotaOverride sets or replaces a temporary quota override on a team (requires billing:quota).
+func (c *Client) SetTeamQuotaOverride(ctx context.Context, id uuid.UUID, in QuotaOverrideInput) (TeamDetail, error) {
+	return DoJSON[TeamDetail](ctx, c, http.MethodPut, "/v1/teams/"+id.String()+"/quota-override", nil, in)
+}
+
+// RevokeTeamQuotaOverride revokes a team's active temporary quota override (requires billing:quota).
+func (c *Client) RevokeTeamQuotaOverride(ctx context.Context, id uuid.UUID) (TeamDetail, error) {
+	return DoJSON[TeamDetail](ctx, c, http.MethodDelete, "/v1/teams/"+id.String()+"/quota-override", nil, nil)
+}
+
+// ListCreditSchedules lists recurring cron credit schedules (requires billing:read, billing:credit or billing:manage).
+func (c *Client) ListCreditSchedules(ctx context.Context) ([]CreditSchedule, error) {
+	return GetJSON[[]CreditSchedule](ctx, c, "/v1/billing/schedules", nil)
+}
+
+// CreateCreditSchedule creates a recurring cron credit schedule (requires billing:credit).
+func (c *Client) CreateCreditSchedule(ctx context.Context, in CreditScheduleInput) (CreditSchedule, error) {
+	return DoJSON[CreditSchedule](ctx, c, http.MethodPost, "/v1/billing/schedules", nil, in)
+}
+
+// UpdateCreditSchedule updates a recurring cron credit schedule (requires billing:credit).
+func (c *Client) UpdateCreditSchedule(ctx context.Context, id uuid.UUID, in CreditScheduleInput) (CreditSchedule, error) {
+	return DoJSON[CreditSchedule](ctx, c, http.MethodPut, "/v1/billing/schedules/"+id.String(), nil, in)
+}
+
+// DeleteCreditSchedule deletes a recurring cron credit schedule (requires billing:credit).
+func (c *Client) DeleteCreditSchedule(ctx context.Context, id uuid.UUID) error {
+	return DoNoContent(ctx, c, http.MethodDelete, "/v1/billing/schedules/"+id.String(), nil, nil)
+}
+
+// PreviewCreditSchedule validates a cron expression and returns its upcoming run times.
+func (c *Client) PreviewCreditSchedule(ctx context.Context, cronExpr, timezone string, count int) (CreditSchedulePreview, error) {
+	q := url.Values{"cron": {cronExpr}}
+	if timezone != "" {
+		q.Set("timezone", timezone)
+	}
+	if count > 0 {
+		q.Set("count", strconv.Itoa(count))
+	}
+	return GetJSON[CreditSchedulePreview](ctx, c, "/v1/billing/schedules/preview", q)
 }
 
 // ListWorkers lists registered cluster workers (requires worker:read).

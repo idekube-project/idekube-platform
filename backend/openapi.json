@@ -724,18 +724,21 @@
       "ApproveDecision": {
         "additionalProperties": false,
         "properties": {
-          "note": {
-            "maxLength": 2000,
+          "expires_at": {
+            "description": "Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_in": {
+            "description": "Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at.",
+            "maxLength": 32,
             "type": "string"
           },
-          "validity": {
-            "description": "Validity of granted credits, for credit requests: permanent (default), 7d, or 1m.",
-            "enum": [
-              "permanent",
-              "7d",
-              "1m",
-              ""
-            ],
+          "note": {
+            "maxLength": 2000,
             "type": "string"
           }
         },
@@ -815,6 +818,9 @@
           "settings.update",
           "team.create",
           "team.credit",
+          "team.credit_schedule_create",
+          "team.credit_schedule_delete",
+          "team.credit_schedule_update",
           "team.delete",
           "team.invitation_accept",
           "team.invitation_decline",
@@ -828,6 +834,8 @@
           "team.plan_create",
           "team.plan_delete",
           "team.plan_update",
+          "team.quota_override_revoke",
+          "team.quota_override_set",
           "team.request",
           "team.request_approve",
           "team.request_reject",
@@ -1769,24 +1777,260 @@
             "format": "double",
             "type": "number"
           },
-          "note": {
-            "maxLength": 512,
+          "expires_at": {
+            "description": "Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_in": {
+            "description": "Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at.",
+            "maxLength": 32,
             "type": "string"
           },
-          "validity": {
-            "description": "How long positive credits last before expiring: permanent (default), 7d, or 1m.",
-            "enum": [
-              "permanent",
-              "7d",
-              "1m",
-              ""
-            ],
+          "note": {
+            "maxLength": 512,
             "type": "string"
           }
         },
         "required": [
           "credits",
           "note"
+        ],
+        "type": "object"
+      },
+      "CreditScheduleIn": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "description": "Positive credits granted to each matching team on every run.",
+            "format": "double",
+            "minimum": 0.001,
+            "type": "number"
+          },
+          "cron_expr": {
+            "description": "Standard 5-field cron expression (minute hour day-of-month month day-of-week) or descriptor (@daily, @weekly, @monthly).",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "description": "Ledger note recorded on each grant; defaults to the schedule name.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "target_kind": {
+            "description": "Which teams receive credits on each run.",
+            "enum": [
+              "team",
+              "plan",
+              "all_personal",
+              "all_shared",
+              "all_teams"
+            ],
+            "type": "string"
+          },
+          "target_plan_id": {
+            "description": "Required when target_kind is plan.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_team_id": {
+            "description": "Required when target_kind is team.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "default": "UTC",
+            "description": "IANA time zone used to evaluate cron_expr, e.g. UTC or Asia/Shanghai.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "validity_spec": {
+            "description": "Optional relative expiration duration for each granted lot (e.g. 24h, 7d, 30d, 1m, 90d, 1y); empty grants permanent credits.",
+            "maxLength": 32,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "target_kind",
+          "cron_expr",
+          "credits"
+        ],
+        "type": "object"
+      },
+      "CreditScheduleOut": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_name": {
+            "type": "string"
+          },
+          "credits": {
+            "format": "double",
+            "type": "number"
+          },
+          "cron_expr": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_granted_teams": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "last_run_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_slot_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "target_kind": {
+            "enum": [
+              "team",
+              "plan",
+              "all_personal",
+              "all_shared",
+              "all_teams"
+            ],
+            "type": "string"
+          },
+          "target_plan_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_plan_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_team_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_team_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "validity_spec": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "enabled",
+          "target_kind",
+          "target_team_id",
+          "target_team_name",
+          "target_plan_id",
+          "target_plan_name",
+          "cron_expr",
+          "timezone",
+          "credits",
+          "validity_spec",
+          "note",
+          "next_run_at",
+          "last_slot_at",
+          "last_run_at",
+          "last_granted_teams",
+          "last_error",
+          "created_by_name",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CreditSchedulePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "cron_expr": {
+            "type": "string"
+          },
+          "next_runs": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cron_expr",
+          "timezone",
+          "next_runs"
         ],
         "type": "object"
       },
@@ -4233,6 +4477,7 @@
           "team.credit_low",
           "team.credit_exhausted",
           "team.credit_frozen",
+          "team.quota_override_expired",
           "team.invited",
           "team.requested",
           "team.request_approved",
@@ -4599,6 +4844,7 @@
           "backup:manage",
           "billing:credit",
           "billing:manage",
+          "billing:quota",
           "billing:read",
           "canvas:manage",
           "job:manage",
@@ -5146,6 +5392,89 @@
         },
         "type": "object"
       },
+      "QuotaOverrideIn": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "description": "Explicit expiration timestamp (RFC3339, must be in the future). Mutually exclusive with expires_in.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_in": {
+            "description": "Relative duration before expiration (e.g. 24h, 7d, 14d, 30d, 1m, 90d, 1y, or <N><h|d|w|m|y>). Mutually exclusive with expires_at.",
+            "maxLength": 32,
+            "type": "string"
+          },
+          "max_owned_teams": {
+            "description": "Temporary shared-team ownership limit on a personal team until expires_at; null leaves it at baseline.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "note": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/Quota",
+            "description": "Temporary resource quota replacing the team's baseline quota until expires_at; null leaves resource quota at baseline."
+          }
+        },
+        "type": "object"
+      },
+      "QuotaOverrideOut": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "max_owned_teams": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/Quota"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "quota",
+          "max_owned_teams",
+          "note",
+          "starts_at",
+          "expires_at",
+          "created_by_name",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "ReadIn": {
         "additionalProperties": false,
         "properties": {
@@ -5283,16 +5612,6 @@
             "maxLength": 2000,
             "minLength": 1,
             "type": "string"
-          },
-          "validity": {
-            "description": "Requested validity of credits, with kind credits: permanent (default), 7d, or 1m.",
-            "enum": [
-              "permanent",
-              "7d",
-              "1m",
-              ""
-            ],
-            "type": "string"
           }
         },
         "required": [
@@ -5323,7 +5642,7 @@
             "type": "string"
           },
           "expires_at": {
-            "description": "When approved expiring credits expire; null unless approved with a limited validity.",
+            "description": "When approved expiring credits or temporary quota override expire; null when permanent, pending, or another kind.",
             "format": "date-time",
             "type": [
               "string",
@@ -5394,18 +5713,6 @@
           },
           "team_name": {
             "type": "string"
-          },
-          "validity": {
-            "description": "Validity of requested or approved credits; null for other request kinds or legacy requests.",
-            "enum": [
-              "permanent",
-              "7d",
-              "1m"
-            ],
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [
@@ -5418,7 +5725,6 @@
           "quota",
           "max_owned_teams",
           "credits",
-          "validity",
           "expires_at",
           "reason",
           "status",
@@ -6526,6 +6832,10 @@
       "TeamDetail": {
         "additionalProperties": false,
         "properties": {
+          "baseline_quota": {
+            "$ref": "#/components/schemas/Quota",
+            "description": "The team's baseline resource quota without any active temporary override."
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -6534,7 +6844,7 @@
             "$ref": "#/components/schemas/Credit"
           },
           "custom_quota": {
-            "description": "Whether the quota is the team's own rather than its plan's or the platform default.",
+            "description": "Whether the team has its own permanent quota rather than inheriting its plan or the platform default.",
             "type": "boolean"
           },
           "description": {
@@ -6574,6 +6884,20 @@
             "$ref": "#/components/schemas/PlanRef",
             "description": "The team's plan: the one it was given, or the default of its kind; null when it has none."
           },
+          "quota_override": {
+            "$ref": "#/components/schemas/QuotaOverrideOut",
+            "description": "Active temporary quota override, if any; automatically reverts to baseline when expires_at is reached."
+          },
+          "quota_source": {
+            "description": "Where the effective resource quota comes from.",
+            "enum": [
+              "override",
+              "custom",
+              "plan",
+              "default"
+            ],
+            "type": "string"
+          },
           "team_limit": {
             "$ref": "#/components/schemas/TeamLimit",
             "description": "For personal teams: how many shared teams its owner has and may create; null for shared teams."
@@ -6584,6 +6908,9 @@
         },
         "required": [
           "usage",
+          "baseline_quota",
+          "quota_source",
+          "quota_override",
           "credit",
           "custom_quota",
           "plan",
@@ -6603,7 +6930,7 @@
         "additionalProperties": false,
         "properties": {
           "custom": {
-            "description": "The personal team's own override; null inherits its plan or the platform default.",
+            "description": "The personal team's own permanent override; null inherits its plan or the platform default.",
             "format": "int64",
             "type": [
               "integer",
@@ -6621,8 +6948,9 @@
             "type": "integer"
           },
           "source": {
-            "description": "Where the limit comes from: custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).",
+            "description": "Where the limit comes from: override (an active temporary override), custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).",
             "enum": [
+              "override",
               "custom",
               "plan",
               "default"
@@ -6698,7 +7026,7 @@
                 "type": "null"
               }
             ],
-            "description": "Requires team:manage; null returns to the platform default."
+            "description": "Requires billing:quota or team:manage; null returns to its plan or the platform default."
           },
           "description": {
             "maxLength": 1024,
@@ -6708,7 +7036,7 @@
             ]
           },
           "max_owned_teams": {
-            "description": "Requires team:manage, personal teams only; null returns to its plan or the platform default.",
+            "description": "Requires billing:quota or team:manage, personal teams only; null returns to its plan or the platform default.",
             "format": "int64",
             "minimum": 0,
             "type": [
@@ -6744,7 +7072,7 @@
                 "type": "null"
               }
             ],
-            "description": "Requires team:manage; null returns to the platform default."
+            "description": "Requires billing:quota or team:manage; null returns to its plan or the platform default."
           }
         },
         "type": "object"
@@ -6977,6 +7305,7 @@
           "backup:manage",
           "billing:credit",
           "billing:manage",
+          "billing:quota",
           "billing:read",
           "canvas:manage",
           "clusters:read",
@@ -10618,6 +10947,328 @@
         },
         "tags": [
           "backups"
+        ]
+      }
+    },
+    "/v1/billing/schedules": {
+      "get": {
+        "description": "List recurring cron-scheduled credit grant rules.",
+        "operationId": "list_credit_schedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CreditScheduleOut"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      },
+      "post": {
+        "description": "Create a recurring cron-scheduled credit grant rule.",
+        "operationId": "create_credit_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditScheduleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditScheduleOut"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/billing/schedules/preview": {
+      "get": {
+        "description": "Validate a 5-field cron expression and preview its upcoming run times in the chosen IANA time zone.",
+        "operationId": "preview_credit_schedule",
+        "parameters": [
+          {
+            "description": "5-field cron expression or descriptor (@hourly, @daily, @weekly, @monthly).",
+            "explode": false,
+            "in": "query",
+            "name": "cron",
+            "required": true,
+            "schema": {
+              "description": "5-field cron expression or descriptor (@hourly, @daily, @weekly, @monthly).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone, e.g. UTC or Asia/Shanghai.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone, e.g. UTC or Asia/Shanghai.",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "count",
+            "schema": {
+              "default": 5,
+              "format": "int64",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditSchedulePreview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/billing/schedules/{schedule_id}": {
+      "delete": {
+        "description": "Delete a recurring credit grant schedule.",
+        "operationId": "delete_credit_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      },
+      "get": {
+        "description": "Get one recurring credit grant schedule.",
+        "operationId": "get_credit_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditScheduleOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      },
+      "put": {
+        "description": "Update a recurring credit grant schedule.",
+        "operationId": "update_credit_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditScheduleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditScheduleOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
         ]
       }
     },
@@ -14546,7 +15197,7 @@
     },
     "/v1/requests/{request_id}/approve": {
       "post": {
-        "description": "Approve a request: the team has what it asked for at once.",
+        "description": "Approve a request: the team has what it asked for at once. Credit and quota requests may optionally be time-limited.",
         "operationId": "approve_request",
         "parameters": [
           {
@@ -15056,7 +15707,7 @@
     },
     "/v1/teams": {
       "get": {
-        "description": "The caller's teams, personal team first; with `all` and team:read, every team.",
+        "description": "The caller's teams, personal team first; with `all` and team:read or any billing permission, every team.",
         "operationId": "list_teams",
         "parameters": [
           {
@@ -16161,6 +16812,116 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Set_team_planRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/quota-override": {
+      "delete": {
+        "description": "Revoke a team's active temporary quota override, immediately reverting to its baseline quota.",
+        "operationId": "revoke_team_quota_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "billing"
+        ]
+      },
+      "put": {
+        "description": "Set or replace a temporary quota override for a team; automatically reverts to baseline when it expires.",
+        "operationId": "set_team_quota_override",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaOverrideIn"
               }
             }
           },

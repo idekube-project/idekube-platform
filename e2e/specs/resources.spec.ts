@@ -76,7 +76,7 @@ resources:
       })
 
     await test.step('an operator caps the dear tier for the team', async () => {
-      await operator.goto(`/teams/${personal}?tab=settings`)
+      await operator.goto(`/teams/${personal}?tab=quota`)
       await operator.getByText('各档位设备上限').waitFor()
       await operator.getByLabel('GPU', { exact: true }).fill('2')
       await operator.getByLabel('NVIDIA A100').fill('1')

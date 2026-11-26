@@ -547,13 +547,90 @@ type Team struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// QuotaOverride describes an active temporary quota override on a team.
+type QuotaOverride struct {
+	ID            uuid.UUID `json:"id"`
+	Quota         *Quota    `json:"quota"`
+	MaxOwnedTeams *int      `json:"max_owned_teams"`
+	Note          string    `json:"note"`
+	StartsAt      time.Time `json:"starts_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	CreatedByName string    `json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// CreditExpiry sets an optional expiration via relative duration or explicit timestamp.
+type CreditExpiry struct {
+	ExpiresIn string     `json:"expires_in,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// QuotaOverrideInput sets or replaces a temporary quota override on a team.
+type QuotaOverrideInput struct {
+	Quota         *Quota `json:"quota,omitempty"`
+	MaxOwnedTeams *int   `json:"max_owned_teams,omitempty"`
+	Note          string `json:"note,omitempty"`
+	CreditExpiry
+}
+
+// CreditSchedule describes a recurring cron-based credit grant schedule.
+type CreditSchedule struct {
+	ID               uuid.UUID  `json:"id"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description"`
+	Enabled          bool       `json:"enabled"`
+	TargetKind       string     `json:"target_kind"`
+	TargetTeamID     *uuid.UUID `json:"target_team_id"`
+	TargetTeamName   *string    `json:"target_team_name"`
+	TargetPlanID     *uuid.UUID `json:"target_plan_id"`
+	TargetPlanName   *string    `json:"target_plan_name"`
+	CronExpr         string     `json:"cron_expr"`
+	Timezone         string     `json:"timezone"`
+	Credits          float64    `json:"credits"`
+	ValiditySpec     string     `json:"validity_spec"`
+	Note             string     `json:"note"`
+	NextRunAt        *time.Time `json:"next_run_at"`
+	LastSlotAt       *time.Time `json:"last_slot_at"`
+	LastRunAt        *time.Time `json:"last_run_at"`
+	LastGrantedTeams int32      `json:"last_granted_teams"`
+	LastError        string     `json:"last_error"`
+	CreatedByName    string     `json:"created_by_name"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// CreditScheduleInput creates or updates a recurring credit grant schedule.
+type CreditScheduleInput struct {
+	Name         string     `json:"name"`
+	Description  string     `json:"description,omitempty"`
+	Enabled      *bool      `json:"enabled,omitempty"`
+	TargetKind   string     `json:"target_kind"`
+	TargetTeamID *uuid.UUID `json:"target_team_id,omitempty"`
+	TargetPlanID *uuid.UUID `json:"target_plan_id,omitempty"`
+	CronExpr     string     `json:"cron_expr"`
+	Timezone     string     `json:"timezone,omitempty"`
+	Credits      float64    `json:"credits"`
+	ValiditySpec string     `json:"validity_spec,omitempty"`
+	Note         string     `json:"note,omitempty"`
+}
+
+// CreditSchedulePreview holds upcoming run times of a cron expression.
+type CreditSchedulePreview struct {
+	CronExpr string      `json:"cron_expr"`
+	Timezone string      `json:"timezone"`
+	NextRuns []time.Time `json:"next_runs"`
+}
+
 // TeamDetail includes quota, usage and credit details of a team.
 type TeamDetail struct {
 	Team
-	Usage       TeamUsage  `json:"usage"`
-	Credit      TeamCredit `json:"credit"`
-	CustomQuota bool       `json:"custom_quota"`
-	Plan        *struct {
+	Usage         TeamUsage      `json:"usage"`
+	BaselineQuota Quota          `json:"baseline_quota"`
+	QuotaSource   string         `json:"quota_source"`
+	QuotaOverride *QuotaOverride `json:"quota_override"`
+	Credit        TeamCredit     `json:"credit"`
+	CustomQuota   bool           `json:"custom_quota"`
+	Plan          *struct {
 		ID   uuid.UUID `json:"id"`
 		Name string    `json:"name"`
 	} `json:"plan"`

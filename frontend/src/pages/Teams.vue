@@ -27,7 +27,9 @@ const kind = useFilter('kind')
 const scopeParam = useFilter('scope')
 const { page, pageSize, offset } = usePaging(50)
 
-const canReadAll = computed(() => can('team:read'))
+const canReadAll = computed(() =>
+  can(['team:read', 'billing:read', 'billing:manage', 'billing:credit', 'billing:quota']),
+)
 const scope = computed({
   get: () => (canReadAll.value ? scopeParam.value || 'all' : 'mine'),
   set: (value: string) => {

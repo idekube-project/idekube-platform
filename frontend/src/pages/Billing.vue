@@ -7,6 +7,7 @@ import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PlanDialog from '@/components/billing/PlanDialog.vue'
 import RequestList from '@/components/billing/RequestList.vue'
+import ScheduleList from '@/components/billing/ScheduleList.vue'
 import { useBillingText } from '@/components/billing/text'
 import DataTable from '@/components/common/DataTable.vue'
 import IconButton from '@/components/common/IconButton.vue'
@@ -23,12 +24,22 @@ type Plan = Schemas['PlanOut']
 const { t } = useI18n()
 const { can } = useMe()
 const { quota, teamLimit, policy } = useBillingText()
-const tab = useQueryParam('tab')
-const active = computed({ get: () => tab.value || 'plans', set: (v) => (tab.value = v) })
+const canViewSchedules = computed(() => can(['billing:read', 'billing:credit', 'billing:manage']))
+const canViewRequests = computed(() => can(['billing:read', 'billing:manage']))
 const tabs = computed(() => [
   { value: 'plans', label: t('billing.plans') },
-  { value: 'requests', label: t('billing.requests') },
+  ...(canViewSchedules.value ? [{ value: 'schedules', label: t('billing.schedules') }] : []),
+  ...(canViewRequests.value ? [{ value: 'requests', label: t('billing.requests') }] : []),
 ])
+const tab = useQueryParam('tab')
+const active = computed({
+  get: () => {
+    const requested = tab.value
+    if (requested && tabs.value.some((item) => item.value === requested)) return requested
+    return tabs.value[0]?.value ?? 'plans'
+  },
+  set: (v) => (tab.value = v),
+})
 
 const page = ref(1)
 const { data: plans, error, refetch } = useQuery({ ...apiQuery('/v1/plans') })
@@ -111,7 +122,10 @@ async function confirmRemove(plan: Plan) {
       </DataTable>
       <PlanDialog v-model:open="editing" :plan="edited" />
     </template>
-    <template #requests>
+    <template v-if="canViewSchedules" #schedules>
+      <ScheduleList />
+    </template>
+    <template v-if="canViewRequests" #requests>
       <RequestList />
     </template>
   </TabPanels>

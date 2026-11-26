@@ -10,14 +10,14 @@ import DataTable from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
 import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { dateTime, relativeTime } from '@/lib/format'
-import { useBillingText, type CreditValidity } from './text'
+import ExpiryPicker from './ExpiryPicker.vue'
+import { emptyExpiry, expiryPayload, useBillingText, type ExpiryValue } from './text'
 
 type Request = Schemas['RequestOut']
 type Status = Request['status'] | ''
@@ -25,7 +25,7 @@ type Status = Request['status'] | ''
 const props = defineProps<{ teamId?: string; mayWithdraw?: boolean }>()
 const { t, locale } = useI18n()
 const { me, can } = useMe()
-const { asked, validityOptions } = useBillingText()
+const { asked } = useBillingText()
 
 const status = ref<Status>(props.teamId ? '' : 'pending')
 const page = ref(1)
@@ -59,9 +59,14 @@ const deciding = reactive({
   open: false,
   request: null as Request | null,
   verdict: 'approve' as 'approve' | 'reject',
-  validity: 'permanent' as CreditValidity,
+  expiry: emptyExpiry() as ExpiryValue,
   note: '',
 })
+const supportsExpiry = computed(
+  () =>
+    deciding.verdict === 'approve' &&
+    (deciding.request?.kind === 'credits' || deciding.request?.kind === 'quota'),
+)
 const decide = useAction(
   () =>
     unwrap(
@@ -70,7 +75,7 @@ const decide = useAction(
             params: { path: { request_id: deciding.request!.id } },
             body: {
               note: deciding.note,
-              ...(deciding.request?.kind === 'credits' && { validity: deciding.validity }),
+              ...(supportsExpiry.value ? expiryPayload(deciding.expiry) : {}),
             },
           })
         : api.POST('/v1/requests/{request_id}/reject', {
@@ -96,7 +101,7 @@ function open(r: Request, verdict: 'approve' | 'reject') {
     open: true,
     request: r,
     verdict,
-    validity: (r.validity as CreditValidity | null) ?? 'permanent',
+    expiry: emptyExpiry(),
     note: '',
   })
 }
@@ -125,9 +130,11 @@ function open(r: Request, verdict: 'approve' | 'reject') {
       />
     </template>
     <template #cell-team="{ row }">
-      <RouterLink :to="`/teams/${row.team_id}?tab=credits`" class="font-medium hover:underline">{{
-        row.team_name
-      }}</RouterLink>
+      <RouterLink
+        :to="`/teams/${row.team_id}?tab=${row.kind === 'credits' ? 'credits' : 'quota'}`"
+        class="font-medium hover:underline"
+        >{{ row.team_name }}</RouterLink
+      >
     </template>
     <template #cell-asked="{ row }">
       <p class="font-medium">{{ asked(row) }}</p>
@@ -137,6 +144,12 @@ function open(r: Request, verdict: 'approve' | 'reject') {
             ? t('billing.expiredAt', { when: dateTime(row.expires_at, locale) })
             : t('billing.expiresAt', { when: dateTime(row.expires_at, locale) })
         }}
+      </p>
+      <p
+        v-else-if="row.status === 'approved' && (row.kind === 'credits' || row.kind === 'quota')"
+        class="text-muted-foreground text-xs"
+      >
+        {{ t('billing.validity.permanent') }}
       </p>
       <p class="text-muted-foreground line-clamp-2 text-xs whitespace-pre-line">{{ row.reason }}</p>
       <p v-if="row.note" class="text-muted-foreground text-xs">
@@ -189,11 +202,17 @@ function open(r: Request, verdict: 'approve' | 'reject') {
       {{ deciding.request.team_name }} · {{ asked(deciding.request) }}
     </p>
     <FormField
-      v-if="deciding.verdict === 'approve' && deciding.request?.kind === 'credits'"
+      v-if="supportsExpiry"
       :label="t('billing.validityLabel')"
-      :hint="t('billing.validityApproveHint')"
+      :hint="
+        t(
+          deciding.request?.kind === 'quota'
+            ? 'billing.quotaOverrideApproveHint'
+            : 'billing.validityApproveHint',
+        )
+      "
     >
-      <OptionSelect v-model="deciding.validity" :options="validityOptions" />
+      <ExpiryPicker v-model="deciding.expiry" />
     </FormField>
     <FormField :label="t('billing.note')" :hint="t('billing.noteHint')">
       <Textarea v-model="deciding.note" rows="3" maxlength="2000" />

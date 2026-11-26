@@ -11,7 +11,7 @@ import ResourceFields, { type ResourceValues } from '@/components/ResourceFields
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
-import { useBillingText, type CreditValidity } from './text'
+import { useBillingText } from './text'
 
 type Kind = Schemas['RequestIn']['kind']
 const QUOTA_KEYS = [
@@ -31,7 +31,7 @@ const props = defineProps<{
   initialKind?: Kind
 }>()
 const { t } = useI18n()
-const { quota: quotaText, teamLimit: teamLimitText, policy, validityOptions } = useBillingText()
+const { quota: quotaText, teamLimit: teamLimitText, policy } = useBillingText()
 
 const { data: plans } = useQuery({ ...apiQuery('/v1/plans'), enabled: open })
 const form = reactive({
@@ -40,7 +40,6 @@ const form = reactive({
   quota: {} as ResourceValues,
   max_owned_teams: null as number | null,
   credits: null as number | null,
-  validity: 'permanent' as CreditValidity,
   reason: '',
 })
 watch(open, (now) => {
@@ -51,7 +50,6 @@ watch(open, (now) => {
       quota: { ...props.quota },
       max_owned_teams: props.teamLimit?.limit ?? null,
       credits: null,
-      validity: 'permanent',
       reason: '',
     })
 })
@@ -79,7 +77,7 @@ const ask = useAction(
           kind: form.kind,
           reason: form.reason,
           ...(form.kind === 'plan' && { plan_id: form.plan_id }),
-          ...(form.kind === 'credits' && { credits: form.credits ?? 0, validity: form.validity }),
+          ...(form.kind === 'credits' && { credits: form.credits ?? 0 }),
           ...(form.kind === 'quota' && quotaRequestBody()),
         },
       }),
@@ -115,9 +113,6 @@ const chosen = () => plans.value?.find((p) => p.id === form.plan_id)
     <template v-if="form.kind === 'credits'">
       <FormField :label="t('billing.credits')">
         <Input v-model="form.credits" type="number" min="1" step="any" required />
-      </FormField>
-      <FormField :label="t('billing.validityLabel')" :hint="t('billing.validityRequestHint')">
-        <OptionSelect v-model="form.validity" :options="validityOptions" />
       </FormField>
     </template>
     <template v-else-if="form.kind === 'quota'">
