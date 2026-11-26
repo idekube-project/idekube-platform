@@ -37,7 +37,12 @@ const showCodes = (result: Schemas['RecoveryCodes']) => {
 }
 
 const totp = reactive({ open: false, secret: '', qr: '', code: '' })
-const startTotp = useAction(() => unwrap(api.POST('/v1/users/me/mfa/totp')), { invalidate: [] })
+const startTotp = useAction(
+  () => reauthenticated(() => unwrap(api.POST('/v1/users/me/mfa/totp'))),
+  {
+    invalidate: [],
+  },
+)
 async function beginTotp() {
   const setup = await startTotp.mutateAsync()
   Object.assign(totp, {
@@ -68,15 +73,19 @@ function ask(action: 'totp' | 'key' | 'codes', key?: Key) {
 const confirmed = useAction(
   async ({ action, password, key }: { action: string; password: string; key?: Key }) => {
     const body = { password }
-    if (action === 'totp') await unwrap(api.POST('/v1/users/me/mfa/totp/remove', { body }))
-    else if (action === 'key')
-      await unwrap(
-        api.POST('/v1/users/me/mfa/webauthn/{key_id}/remove', {
-          params: { path: { key_id: key!.id } },
-          body,
-        }),
-      )
-    else showCodes(await unwrap(api.POST('/v1/users/me/mfa/recovery-codes', { body })))
+    const exec = async () => {
+      if (action === 'totp') await unwrap(api.POST('/v1/users/me/mfa/totp/remove', { body }))
+      else if (action === 'key')
+        await unwrap(
+          api.POST('/v1/users/me/mfa/webauthn/{key_id}/remove', {
+            params: { path: { key_id: key!.id } },
+            body,
+          }),
+        )
+      else showCodes(await unwrap(api.POST('/v1/users/me/mfa/recovery-codes', { body })))
+    }
+    if (!me.value?.has_password) await reauthenticated(exec)
+    else await exec()
   },
   {
     invalidate,
@@ -90,14 +99,18 @@ const run = (action: string, password: string, key?: Key) =>
 const naming = reactive({ open: false, name: '' })
 const addKey = useAction(
   async () => {
-    const options = await unwrap(api.POST('/v1/users/me/mfa/webauthn/options'))
+    const options = await reauthenticated(() =>
+      unwrap(api.POST('/v1/users/me/mfa/webauthn/options')),
+    )
     const credential = await startRegistration({
       optionsJSON: (options as { publicKey: PublicKeyCredentialCreationOptionsJSON }).publicKey,
     })
-    return unwrap(
-      api.POST('/v1/users/me/mfa/webauthn', {
-        body: { name: naming.name, credential: credential as unknown as Record<string, unknown> },
-      }),
+    return reauthenticated(() =>
+      unwrap(
+        api.POST('/v1/users/me/mfa/webauthn', {
+          body: { name: naming.name, credential: credential as unknown as Record<string, unknown> },
+        }),
+      ),
     ).then(showCodes)
   },
   { invalidate, success: () => t('mfa.keyAdded'), done: () => (naming.open = false) },

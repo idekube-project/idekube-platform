@@ -103,7 +103,7 @@ func (v *Variables) out(rows []store.Variable) ([]VariableOut, error) {
 func (v *Variables) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Variables") }
 
-	api.Register(a, op(http.MethodGet, "/v1/users/me/variables", "list_my_variables"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/users/me/variables", "list_my_variables"), api.Personal,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]VariableOut], error) {
 			rows, err := store.New(r.Tx).ListUserVariables(ctx, &r.Actor.ID)
 			if err != nil {
@@ -113,7 +113,7 @@ func (v *Variables) routes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, op(http.MethodPut, "/v1/users/me/variables/{name}", "set_my_variable"), api.Authenticated,
+	api.Register(a, op(http.MethodPut, "/v1/users/me/variables/{name}", "set_my_variable"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			VariablePath
 			Body VariableIn
@@ -142,7 +142,7 @@ func (v *Variables) routes(a *api.API) {
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/variables/{name}", "delete_my_variable"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/variables/{name}", "delete_my_variable"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *VariablePath) (*struct{}, error) {
 			n, err := store.New(r.Tx).DeleteUserVariable(ctx, store.DeleteUserVariableParams{UserID: &r.Actor.ID, Name: in.Name})
 			if err == nil && n == 0 {

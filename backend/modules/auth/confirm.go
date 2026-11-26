@@ -107,7 +107,7 @@ func (a *Auth) confirmWith(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		if u.PasswordHash == nil {
 			return Confirmed{}, apierr.Invalid("the account has no password")
 		}
-		err = a.reauth(ctx, u, in.Password)
+		err = a.reauth(ctx, actor, u, in.Password)
 	case "totp", "recovery":
 		err = a.code(ctx, tx, u, in.Method, in.Code)
 	case "webauthn":

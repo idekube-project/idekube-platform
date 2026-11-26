@@ -54,6 +54,10 @@ test(
     await test.step('TOTP, and its recovery codes', async () => {
       await page.goto('/profile?tab=security')
       await page.getByRole('button', { name: '设置', exact: true }).click()
+      const confirming = page.getByRole('dialog', { name: '确认是你本人' })
+      await confirming.getByLabel('密码').fill(carol.password)
+      await confirming.getByRole('button', { name: '确认' }).click()
+      await confirming.waitFor({ state: 'detached' })
       const dialog = page.getByRole('dialog')
       secret = (await dialog.locator('code').innerText()).trim()
       await dialog.getByLabel('验证器应用中的验证码').fill(totp(secret))
@@ -69,6 +73,14 @@ test(
       await page.getByRole('dialog').getByLabel('名称').fill('Virtual key')
       await page.getByRole('dialog').getByRole('button', { name: '继续' }).click()
       await page.getByText('Virtual key').waitFor()
+    })
+
+    await test.step('signing in with the passkey', async () => {
+      await signOut()
+      await signIn()
+      await page.getByText('请用第二验证因素确认是你本人').waitFor()
+      await page.getByRole('button', { name: '使用通行密钥或安全密钥' }).click()
+      await page.waitForURL(home)
     })
 
     await test.step('an API token that acts as the account', async () => {
@@ -98,14 +110,6 @@ test(
     await test.step('the sessions, this one among them', async () => {
       await page.goto('/profile?tab=sessions')
       await page.getByText('当前设备').waitFor()
-    })
-
-    await test.step('signing in with the passkey', async () => {
-      await signOut()
-      await signIn()
-      await page.getByText('请用第二验证因素确认是你本人').waitFor()
-      await page.getByRole('button', { name: '使用通行密钥或安全密钥' }).click()
-      await page.waitForURL(home)
     })
 
     await test.step('signing in with TOTP', async () => {

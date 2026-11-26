@@ -18,6 +18,7 @@ import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
+import { reauthenticated } from '@/composables/reauth'
 import { toast } from '@/composables/toast'
 import { useQueryParam } from '@/composables/urlState'
 import { useTeamDetail } from '@/composables/team'
@@ -53,20 +54,25 @@ watch(
   { immediate: true },
 )
 const saveProfile = useAction(
-  () => unwrap(api.PATCH('/v1/users/me', { body: { ...profile, email: profile.email || null } })),
+  () =>
+    reauthenticated(() =>
+      unwrap(api.PATCH('/v1/users/me', { body: { ...profile, email: profile.email || null } })),
+    ),
   { invalidate: ['users'], success: () => t('profile.saved') },
 )
 
 const password = reactive({ current_password: '', new_password: '' })
 const savePassword = useAction(
   () =>
-    unwrap(
-      api.PATCH('/v1/users/me', {
-        body: {
-          new_password: password.new_password,
-          current_password: password.current_password || undefined,
-        },
-      }),
+    reauthenticated(() =>
+      unwrap(
+        api.PATCH('/v1/users/me', {
+          body: {
+            new_password: password.new_password,
+            current_password: password.current_password || undefined,
+          },
+        }),
+      ),
     ),
   {
     invalidate: ['users'],

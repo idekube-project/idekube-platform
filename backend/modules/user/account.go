@@ -179,6 +179,9 @@ func (u *Users) accountRoutes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/users/me/sessions/{session_id}", "revoke_my_session"), api.Personal,
 		func(ctx context.Context, r *api.Request, in *SessionPath) (*struct{}, error) {
+			if r.Actor.Session == "" {
+				return nil, apierr.Forbidden("reauth_required", "sign in to end sessions; an API token cannot")
+			}
 			found, err := u.Sessions().Revoke(ctx, r.Actor.ID, in.SessionID)
 			if err == nil && !found {
 				err = apierr.NotFound("not_found", "session not found")
@@ -190,6 +193,9 @@ func (u *Users) accountRoutes(a *api.API) {
 	others.Description = "Sign out everywhere but here."
 	api.Register(a, others, api.Personal,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*struct{}, error) {
+			if r.Actor.Session == "" {
+				return nil, apierr.Forbidden("reauth_required", "sign in to end sessions; an API token cannot")
+			}
 			if err := u.Sessions().RevokeAll(ctx, r.Actor.ID, r.Actor.Session); err != nil {
 				return nil, err
 			}

@@ -140,7 +140,8 @@ func (e *env) mailing() *sink {
 
 func (e *env) addressed(h headers, address string) {
 	e.t.Helper()
-	expect(e.t, e.PATCH("/v1/users/me", h, map[string]any{"email": address}).status, http.StatusOK)
+	id := e.GET("/v1/users/me", h).get("id").(string)
+	expect(e.t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"email": address}).status, http.StatusOK)
 }
 
 func TestOps_AnnouncementReachesAudience(t *testing.T) {

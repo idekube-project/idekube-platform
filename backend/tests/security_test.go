@@ -80,6 +80,7 @@ func TestAuth_GuessingFromOneAddressMakesItWait(t *testing.T) {
 func TestAuth_CodesAreGuessedLikePasswordsAcrossTickets(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
+	e.confirm(alice, "alice-password")
 	secret := e.POST("/v1/users/me/mfa/totp", alice, nil).get("secret").(string)
 	code, _ := totp.GenerateCode(secret, time.Now())
 	expect(t, e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": code}).status, http.StatusOK)

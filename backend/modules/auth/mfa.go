@@ -21,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -416,11 +417,14 @@ func (a *Auth) enrollKey(kind string, id uuid.UUID) string {
 	return a.d.Bus.Key("mfa", "enroll", kind, id.String())
 }
 
-// reauth asks for the password again before a factor is weakened; it is
-// guessed at like a sign-in.
-func (a *Auth) reauth(ctx context.Context, u store.User, password string) error {
+// reauth asks for the password again before a factor is weakened; accounts
+// without a password must hold a confirmed session (e.g. via SSO or passkey).
+func (a *Auth) reauth(ctx context.Context, actor *authz.Principal, u store.User, password string) error {
+	if actor.Session == "" {
+		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
+	}
 	if u.PasswordHash == nil {
-		return nil
+		return a.users.Confirmed(ctx, actor)
 	}
 	right, err := a.d.Guard.Guess(ctx, u.Username, api.ClientIP(ctx), func() (bool, error) {
 		return a.d.Passwords.Verify(ctx, password, *u.PasswordHash)
@@ -510,6 +514,9 @@ func (a *Auth) mfaRoutes(r *api.API) {
 	setup.Description = "Start setting up TOTP; confirm with a code within 10 minutes."
 	api.Register(r, setup, api.Personal,
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[TOTPSetup], error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			u, err := self(ctx, req)
 			if err != nil {
 				return nil, err
@@ -529,15 +536,12 @@ func (a *Auth) mfaRoutes(r *api.API) {
 
 	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/totp/confirm", "confirm_my_totp"), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body TOTPConfirm }) (*api.Body[RecoveryCodes], error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			u, err := user.Get(ctx, req.Tx, req.Actor.ID, true)
 			if err != nil {
 				return nil, err
-			}
-			// Replacing the authenticator weakens it as removing it does.
-			if u.TotpSecret != nil {
-				if err := a.users.Confirmed(ctx, req.Actor); err != nil {
-					return nil, err
-				}
 			}
 			c := a.d.Bus.Client
 			sealed, err := c.Do(ctx, c.B().Get().Key(a.enrollKey("totp", u.ID)).Build()).AsBytes()
@@ -576,7 +580,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, req.Actor, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID}); err != nil {
@@ -598,7 +602,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, req.Actor, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			mfa, err := user.MFAOf(ctx, req.Tx, u)
@@ -617,6 +621,9 @@ func (a *Auth) mfaRoutes(r *api.API) {
 
 	api.Register(r, me(http.MethodPost, "/v1/users/me/mfa/webauthn/options", "webauthn_register_options"), api.Personal,
 		func(ctx context.Context, req *api.Request, _ *struct{}) (*api.Body[map[string]any], error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			u, err := self(ctx, req)
 			if err != nil {
 				return nil, err
@@ -650,6 +657,9 @@ func (a *Auth) mfaRoutes(r *api.API) {
 
 	api.Register(r, api.Created(me(http.MethodPost, "/v1/users/me/mfa/webauthn", "register_my_webauthn")), api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body WebAuthnRegistration }) (*api.Body[RecoveryCodes], error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			u, err := self(ctx, req)
 			if err != nil {
 				return nil, err
@@ -703,6 +713,9 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			Body KeyRename
 		},
 		) (*struct{}, error) {
+			if req.Actor.Session == "" {
+				return nil, apierr.Forbidden("reauth_required", "sign in to manage passkeys; an API token cannot")
+			}
 			id, err := keyID(in.KeyID)
 			if err != nil {
 				return nil, err
@@ -724,7 +737,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := a.reauth(ctx, u, in.Body.Password); err != nil {
+			if err := a.reauth(ctx, req.Actor, u, in.Body.Password); err != nil {
 				return nil, err
 			}
 			id, err := keyID(in.KeyID)

@@ -52,6 +52,9 @@ func (a *Auth) identityRoutes(r *api.API) {
 	link.Description = "Start linking an identity of a provider to the caller; the provider sends the browser back to the profile."
 	api.Register(r, link, api.Personal,
 		func(ctx context.Context, req *api.Request, in *ProviderPath) (*linking, error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			p, err := a.provider(in.Provider)
 			if err != nil {
 				return nil, err
@@ -64,6 +67,9 @@ func (a *Auth) identityRoutes(r *api.API) {
 	unlink.Description = "Unlink an identity, unless it is the only way left to sign in."
 	api.Register(r, unlink, api.Personal,
 		func(ctx context.Context, req *api.Request, in *ProviderPath) (*struct{}, error) {
+			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
+				return nil, err
+			}
 			u, err := user.Get(ctx, req.Tx, req.Actor.ID, true)
 			if err != nil {
 				return nil, err

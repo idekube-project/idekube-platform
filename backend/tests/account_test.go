@@ -258,6 +258,8 @@ func TestAuth_LanguageIsRemembered(t *testing.T) {
 func TestAuth_TOTPGuardsPasswordSignIn(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
+	expect(t, e.POST("/v1/users/me/mfa/totp", alice, nil).get("code").(string), "reauth_required")
+	e.confirm(alice, "alice-password")
 	setup := e.POST("/v1/users/me/mfa/totp", alice, nil)
 	secret := setup.get("secret").(string)
 	expect(t, strings.HasPrefix(setup.get("uri").(string), "otpauth://totp/"), true)
@@ -319,24 +321,32 @@ func TestAuth_ReplacingTOTPNeedsConfirmation(t *testing.T) {
 	extended(t)
 	e := setup(t)
 	alice := e.alice()
-	enroll := func() response {
-		secret := e.POST("/v1/users/me/mfa/totp", alice, nil).get("secret").(string)
-		code, _ := totp.GenerateCode(secret, time.Now())
-		return e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": code})
+	enroll := func(h headers) response {
+		setup := e.POST("/v1/users/me/mfa/totp", h, nil)
+		if setup.status != http.StatusOK {
+			return setup
+		}
+		code, _ := totp.GenerateCode(setup.get("secret").(string), time.Now())
+		return e.POST("/v1/users/me/mfa/totp/confirm", h, map[string]any{"code": code})
 	}
-	expect(t, enroll().status, http.StatusOK)
-	// A session alone cannot swap the authenticator for one of its own.
-	replaced := enroll()
+	expect(t, enroll(alice).get("code"), "reauth_required")
+	other := e.login("alice", "alice-password")
+	e.confirm(alice, "alice-password")
+	expect(t, enroll(alice).status, http.StatusOK)
+	// Another unconfirmed session cannot swap the authenticator for one of its own.
+	replaced := enroll(other)
 	expect(t, replaced.status, http.StatusForbidden)
 	expect(t, replaced.get("code"), "reauth_required")
-	e.confirm(alice, "alice-password")
-	expect(t, enroll().status, http.StatusOK)
+	e.confirm(other, "alice-password")
+	expect(t, enroll(other).status, http.StatusOK)
 }
 
 func TestAuth_WebAuthnNeedsTheExternalURL(t *testing.T) {
 	extended(t)
 	e := setup(t)
 	alice := e.alice()
+	expect(t, e.POST("/v1/users/me/mfa/webauthn/options", alice, nil).get("code").(string), "reauth_required")
+	e.confirm(alice, "alice-password")
 	r := e.POST("/v1/users/me/mfa/webauthn/options", alice, nil)
 	expect(t, r.get("code").(string), "external_url_unset")
 	e.PATCH("/v1/settings/platform", e.admin(), map[string]any{"external_url": "https://idekube.example.org"})
@@ -354,6 +364,8 @@ func TestAuth_IdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	alice := e.alice()
 	p.add("a1", map[string]any{"id": 7, "account": "alice-upstream", "org": map[string]any{"id": "26000"}})
 
+	expect(t, e.POST("/v1/users/me/identities/sso", alice, nil).get("code").(string), "reauth_required")
+	e.confirm(alice, "alice-password")
 	started := e.POST("/v1/users/me/identities/sso", alice, nil)
 	expect(t, started.status, http.StatusOK, started.body)
 	authorize, _ := url.Parse(started.get("url").(string))

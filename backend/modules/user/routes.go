@@ -235,6 +235,9 @@ func (u *Users) routes(a *api.API) {
 				return nil, err
 			}
 			if data := in.Body; data.NewPassword != nil && *data.NewPassword != "" {
+				if r.Actor.Session == "" {
+					return nil, apierr.Forbidden("reauth_required", "sign in to change your password; an API token cannot")
+				}
 				if user.Source != Local {
 					return nil, external()
 				}
@@ -281,7 +284,13 @@ func (u *Users) routes(a *api.API) {
 				})
 			}
 			if in.Body.Email.Set {
-				user.Email = in.Body.Email.Ptr()
+				nextEmail := in.Body.Email.Ptr()
+				if (nextEmail == nil) != (user.Email == nil) || (nextEmail != nil && *nextEmail != *user.Email) {
+					if err := u.Confirmed(ctx, r.Actor); err != nil {
+						return nil, err
+					}
+				}
+				user.Email = nextEmail
 			}
 			if in.Body.DisplayName.Valid {
 				user.DisplayName = in.Body.DisplayName.Value

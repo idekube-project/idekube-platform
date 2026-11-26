@@ -7,6 +7,7 @@ import { api, unwrap } from '@/api/client'
 import { metaQuery, apiQuery } from '@/api/query'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
+import { reauthenticated } from '@/composables/reauth'
 import { dateTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
@@ -23,13 +24,16 @@ const rows = computed(() =>
 const path = (name: string) => ({ params: { path: { provider: name } } })
 const link = useAction(
   async (name: string) => {
-    const { url } = await unwrap(api.POST('/v1/users/me/identities/{provider}', path(name)))
+    const { url } = await reauthenticated(() =>
+      unwrap(api.POST('/v1/users/me/identities/{provider}', path(name))),
+    )
     window.location.assign(url)
   },
   { invalidate: [] },
 )
 const unlink = useAction(
-  (name: string) => unwrap(api.DELETE('/v1/users/me/identities/{provider}', path(name))),
+  (name: string) =>
+    reauthenticated(() => unwrap(api.DELETE('/v1/users/me/identities/{provider}', path(name)))),
   { invalidate: ['users'], success: () => t('profile.unlinked') },
 )
 </script>
