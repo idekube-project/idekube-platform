@@ -49,8 +49,8 @@ async function submit() {
 <template>
   <FormPage
     :title="t('team.create')"
-    :back="{ name: 'workspaces' }"
-    :back-label="t('nav.workspaces')"
+    :back="{ name: 'teams' }"
+    :back-label="t('nav.teams')"
     :action="t('team.create')"
     ready
     :dirty="!saved && !!(draft.name || draft.description)"

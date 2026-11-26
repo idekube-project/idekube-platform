@@ -120,6 +120,24 @@ export const pages: RouteRecordRaw[] = [
     meta: { nav: 'templates' },
   },
   {
+    path: 'teams',
+    name: 'teams',
+    component: () => import('./pages/Teams.vue'),
+    meta: { menu: { group: 'main', icon: UsersRound } },
+  },
+  {
+    path: 'teams/new',
+    name: 'team-new',
+    component: () => import('./pages/TeamNew.vue'),
+    meta: { nav: 'teams', title: 'team.create' },
+  },
+  {
+    path: 'teams/:id',
+    name: 'team',
+    component: () => import('./pages/Team.vue'),
+    meta: { nav: 'teams', title: 'nav.team' },
+  },
+  {
     path: 'users',
     name: 'users',
     component: () => import('./pages/Users.vue'),
@@ -136,23 +154,6 @@ export const pages: RouteRecordRaw[] = [
     name: 'user-edit',
     component: () => import('./pages/UserEdit.vue'),
     meta: { permission: 'user:write', nav: 'users' },
-  },
-  {
-    path: 'teams',
-    name: 'teams',
-    component: () => import('./pages/Teams.vue'),
-    meta: { menu: { group: 'people', icon: UsersRound }, permission: 'team:read' },
-  },
-  {
-    path: 'teams/new',
-    name: 'team-new',
-    component: () => import('./pages/TeamNew.vue'),
-    meta: { nav: 'team' },
-  },
-  {
-    path: 'teams/:id',
-    name: 'team',
-    component: () => import('./pages/Team.vue'),
   },
   {
     path: 'roles',

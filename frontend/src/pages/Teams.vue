@@ -1,33 +1,45 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Trash2, UsersRound } from 'lucide-vue-next'
+import { Mail, Plus, Trash2, UsersRound } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import DataTable from '@/components/common/DataTable.vue'
-import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { dateTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const router = useRouter()
+const { can } = useMe()
 const q = useFilter('q')
 const kind = useFilter('kind')
+const scopeParam = useFilter('scope')
 const { page, pageSize, offset } = usePaging(50)
+
+const canReadAll = computed(() => can('team:read'))
+const scope = computed({
+  get: () => (canReadAll.value ? scopeParam.value || 'all' : 'mine'),
+  set: (value: string) => {
+    scopeParam.value = value
+  },
+})
 
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/teams', () => ({
     params: {
       query: {
-        all: true,
+        all: canReadAll.value && scope.value === 'all' ? true : undefined,
         q: q.value || undefined,
         kind: (kind.value || undefined) as 'personal' | 'shared' | undefined,
         limit: pageSize,
@@ -37,6 +49,9 @@ const { data, error, refetch } = useQuery({
   })),
   placeholderData: keepPreviousData,
 })
+
+const { data: invitations } = useQuery(apiQuery('/v1/invitations'))
+const pendingInvitations = computed(() => invitations.value?.length ?? 0)
 
 // Shared teams deleted many at once, each as alone; those it could not
 // delete stay selected.
@@ -64,6 +79,7 @@ async function batchDelete() {
 const columns = computed(() => [
   { key: 'name', label: t('common.name') },
   { key: 'kind', label: t('team.kindLabel') },
+  { key: 'role', label: t('team.roleLabel'), class: 'hidden sm:table-cell' },
   { key: 'members', label: t('team.members'), class: 'hidden sm:table-cell' },
   { key: 'created', label: t('common.created'), class: 'hidden md:table-cell' },
 ])
@@ -82,7 +98,7 @@ const columns = computed(() => [
     :error
     :filtered="!!(q || kind)"
     selectable
-    :can-select="(team) => !team.personal"
+    :can-select="(team) => !team.personal && (team.my_role === 'owner' || can('team:manage'))"
     clickable
     @open="(team) => router.push({ name: 'team', params: { id: team.id } })"
     @retry="refetch()"
@@ -101,6 +117,28 @@ const columns = computed(() => [
           ]"
         />
       </div>
+      <Segmented
+        v-if="canReadAll"
+        v-model="scope"
+        :label="t('team.scope')"
+        :options="[
+          { value: 'mine', label: t('team.mine') },
+          { value: 'all', label: t('team.all') },
+        ]"
+      />
+      <div class="ml-auto flex items-center gap-2">
+        <Button
+          v-if="pendingInvitations > 0"
+          variant="outline"
+          :as="RouterLink"
+          :to="{ name: 'invitations' }"
+        >
+          <Mail />{{ t('team.pendingInvitations', pendingInvitations) }}
+        </Button>
+        <Button v-if="can('team:create')" :as="RouterLink" :to="{ name: 'team-new' }">
+          <Plus />{{ t('team.create') }}
+        </Button>
+      </div>
     </template>
     <template #selection>
       <Button variant="outline" size="sm" :disabled="batch.isPending.value" @click="batchDelete">
@@ -115,6 +153,12 @@ const columns = computed(() => [
       <Badge :variant="row.personal ? 'muted' : 'soft'">
         {{ t(row.personal ? 'team.personalKind' : 'team.shared') }}
       </Badge>
+    </template>
+    <template #cell-role="{ row }">
+      <Badge v-if="row.my_role" :variant="row.my_role === 'owner' ? 'soft' : 'muted'">
+        {{ t(`team.role.${row.my_role}`) }}
+      </Badge>
+      <span v-else class="text-muted-foreground">—</span>
     </template>
     <template #cell-members="{ row }">
       <span class="text-muted-foreground tabular-nums">{{ row.members }}</span>

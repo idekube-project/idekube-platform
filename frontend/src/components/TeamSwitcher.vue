@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { ChevronsUpDown, Globe, Plus, Settings2, UserRound, UsersRound } from 'lucide-vue-next'
+import {
+  Check,
+  ChevronsUpDown,
+  Globe,
+  Plus,
+  Settings2,
+  UserRound,
+  UsersRound,
+} from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import ActionMenu, { type MenuItem } from '@/components/common/ActionMenu.vue'
+import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
 import { useMe } from '@/composables/me'
 import { ALL, useTeam } from '@/composables/team'
@@ -16,43 +24,86 @@ const { teams, current, select, overseer, everyone } = useTeam()
 const label = (team: { personal: boolean; name: string }) =>
   team.personal ? t('team.personal') : team.name
 
-const items = computed<MenuItem[]>(() => [
-  ...(teams.value ?? []).map((team) => ({
+const pickerItems = computed<TeamPickerItem[]>(() =>
+  (teams.value ?? []).map((team) => ({
+    id: team.id,
+    name: team.name,
+    personal: team.personal,
     label: label(team),
-    icon: team.personal ? UserRound : UsersRound,
-    checked: !everyone.value && team.id === current.value?.id,
-    select: () => select(team.id),
   })),
-  // Every team's resources at once, for those who oversee them all.
-  ...(overseer.value
-    ? [{ label: t('team.all'), icon: Globe, checked: everyone.value, select: () => select(ALL) }]
-    : []),
-  ...(current.value && !everyone.value
-    ? [
-        {
-          label: t('team.manage'),
-          icon: Settings2,
-          select: () => router.push({ name: 'team', params: { id: current.value!.id } }),
-        },
-      ]
-    : []),
-  ...(can('team:create')
-    ? [{ label: t('team.create'), icon: Plus, select: () => router.push({ name: 'team-new' }) }]
-    : []),
-])
+)
+
+const hasFooter = computed(
+  () => overseer.value || !!(current.value && !everyone.value) || can('team:create'),
+)
+
+function chooseAll(close: () => void) {
+  select(ALL)
+  close()
+}
+
+function openSettings(close: () => void) {
+  if (!current.value) return
+  router.push({ name: 'team', params: { id: current.value.id } })
+  close()
+}
+
+function openCreate(close: () => void) {
+  router.push({ name: 'team-new' })
+  close()
+}
 </script>
 
 <template>
-  <ActionMenu :items align="start">
-    <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">
-      <component
-        :is="everyone ? Globe : current?.personal ? UserRound : UsersRound"
-        aria-hidden="true"
-      />
-      <span class="min-w-0 flex-1 truncate font-medium">{{
-        everyone ? t('team.all') : current && label(current)
-      }}</span>
-      <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
-    </SidebarMenuButton>
-  </ActionMenu>
+  <TeamPicker
+    :teams="pickerItems"
+    :selected-id="everyone ? '' : current?.id"
+    :aria-label="t('team.switch')"
+    align="start"
+    content-class="w-64"
+    @select="select"
+  >
+    <template #trigger>
+      <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">
+        <component
+          :is="everyone ? Globe : current?.personal ? UserRound : UsersRound"
+          aria-hidden="true"
+        />
+        <span class="min-w-0 flex-1 truncate font-medium">{{
+          everyone ? t('team.all') : current && label(current)
+        }}</span>
+        <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
+      </SidebarMenuButton>
+    </template>
+    <template v-if="hasFooter" #footer="{ close }">
+      <button
+        v-if="overseer"
+        type="button"
+        class="hover:bg-accent hover:text-accent-foreground flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors outline-none"
+        @click="chooseAll(close)"
+      >
+        <Globe class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{{ t('team.all') }}</span>
+        <Check v-if="everyone" class="text-primary size-4 shrink-0" aria-hidden="true" />
+      </button>
+      <button
+        v-if="current && !everyone"
+        type="button"
+        class="hover:bg-accent hover:text-accent-foreground flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors outline-none"
+        @click="openSettings(close)"
+      >
+        <Settings2 class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{{ t('team.manage') }}</span>
+      </button>
+      <button
+        v-if="can('team:create')"
+        type="button"
+        class="hover:bg-accent hover:text-accent-foreground flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors outline-none"
+        @click="openCreate(close)"
+      >
+        <Plus class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{{ t('team.create') }}</span>
+      </button>
+    </template>
+  </TeamPicker>
 </template>

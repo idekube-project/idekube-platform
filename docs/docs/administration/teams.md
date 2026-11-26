@@ -6,7 +6,7 @@ Workspaces and volumes belong to a **team**, not to a person. Every account has 
 
 An account's shared-team limit is anchored to its personal team and resolved in order: the personal team's own `max_owned_teams` override (`team:manage`), its assigned [plan](billing.md#plans), the default `personal` plan, and finally the platform setting `teams.max_owned_teams`. Holders of `team:manage` are not limited. Lowering the limit keeps existing teams intact and only prevents creating new ones; accounts can request a higher limit from their personal team's Credits tab.
 
-The team switcher at the top of the sidebar picks the team the Workspaces and Volumes pages work in. A new workspace or volume goes to that team unless another one is chosen in the form.
+The searchable team switcher at the top of the sidebar picks the team the Workspaces and Volumes pages work in. A new workspace or volume goes to that team unless another one is chosen in the form. The **Teams** page in the sidebar lists the teams you belong to (with a toggle to view all teams for administrators holding `team:read`) and lets you create teams and open pending invitations.
 
 ## Roles in a team
 
@@ -36,6 +36,15 @@ A team's admins invite people from the **Members** tab. They find an account by 
 
 Platform permissions reach across teams: `team:manage` acts as an owner of every team, `workspace:manage` and `storage:manage` act on every team's resources, and the `:read` permissions show them. Those who hold `workspace:read` or `workspace:manage` find **All teams** in the team switcher, which nobody else sees: the Workspaces, Volumes and Clusters pages then list every team's, with the team of each, as `all=true` does in the API. What they create still goes to the team they last chose.
 
+## Workspace lifecycle policy
+
+On a shared team's **Settings** tab, team admins can configure how its workspaces are reclaimed:
+
+- **Default** and **Longest** idle timeouts (within the platform ceiling).
+- **Strict interactive idle detection** (`strict_idle`): ignores background sidecar traffic and counts only direct workspace traffic and active user connections through the gateway.
+- **Disconnect timeout** (`disconnect_timeout_s`): when strict interactive idle detection is enabled, stops a running workspace after all active user connections have remained closed for that duration.
+- **Maximum runtime** (`max_runtime_s`): a hard cap on continuous runtime from when a workspace starts, regardless of activity.
+
 ## Deleting a team
 
 Deleting a shared team deletes every workspace and volume in it. The team disappears at once and its row is removed by the `team.collect_deleted` job once nothing it held remains.
@@ -47,6 +56,7 @@ Deleting a shared team deletes every workspace and volume in it. The team disapp
 | `GET /v1/teams` | The caller's teams, personal team first. With `all=true` and `team:read`, every team. |
 | `POST /v1/teams` | Create a shared team; the caller becomes its owner. |
 | `GET`, `PATCH`, `DELETE /v1/teams/{team_id}` | A team with its usage and credit; rename it; set its quota and credit policy (`team:manage`); delete it. |
+| `GET`, `PUT /v1/teams/{team_id}/idle` | Read or update the team's workspace idle limits, strict interactive idle mode (`strict_idle`), disconnect timeout (`disconnect_timeout_s`), and maximum runtime (`max_runtime_s`). |
 | `/v1/teams/{team_id}/members` | List members with what each made, change and remove them; add one at once (`team:manage`). `PUT …/members/{user_id}/quota` gives one member limits of their own. |
 | `GET /v1/teams/{team_id}/candidates?q=` | Accounts the team's admins may invite. |
 | `/v1/teams/{team_id}/invitations` | List, send (`user_id` or `email`, and `role`) and withdraw invitations. |
