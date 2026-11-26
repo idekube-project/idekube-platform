@@ -648,7 +648,7 @@ func (w *Workers) Module() *module.Module {
 				job.Result = map[string]int64{"pruned": pruned}
 				return err
 			}},
-			{Name: drainJob, Run: w.runDrain},
+			{Name: drainJob, MaxAttempts: drainMaxAttempts, Run: w.runDrain},
 		},
 		Events:   []string{"worker.offline", "worker.short"},
 		Notices:  notices,

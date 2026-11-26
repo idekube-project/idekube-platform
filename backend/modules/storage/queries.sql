@@ -352,7 +352,7 @@ SELECT id, worker_id, archive, transfer_id FROM volumes WHERE id = $1;
 -- name: DrainableOnWorker :many
 SELECT id FROM volumes
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
-ORDER BY id;
+ORDER BY team_id, id;
 
 -- name: ArchivingOnWorker :one
 SELECT count(*)::bigint FROM volumes

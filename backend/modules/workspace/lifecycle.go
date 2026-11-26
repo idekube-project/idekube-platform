@@ -780,6 +780,9 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 	}
 	for _, id := range ids {
 		ws, err := q.GetWorkspace(ctx, id)
+		if db.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return workers.DrainResult{}, err
 		}
@@ -788,7 +791,20 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 		}
 	}
 	remaining, err := q.ActiveOnWorker(ctx, workerID)
-	return workers.DrainResult{Remaining: remaining}, err
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	failed, err := q.FailedOnWorker(ctx, workerID)
+	if err != nil {
+		return workers.DrainResult{}, err
+	}
+	if remaining > 0 && failed > 0 && failed == remaining {
+		return workers.DrainResult{
+			Remaining: remaining,
+			Blocked:   fmt.Sprintf("%d workspace(s) failed to stop; inspect workspace status", failed),
+		}, nil
+	}
+	return workers.DrainResult{Remaining: remaining}, nil
 }
 
 // MayOpen tells whether someone may still open a workspace: whoever may

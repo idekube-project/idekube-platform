@@ -283,7 +283,7 @@ func (q *Queries) DeviceUsage(ctx context.Context, arg DeviceUsageParams) ([]Dev
 const drainableOnWorker = `-- name: DrainableOnWorker :many
 SELECT id FROM workspaces
 WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'running'
-ORDER BY id
+ORDER BY team_id, id
 `
 
 func (q *Queries) DrainableOnWorker(ctx context.Context, workerID uuid.UUID) ([]string, error) {
@@ -304,6 +304,18 @@ func (q *Queries) DrainableOnWorker(ctx context.Context, workerID uuid.UUID) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const failedOnWorker = `-- name: FailedOnWorker :one
+SELECT count(*)::bigint FROM workspaces
+WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed'
+`
+
+func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, failedOnWorker, workerID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const getWorkspace = `-- name: GetWorkspace :one

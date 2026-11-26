@@ -484,7 +484,7 @@ func (q *Queries) DetachAllMounts(ctx context.Context, volumeID string) (int64, 
 const drainableOnWorker = `-- name: DrainableOnWorker :many
 SELECT id FROM volumes
 WHERE worker_id = $1 AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
-ORDER BY id
+ORDER BY team_id, id
 `
 
 func (q *Queries) DrainableOnWorker(ctx context.Context, workerID *uuid.UUID) ([]string, error) {

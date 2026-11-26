@@ -2,13 +2,18 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 func TestNudgeRevisionsWakesSessionsNonBlocking(t *testing.T) {
@@ -119,4 +124,216 @@ func TestDrainStatusParsing(t *testing.T) {
 	if err != nil || got == nil || got.Phase != "archiving" || got.VolumesRemaining != 3 {
 		t.Fatalf("unexpected parsed drain status: %+v, err=%v", got, err)
 	}
+}
+
+type fakeDrainStore struct {
+	state    string
+	raw      []byte
+	enqueued int
+	finished int
+}
+
+func (f *fakeDrainStore) ops() drainOps {
+	return drainOps{
+		inTx: func(_ context.Context, fn func(tx *db.Tx) error) error {
+			return fn(nil)
+		},
+		lock: func(_ context.Context, _ *db.Tx, _ uuid.UUID) (string, []byte, bool, error) {
+			return f.state, f.raw, f.state != "", nil
+		},
+		setStatus: func(_ context.Context, _ *db.Tx, _ uuid.UUID, raw []byte) error {
+			f.raw = append([]byte(nil), raw...)
+			return nil
+		},
+		finish: func(_ context.Context, _ *db.Tx, _ uuid.UUID, raw []byte) error {
+			f.state = "maintenance"
+			f.raw = append([]byte(nil), raw...)
+			f.finished++
+			return nil
+		},
+		enqueue: func(_ context.Context, _ *db.Tx, _ uuid.UUID, _ time.Time) error {
+			f.enqueued++
+			return nil
+		},
+	}
+}
+
+func (f *fakeDrainStore) status(t *testing.T) *DrainStatus {
+	t.Helper()
+	s, err := drainStatusOf(f.raw)
+	if err != nil {
+		t.Fatalf("parse status: %v", err)
+	}
+	return s
+}
+
+func drainJobFor(t *testing.T, id uuid.UUID, attempt int32) *jobs.Job {
+	t.Helper()
+	raw, err := json.Marshal(map[string]uuid.UUID{"worker_id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &jobs.Job{Kind: drainJob, Payload: raw, Attempt: attempt}
+}
+
+func TestRunDrainTransitionsAndFailureEscape(t *testing.T) {
+	id := uuid.New()
+
+	t.Run("evicting to archiving to done", func(t *testing.T) {
+		st := &fakeDrainStore{state: "draining"}
+		wsRemaining, volRemaining := int64(2), int64(3)
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{Remaining: wsRemaining}, nil
+			},
+		})
+		w.Resource(Resource{
+			Kind: worker.Volume,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{Remaining: volRemaining}, nil
+			},
+		})
+
+		// Tick 1: workspaces still stopping -> evicting + re-enqueue.
+		job := drainJobFor(t, id, 1)
+		if err := w.runDrainWith(t.Context(), job, st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if st.state != "draining" || st.enqueued != 1 || st.finished != 0 || st.status(t).Phase != "evicting" {
+			t.Fatalf("after evicting tick: state=%s enq=%d fin=%d status=%+v", st.state, st.enqueued, st.finished, st.status(t))
+		}
+
+		// Tick 2: workspaces stopped, volumes still archiving -> archiving + re-enqueue.
+		wsRemaining = 0
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if st.state != "draining" || st.enqueued != 2 || st.finished != 0 || st.status(t).Phase != "archiving" {
+			t.Fatalf("after archiving tick: state=%s enq=%d fin=%d status=%+v", st.state, st.enqueued, st.finished, st.status(t))
+		}
+
+		// Tick 3: volumes archived -> done and returned to maintenance.
+		volRemaining = 0
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if st.state != "maintenance" || st.enqueued != 2 || st.finished != 1 || st.status(t).Phase != "done" || st.status(t).FinishedAt == nil {
+			t.Fatalf("after done tick: state=%s enq=%d fin=%d status=%+v", st.state, st.enqueued, st.finished, st.status(t))
+		}
+	})
+
+	t.Run("workspace blocked returns worker to maintenance", func(t *testing.T) {
+		st := &fakeDrainStore{state: "draining"}
+		volCalled := false
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{Remaining: 1, Blocked: "1 workspace(s) failed to stop"}, nil
+			},
+		})
+		w.Resource(Resource{
+			Kind: worker.Volume,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				volCalled = true
+				return DrainResult{}, nil
+			},
+		})
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if volCalled {
+			t.Fatal("volume drain should not run when workspace drain is blocked")
+		}
+		if st.state != "maintenance" || st.finished != 1 || st.status(t).Phase != "failed" || st.status(t).Error == "" {
+			t.Fatalf("unexpected state after workspace block: state=%s status=%+v", st.state, st.status(t))
+		}
+	})
+
+	t.Run("storage blocked returns worker to maintenance", func(t *testing.T) {
+		st := &fakeDrainStore{state: "draining"}
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{Remaining: 0}, nil
+			},
+		})
+		w.Resource(Resource{
+			Kind: worker.Volume,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{Remaining: 2, Blocked: "object storage is not configured"}, nil
+			},
+		})
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if st.state != "maintenance" || st.finished != 1 || st.status(t).Phase != "failed" || st.status(t).VolumesRemaining != 2 {
+			t.Fatalf("unexpected state after storage block: state=%s status=%+v", st.state, st.status(t))
+		}
+	})
+
+	t.Run("non-draining worker is a no-op", func(t *testing.T) {
+		st := &fakeDrainStore{state: "maintenance"}
+		called := false
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				called = true
+				return DrainResult{}, nil
+			},
+		})
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err != nil {
+			t.Fatal(err)
+		}
+		if called || st.enqueued != 0 || st.finished != 0 {
+			t.Fatalf("expected no-op: called=%v enq=%d fin=%d", called, st.enqueued, st.finished)
+		}
+	})
+
+	t.Run("permanent error escapes draining back to maintenance", func(t *testing.T) {
+		st := &fakeDrainStore{state: "draining"}
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{}, apierr.NotFound("not_found", "gone")
+			},
+		})
+		err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops())
+		if err == nil || !w.classify(err).Permanent {
+			t.Fatalf("expected permanent error, got %v", err)
+		}
+		if st.state != "maintenance" || st.finished != 1 || st.status(t).Phase != "failed" || st.status(t).Error != "gone" {
+			t.Fatalf("worker wedged in draining: state=%s status=%+v", st.state, st.status(t))
+		}
+	})
+
+	t.Run("transient error retries then escapes draining on final attempt", func(t *testing.T) {
+		st := &fakeDrainStore{state: "draining"}
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Volume,
+			Drain: func(context.Context, *db.Tx, uuid.UUID) (DrainResult, error) {
+				return DrainResult{}, errors.New("db timeout")
+			},
+		})
+		// Attempt 1: retryable, stays draining.
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, 1), st.ops()); err == nil || w.classify(err).Permanent {
+			t.Fatalf("attempt 1 should return retryable error, got %v", err)
+		}
+		if st.state != "draining" || st.finished != 0 {
+			t.Fatalf("attempt 1 should stay draining: state=%s fin=%d", st.state, st.finished)
+		}
+		// Final attempt: escapes draining back to maintenance.
+		if err := w.runDrainWith(t.Context(), drainJobFor(t, id, drainMaxAttempts), st.ops()); err == nil || !w.classify(err).Permanent {
+			t.Fatalf("final attempt should return permanent error, got %v", err)
+		}
+		if st.state != "maintenance" || st.finished != 1 || st.status(t).Phase != "failed" {
+			t.Fatalf("final attempt wedged in draining: state=%s status=%+v", st.state, st.status(t))
+		}
+	})
 }

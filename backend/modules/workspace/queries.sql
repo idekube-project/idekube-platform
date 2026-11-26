@@ -321,8 +321,12 @@ SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
 -- name: DrainableOnWorker :many
 SELECT id FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running'
-ORDER BY id;
+ORDER BY team_id, id;
 
 -- name: ActiveOnWorker :one
 SELECT count(*)::bigint FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND (desired = 'running' OR phase <> 'stopped');
+
+-- name: FailedOnWorker :one
+SELECT count(*)::bigint FROM workspaces
+WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed';

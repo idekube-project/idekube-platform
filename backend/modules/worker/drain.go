@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	drainJob  = "worker.drain"
-	drainPoll = 5 * time.Second
+	drainJob         = "worker.drain"
+	drainPoll        = 5 * time.Second
+	drainMaxAttempts = 5
 )
 
 // DrainStatus records the progress or outcome of draining a worker.
@@ -116,7 +117,59 @@ func (w *Workers) startDrain(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	return w.out(updated)
 }
 
+type drainOps struct {
+	inTx      func(ctx context.Context, fn func(tx *db.Tx) error) error
+	lock      func(ctx context.Context, tx *db.Tx, id uuid.UUID) (state string, raw []byte, found bool, err error)
+	setStatus func(ctx context.Context, tx *db.Tx, id uuid.UUID, raw []byte) error
+	finish    func(ctx context.Context, tx *db.Tx, id uuid.UUID, raw []byte) error
+	enqueue   func(ctx context.Context, tx *db.Tx, id uuid.UUID, runAt time.Time) error
+}
+
+func (w *Workers) pgDrainOps() drainOps {
+	return drainOps{
+		inTx: func(ctx context.Context, fn func(tx *db.Tx) error) error {
+			return db.In(ctx, w.d.Pool, fn)
+		},
+		lock: func(ctx context.Context, tx *db.Tx, id uuid.UUID) (string, []byte, bool, error) {
+			row, err := store.New(tx).LockWorker(ctx, id)
+			if db.IsNotFound(err) {
+				return "", nil, false, nil
+			}
+			if err != nil {
+				return "", nil, false, err
+			}
+			return row.State, row.DrainStatus, true, nil
+		},
+		setStatus: func(ctx context.Context, tx *db.Tx, id uuid.UUID, raw []byte) error {
+			return store.New(tx).SetDrainStatus(ctx, store.SetDrainStatusParams{ID: id, DrainStatus: raw})
+		},
+		finish: func(ctx context.Context, tx *db.Tx, id uuid.UUID, raw []byte) error {
+			if err := store.New(tx).FinishDrain(ctx, store.FinishDrainParams{ID: id, DrainStatus: raw}); err != nil {
+				return err
+			}
+			tx.OnCommit(w.d.Bus.PublishAfter(topic))
+			return nil
+		},
+		enqueue: func(ctx context.Context, tx *db.Tx, id uuid.UUID, runAt time.Time) error {
+			_, err := w.d.Jobs.Enqueue(ctx, tx, drainJob, map[string]uuid.UUID{"worker_id": id},
+				jobs.Options{Key: drainJob + ":" + id.String(), RunAt: runAt})
+			return err
+		},
+	}
+}
+
+func (w *Workers) classify(err error) apierr.Failure {
+	if w.d != nil && w.d.Errors != nil {
+		return w.d.Errors.Classify(err)
+	}
+	return apierr.NewErrors().Classify(err)
+}
+
 func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
+	return w.runDrainWith(ctx, job, w.pgDrainOps())
+}
+
+func (w *Workers) runDrainWith(ctx context.Context, job *jobs.Job, ops drainOps) error {
 	payload, err := jobs.Decode[struct {
 		WorkerID uuid.UUID `json:"worker_id"`
 	}](job)
@@ -125,16 +178,14 @@ func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
 	}
 	id := payload.WorkerID
 	var final DrainStatus
-	err = db.In(ctx, w.d.Pool, func(tx *db.Tx) error {
-		q := store.New(tx)
-		row, err := q.LockWorker(ctx, id)
-		if db.IsNotFound(err) || (err == nil && row.State != "draining") {
-			return nil
-		}
-		if err != nil {
+	var acted bool
+	err = ops.inTx(ctx, func(tx *db.Tx) error {
+		state, rawStatus, found, err := ops.lock(ctx, tx, id)
+		if err != nil || !found || state != "draining" {
 			return err
 		}
-		status, err := drainStatusOf(row.DrainStatus)
+		acted = true
+		status, err := drainStatusOf(rawStatus)
 		if err != nil {
 			return err
 		}
@@ -149,10 +200,9 @@ func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
 			if err != nil {
 				return err
 			}
-			if err := q.FinishDrain(ctx, store.FinishDrainParams{ID: id, DrainStatus: raw}); err != nil {
+			if err := ops.finish(ctx, tx, id, raw); err != nil {
 				return err
 			}
-			tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			final = *status
 			return nil
 		}
@@ -162,13 +212,11 @@ func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
 			if err != nil {
 				return err
 			}
-			if err := q.SetDrainStatus(ctx, store.SetDrainStatusParams{ID: id, DrainStatus: raw}); err != nil {
+			if err := ops.setStatus(ctx, tx, id, raw); err != nil {
 				return err
 			}
-			_, err = w.d.Jobs.Enqueue(ctx, tx, drainJob, map[string]uuid.UUID{"worker_id": id},
-				jobs.Options{Key: drainJob + ":" + id.String(), RunAt: time.Now().Add(drainPoll)})
 			final = *status
-			return err
+			return ops.enqueue(ctx, tx, id, time.Now().Add(drainPoll))
 		}
 
 		// Step 1: stop all running workspaces and wait until every workspace is stopped.
@@ -208,7 +256,18 @@ func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
 		return finish("done", "")
 	})
 	if err != nil {
+		// Never leave the worker wedged in `draining` when an error is permanent
+		// or this was the last retry attempt: return it to `maintenance` in a fresh
+		// transaction with the failure recorded.
+		f := w.classify(err)
+		if f.Permanent || int(job.Attempt) >= drainMaxAttempts {
+			_ = failDrain(ctx, ops, id, f.Message)
+			return apierr.Permanent(err)
+		}
 		return err
+	}
+	if !acted {
+		return nil
 	}
 	job.Result = map[string]any{
 		"worker_id":            id.String(),
@@ -218,4 +277,25 @@ func (w *Workers) runDrain(ctx context.Context, job *jobs.Job) error {
 		"error":                final.Error,
 	}
 	return nil
+}
+
+func failDrain(ctx context.Context, ops drainOps, id uuid.UUID, msg string) error {
+	return ops.inTx(ctx, func(tx *db.Tx) error {
+		state, rawStatus, found, err := ops.lock(ctx, tx, id)
+		if err != nil || !found || state != "draining" {
+			return err
+		}
+		status, err := drainStatusOf(rawStatus)
+		if err != nil || status == nil {
+			now := time.Now().UTC()
+			status = &DrainStatus{StartedAt: &now}
+		}
+		now := time.Now().UTC()
+		status.Phase, status.Error, status.FinishedAt = "failed", msg, &now
+		raw, err := json.Marshal(status)
+		if err != nil {
+			return err
+		}
+		return ops.finish(ctx, tx, id, raw)
+	})
 }

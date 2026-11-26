@@ -52,13 +52,19 @@ func (p *pruned) Routines() []worker.Routine { return nil }
 func (p *pruned) Strangers(context.Context) (map[string]uint32, error) { return nil, nil }
 
 func (p *pruned) Delete(_ context.Context, o *workerv1.Object) (*workerv1.Observation, error) {
-	p.removed = append(p.removed, o.Kind+"/"+o.Id)
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+	key := o.Kind + "/" + o.Id
+	prior := slices.Contains(p.removed, key)
+	p.removed = append(p.removed, key)
+	// First delete of a workspace simulates scale-to-zero (pending); second finishes teardown.
+	if o.Kind == worker.Workspace && !prior {
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), nil
+	}
+	return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
 }
 
 // What an unrecognized workspace or volume left behind is removed only once
-// it was an orphan for a while, over two snapshots at least, deleting
-// workspaces before volumes so pods terminate before PVCs.
+// it was an orphan for a while, over two snapshots at least, waiting until
+// orphan workspaces finish terminating before deleting orphan PVCs.
 func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 	cluster := &pruned{}
 	a := New(Options{Cluster: cluster, Log: slog.Default()})
@@ -73,8 +79,13 @@ func TestAnOrphanIsRemovedOnlyAfterItsGrace(t *testing.T) {
 	}
 	a.strays[ref{worker.Workspace, "w"}] = time.Now().Add(-orphanGrace)
 	a.strays[ref{worker.Volume, "v"}] = time.Now().Add(-orphanGrace)
-	if err := a.prune(t.Context(), orphans); err != nil || !slices.Equal(cluster.removed, []string{"workspace/w", "volume/v"}) {
-		t.Fatalf("removed %v, %v", cluster.removed, err)
+	// First due pass scales workspace to zero (pending) and holds off on deleting the PVC.
+	if err := a.prune(t.Context(), orphans); err != nil || !slices.Equal(cluster.removed, []string{"workspace/w"}) {
+		t.Fatalf("first due pass removed %v, %v", cluster.removed, err)
+	}
+	// Second due pass finishes workspace teardown (absent), then removes the PVC.
+	if err := a.prune(t.Context(), orphans); err != nil || !slices.Equal(cluster.removed, []string{"workspace/w", "workspace/w", "volume/v"}) {
+		t.Fatalf("second due pass removed %v, %v", cluster.removed, err)
 	}
 	// A row that turned up meanwhile ends the wait.
 	if err := a.prune(t.Context(), nil); err != nil || len(a.strays) != 0 {

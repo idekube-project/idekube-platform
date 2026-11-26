@@ -802,7 +802,24 @@ func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
 	}
 	a.strays = strays
 	a.orphans.Store(claims)
-	for _, orphan := range slices.Concat(dueWorkspaces, dueVolumes) {
+	workspacesPending := false
+	for _, orphan := range dueWorkspaces {
+		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
+		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+		seen, err := a.Cluster.Delete(removing, orphan)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if seen.GetPhase() != workerv1.Phase_PHASE_ABSENT {
+			workspacesPending = true
+		}
+	}
+	// Wait until orphan workspaces finish terminating before deleting orphan PVCs.
+	if workspacesPending {
+		return nil
+	}
+	for _, orphan := range dueVolumes {
 		a.Log.Info("removing the objects of a resource the control plane no longer has", "kind", orphan.Kind, "id", orphan.Id)
 		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 		_, err := a.Cluster.Delete(removing, orphan)

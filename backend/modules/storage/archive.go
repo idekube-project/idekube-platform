@@ -425,19 +425,40 @@ func (v *Volumes) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (wor
 		}
 		for _, id := range ids {
 			volume, err := q.GetVolume(ctx, id)
+			if db.IsNotFound(err) {
+				continue
+			}
 			if err != nil {
 				return workers.DrainResult{}, err
 			}
 			if _, err := v.teams.Lock(ctx, tx, volume.TeamID); err != nil {
+				if apierr.IsNotFound(err) {
+					continue
+				}
 				return workers.DrainResult{}, err
 			}
-			if volume, err = q.LockVolume(ctx, id); err != nil {
+			volume, err = q.LockVolume(ctx, id)
+			if db.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
 				return workers.DrainResult{}, err
 			}
 			if _, err := v.archive(ctx, tx, volume); err != nil {
-				// A volume still settling its release or no longer ready is retried on the next tick.
+				// A volume still settling its release, deleted concurrently, or no longer
+				// ready is retried on the next tick; permanent failures block the drain
+				// cleanly instead of failing the job while the worker stays draining.
+				if apierr.IsNotFound(err) {
+					continue
+				}
 				if conflict, ok := errors.AsType[*apierr.Error](err); ok && conflict.Status == http.StatusConflict {
 					continue
+				}
+				if v.d.Errors.Classify(err).Permanent {
+					return workers.DrainResult{
+						Remaining: int64(len(ids)),
+						Blocked:   err.Error(),
+					}, nil
 				}
 				return workers.DrainResult{}, err
 			}

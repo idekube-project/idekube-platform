@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -485,6 +486,16 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	if _, err := client.AppsV1().Deployments("workspaces").Create(ctx, foreignDeploy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	foreignPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, foreignPolicy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	foreignStandalonePolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old3", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old3", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, foreignStandalonePolicy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
 	var got []string
 	eventually(t, "all managed objects in namespace are reported", func() bool {
@@ -493,19 +504,38 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 		for _, s := range statuses {
 			got = append(got, fmt.Sprintf("%s/%s@%d:%s", s.Object.Kind, s.Object.Id, s.Generation, s.Phase))
 		}
-		return err == nil && len(got) == 5
+		return err == nil && len(got) == 6
 	})
 	slices.Sort(got)
-	want := "volume/v1@7:PHASE_PENDING volume/v2@0:PHASE_PENDING workspace/abc@2:PHASE_PENDING workspace/old1@0:PHASE_PENDING workspace/old2@0:PHASE_PENDING"
+	want := "volume/v1@7:PHASE_PENDING volume/v2@0:PHASE_PENDING workspace/abc@2:PHASE_PENDING workspace/old1@0:PHASE_PENDING workspace/old2@0:PHASE_PENDING workspace/old3@0:PHASE_PENDING"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("got %v, want %s", got, want)
 	}
-	// Deleting unrecognized old-worker resources by ID removes them cleanly.
-	if _, err := driver.DeleteWorkspace(ctx, "old1"); err != nil {
-		t.Fatal(err)
+	// Deleting unrecognized old-worker resources by ID removes StatefulSets, Deployments, NetworkPolicies, and PVCs.
+	// A running StatefulSet scales to zero first (keeping its NetworkPolicy until pods stop), then removes both.
+	if seen, err := driver.DeleteWorkspace(ctx, "old1"); err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("first delete of running foreign StatefulSet: %v, %v", seen, err)
 	}
-	if _, err := driver.DeleteWorkspace(ctx, "old2"); err != nil {
-		t.Fatal(err)
+	if seen, err := driver.DeleteWorkspace(ctx, "old1"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("second delete of foreign StatefulSet: %v, %v", seen, err)
+	}
+	if _, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-old1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("foreign statefulset ws-old1 was not removed: %v", err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-old1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("foreign network policy ws-old1 was not removed: %v", err)
+	}
+	if seen, err := driver.DeleteWorkspace(ctx, "old2"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("delete foreign Deployment: %v, %v", seen, err)
+	}
+	if _, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-old2", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("foreign deployment ws-old2 was not removed: %v", err)
+	}
+	if seen, err := driver.DeleteWorkspace(ctx, "old3"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("delete standalone foreign NetworkPolicy: %v, %v", seen, err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-old3", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("foreign network policy ws-old3 was not removed: %v", err)
 	}
 	if seen, err := driver.DeleteVolume(ctx, "v2"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
 		t.Fatalf("delete foreign volume: %v, %v", seen, err)
