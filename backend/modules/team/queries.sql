@@ -91,9 +91,61 @@ SELECT coalesce(-sum(amount), 0)::bigint FROM credit_ledger
 WHERE team_id = $1 AND kind = 'usage' AND at >= @since;
 
 -- name: AddCredit :execrows
-INSERT INTO credit_ledger (team_id, at, kind, amount, key, note, actor_id, actor_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO credit_ledger (team_id, at, kind, amount, key, note, actor_id, actor_name, expires_at, remaining)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (team_id, key) DO NOTHING;
+
+-- name: ExpiringSummary :one
+SELECT coalesce(sum(remaining), 0)::bigint AS expiring_millis,
+       (SELECT l2.expires_at FROM credit_ledger l2
+        WHERE l2.team_id = @team_id AND l2.expires_at IS NOT NULL AND l2.remaining > 0 AND l2.expires_at > @at::timestamptz
+        ORDER BY l2.expires_at ASC, l2.id ASC LIMIT 1) AS next_expires_at
+FROM credit_ledger
+WHERE team_id = @team_id
+  AND expires_at IS NOT NULL
+  AND remaining > 0
+  AND expires_at > @at::timestamptz;
+
+-- name: ListExpiringLotsForUpdate :many
+SELECT id, remaining FROM credit_ledger
+WHERE team_id = $1 AND expires_at IS NOT NULL AND remaining > 0
+ORDER BY expires_at ASC, id ASC
+FOR UPDATE;
+
+-- name: SetLotRemaining :exec
+UPDATE credit_ledger SET remaining = $2 WHERE id = $1;
+
+-- name: ExpireDueLots :one
+WITH due AS (
+    SELECT d.id, d.remaining FROM credit_ledger d
+    WHERE d.team_id = @team_id
+      AND d.expires_at IS NOT NULL
+      AND d.remaining > 0
+      AND d.expires_at <= @at::timestamptz
+    ORDER BY d.expires_at ASC, d.id ASC
+    FOR UPDATE
+),
+cleared AS (
+    UPDATE credit_ledger l
+    SET remaining = 0
+    FROM due
+    WHERE l.id = due.id
+    RETURNING due.remaining
+)
+SELECT coalesce(sum(remaining), 0)::bigint AS expired_millis, count(*)::bigint AS lot_count
+FROM cleared;
+
+-- name: TeamsWithExpiredCredits :many
+SELECT DISTINCT l.team_id
+FROM credit_ledger l
+JOIN teams t ON t.id = l.team_id
+WHERE t.status = 'active'
+  AND l.expires_at IS NOT NULL
+  AND l.remaining > 0
+  AND l.expires_at <= @at::timestamptz
+  AND l.team_id > @after
+ORDER BY l.team_id
+LIMIT @lim;
 
 -- name: ChargeUsage :exec
 INSERT INTO credit_ledger (team_id, at, kind, amount, key, detail)
@@ -235,8 +287,8 @@ DELETE FROM team_plans WHERE id = $1;
 UPDATE teams SET plan_id = $2 WHERE id = $1;
 
 -- name: CreateRequest :one
-INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams, credit_validity)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *;
 
 -- name: ListRequests :many
 -- The requests of a team, or of every team, newest first.
@@ -259,7 +311,9 @@ SELECT * FROM team_requests WHERE id = $1 FOR UPDATE;
 
 -- name: DecideRequest :one
 UPDATE team_requests
-SET status = @status, decided_by = @decided_by, decided_by_name = @decided_by_name, note = @note, decided_at = now()
+SET status = @status, decided_by = @decided_by, decided_by_name = @decided_by_name, note = @note, decided_at = now(),
+    credit_validity = coalesce(sqlc.narg('credit_validity')::varchar(16), credit_validity),
+    credit_expires_at = coalesce(sqlc.narg('credit_expires_at')::timestamptz, credit_expires_at)
 WHERE id = @id AND status = 'pending'
 RETURNING *;
 

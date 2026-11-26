@@ -3260,6 +3260,14 @@ export interface components {
             recipients: number;
             title: string;
         };
+        ApproveDecision: {
+            note?: string;
+            /**
+             * @description Validity of granted credits, for credit requests: permanent (default), 7d, or 1m.
+             * @enum {string}
+             */
+            validity?: "permanent" | "7d" | "1m" | "";
+        };
         Audience: {
             /** @description Team or user IDs, or role or tag names: whoever is in one of them. */
             ids?: string[];
@@ -3530,7 +3538,17 @@ export interface components {
             balance: number;
             /** @description Whether the policy is the team's own rather than the platform default. */
             custom: boolean;
+            /**
+             * Format: double
+             * @description Unspent credits from active time-limited grants.
+             */
+            expiring_credits: number;
             limits: components["schemas"]["Spent"][];
+            /**
+             * Format: date-time
+             * @description When the earliest active expiring grant expires; null when none is active.
+             */
+            next_expires_at: string | null;
             policy: components["schemas"]["Policy"];
             /**
              * @description How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown.
@@ -3545,6 +3563,11 @@ export interface components {
              */
             credits: number;
             note: string;
+            /**
+             * @description How long positive credits last before expiring: permanent (default), 7d, or 1m.
+             * @enum {string}
+             */
+            validity?: "permanent" | "7d" | "1m" | "";
         };
         Day: {
             /**
@@ -3957,11 +3980,21 @@ export interface components {
             detail: {
                 [key: string]: number;
             };
+            /**
+             * Format: date-time
+             * @description When a time-limited grant expires; null for permanent grants and other entries.
+             */
+            expires_at: string | null;
             /** Format: int64 */
             id: number;
             /** @enum {string} */
-            kind: "grant" | "allowance" | "usage";
+            kind: "grant" | "allowance" | "usage" | "expire";
             note: string;
+            /**
+             * Format: double
+             * @description Unspent credits left on a time-limited grant; null for permanent grants and other entries.
+             */
+            remaining: number | null;
         };
         Limit: {
             /**
@@ -4633,6 +4666,11 @@ export interface components {
             /** @description The quota asked for, with kind quota. */
             quota?: components["schemas"]["Quota"];
             reason: string;
+            /**
+             * @description Requested validity of credits, with kind credits: permanent (default), 7d, or 1m.
+             * @enum {string}
+             */
+            validity?: "permanent" | "7d" | "1m" | "";
         };
         RequestOut: {
             /** Format: date-time */
@@ -4642,6 +4680,11 @@ export interface components {
             /** Format: date-time */
             decided_at: string | null;
             decided_by: string;
+            /**
+             * Format: date-time
+             * @description When approved expiring credits expire; null unless approved with a limited validity.
+             */
+            expires_at: string | null;
             id: string;
             /** @enum {string} */
             kind: "plan" | "quota" | "credits";
@@ -4662,6 +4705,11 @@ export interface components {
             status: "pending" | "approved" | "rejected" | "withdrawn";
             team_id: string;
             team_name: string;
+            /**
+             * @description Validity of requested or approved credits; null for other request kinds or legacy requests.
+             * @enum {string|null}
+             */
+            validity: "permanent" | "7d" | "1m" | null;
         };
         Require_template_revisionRequest: {
             /** @description Also restart the running ones on it now, rather than at their next start. */
@@ -9974,7 +10022,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Decision"];
+                "application/json": components["schemas"]["ApproveDecision"];
             };
         };
         responses: {
@@ -15691,12 +15739,14 @@ export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
+export const approveDecisionValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApproveDecision"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
 export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];
 export const creditStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Credit"]["state"]> = ["ok", "low", "exhausted", "frozen"];
+export const creditGrantValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreditGrant"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const drainStatusPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["DrainStatus"]["phase"]> = ["", "evicting", "archiving", "done", "failed"];
 export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Endpoint"]["protocol"]> = ["http", "ssh"];
 export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
@@ -15705,7 +15755,7 @@ export const heldKindValues: ReadonlyArray<FlattenedDeepRequired<components>["sc
 export const invitationCreateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["InvitationCreate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const jobOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["JobOut"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled"];
 export const launchOutConnectedValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LaunchOut"]["connected"]> = ["you", "another", "none"];
-export const ledgerEntryKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LedgerEntry"]["kind"]> = ["grant", "allowance", "usage"];
+export const ledgerEntryKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LedgerEntry"]["kind"]> = ["grant", "allowance", "usage", "expire"];
 export const limitPeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Limit"]["period"]> = ["day", "week", "month"];
 export const mFAChallengeMethodsValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MFAChallenge"]["methods"]> = ["totp", "webauthn", "recovery"];
 export const mFAVerifyMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MFAVerify"]["method"]> = ["totp", "recovery"];
@@ -15722,8 +15772,10 @@ export const planInDefault_forValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const planOutDefault_forValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PlanOut"]["default_for"]> = ["personal", "shared", ""];
 export const problemSeverityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Problem"]["severity"]> = ["error", "warning"];
 export const requestInKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestIn"]["kind"]> = ["plan", "quota", "credits"];
+export const requestInValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestIn"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const requestOutKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["kind"]> = ["plan", "quota", "credits"];
 export const requestOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["status"]> = ["pending", "approved", "rejected", "withdrawn"];
+export const requestOutValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RequestOut"]["validity"]> = ["permanent", "7d", "1m"];
 export const revisionOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RevisionOut"]["status"]> = ["draft", "pending", "approved", "rejected", "withdrawn"];
 export const ruleActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["action"]> = ["allow", "deny"];
 export const ruleDirectionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Rule"]["direction"]> = ["ingress", "egress"];

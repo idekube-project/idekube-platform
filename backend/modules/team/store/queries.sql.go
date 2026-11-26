@@ -58,8 +58,8 @@ func (q *Queries) ActiveTeamsAfter(ctx context.Context, arg ActiveTeamsAfterPara
 }
 
 const addCredit = `-- name: AddCredit :execrows
-INSERT INTO credit_ledger (team_id, at, kind, amount, key, note, actor_id, actor_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO credit_ledger (team_id, at, kind, amount, key, note, actor_id, actor_name, expires_at, remaining)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (team_id, key) DO NOTHING
 `
 
@@ -72,6 +72,8 @@ type AddCreditParams struct {
 	Note      string
 	ActorID   *uuid.UUID
 	ActorName string
+	ExpiresAt *time.Time
+	Remaining int64
 }
 
 func (q *Queries) AddCredit(ctx context.Context, arg AddCreditParams) (int64, error) {
@@ -84,6 +86,8 @@ func (q *Queries) AddCredit(ctx context.Context, arg AddCreditParams) (int64, er
 		arg.Note,
 		arg.ActorID,
 		arg.ActorName,
+		arg.ExpiresAt,
+		arg.Remaining,
 	)
 	if err != nil {
 		return 0, err
@@ -482,8 +486,8 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (TeamPla
 }
 
 const createRequest = `-- name: CreateRequest :one
-INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams, credit_validity)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams, credit_validity, credit_expires_at
 `
 
 type CreateRequestParams struct {
@@ -496,6 +500,7 @@ type CreateRequestParams struct {
 	RequestedBy     *uuid.UUID
 	RequestedByName string
 	MaxOwnedTeams   *int32
+	CreditValidity  *string
 }
 
 func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (TeamRequest, error) {
@@ -509,6 +514,7 @@ func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (T
 		arg.RequestedBy,
 		arg.RequestedByName,
 		arg.MaxOwnedTeams,
+		arg.CreditValidity,
 	)
 	var i TeamRequest
 	err := row.Scan(
@@ -528,6 +534,8 @@ func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (T
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.MaxOwnedTeams,
+		&i.CreditValidity,
+		&i.CreditExpiresAt,
 	)
 	return i, err
 }
@@ -569,17 +577,21 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 
 const decideRequest = `-- name: DecideRequest :one
 UPDATE team_requests
-SET status = $1, decided_by = $2, decided_by_name = $3, note = $4, decided_at = now()
-WHERE id = $5 AND status = 'pending'
-RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams
+SET status = $1, decided_by = $2, decided_by_name = $3, note = $4, decided_at = now(),
+    credit_validity = coalesce($5::varchar(16), credit_validity),
+    credit_expires_at = coalesce($6::timestamptz, credit_expires_at)
+WHERE id = $7 AND status = 'pending'
+RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams, credit_validity, credit_expires_at
 `
 
 type DecideRequestParams struct {
-	Status        string
-	DecidedBy     *uuid.UUID
-	DecidedByName string
-	Note          string
-	ID            uuid.UUID
+	Status          string
+	DecidedBy       *uuid.UUID
+	DecidedByName   string
+	Note            string
+	CreditValidity  *string
+	CreditExpiresAt *time.Time
+	ID              uuid.UUID
 }
 
 func (q *Queries) DecideRequest(ctx context.Context, arg DecideRequestParams) (TeamRequest, error) {
@@ -588,6 +600,8 @@ func (q *Queries) DecideRequest(ctx context.Context, arg DecideRequestParams) (T
 		arg.DecidedBy,
 		arg.DecidedByName,
 		arg.Note,
+		arg.CreditValidity,
+		arg.CreditExpiresAt,
 		arg.ID,
 	)
 	var i TeamRequest
@@ -608,6 +622,8 @@ func (q *Queries) DecideRequest(ctx context.Context, arg DecideRequestParams) (T
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.MaxOwnedTeams,
+		&i.CreditValidity,
+		&i.CreditExpiresAt,
 	)
 	return i, err
 }
@@ -652,6 +668,73 @@ DELETE FROM team_invitations WHERE team_id = $1 AND expires_at <= now()
 func (q *Queries) DropExpiredInvitations(ctx context.Context, teamID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, dropExpiredInvitations, teamID)
 	return err
+}
+
+const expireDueLots = `-- name: ExpireDueLots :one
+WITH due AS (
+    SELECT d.id, d.remaining FROM credit_ledger d
+    WHERE d.team_id = $1
+      AND d.expires_at IS NOT NULL
+      AND d.remaining > 0
+      AND d.expires_at <= $2::timestamptz
+    ORDER BY d.expires_at ASC, d.id ASC
+    FOR UPDATE
+),
+cleared AS (
+    UPDATE credit_ledger l
+    SET remaining = 0
+    FROM due
+    WHERE l.id = due.id
+    RETURNING due.remaining
+)
+SELECT coalesce(sum(remaining), 0)::bigint AS expired_millis, count(*)::bigint AS lot_count
+FROM cleared
+`
+
+type ExpireDueLotsParams struct {
+	TeamID uuid.UUID
+	At     time.Time
+}
+
+type ExpireDueLotsRow struct {
+	ExpiredMillis int64
+	LotCount      int64
+}
+
+func (q *Queries) ExpireDueLots(ctx context.Context, arg ExpireDueLotsParams) (ExpireDueLotsRow, error) {
+	row := q.db.QueryRow(ctx, expireDueLots, arg.TeamID, arg.At)
+	var i ExpireDueLotsRow
+	err := row.Scan(&i.ExpiredMillis, &i.LotCount)
+	return i, err
+}
+
+const expiringSummary = `-- name: ExpiringSummary :one
+SELECT coalesce(sum(remaining), 0)::bigint AS expiring_millis,
+       (SELECT l2.expires_at FROM credit_ledger l2
+        WHERE l2.team_id = $1 AND l2.expires_at IS NOT NULL AND l2.remaining > 0 AND l2.expires_at > $2::timestamptz
+        ORDER BY l2.expires_at ASC, l2.id ASC LIMIT 1) AS next_expires_at
+FROM credit_ledger
+WHERE team_id = $1
+  AND expires_at IS NOT NULL
+  AND remaining > 0
+  AND expires_at > $2::timestamptz
+`
+
+type ExpiringSummaryParams struct {
+	TeamID uuid.UUID
+	At     time.Time
+}
+
+type ExpiringSummaryRow struct {
+	ExpiringMillis int64
+	NextExpiresAt  *time.Time
+}
+
+func (q *Queries) ExpiringSummary(ctx context.Context, arg ExpiringSummaryParams) (ExpiringSummaryRow, error) {
+	row := q.db.QueryRow(ctx, expiringSummary, arg.TeamID, arg.At)
+	var i ExpiringSummaryRow
+	err := row.Scan(&i.ExpiringMillis, &i.NextExpiresAt)
+	return i, err
 }
 
 const getPlan = `-- name: GetPlan :one
@@ -804,8 +887,40 @@ func (q *Queries) ListDeletingTeams(ctx context.Context) ([]uuid.UUID, error) {
 	return items, nil
 }
 
+const listExpiringLotsForUpdate = `-- name: ListExpiringLotsForUpdate :many
+SELECT id, remaining FROM credit_ledger
+WHERE team_id = $1 AND expires_at IS NOT NULL AND remaining > 0
+ORDER BY expires_at ASC, id ASC
+FOR UPDATE
+`
+
+type ListExpiringLotsForUpdateRow struct {
+	ID        int64
+	Remaining int64
+}
+
+func (q *Queries) ListExpiringLotsForUpdate(ctx context.Context, teamID uuid.UUID) ([]ListExpiringLotsForUpdateRow, error) {
+	rows, err := q.db.Query(ctx, listExpiringLotsForUpdate, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiringLotsForUpdateRow
+	for rows.Next() {
+		var i ListExpiringLotsForUpdateRow
+		if err := rows.Scan(&i.ID, &i.Remaining); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLedger = `-- name: ListLedger :many
-SELECT id, team_id, at, kind, amount, key, note, detail, actor_id, actor_name FROM credit_ledger WHERE team_id = $1
+SELECT id, team_id, at, kind, amount, key, note, detail, actor_id, actor_name, expires_at, remaining FROM credit_ledger WHERE team_id = $1
 ORDER BY at DESC, id DESC
 LIMIT $3 OFFSET $2
 `
@@ -836,6 +951,8 @@ func (q *Queries) ListLedger(ctx context.Context, arg ListLedgerParams) ([]Credi
 			&i.Detail,
 			&i.ActorID,
 			&i.ActorName,
+			&i.ExpiresAt,
+			&i.Remaining,
 		); err != nil {
 			return nil, err
 		}
@@ -968,7 +1085,7 @@ func (q *Queries) ListPlans(ctx context.Context) ([]ListPlansRow, error) {
 }
 
 const listRequests = `-- name: ListRequests :many
-SELECT r.id, r.team_id, r.kind, r.plan_id, r.quota, r.credits, r.reason, r.status, r.requested_by, r.requested_by_name, r.decided_by, r.decided_by_name, r.note, r.created_at, r.decided_at, r.max_owned_teams, t.name AS team_name, p.name AS plan_name
+SELECT r.id, r.team_id, r.kind, r.plan_id, r.quota, r.credits, r.reason, r.status, r.requested_by, r.requested_by_name, r.decided_by, r.decided_by_name, r.note, r.created_at, r.decided_at, r.max_owned_teams, r.credit_validity, r.credit_expires_at, t.name AS team_name, p.name AS plan_name
 FROM team_requests r
 JOIN teams t ON t.id = r.team_id
 LEFT JOIN team_plans p ON p.id = r.plan_id
@@ -1002,6 +1119,8 @@ type ListRequestsRow struct {
 	CreatedAt       time.Time
 	DecidedAt       *time.Time
 	MaxOwnedTeams   *int32
+	CreditValidity  *string
+	CreditExpiresAt *time.Time
 	TeamName        string
 	PlanName        *string
 }
@@ -1038,6 +1157,8 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 			&i.CreatedAt,
 			&i.DecidedAt,
 			&i.MaxOwnedTeams,
+			&i.CreditValidity,
+			&i.CreditExpiresAt,
 			&i.TeamName,
 			&i.PlanName,
 		); err != nil {
@@ -1144,7 +1265,7 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 }
 
 const lockRequest = `-- name: LockRequest :one
-SELECT id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams FROM team_requests WHERE id = $1 FOR UPDATE
+SELECT id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams, credit_validity, credit_expires_at FROM team_requests WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, error) {
@@ -1167,6 +1288,8 @@ func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, e
 		&i.CreatedAt,
 		&i.DecidedAt,
 		&i.MaxOwnedTeams,
+		&i.CreditValidity,
+		&i.CreditExpiresAt,
 	)
 	return i, err
 }
@@ -1378,6 +1501,20 @@ type SetCreditStateParams struct {
 
 func (q *Queries) SetCreditState(ctx context.Context, arg SetCreditStateParams) error {
 	_, err := q.db.Exec(ctx, setCreditState, arg.CreditState, arg.ExhaustedAt, arg.ID)
+	return err
+}
+
+const setLotRemaining = `-- name: SetLotRemaining :exec
+UPDATE credit_ledger SET remaining = $2 WHERE id = $1
+`
+
+type SetLotRemainingParams struct {
+	ID        int64
+	Remaining int64
+}
+
+func (q *Queries) SetLotRemaining(ctx context.Context, arg SetLotRemainingParams) error {
+	_, err := q.db.Exec(ctx, setLotRemaining, arg.ID, arg.Remaining)
 	return err
 }
 
@@ -1614,6 +1751,45 @@ func (q *Queries) TeamNames(ctx context.Context, ids []uuid.UUID) ([]TeamNamesRo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const teamsWithExpiredCredits = `-- name: TeamsWithExpiredCredits :many
+SELECT DISTINCT l.team_id
+FROM credit_ledger l
+JOIN teams t ON t.id = l.team_id
+WHERE t.status = 'active'
+  AND l.expires_at IS NOT NULL
+  AND l.remaining > 0
+  AND l.expires_at <= $1::timestamptz
+  AND l.team_id > $2
+ORDER BY l.team_id
+LIMIT $3
+`
+
+type TeamsWithExpiredCreditsParams struct {
+	At    time.Time
+	After uuid.UUID
+	Lim   int32
+}
+
+func (q *Queries) TeamsWithExpiredCredits(ctx context.Context, arg TeamsWithExpiredCreditsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, teamsWithExpiredCredits, arg.At, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var team_id uuid.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

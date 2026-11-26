@@ -31,6 +31,7 @@ import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import TabPanels from '@/components/common/TabPanels.vue'
+import { useBillingText, type CreditValidity } from '@/components/billing/text'
 import TeamPlan from '@/components/team/TeamPlan.vue'
 import InviteDialog from '@/components/team/InviteDialog.vue'
 import MemberLimits from '@/components/team/MemberLimits.vue'
@@ -173,19 +174,34 @@ async function confirmRemove(member: Member) {
   if (self) router.push({ name: 'workspaces' })
 }
 
-const granting = reactive({ open: false, credits: null as number | null, note: '' })
+const { validityOptions } = useBillingText()
+const granting = reactive({
+  open: false,
+  credits: null as number | null,
+  validity: 'permanent' as CreditValidity,
+  note: '',
+})
+const isClawback = computed(() => (granting.credits ?? 0) < 0)
+function openGrant() {
+  Object.assign(granting, { open: true, credits: null, validity: 'permanent', note: '' })
+}
 const grant = useAction(
   () =>
     unwrap(
       api.POST('/v1/teams/{team_id}/credits', {
         ...path,
-        body: { credits: granting.credits ?? 0, note: granting.note },
+        body: {
+          credits: granting.credits ?? 0,
+          note: granting.note,
+          ...(!isClawback.value && { validity: granting.validity }),
+        },
       }),
     ),
   {
     invalidate,
     success: () => t('team.granted'),
-    done: () => Object.assign(granting, { open: false, credits: null, note: '' }),
+    done: () =>
+      Object.assign(granting, { open: false, credits: null, validity: 'permanent', note: '' }),
   },
 )
 
@@ -250,8 +266,15 @@ const ledgerColumns = computed(() => [
   { key: 'at', label: t('audit.time') },
   { key: 'kind', label: t('team.entry') },
   { key: 'credits', label: t('team.amount') },
+  { key: 'validity', label: t('billing.validityLabel'), class: 'hidden sm:table-cell' },
   { key: 'note', label: t('team.note'), class: 'hidden md:table-cell' },
 ])
+function expiryStatus(entry: Schemas['LedgerEntry']): 'active' | 'used' | 'expired' | null {
+  if (!entry.expires_at) return null
+  if (Date.parse(entry.expires_at) <= Date.now()) return 'expired'
+  if ((entry.remaining ?? 0) <= 0) return 'used'
+  return 'active'
+}
 const { classes: tiers, title: tierTitle } = useAccelerators()
 function saveQuota() {
   const accelerators = Object.fromEntries(
@@ -336,6 +359,17 @@ const breakdown = (detail: Record<string, number>) =>
               role="status"
             >
               {{ t(`team.creditState.${team.credit.state}`) }}
+            </p>
+            <p
+              v-if="team.credit.expiring_credits > 0 && team.credit.next_expires_at"
+              class="text-muted-foreground text-sm"
+            >
+              {{
+                t('team.expiringSummary', {
+                  credits: credits(team.credit.expiring_credits, locale),
+                  when: dateTime(team.credit.next_expires_at, locale),
+                })
+              }}
             </p>
             <Meter
               v-for="limit in team.credit.limits"
@@ -439,13 +473,26 @@ const breakdown = (detail: Record<string, number>) =>
           @retry="ledger.refetch()"
         >
           <template #toolbar>
-            <p class="text-muted-foreground">
-              {{ t('team.balance') }}:
-              <strong class="text-foreground tabular-nums">{{
-                credits(team.credit.balance, locale)
-              }}</strong>
-            </p>
-            <Button v-if="can('billing:credit')" class="ml-auto" @click="granting.open = true">
+            <div class="space-y-0.5">
+              <p class="text-muted-foreground">
+                {{ t('team.balance') }}:
+                <strong class="text-foreground tabular-nums">{{
+                  credits(team.credit.balance, locale)
+                }}</strong>
+              </p>
+              <p
+                v-if="team.credit.expiring_credits > 0 && team.credit.next_expires_at"
+                class="text-muted-foreground text-xs"
+              >
+                {{
+                  t('team.expiringSummary', {
+                    credits: credits(team.credit.expiring_credits, locale),
+                    when: dateTime(team.credit.next_expires_at, locale),
+                  })
+                }}
+              </p>
+            </div>
+            <Button v-if="can('billing:credit')" class="ml-auto" @click="openGrant">
               <Coins />{{ t('team.grant') }}
             </Button>
           </template>
@@ -467,6 +514,38 @@ const breakdown = (detail: Record<string, number>) =>
             >
               {{ row.credits > 0 ? '+' : '' }}{{ credits(row.credits, locale) }}
             </span>
+          </template>
+          <template #cell-validity="{ row }">
+            <template v-if="row.kind === 'grant' && row.credits > 0">
+              <div v-if="row.expires_at" class="space-y-0.5">
+                <Badge :variant="expiryStatus(row) === 'active' ? 'warning' : 'muted'">
+                  {{
+                    expiryStatus(row) === 'active'
+                      ? t('team.expiresAt', { when: dateTime(row.expires_at, locale) })
+                      : t(`team.expiryStatus.${expiryStatus(row)}`)
+                  }}
+                </Badge>
+                <p
+                  v-if="expiryStatus(row) === 'active'"
+                  class="text-muted-foreground text-xs tabular-nums"
+                >
+                  {{
+                    t('team.remaining', {
+                      remaining: credits(row.remaining ?? 0, locale),
+                      total: credits(row.credits, locale),
+                    })
+                  }}
+                </p>
+                <p v-else class="text-muted-foreground text-xs">
+                  {{ dateTime(row.expires_at, locale) }}
+                </p>
+              </div>
+              <Badge v-else variant="muted">{{ t('billing.validity.permanent') }}</Badge>
+            </template>
+            <span v-else-if="row.kind === 'allowance'" class="text-muted-foreground text-xs">
+              {{ t('billing.validity.permanent') }}
+            </span>
+            <span v-else class="text-muted-foreground">—</span>
           </template>
           <template #cell-note="{ row }">
             <span class="text-muted-foreground"
@@ -649,6 +728,13 @@ const breakdown = (detail: Record<string, number>) =>
     >
       <FormField :label="t('team.amount')">
         <Input v-model="granting.credits" type="number" step="any" required />
+      </FormField>
+      <FormField
+        v-if="!isClawback"
+        :label="t('billing.validityLabel')"
+        :hint="t('billing.validityGrantHint')"
+      >
+        <OptionSelect v-model="granting.validity" :options="validityOptions" />
       </FormField>
       <FormField :label="t('team.note')">
         <Input v-model="granting.note" required maxlength="512" />

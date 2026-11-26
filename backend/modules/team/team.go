@@ -127,6 +127,14 @@ type Override struct {
 type Teams struct {
 	d         *module.Deps
 	planCache planCache
+	clock     func() time.Time
+}
+
+func (t *Teams) now() time.Time {
+	if t != nil && t.clock != nil {
+		return t.clock()
+	}
+	return time.Now()
 }
 
 func New(d *module.Deps, users *user.Users) *Teams {
@@ -400,6 +408,9 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 	if !compute || !BillingSection.Of(t.d.Settings).Enforce {
 		return nil
 	}
+	if _, err := t.expireTeam(ctx, tx, team.ID, t.now()); err != nil {
+		return err
+	}
 	credit, err := t.credit(ctx, tx, team)
 	if err != nil {
 		return err
@@ -632,6 +643,7 @@ func (t *Teams) Module() *module.Module {
 			{Name: "team.collect_deleted", Every: 30 * time.Second, Run: t.CollectDeleted},
 			{Name: "team.meter", Every: time.Minute, Run: t.Meter},
 			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
+			{Name: "team.expire_credits", Every: time.Minute, Run: t.ExpireCredits},
 			{Name: "team.prune_invitations", Every: 24 * time.Hour, Run: t.pruneInvitations},
 		},
 	}

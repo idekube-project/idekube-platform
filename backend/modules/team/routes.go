@@ -78,18 +78,21 @@ type MemberUpdate struct {
 }
 
 type CreditGrant struct {
-	Credits float64 `json:"credits" doc:"Negative takes credit back."`
-	Note    string  `json:"note" maxLength:"512"`
+	Credits  float64 `json:"credits" doc:"Negative takes credit back."`
+	Note     string  `json:"note" maxLength:"512"`
+	Validity string  `json:"validity,omitempty" required:"false" enum:"permanent,7d,1m," doc:"How long positive credits last before expiring: permanent (default), 7d, or 1m."`
 }
 
 type LedgerEntry struct {
 	ID        int64              `json:"id"`
 	At        time.Time          `json:"at"`
-	Kind      string             `json:"kind" enum:"grant,allowance,usage"`
+	Kind      string             `json:"kind" enum:"grant,allowance,usage,expire"`
 	Credits   float64            `json:"credits"`
 	Note      string             `json:"note"`
 	Detail    map[string]float64 `json:"detail" doc:"Usage per dimension, in credits."`
 	ActorName string             `json:"actor_name"`
+	ExpiresAt *time.Time         `json:"expires_at" nullable:"true" doc:"When a time-limited grant expires; null for permanent grants and other entries."`
+	Remaining *float64           `json:"remaining" nullable:"true" doc:"Unspent credits left on a time-limited grant; null for permanent grants and other entries."`
 }
 
 type TeamPath struct {
@@ -516,6 +519,11 @@ func (t *Teams) routes(a *api.API) {
 				for dimension, amount := range detail {
 					entry.Detail[dimension] = credits(amount)
 				}
+				if row.ExpiresAt != nil {
+					rem := credits(row.Remaining)
+					entry.ExpiresAt = row.ExpiresAt
+					entry.Remaining = &rem
+				}
 				page.Items[i] = entry
 			}
 			return api.Reply(page), err
@@ -531,14 +539,19 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if millis(in.Body.Credits) == 0 {
-				return nil, apierr.Invalid("credits must not be zero")
-			}
-			if err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note); err != nil {
+			expiresAt, err := t.Grant(ctx, r.Tx, r.Actor, team, in.Body.Credits, in.Body.Note, in.Body.Validity)
+			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(),
-				audit.Detail{"name": team.Name, "credits": in.Body.Credits, "note": in.Body.Note}); err != nil {
+			detail := audit.Detail{"name": team.Name, "credits": in.Body.Credits, "note": in.Body.Note}
+			if millis(in.Body.Credits) > 0 {
+				v, _ := normalizeValidity(in.Body.Validity)
+				detail["validity"] = v
+				if expiresAt != nil {
+					detail["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
+				}
+			}
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(), detail); err != nil {
 				return nil, err
 			}
 			return t.detail(ctx, r.Tx, r.Actor, team)

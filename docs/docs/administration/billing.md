@@ -41,9 +41,10 @@ The usage entries of the ledger break devices down by class, as `gpu:<class>`. T
 
 ## Credit
 
-A team's balance is the sum of its ledger: grants, allowances and usage.
+A team's balance is the sum of its ledger: grants, allowances, usage and expirations.
 
 - **Grants.** `billing.initial_credits` is granted once when a team is created. Holders of `billing:credit` grant more, or take credits back with a negative amount, on the team's Credits tab or with `POST /v1/teams/{team_id}/credits`.
+- **Validity and expiration.** Positive grants default to `permanent` and may instead be time-limited to `7d` (7 days) or `1m` (1 month). When a team has a negative balance (accrued debt), a new grant pays that debt off first before expiring balance remains. Usage debits and negative clawbacks consume active expiring grants in first-expiring, first-out (FEFO) order before deducting permanent credit. The `team.expire_credits` job runs every minute, zeroes any expired lots, writes an `expire` ledger entry for the unused amount, and applies enforcement if the team's balance drops to zero or below.
 - **Allowances** are granted at the start of every day, week (Monday) or month, in UTC. Unspent credit carries over. The `team.allowances` job grants them; each allowance has a key per period, so it is never granted twice.
 - **Limits** cap what a team may spend in a day, week or month, whatever its balance.
 
@@ -63,7 +64,7 @@ Billing administrators give a team a plan on its Credits tab, or with `PUT /v1/t
 
 ## Requests
 
-Admins of a team ask for more on its Credits tab: another plan, a quota of its own (including a higher `max_owned_teams` limit on a personal team), or credits, saying why. A team has one request waiting at a time. Billing administrators are told, decide on the **Requests** tab of the Billing page, and may say why; approved, the team has what it asked for in the same step, and whoever asked is told either way. Whoever asked, or an admin of the team, may withdraw a request still waiting.
+Admins of a team ask for more on its Credits tab: another plan, a quota of its own (including a higher `max_owned_teams` limit on a personal team), or credits (with an optional validity: `permanent`, `7d`, or `1m`), saying why. A team has one request waiting at a time. Billing administrators are told, decide on the **Requests** tab of the Billing page, may choose or override the validity when approving a credit request, and may say why; approved, the team has what it asked for in the same step, and whoever asked is told either way. Whoever asked, or an admin of the team, may withdraw a request still waiting.
 
 | Endpoint | |
 |---|---|

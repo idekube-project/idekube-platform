@@ -154,3 +154,57 @@ func TestResumeWorkerAndResumeWorkerTo(t *testing.T) {
 		t.Fatalf("seen bodies = %v, want %v", seenBodies, want)
 	}
 }
+
+func TestGrantTeamCreditsWithValidityAndLedger(t *testing.T) {
+	t.Parallel()
+	teamID := uuid.New()
+	exp := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
+	rem := 7.5
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/teams/{id}/credits", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body["validity"] != "7d" {
+			t.Errorf("validity = %v, want 7d", body["validity"])
+		}
+		_ = json.NewEncoder(w).Encode(TeamDetail{
+			Team: Team{ID: teamID, Name: "alpha"},
+			Credit: TeamCredit{
+				Balance:         10,
+				ExpiringCredits: 10,
+				NextExpiresAt:   &exp,
+				State:           "ok",
+			},
+		})
+	})
+	mux.HandleFunc("GET /v1/teams/{id}/ledger", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Page[LedgerEntry]{
+			Items: []LedgerEntry{{
+				ID: 1, Kind: "grant", Credits: 10, Note: "promo", ActorName: "admin",
+				ExpiresAt: &exp, Remaining: &rem,
+			}},
+			Total: 1,
+		})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
+	detail, err := c.GrantTeamCreditsWithValidity(t.Context(), teamID, 10, "promo", "7d")
+	if err != nil {
+		t.Fatalf("GrantTeamCreditsWithValidity: %v", err)
+	}
+	if detail.Credit.ExpiringCredits != 10 || detail.Credit.NextExpiresAt == nil || !detail.Credit.NextExpiresAt.Equal(exp) {
+		t.Fatalf("unexpected credit summary: %+v", detail.Credit)
+	}
+	page, err := c.ListTeamLedger(t.Context(), teamID, ListOptions{Limit: 10})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("ListTeamLedger = (%+v, %v)", page, err)
+	}
+	if page.Items[0].ExpiresAt == nil || !page.Items[0].ExpiresAt.Equal(exp) || page.Items[0].Remaining == nil || *page.Items[0].Remaining != rem {
+		t.Fatalf("unexpected ledger entry: %+v", page.Items[0])
+	}
+}

@@ -27,6 +27,7 @@ type RequestIn struct {
 	Quota         *Quota     `json:"quota,omitempty" required:"false" doc:"The quota asked for, with kind quota."`
 	MaxOwnedTeams *int       `json:"max_owned_teams,omitempty" required:"false" nullable:"true" minimum:"0" doc:"Shared teams the account may own, asked for on a personal team with kind quota."`
 	Credits       float64    `json:"credits,omitempty" required:"false" minimum:"0" doc:"The credits asked for, with kind credits."`
+	Validity      string     `json:"validity,omitempty" required:"false" enum:"permanent,7d,1m," doc:"Requested validity of credits, with kind credits: permanent (default), 7d, or 1m."`
 	Reason        string     `json:"reason" minLength:"1" maxLength:"2000"`
 }
 
@@ -41,6 +42,8 @@ type RequestOut struct {
 	Quota         *Quota     `json:"quota"`
 	MaxOwnedTeams *int       `json:"max_owned_teams" nullable:"true" doc:"Shared teams the account asked to own, with kind quota."`
 	Credits       float64    `json:"credits"`
+	Validity      *string    `json:"validity" nullable:"true" enum:"permanent,7d,1m" doc:"Validity of requested or approved credits; null for other request kinds or legacy requests."`
+	ExpiresAt     *time.Time `json:"expires_at" nullable:"true" doc:"When approved expiring credits expire; null unless approved with a limited validity."`
 	Reason        string     `json:"reason"`
 	Status        string     `json:"status" enum:"pending,approved,rejected,withdrawn"`
 	RequestedBy   string     `json:"requested_by"`
@@ -54,8 +57,8 @@ type RequestOut struct {
 func requestOut(r store.TeamRequest, teamName string, planName *string) (RequestOut, error) {
 	out := RequestOut{
 		ID: r.ID, TeamID: r.TeamID, TeamName: teamName, Kind: r.Kind, PlanID: r.PlanID, PlanName: planName,
-		MaxOwnedTeams: toIntPtr(r.MaxOwnedTeams),
-		Reason:        r.Reason, Status: r.Status, RequestedBy: r.RequestedByName, DecidedBy: r.DecidedByName, Note: r.Note,
+		MaxOwnedTeams: toIntPtr(r.MaxOwnedTeams), Validity: r.CreditValidity, ExpiresAt: r.CreditExpiresAt,
+		Reason: r.Reason, Status: r.Status, RequestedBy: r.RequestedByName, DecidedBy: r.DecidedByName, Note: r.Note,
 		CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt, RequestedByID: r.RequestedBy,
 	}
 	if r.Credits != nil {
@@ -78,6 +81,7 @@ func listedOut(rows []store.ListRequestsRow) ([]RequestOut, error) {
 		if out[i], err = requestOut(store.TeamRequest{
 			ID: row.ID, TeamID: row.TeamID, Kind: row.Kind, PlanID: row.PlanID, Quota: row.Quota,
 			MaxOwnedTeams: row.MaxOwnedTeams, Credits: row.Credits,
+			CreditValidity: row.CreditValidity, CreditExpiresAt: row.CreditExpiresAt,
 			Reason: row.Reason, Status: row.Status, RequestedBy: row.RequestedBy, RequestedByName: row.RequestedByName,
 			DecidedBy: row.DecidedBy, DecidedByName: row.DecidedByName, Note: row.Note, CreatedAt: row.CreatedAt,
 			DecidedAt: row.DecidedAt,
@@ -100,6 +104,11 @@ type RequestPath struct {
 
 type Decision struct {
 	Note string `json:"note" required:"false" maxLength:"2000"`
+}
+
+type ApproveDecision struct {
+	Note     string `json:"note" required:"false" maxLength:"2000"`
+	Validity string `json:"validity,omitempty" required:"false" enum:"permanent,7d,1m," doc:"Validity of granted credits, for credit requests: permanent (default), 7d, or 1m."`
 }
 
 // The events of requests, which tell billing administrators of what is
@@ -168,6 +177,9 @@ func (t *Teams) requestRoutes(a *api.API) {
 			made := store.CreateRequestParams{
 				TeamID: team.ID, Kind: in.Body.Kind, Reason: in.Body.Reason, RequestedBy: &r.Actor.ID, RequestedByName: r.Actor.Username,
 			}
+			if in.Body.Kind != "credits" && in.Body.Validity != "" {
+				return nil, apierr.Invalid("validity: only applies to credit requests")
+			}
 			planName := ""
 			switch in.Body.Kind {
 			case "plan":
@@ -202,6 +214,13 @@ func (t *Teams) requestRoutes(a *api.API) {
 				}
 				amount := millis(in.Body.Credits)
 				made.Credits = &amount
+				if in.Body.Validity != "" {
+					v, err := normalizeValidity(in.Body.Validity)
+					if err != nil {
+						return nil, err
+					}
+					made.CreditValidity = &v
+				}
 			}
 			row, err := store.New(r.Tx).CreateRequest(ctx, made)
 			if err != nil {
@@ -252,24 +271,30 @@ func (t *Teams) requestRoutes(a *api.API) {
 	withdraw.Description = "Withdraw a request still waiting: its requester or an admin of its team."
 	api.Register(a, withdraw, api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *RequestPath) (*api.Body[RequestOut], error) {
-			return t.decide(ctx, r.Tx, r.Actor, in.RequestID, "withdrawn", "")
+			return t.decide(ctx, r.Tx, r.Actor, in.RequestID, "withdrawn", "", "")
 		})
 
-	for _, verdict := range []struct{ path, id, status, doc string }{
-		{"approve", "approve_request", "approved", "Approve a request: the team has what it asked for at once."},
-		{"reject", "reject_request", "rejected", "Reject a request, saying why."},
-	} {
-		decide := op(http.MethodPost, "/v1/requests/{request_id}/"+verdict.path, verdict.id)
-		decide.Description = verdict.doc
-		api.Register(a, decide, api.Require(BillingManage),
-			func(ctx context.Context, r *api.Request, in *struct {
-				RequestPath
-				Body Decision
-			},
-			) (*api.Body[RequestOut], error) {
-				return t.decide(ctx, r.Tx, r.Actor, in.RequestID, verdict.status, in.Body.Note)
-			})
-	}
+	approveOp := op(http.MethodPost, "/v1/requests/{request_id}/approve", "approve_request")
+	approveOp.Description = "Approve a request: the team has what it asked for at once."
+	api.Register(a, approveOp, api.Require(BillingManage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			RequestPath
+			Body ApproveDecision
+		},
+		) (*api.Body[RequestOut], error) {
+			return t.decide(ctx, r.Tx, r.Actor, in.RequestID, "approved", in.Body.Note, in.Body.Validity)
+		})
+
+	rejectOp := op(http.MethodPost, "/v1/requests/{request_id}/reject", "reject_request")
+	rejectOp.Description = "Reject a request, saying why."
+	api.Register(a, rejectOp, api.Require(BillingManage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			RequestPath
+			Body Decision
+		},
+		) (*api.Body[RequestOut], error) {
+			return t.decide(ctx, r.Tx, r.Actor, in.RequestID, "rejected", in.Body.Note, "")
+		})
 }
 
 func (t *Teams) listRequests(ctx context.Context, tx *db.Tx, team *uuid.UUID, status string, paging api.Paging) (*api.Body[api.Page[RequestOut]], error) {
@@ -289,7 +314,7 @@ func (t *Teams) listRequests(ctx context.Context, tx *db.Tx, team *uuid.UUID, st
 // decide ends a request that waits: approved, the team has what it asked
 // for in the same transaction; rejected or withdrawn, nothing changes. The
 // team's lock and the request's row keep two decisions from both holding.
-func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, status, note string) (*api.Body[RequestOut], error) {
+func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, status, note, validity string) (*api.Body[RequestOut], error) {
 	q := store.New(tx)
 	request, err := q.LockRequest(ctx, id)
 	if db.IsNotFound(err) {
@@ -310,24 +335,39 @@ func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if request.Status != "pending" {
 		return nil, apierr.Conflict("request_decided", "the request is %s already", request.Status)
 	}
+	if status == "approved" && request.Kind != "credits" && validity != "" {
+		return nil, apierr.Invalid("validity: only applies to credit requests")
+	}
 	var planName *string
 	if request.PlanID != nil {
 		if plan, err := q.GetPlan(ctx, *request.PlanID); err == nil {
 			planName = &plan.Name
 		}
 	}
+	var grantedValidity *string
+	var grantedExpiresAt *time.Time
 	if status == "approved" {
-		if err := t.grantRequest(ctx, tx, actor, team, request); err != nil {
+		grantedValidity, grantedExpiresAt, err = t.grantRequest(ctx, tx, actor, team, request, validity)
+		if err != nil {
 			return nil, err
 		}
 	}
-	row, err := q.DecideRequest(ctx, store.DecideRequestParams{ID: id, Status: status, DecidedBy: &actor.ID, DecidedByName: actor.Username, Note: note})
+	row, err := q.DecideRequest(ctx, store.DecideRequestParams{
+		ID: id, Status: status, DecidedBy: &actor.ID, DecidedByName: actor.Username, Note: note,
+		CreditValidity: grantedValidity, CreditExpiresAt: grantedExpiresAt,
+	})
 	if err != nil {
 		return nil, err
 	}
 	action := map[string]string{"approved": "team.request_approve", "rejected": "team.request_reject", "withdrawn": "team.request_withdraw"}[status]
-	if err := t.d.Audit.Record(ctx, tx, actor, action, team.ID.String(),
-		audit.Detail{"name": team.Name, "kind": row.Kind, "request": row.ID.String(), "note": note}); err != nil {
+	detail := audit.Detail{"name": team.Name, "kind": row.Kind, "request": row.ID.String(), "note": note}
+	if status == "approved" && row.Kind == "credits" && row.CreditValidity != nil {
+		detail["validity"] = *row.CreditValidity
+		if row.CreditExpiresAt != nil {
+			detail["expires_at"] = row.CreditExpiresAt.UTC().Format(time.RFC3339)
+		}
+	}
+	if err := t.d.Audit.Record(ctx, tx, actor, action, team.ID.String(), detail); err != nil {
 		return nil, err
 	}
 	if told := map[string]string{"approved": approved, "rejected": rejected}[status]; told != "" && row.RequestedBy != nil {
@@ -344,26 +384,39 @@ func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	return api.Reply(out), err
 }
 
-// grantRequest gives a team what it asked for.
-func (t *Teams) grantRequest(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, r store.TeamRequest) error {
+// grantRequest gives a team what it asked for. For credit requests it returns
+// the effective validity and optional expiration timestamp.
+func (t *Teams) grantRequest(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, r store.TeamRequest, validity string) (*string, *time.Time, error) {
 	switch r.Kind {
 	case "plan":
 		if r.PlanID == nil {
-			return apierr.Conflict("plan_not_found", "the plan asked for is deleted")
+			return nil, nil, apierr.Conflict("plan_not_found", "the plan asked for is deleted")
 		}
-		return t.setPlan(ctx, tx, team.ID, r.PlanID)
+		return nil, nil, t.setPlan(ctx, tx, team.ID, r.PlanID)
 	case "quota":
 		q := store.New(tx)
 		if set(r.Quota) {
 			if err := q.SetTeamQuota(ctx, store.SetTeamQuotaParams{ID: team.ID, Quota: r.Quota}); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 		if r.MaxOwnedTeams != nil && team.PersonalUserID != nil {
-			return q.SetTeamMaxOwnedTeams(ctx, store.SetTeamMaxOwnedTeamsParams{ID: team.ID, MaxOwnedTeams: r.MaxOwnedTeams})
+			return nil, nil, q.SetTeamMaxOwnedTeams(ctx, store.SetTeamMaxOwnedTeamsParams{ID: team.ID, MaxOwnedTeams: r.MaxOwnedTeams})
 		}
-		return nil
+		return nil, nil, nil
 	default:
-		return t.Grant(ctx, tx, actor, team, credits(*r.Credits), "request approved")
+		effective := validity
+		if effective == "" && r.CreditValidity != nil {
+			effective = *r.CreditValidity
+		}
+		effective, err := normalizeValidity(effective)
+		if err != nil {
+			return nil, nil, err
+		}
+		expiresAt, err := t.Grant(ctx, tx, actor, team, credits(*r.Credits), "request approved", effective)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &effective, expiresAt, nil
 	}
 }

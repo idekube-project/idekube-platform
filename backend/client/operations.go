@@ -468,9 +468,17 @@ func (c *Client) ListTeamLedger(ctx context.Context, id uuid.UUID, opts ListOpti
 
 // GrantTeamCredits grants or deducts credits on a team (requires billing:credit).
 func (c *Client) GrantTeamCredits(ctx context.Context, id uuid.UUID, credits float64, note string) (TeamDetail, error) {
-	return DoJSON[TeamDetail](ctx, c, http.MethodPost, "/v1/teams/"+id.String()+"/credits", nil, map[string]any{
-		"credits": credits, "note": note,
-	})
+	return c.GrantTeamCreditsWithValidity(ctx, id, credits, note, "")
+}
+
+// GrantTeamCreditsWithValidity grants credits with an optional validity ("permanent", "7d", or "1m"),
+// or deducts credits when credits is negative (requires billing:credit).
+func (c *Client) GrantTeamCreditsWithValidity(ctx context.Context, id uuid.UUID, credits float64, note, validity string) (TeamDetail, error) {
+	body := map[string]any{"credits": credits, "note": note}
+	if validity != "" {
+		body["validity"] = validity
+	}
+	return DoJSON[TeamDetail](ctx, c, http.MethodPost, "/v1/teams/"+id.String()+"/credits", nil, body)
 }
 
 // ListWorkers lists registered cluster workers (requires worker:read).

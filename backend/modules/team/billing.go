@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -29,7 +30,39 @@ const (
 	maxMetered = 15 * time.Minute
 	meterBatch = 100
 	pageSize   = 500
+
+	// Credit validity periods for positive grants.
+	ValidityPermanent = "permanent"
+	Validity7Days     = "7d"
+	Validity1Month    = "1m"
 )
+
+// normalizeValidity validates a credit validity option, defaulting empty to permanent.
+func normalizeValidity(v string) (string, error) {
+	switch v {
+	case "", ValidityPermanent:
+		return ValidityPermanent, nil
+	case Validity7Days, Validity1Month:
+		return v, nil
+	default:
+		return "", apierr.Invalid("validity: must be one of permanent, 7d, 1m")
+	}
+}
+
+// expiryAt returns when a positive grant with a normalized validity expires,
+// or nil when the grant is permanent.
+func expiryAt(validity string, at time.Time) *time.Time {
+	switch validity {
+	case Validity7Days:
+		exp := at.UTC().AddDate(0, 0, 7)
+		return &exp
+	case Validity1Month:
+		exp := at.UTC().AddDate(0, 1, 0)
+		return &exp
+	default:
+		return nil
+	}
+}
 
 // Traffic is the dimension of what a team's workspaces send and receive,
 // in bytes a second: it is charged, never held against a quota.
@@ -145,11 +178,13 @@ type Spent struct {
 
 // Credit is a team's balance and how close it is to its limits.
 type Credit struct {
-	Balance float64 `json:"balance"`
-	State   string  `json:"state" enum:"ok,low,exhausted,frozen" doc:"How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown."`
-	Policy  Policy  `json:"policy"`
-	Custom  bool    `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
-	Limits  []Spent `json:"limits"`
+	Balance         float64    `json:"balance"`
+	ExpiringCredits float64    `json:"expiring_credits" doc:"Unspent credits from active time-limited grants."`
+	NextExpiresAt   *time.Time `json:"next_expires_at" nullable:"true" doc:"When the earliest active expiring grant expires; null when none is active."`
+	State           string     `json:"state" enum:"ok,low,exhausted,frozen" doc:"How it fares, as metering last found: low, it lasts less than billing.warn_hours; frozen, out of credit past billing.storage_grace_days, its volumes are neither made nor grown."`
+	Policy          Policy     `json:"policy"`
+	Custom          bool       `json:"custom" doc:"Whether the policy is the team's own rather than the platform default."`
+	Limits          []Spent    `json:"limits"`
 }
 
 func (c Credit) exhausted() string {
@@ -182,12 +217,18 @@ func (t *Teams) creditWith(ctx context.Context, tx db.DBTX, book plans, team sto
 	if err != nil {
 		return Credit{}, err
 	}
+	now := t.now()
+	expiring, err := q.ExpiringSummary(ctx, store.ExpiringSummaryParams{TeamID: team.ID, At: now})
+	if err != nil {
+		return Credit{}, err
+	}
 	c := Credit{
-		Balance: credits(balance), State: team.CreditState, Policy: policy, Limits: []Spent{},
+		Balance: credits(balance), ExpiringCredits: credits(expiring.ExpiringMillis),
+		NextExpiresAt: expiring.NextExpiresAt, State: team.CreditState, Policy: policy, Limits: []Spent{},
 		Custom: set(team.CreditPolicy),
 	}
 	for _, limit := range policy.Limits {
-		since := periodStart(limit.Period, time.Now())
+		since := periodStart(limit.Period, now)
 		spent, err := q.SpentSince(ctx, store.SpentSinceParams{TeamID: team.ID, Since: since})
 		if err != nil {
 			return Credit{}, err
@@ -206,19 +247,198 @@ func (t *Teams) grantInitial(ctx context.Context, tx *db.Tx, team store.Team) er
 	}
 	key := "initial"
 	_, err := store.New(tx).AddCredit(ctx, store.AddCreditParams{
-		TeamID: team.ID, At: time.Now(), Kind: "grant", Amount: initial, Key: &key, Note: "initial credits",
+		TeamID: team.ID, At: t.now(), Kind: "grant", Amount: initial, Key: &key, Note: "initial credits",
 		ActorName: "system",
 	})
 	return err
 }
 
 // Grant changes a team's balance by hand; a negative amount takes credit back.
-func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, amount float64, note string) error {
-	_, err := store.New(tx).AddCredit(ctx, store.AddCreditParams{
-		TeamID: team.ID, At: time.Now(), Kind: "grant", Amount: millis(amount), Note: note,
-		ActorID: &actor.ID, ActorName: actor.Username,
+// Positive grants may carry a validity ("permanent", "7d", or "1m"); negative
+// clawbacks deduct from active expiring lots first (FEFO) before permanent
+// credit. It returns the expiration timestamp when time-limited, or nil.
+// The caller holds the team's lock.
+func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team, amount float64, note, validity string) (*time.Time, error) {
+	delta := millis(amount)
+	if delta == 0 {
+		return nil, apierr.Invalid("credits must not be zero")
+	}
+	v, err := normalizeValidity(validity)
+	if err != nil {
+		return nil, err
+	}
+	if delta < 0 && v != ValidityPermanent {
+		return nil, apierr.Invalid("validity: expiration applies only to positive credit grants")
+	}
+	now := t.now()
+	if _, err := t.expireTeam(ctx, tx, team.ID, now); err != nil {
+		return nil, err
+	}
+	q := store.New(tx)
+	var actorID *uuid.UUID
+	actorName := "system"
+	if actor != nil {
+		actorID = &actor.ID
+		actorName = actor.Username
+	}
+	expiresAt := expiryAt(v, now)
+	remaining := int64(0)
+	if delta > 0 && expiresAt != nil {
+		bal, err := q.Balance(ctx, team.ID)
+		if err != nil {
+			return nil, err
+		}
+		// Any accrued negative balance is paid off first so expiring credit never exceeds available balance.
+		remaining = max(0, delta+min(0, bal))
+	}
+	if _, err := q.AddCredit(ctx, store.AddCreditParams{
+		TeamID: team.ID, At: now, Kind: "grant", Amount: delta, Note: note,
+		ActorID: actorID, ActorName: actorName, ExpiresAt: expiresAt, Remaining: remaining,
+	}); err != nil {
+		return nil, err
+	}
+	if delta < 0 {
+		if err := t.consumeExpiringLots(ctx, tx, team.ID, -delta); err != nil {
+			return nil, err
+		}
+	}
+	return expiresAt, nil
+}
+
+// consumeExpiringLots deducts debitMillis from a team's active expiring lots in
+// FEFO order (earliest expires_at first, then oldest id). Any remainder beyond
+// active expiring lots comes from permanent balance. The caller holds the team lock.
+func (t *Teams) consumeExpiringLots(ctx context.Context, tx *db.Tx, teamID uuid.UUID, debitMillis int64) error {
+	if debitMillis <= 0 {
+		return nil
+	}
+	q := store.New(tx)
+	lots, err := q.ListExpiringLotsForUpdate(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	for _, lot := range lots {
+		if debitMillis <= 0 {
+			break
+		}
+		take := min(lot.Remaining, debitMillis)
+		if err := q.SetLotRemaining(ctx, store.SetLotRemainingParams{
+			ID:        lot.ID,
+			Remaining: lot.Remaining - take,
+		}); err != nil {
+			return err
+		}
+		debitMillis -= take
+	}
+	return nil
+}
+
+// expireTeam atomically zeroes all expired credit lots for teamID at now and
+// writes a single negative 'expire' ledger entry. Idempotent under the team lock.
+func (t *Teams) expireTeam(ctx context.Context, tx *db.Tx, teamID uuid.UUID, now time.Time) (int64, error) {
+	q := store.New(tx)
+	res, err := q.ExpireDueLots(ctx, store.ExpireDueLotsParams{TeamID: teamID, At: now})
+	if err != nil || res.ExpiredMillis <= 0 {
+		return 0, err
+	}
+	if _, err := q.AddCredit(ctx, store.AddCreditParams{
+		TeamID: teamID, At: now, Kind: "expire", Amount: -res.ExpiredMillis, ActorName: "system",
+	}); err != nil {
+		return 0, err
+	}
+	return res.ExpiredMillis, nil
+}
+
+// ExpireCredits sweeps expired credit lots across all active teams. Each team
+// is locked in its own transaction, so concurrent or repeated runs are idempotent.
+func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
+	now := t.now()
+	after := uuid.Nil
+	expiredTeams, suspended := 0, 0
+	expiredMillis := int64(0)
+	for {
+		ids, err := store.New(t.d.Pool).TeamsWithExpiredCredits(ctx, store.TeamsWithExpiredCreditsParams{
+			At: now, After: after, Lim: pageSize,
+		})
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		for _, teamID := range ids {
+			n, stopped, err := t.expireTeamAndEnforce(ctx, teamID, now)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				expiredTeams++
+				expiredMillis += n
+			}
+			suspended += stopped
+		}
+		if job != nil {
+			job.Result = map[string]any{
+				"teams":     expiredTeams,
+				"credits":   credits(expiredMillis),
+				"suspended": suspended,
+			}
+		}
+		if len(ids) < pageSize {
+			break
+		}
+		after = ids[len(ids)-1]
+	}
+	if job != nil && job.Result == nil {
+		job.Result = map[string]any{"teams": 0, "credits": 0.0, "suspended": 0}
+	}
+	return nil
+}
+
+func (t *Teams) expireTeamAndEnforce(ctx context.Context, teamID uuid.UUID, now time.Time) (int64, int, error) {
+	var expired int64
+	suspended := 0
+	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		team, err := t.Lock(ctx, tx, teamID)
+		if apierr.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		expired, err = t.expireTeam(ctx, tx, team.ID, now)
+		if err != nil || expired == 0 {
+			return err
+		}
+		billing := BillingSection.Of(t.d.Settings)
+		if !billing.Enforce {
+			return nil
+		}
+		credit, err := t.credit(ctx, tx, team)
+		if err != nil {
+			return err
+		}
+		if credit.exhausted() == "" {
+			return nil
+		}
+		if err := t.fare(ctx, tx, team, credit, 0, billing, now); err != nil {
+			return err
+		}
+		if t.d.Ownership != nil {
+			used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+			if err != nil {
+				return err
+			}
+			if running(used) {
+				if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+					return err
+				}
+				suspended = 1
+			}
+		}
+		return nil
 	})
-	return err
+	return expired, suspended, err
 }
 
 // Meter charges teams for what they held since they were last metered:
@@ -255,7 +475,7 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			return nil
 		}
 		billing := BillingSection.Of(t.d.Settings)
-		now := time.Now()
+		now := t.now()
 		ids := make([]uuid.UUID, n)
 		for i, team := range teams {
 			ids[i] = team.ID
@@ -270,6 +490,11 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 			}
 		}
 		for _, team := range teams {
+			if team.Status == "active" {
+				if _, err := t.expireTeam(ctx, tx, team.ID, now); err != nil {
+					return err
+				}
+			}
 			hours := min(now.Sub(team.MeteredAt), maxMetered).Hours()
 			charged, err := t.d.Ownership.Billable(ctx, tx, team.ID)
 			if err != nil {
@@ -288,6 +513,9 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 				if err := q.ChargeUsage(ctx, store.ChargeUsageParams{
 					TeamID: team.ID, Day: day, Amount: -total, Key: &key, Detail: raw,
 				}); err != nil {
+					return err
+				}
+				if err := t.consumeExpiringLots(ctx, tx, team.ID, total); err != nil {
 					return err
 				}
 			}
@@ -369,7 +597,7 @@ func running(used map[string]int64) bool {
 func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 	granted := int64(0)
 	after := uuid.Nil
-	now := time.Now()
+	now := t.now()
 	for {
 		var page []store.ActiveTeamsAfterRow
 		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {

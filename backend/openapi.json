@@ -689,6 +689,26 @@
         ],
         "type": "object"
       },
+      "ApproveDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "validity": {
+            "description": "Validity of granted credits, for credit requests: permanent (default), 7d, or 1m.",
+            "enum": [
+              "permanent",
+              "7d",
+              "1m",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Audience": {
         "additionalProperties": false,
         "properties": {
@@ -1652,11 +1672,24 @@
             "description": "Whether the policy is the team's own rather than the platform default.",
             "type": "boolean"
           },
+          "expiring_credits": {
+            "description": "Unspent credits from active time-limited grants.",
+            "format": "double",
+            "type": "number"
+          },
           "limits": {
             "items": {
               "$ref": "#/components/schemas/Spent"
             },
             "type": "array"
+          },
+          "next_expires_at": {
+            "description": "When the earliest active expiring grant expires; null when none is active.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "policy": {
             "$ref": "#/components/schemas/Policy"
@@ -1674,6 +1707,8 @@
         },
         "required": [
           "balance",
+          "expiring_credits",
+          "next_expires_at",
           "state",
           "policy",
           "custom",
@@ -1691,6 +1726,16 @@
           },
           "note": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "validity": {
+            "description": "How long positive credits last before expiring: permanent (default), 7d, or 1m.",
+            "enum": [
+              "permanent",
+              "7d",
+              "1m",
+              ""
+            ],
             "type": "string"
           }
         },
@@ -2906,6 +2951,14 @@
             "description": "Usage per dimension, in credits.",
             "type": "object"
           },
+          "expires_at": {
+            "description": "When a time-limited grant expires; null for permanent grants and other entries.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -2914,12 +2967,21 @@
             "enum": [
               "grant",
               "allowance",
-              "usage"
+              "usage",
+              "expire"
             ],
             "type": "string"
           },
           "note": {
             "type": "string"
+          },
+          "remaining": {
+            "description": "Unspent credits left on a time-limited grant; null for permanent grants and other entries.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2929,7 +2991,9 @@
           "credits",
           "note",
           "detail",
-          "actor_name"
+          "actor_name",
+          "expires_at",
+          "remaining"
         ],
         "type": "object"
       },
@@ -5148,6 +5212,16 @@
             "maxLength": 2000,
             "minLength": 1,
             "type": "string"
+          },
+          "validity": {
+            "description": "Requested validity of credits, with kind credits: permanent (default), 7d, or 1m.",
+            "enum": [
+              "permanent",
+              "7d",
+              "1m",
+              ""
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -5176,6 +5250,14 @@
           },
           "decided_by": {
             "type": "string"
+          },
+          "expires_at": {
+            "description": "When approved expiring credits expire; null unless approved with a limited validity.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "type": "string"
@@ -5241,6 +5323,18 @@
           },
           "team_name": {
             "type": "string"
+          },
+          "validity": {
+            "description": "Validity of requested or approved credits; null for other request kinds or legacy requests.",
+            "enum": [
+              "permanent",
+              "7d",
+              "1m"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5253,6 +5347,8 @@
           "quota",
           "max_owned_teams",
           "credits",
+          "validity",
+          "expires_at",
           "reason",
           "status",
           "requested_by",
@@ -14290,7 +14386,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Decision"
+                "$ref": "#/components/schemas/ApproveDecision"
               }
             }
           },

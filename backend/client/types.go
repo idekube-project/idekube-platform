@@ -529,9 +529,11 @@ type TeamUsage struct {
 
 // TeamCredit summarizes a team's billing state.
 type TeamCredit struct {
-	Balance float64 `json:"balance"`
-	Mode    string  `json:"mode"`
-	State   string  `json:"state"`
+	Balance         float64    `json:"balance"`
+	ExpiringCredits float64    `json:"expiring_credits"`
+	NextExpiresAt   *time.Time `json:"next_expires_at"`
+	Mode            string     `json:"mode"`
+	State           string     `json:"state"`
 }
 
 // Team summarizes a team.
@@ -577,6 +579,8 @@ type LedgerEntry struct {
 	Note      string             `json:"note"`
 	Detail    map[string]float64 `json:"detail"`
 	ActorName string             `json:"actor_name"`
+	ExpiresAt *time.Time         `json:"expires_at"`
+	Remaining *float64           `json:"remaining"`
 }
 
 // Location describes a worker available for workspace/volume placement.

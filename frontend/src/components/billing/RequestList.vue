@@ -10,13 +10,14 @@ import DataTable from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
-import { relativeTime } from '@/lib/format'
-import { useBillingText } from './text'
+import { dateTime, relativeTime } from '@/lib/format'
+import { useBillingText, type CreditValidity } from './text'
 
 type Request = Schemas['RequestOut']
 type Status = Request['status'] | ''
@@ -24,7 +25,7 @@ type Status = Request['status'] | ''
 const props = defineProps<{ teamId?: string; mayWithdraw?: boolean }>()
 const { t, locale } = useI18n()
 const { me, can } = useMe()
-const { asked } = useBillingText()
+const { asked, validityOptions } = useBillingText()
 
 const status = ref<Status>(props.teamId ? '' : 'pending')
 const page = ref(1)
@@ -57,18 +58,25 @@ const tones = { pending: 'info', approved: 'soft', rejected: 'danger', withdrawn
 const deciding = reactive({
   open: false,
   request: null as Request | null,
-  verdict: 'approve',
+  verdict: 'approve' as 'approve' | 'reject',
+  validity: 'permanent' as CreditValidity,
   note: '',
 })
 const decide = useAction(
   () =>
     unwrap(
-      api.POST(
-        deciding.verdict === 'approve'
-          ? '/v1/requests/{request_id}/approve'
-          : '/v1/requests/{request_id}/reject',
-        { params: { path: { request_id: deciding.request!.id } }, body: { note: deciding.note } },
-      ),
+      deciding.verdict === 'approve'
+        ? api.POST('/v1/requests/{request_id}/approve', {
+            params: { path: { request_id: deciding.request!.id } },
+            body: {
+              note: deciding.note,
+              ...(deciding.request?.kind === 'credits' && { validity: deciding.validity }),
+            },
+          })
+        : api.POST('/v1/requests/{request_id}/reject', {
+            params: { path: { request_id: deciding.request!.id } },
+            body: { note: deciding.note },
+          }),
     ),
   {
     invalidate: ['requests', 'teams'],
@@ -84,7 +92,13 @@ const withdraw = useAction(
   { invalidate: ['requests', 'teams'], success: () => t('billing.withdrawn') },
 )
 function open(r: Request, verdict: 'approve' | 'reject') {
-  Object.assign(deciding, { open: true, request: r, verdict, note: '' })
+  Object.assign(deciding, {
+    open: true,
+    request: r,
+    verdict,
+    validity: (r.validity as CreditValidity | null) ?? 'permanent',
+    note: '',
+  })
 }
 </script>
 
@@ -117,6 +131,13 @@ function open(r: Request, verdict: 'approve' | 'reject') {
     </template>
     <template #cell-asked="{ row }">
       <p class="font-medium">{{ asked(row) }}</p>
+      <p v-if="row.expires_at" class="text-muted-foreground text-xs">
+        {{
+          Date.parse(row.expires_at) <= Date.now()
+            ? t('billing.expiredAt', { when: dateTime(row.expires_at, locale) })
+            : t('billing.expiresAt', { when: dateTime(row.expires_at, locale) })
+        }}
+      </p>
       <p class="text-muted-foreground line-clamp-2 text-xs whitespace-pre-line">{{ row.reason }}</p>
       <p v-if="row.note" class="text-muted-foreground text-xs">
         {{ t('billing.noteBy', { name: row.decided_by, note: row.note }) }}
@@ -167,6 +188,13 @@ function open(r: Request, verdict: 'approve' | 'reject') {
     <p v-if="deciding.request" class="text-muted-foreground">
       {{ deciding.request.team_name }} · {{ asked(deciding.request) }}
     </p>
+    <FormField
+      v-if="deciding.verdict === 'approve' && deciding.request?.kind === 'credits'"
+      :label="t('billing.validityLabel')"
+      :hint="t('billing.validityApproveHint')"
+    >
+      <OptionSelect v-model="deciding.validity" :options="validityOptions" />
+    </FormField>
     <FormField :label="t('billing.note')" :hint="t('billing.noteHint')">
       <Textarea v-model="deciding.note" rows="3" maxlength="2000" />
     </FormField>

@@ -350,3 +350,100 @@ func TestTeams_MaxOwnedTeamsInPlansRequestsAndGracefulLowering(t *testing.T) {
 	expect(t, cleared.get("team_limit", "source"), any("plan"))
 	expect(t, num(cleared.get("team_limit", "limit")), 1)
 }
+
+func TestTeams_CreditExpiryFEFOAndRequestValidity(t *testing.T) {
+	e := setup(t)
+	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}})
+	root, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+
+	// Negative clawback rejects non-permanent validity.
+	badClawback := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
+		"credits": -5, "note": "bad", "validity": "7d",
+	})
+	expect(t, badClawback.status, http.StatusUnprocessableEntity, badClawback.body)
+
+	// Grant permanent (+5), 7d (+2), and 1m (+3) credits.
+	expect(t, e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
+		"credits": 5, "note": "perm",
+	}).status, http.StatusOK)
+	g7 := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
+		"credits": 2, "note": "week", "validity": "7d",
+	})
+	expect(t, g7.status, http.StatusOK, g7.body)
+	g1m := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
+		"credits": 3, "note": "month", "validity": "1m",
+	})
+	expect(t, g1m.status, http.StatusOK, g1m.body)
+	expect(t, g1m.get("credit", "balance").(json.Number).String(), "10")
+	expect(t, g1m.get("credit", "expiring_credits").(json.Number).String(), "5")
+	firstExpiry := g1m.get("credit", "next_expires_at").(string)
+
+	// Meter 1 credit of CPU usage: consumes from the 7d lot first (FEFO).
+	e.workspace(alice, e.template(), nil)
+	e.reconcile()
+	e.meter()
+
+	detail := e.GET("/v1/teams/"+personal, alice)
+	expect(t, detail.get("credit", "balance").(json.Number).String(), "9")
+	expect(t, detail.get("credit", "expiring_credits").(json.Number).String(), "4")
+	expect(t, detail.get("credit", "next_expires_at").(string), firstExpiry)
+
+	// Negative clawback of 2 consumes remaining 1 from 7d and 1 from 1m; next_expires_at advances to 1m lot.
+	claw := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{
+		"credits": -2, "note": "adjust",
+	})
+	expect(t, claw.status, http.StatusOK, claw.body)
+	expect(t, claw.get("credit", "balance").(json.Number).String(), "7")
+	expect(t, claw.get("credit", "expiring_credits").(json.Number).String(), "2")
+	secondExpiry := claw.get("credit", "next_expires_at").(string)
+	if secondExpiry == firstExpiry {
+		t.Fatalf("expected next_expires_at to advance past exhausted 7d lot (%s)", firstExpiry)
+	}
+
+	// Expire the 1m lot and run team.expire_credits twice (idempotent).
+	e.exec(`UPDATE credit_ledger SET expires_at = now() - interval '1 minute' WHERE team_id = $1 AND note = 'month'`, personal)
+	e.run("team.expire_credits")
+	e.run("team.expire_credits")
+
+	afterExpire := e.GET("/v1/teams/"+personal, alice)
+	expect(t, afterExpire.get("credit", "balance").(json.Number).String(), "5")
+	expect(t, afterExpire.get("credit", "expiring_credits").(json.Number).String(), "0")
+	expect(t, afterExpire.get("credit", "next_expires_at"), nil)
+
+	ledger := e.GET("/v1/teams/"+personal+"/ledger", alice)
+	expireRows := 0
+	for i := range int(num(ledger.get("total"))) {
+		entry := ledger.get("items", i)
+		if dig(entry, "kind").(string) == "expire" {
+			expireRows++
+			expect(t, dig(entry, "credits").(json.Number).String(), "-2")
+		}
+	}
+	expect(t, expireRows, 1)
+
+	// Credit request with validity requested by user and overridden on approval by admin.
+	badReq := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
+		"kind": "quota", "quota": map[string]any{"workspaces": 15}, "validity": "7d", "reason": "invalid",
+	})
+	expect(t, badReq.status, http.StatusUnprocessableEntity, badReq.body)
+
+	asked := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
+		"kind": "credits", "credits": 10, "validity": "7d", "reason": "sprint",
+	})
+	expect(t, asked.status, http.StatusCreated, asked.body)
+	expect(t, asked.get("validity"), any("7d"))
+	expect(t, asked.get("expires_at"), nil)
+
+	approved := e.POST("/v1/requests/"+asked.get("id").(string)+"/approve", root, map[string]any{
+		"note": "granted for a month", "validity": "1m",
+	})
+	expect(t, approved.status, http.StatusOK, approved.body)
+	expect(t, approved.get("validity"), any("1m"))
+	reqExpiry := approved.get("expires_at").(string)
+
+	final := e.GET("/v1/teams/"+personal, alice)
+	expect(t, final.get("credit", "balance").(json.Number).String(), "15")
+	expect(t, final.get("credit", "expiring_credits").(json.Number).String(), "10")
+	expect(t, final.get("credit", "next_expires_at").(string), reqExpiry)
+}

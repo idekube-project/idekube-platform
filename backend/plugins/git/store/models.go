@@ -52,6 +52,8 @@ type CreditLedger struct {
 	Detail    json.RawMessage
 	ActorID   *uuid.UUID
 	ActorName string
+	ExpiresAt *time.Time
+	Remaining int64
 }
 
 type Event struct {
@@ -210,6 +212,8 @@ type TeamRequest struct {
 	CreatedAt       time.Time
 	DecidedAt       *time.Time
 	MaxOwnedTeams   *int32
+	CreditValidity  *string
+	CreditExpiresAt *time.Time
 }
 
 type Template struct {
