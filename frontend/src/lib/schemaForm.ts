@@ -28,6 +28,7 @@ export interface JsonSchema {
 /**
  * How a field is edited:
  * - scalars: string, secret, integer, number, boolean, enum;
+ * - multiselect: a list of enum strings chosen from known options;
  * - list: of plain strings; map: of strings, or of numbers when numeric;
  * - object: its own fields, nested;
  * - objects: a list of objects, in rows when they are few and flat;
@@ -40,6 +41,7 @@ export type FieldKind =
   | 'number'
   | 'boolean'
   | 'enum'
+  | 'multiselect'
   | 'list'
   | 'map'
   | 'object'
@@ -98,6 +100,8 @@ function shape(
       return { kind: resolved.type }
     case 'array': {
       const items = resolve(resolved.items ?? {}, root)
+      if (items.type === 'string' && items.enum?.every((option) => typeof option === 'string'))
+        return { kind: 'multiselect' }
       if (items.type === 'string' && !items.enum) return { kind: 'list' }
       if (items.properties) {
         const rows = fitsARow(items, root)
@@ -132,12 +136,14 @@ export function fields(schema: JsonSchema, root: JsonSchema = schema): Field[] {
   return keys.map((key) => {
     const property = properties[key]!
     const resolved = resolve(property, root)
+    const itemOptions =
+      resolved.type === 'array' ? (resolve(resolved.items ?? {}, root).enum ?? []) : []
     return {
       key,
       ...shape(property, root),
       title: property.title ?? resolved.title ?? key,
       required: schema.required?.includes(key) ?? false,
-      options: (resolved.enum ?? []) as string[],
+      options: (resolved.enum ?? itemOptions) as string[],
       unit: property['x-unit'],
       advanced: property['x-advanced'] ?? false,
       when: property['x-when'],
@@ -171,6 +177,7 @@ export function blank(schema: JsonSchema, root: JsonSchema): Record<string, unkn
           return [field.key, field.minimum ?? 0]
         case 'enum':
           return [field.key, field.options[0] ?? '']
+        case 'multiselect':
         case 'list':
         case 'objects':
           return [field.key, []]

@@ -64,8 +64,9 @@ func TestTitlesFollowPydantic(t *testing.T) {
 
 func TestTheSchemaKeepsTheFormsHints(t *testing.T) {
 	type turnstile struct {
-		Mode   string `json:"mode" enum:"off,always"`
-		Secret Secret `json:"secret" when:"mode=always"`
+		Provider string `json:"provider" enum:"off,turnstile"`
+		Mode     string `json:"mode" enum:"off,always"`
+		Secret   Secret `json:"secret" when:"provider=turnstile,mode=always"`
 	}
 	type section struct {
 		Window    int       `json:"window_s" unit:"seconds" advanced:"true"`
@@ -81,8 +82,45 @@ func TestTheSchemaKeepsTheFormsHints(t *testing.T) {
 		t.Errorf("window_s = %v, want its unit and advanced", window)
 	}
 	secret := doc["$defs"].(Doc)["Turnstile"].(Doc)["properties"].(Doc)["secret"].(Doc)
-	if !reflect.DeepEqual(secret["x-when"], Doc{"mode": []string{"always"}}) {
-		t.Errorf("secret = %v, want shown when mode is always", secret)
+	if !reflect.DeepEqual(secret["x-when"], Doc{"provider": []string{"turnstile"}, "mode": []string{"always"}}) {
+		t.Errorf("secret = %v, want shown when provider is turnstile and mode is always", secret)
+	}
+}
+
+func TestOnSchemaCustomizesCopyWithoutMutatingSection(t *testing.T) {
+	type sample struct {
+		Kinds []string `json:"kinds"`
+	}
+	sec := New("sample", "Sample", func() sample { return sample{Kinds: []string{}} })
+	store := NewStore(nil, "")
+	if err := store.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	store.OnSchema("sample", func(schema Doc) {
+		schema["properties"].(Doc)["kinds"].(Doc)["items"].(Doc)["enum"] = []any{"a", "b"}
+	})
+	described := store.Describe()
+	got := described[0].Schema["properties"].(Doc)["kinds"].(Doc)["items"].(Doc)["enum"]
+	if !reflect.DeepEqual(got, []any{"a", "b"}) {
+		t.Fatalf("described enum = %v, want [a b]", got)
+	}
+	baseItems := sec.Schema()["properties"].(Doc)["kinds"].(Doc)["items"].(Doc)
+	if _, leaked := baseItems["enum"]; leaked {
+		t.Fatalf("OnSchema mutated base section schema: %v", baseItems)
+	}
+}
+
+func TestHasLegacyKeys(t *testing.T) {
+	type sample struct {
+		Source string `json:"client_ip_source"`
+		Header string `json:"client_ip_header"`
+	}
+	schema := jsonSchemaOf[sample]()
+	if hasLegacyKeys(Doc{"client_ip_header": "X-Forwarded-For"}, schema) {
+		t.Fatal("partial modern patch should not be treated as legacy")
+	}
+	if !hasLegacyKeys(Doc{"turnstile": Doc{"mode": "always"}}, schema) {
+		t.Fatal("deprecated key absent from schema should be treated as legacy")
 	}
 }
 

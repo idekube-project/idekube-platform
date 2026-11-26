@@ -42,7 +42,8 @@ func jsonSchemaOf[T any]() Doc {
 //	                          seconds, milliseconds, hours, days, bytes, mebibytes,
 //	                          millicores or percent
 //	advanced:"true"           left folded until asked for
-//	when:"mode=failures|always" shown only while a sibling has one of these values
+//	when:"mode=failures|always" shown only while siblings have one of these values;
+//	                          multiple conditions are comma-separated (AND)
 var presentation = map[string]string{"unit": "x-unit", "advanced": "x-advanced", "when": "x-when"}
 
 func presentable(s *huma.Schema, t reflect.Type, title string) Doc {
@@ -83,8 +84,14 @@ func presentable(s *huma.Schema, t reflect.Type, title string) Doc {
 			case "advanced":
 				property[key] = value == "true"
 			case "when":
-				sibling, values, _ := strings.Cut(value, "=")
-				property[key] = Doc{sibling: strings.Split(values, "|")}
+				cond := Doc{}
+				for clause := range strings.SplitSeq(value, ",") {
+					sibling, values, ok := strings.Cut(strings.TrimSpace(clause), "=")
+					if ok && sibling != "" {
+						cond[sibling] = strings.Split(values, "|")
+					}
+				}
+				property[key] = cond
 			default:
 				property[key] = value
 			}
@@ -133,4 +140,32 @@ func titleOf(key string) string {
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+func cloneDoc(doc Doc) Doc {
+	if doc == nil {
+		return nil
+	}
+	out := make(Doc, len(doc))
+	for k, v := range doc {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch value := v.(type) {
+	case Doc:
+		return cloneDoc(value)
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = cloneValue(item)
+		}
+		return out
+	case []string:
+		return slices.Clone(value)
+	default:
+		return v
+	}
 }

@@ -136,8 +136,24 @@ type Validator interface {
 	Validate() error
 }
 
+// Normalizer migrates legacy keys in a raw settings document before unmasking,
+// merging, or decoding. It must return a new map rather than mutating its input.
+type Normalizer interface {
+	NormalizeDoc(Doc) Doc
+}
+
+func (s *Section[T]) normalize(doc Doc) Doc {
+	if doc == nil {
+		return nil
+	}
+	if n, ok := any(s.defaults()).(Normalizer); ok {
+		return n.NormalizeDoc(doc)
+	}
+	return doc
+}
+
 func (s *Section[T]) decode(doc Doc) (any, error) {
-	raw, err := json.Marshal(doc)
+	raw, err := json.Marshal(s.normalize(doc))
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +177,7 @@ func (s *Section[T]) jsonSchema() Doc { return s.document }
 type Entry interface {
 	Name() string
 	Title() string
+	normalize(Doc) Doc
 	decode(Doc) (any, error)
 	initial() any
 	jsonSchema() Doc
@@ -255,8 +272,9 @@ type Store struct {
 	sections []Entry
 	byName   map[string]Entry
 	// Written at assembly only, so read without a lock.
-	values map[string]*atomic.Value
-	hooks  map[string][]Hook
+	values      map[string]*atomic.Value
+	hooks       map[string][]Hook
+	schemaHooks map[string][]SchemaHook
 	// One reload at a time, and what the last one found invalid.
 	reloading  sync.Mutex
 	generation atomic.Uint64
@@ -275,9 +293,14 @@ type Store struct {
 // before and after; an error refuses the change.
 type Hook func(ctx context.Context, tx *db.Tx, before, after any) error
 
+// SchemaHook adjusts a copy of a section's JSON Schema before Describe
+// returns it, e.g. to supply enum values discovered at assembly.
+type SchemaHook func(Doc)
+
 func NewStore(pool *pgxpool.Pool, file string) *Store {
 	return &Store{
-		pool: pool, file: file, byName: map[string]Entry{}, values: map[string]*atomic.Value{}, hooks: map[string][]Hook{},
+		pool: pool, file: file, byName: map[string]Entry{}, values: map[string]*atomic.Value{},
+		hooks: map[string][]Hook{}, schemaHooks: map[string][]SchemaHook{},
 		log:     logging.For("settings"),
 		Publish: func(context.Context) {},
 	}
@@ -306,6 +329,12 @@ func (s *Store) current(name string) any {
 // OnUpdate adds a hook to the changes of a section; called at assembly only.
 func (s *Store) OnUpdate(name string, hook Hook) {
 	s.hooks[name] = append(s.hooks[name], hook)
+}
+
+// OnSchema adds a hook that shapes a section's schema when described; called
+// at assembly only.
+func (s *Store) OnSchema(name string, hook SchemaHook) {
+	s.schemaHooks[name] = append(s.schemaHooks[name], hook)
 }
 
 func (s *Store) deployment() (map[string]Doc, error) {
@@ -448,11 +477,18 @@ func (s *Store) apply(deployed, overrides map[string]Doc) {
 	s.overlays.clear()
 }
 
-func describe(section Entry, value any) Description {
+func (s *Store) describe(section Entry, value any) Description {
 	raw, _ := json.Marshal(value)
 	doc := Doc{}
 	_ = json.Unmarshal(raw, &doc)
-	return Description{Name: section.Name(), Title: section.Title(), Schema: section.jsonSchema(), Value: doc}
+	schemaDoc := section.jsonSchema()
+	if hooks := s.schemaHooks[section.Name()]; len(hooks) > 0 {
+		schemaDoc = cloneDoc(schemaDoc)
+		for _, hook := range hooks {
+			hook(schemaDoc)
+		}
+	}
+	return Description{Name: section.Name(), Title: section.Title(), Schema: schemaDoc, Value: doc}
 }
 
 func (s *Store) Describe() []Description {
@@ -466,7 +502,7 @@ func (s *Store) Describe() []Description {
 		overridden = *o
 	}
 	for _, section := range s.sections {
-		d := describe(section, s.current(section.Name()))
+		d := s.describe(section, s.current(section.Name()))
 		d.Problem = problems[section.Name()]
 		d.Overridden = overridden[section.Name()]
 		out = append(out, d)
@@ -493,20 +529,33 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	if err != nil {
 		return Description{}, err
 	}
-	current := merge(deployed[name], stored)
+	schema := section.jsonSchema()
+	current := section.normalize(merge(deployed[name], stored))
+	incoming := patch
+	if hasLegacyKeys(patch, schema) {
+		incoming = section.normalize(patch)
+	}
 	var lost []string
-	unmasked := unmask(patch, current, name, &lost).(Doc)
+	unmasked := unmask(incoming, current, name, &lost).(Doc)
 	if len(lost) > 0 {
 		return Description{}, apierr.New(http.StatusUnprocessableEntity, "secret_unknown",
 			"%s: masked, but no secret is kept for it: give it again", strings.Join(lost, ", "))
 	}
-	merged := merge(stored, unmasked)
+	base := stored
+	if hasLegacyKeys(stored, schema) {
+		base = section.normalize(stored)
+	}
+	merged := merge(base, unmasked)
 	for key, value := range merged {
 		if value == nil {
 			delete(merged, key)
 		}
 	}
-	value, err := section.decode(merge(deployed[name], merged))
+	dep := deployed[name]
+	if hasLegacyKeys(dep, schema) {
+		dep = section.normalize(dep)
+	}
+	value, err := section.decode(merge(dep, merged))
 	if err != nil {
 		return Description{}, err
 	}
@@ -528,7 +577,7 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	tx.OnCommit(s.Publish)
 	// Read-your-writes for this replica; the others follow through the bus.
 	tx.OnCommit(func(ctx context.Context) { _ = s.Reload(ctx) })
-	described := describe(section, value)
+	described := s.describe(section, value)
 	described.Overridden = slices.Sorted(maps.Keys(merged))
 	return described, nil
 }
@@ -584,4 +633,19 @@ func nameOf(item any) (string, bool) {
 	}
 	name, ok := doc["name"].(string)
 	return name, ok
+}
+
+// hasLegacyKeys reports whether doc carries a top-level key that is absent from
+// schema's properties, e.g. a renamed field from an earlier release.
+func hasLegacyKeys(doc, schema Doc) bool {
+	if len(doc) == 0 {
+		return false
+	}
+	props, _ := schema["properties"].(Doc)
+	for key := range doc {
+		if _, ok := props[key]; !ok {
+			return true
+		}
+	}
+	return false
 }

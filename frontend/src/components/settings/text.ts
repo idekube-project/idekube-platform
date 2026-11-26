@@ -34,10 +34,16 @@ export function useSettingsText(externalURL: () => string | undefined = () => un
       const path = `${name()}.${def ? `${def}.` : ''}${key}`
       const label = word(name(), `fields.${path}`)
       const hint = word(name(), `hints.${path}`)
-      // An option's key: the empty one is "_".
+      // An option's key: the empty one is "_". Falls back to notice/module kind
+      // labels when an option names a notification kind.
       const option = (value: string) => {
         const found = word(name(), `options.${path}.${value || '_'}`)
-        return found ? t(found) : value
+        if (found) return t(found)
+        if (value.includes('.') && te(`notices.${value}.label`)) return t(`notices.${value}.label`)
+        const owner = ownerOf(name())
+        if (owner && value && te(`modules.${owner.name}.kinds.${value}.label`))
+          return t(`modules.${owner.name}.kinds.${value}.label`)
+        return value
       }
       const console = (externalURL() || window.location.origin).replace(/\/+$/, '')
       return { label: label ? t(label) : key, hint: hint && t(hint, { console }), option }

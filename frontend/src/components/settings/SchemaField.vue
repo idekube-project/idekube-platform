@@ -4,6 +4,7 @@ import { computed, defineAsyncComponent, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CheckedInput from '@/components/common/CheckedInput.vue'
 import EntriesEditor from '@/components/common/EntriesEditor.vue'
+import MultiTagSelect from '@/components/common/MultiTagSelect.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -53,6 +54,10 @@ const nested = computed(() => (value.value ?? {}) as Record<string, unknown>)
 const entries = computed(
   () =>
     (value.value ?? (props.field.kind === 'list' ? [] : {})) as string[] | Record<string, string>,
+)
+const selectedList = computed(() => (Array.isArray(value.value) ? (value.value as string[]) : []))
+const multiselectOptions = computed(() =>
+  props.field.options.map((option) => ({ value: option, label: optionLabel(option) })),
 )
 const objects = computed(() => (value.value ?? []) as Record<string, unknown>[])
 const scalarText = (value: unknown) => (value == null ? '' : String(value))
@@ -134,7 +139,11 @@ const enumOptions = computed(() => [
       <FieldLabel :for="id">{{ words.label }}</FieldLabel>
       <span class="flex-1" />
       <Button
-        v-if="inheriting && !disabled && ['list', 'map', 'objects', 'code'].includes(field.kind)"
+        v-if="
+          inheriting &&
+          !disabled &&
+          ['multiselect', 'list', 'map', 'objects', 'code'].includes(field.kind)
+        "
         variant="outline"
         size="xs"
         @click="update(clone(inherited))"
@@ -214,6 +223,14 @@ const enumOptions = computed(() => [
       :required="field.required"
       autocomplete="off"
       :disabled
+      @update:model-value="update"
+    />
+    <MultiTagSelect
+      v-else-if="field.kind === 'multiselect'"
+      :model-value="selectedList"
+      :options="multiselectOptions"
+      :label="words.label"
+      :disabled="disabled || inheriting"
       @update:model-value="update"
     />
     <EntriesEditor

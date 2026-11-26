@@ -78,6 +78,10 @@ export default {
     moveDown: 'Descendre',
     apply: 'Appliquer',
     invalidYaml: 'Ce YAML n’est pas valide.',
+    selectOptions: 'Sélectionner des options…',
+    searchOptions: 'Rechercher des options…',
+    clearAll: 'Tout effacer',
+    noOptions: 'Aucune option correspondante.',
   },
   units: {
     of: 'Unité de {name}',

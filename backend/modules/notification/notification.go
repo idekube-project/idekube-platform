@@ -49,6 +49,32 @@ func New(d *module.Deps) *module.Module {
 	d.Notices.Delivered(n.deliver, func(kind string) bool {
 		return Section.Of(d.Settings).SMTPHost != "" && n.emails(kind)
 	})
+	// Populate the known notification kinds into the settings schema so the UI
+	// renders searchable multi-tag selectors instead of raw text lists.
+	d.Settings.OnSchema(Section.Name(), func(schema settings.Doc) {
+		kinds := make([]any, 0, len(n.preferred()))
+		for _, k := range n.preferred() {
+			kinds = append(kinds, k.Name)
+		}
+		if props, ok := schema["properties"].(settings.Doc); ok {
+			if field, ok := props["email_off"].(settings.Doc); ok {
+				if items, ok := field["items"].(settings.Doc); ok {
+					items["enum"] = kinds
+				}
+			}
+		}
+		if defs, ok := schema["$defs"].(settings.Doc); ok {
+			if webhook, ok := defs["Webhook"].(settings.Doc); ok {
+				if props, ok := webhook["properties"].(settings.Doc); ok {
+					if field, ok := props["kinds"].(settings.Doc); ok {
+						if items, ok := field["items"].(settings.Doc); ok {
+							items["enum"] = slices.Clone(kinds)
+						}
+					}
+				}
+			}
+		}
+	})
 	// The kinds email is turned off for are kinds there are.
 	d.Settings.OnUpdate(Section.Name(), func(_ context.Context, _ *db.Tx, _, after any) error {
 		for _, kind := range after.(Settings).EmailOff {

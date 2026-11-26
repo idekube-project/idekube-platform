@@ -91,12 +91,13 @@ test('schema properties map to form controls, in the order the backend gives', (
     providers: 'objects',
     allowances: 'objects',
     filter: 'code',
-    modes: 'code',
+    modes: 'multiselect',
   })
   const byKey = Object.fromEntries(all.map((field) => [field.key, field]))
   expect(byKey.ttl).toMatchObject({ unit: 'seconds', advanced: true })
   expect(byKey.domain).toMatchObject({ title: 'Domain', required: true })
   expect(byKey.scheme).toMatchObject({ title: 'scheme', options: ['http', 'https'] })
+  expect(byKey.modes).toMatchObject({ kind: 'multiselect', options: ['a', 'b'] })
   expect(byKey.prices).toMatchObject({ numeric: true })
   expect(byKey.default_quota).toMatchObject({ def: 'Quota' })
   // A provider has a list in it; an allowance fits a row.

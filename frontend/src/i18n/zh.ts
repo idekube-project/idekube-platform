@@ -76,6 +76,10 @@ export default {
     moveDown: '下移',
     apply: '确定',
     invalidYaml: '不是有效的 YAML。',
+    selectOptions: '选择选项…',
+    searchOptions: '搜索选项…',
+    clearAll: '清空全部',
+    noOptions: '没有匹配的选项。',
   },
   units: {
     of: '{name}的单位',
