@@ -15,7 +15,6 @@ export const errorCodes = [
   'captcha_unavailable',
   'conflict',
   'connection_expired',
-  'course_activity_only',
   'device_code_invalid',
   'device_denied',
   'external_account',

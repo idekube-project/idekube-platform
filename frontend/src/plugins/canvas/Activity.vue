@@ -8,13 +8,15 @@ import {
   RefreshCw,
   SquareArrowOutUpRight,
 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import { Button } from '@/components/ui/button'
+import FormField from '@/components/common/FormField.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
@@ -32,6 +34,7 @@ type Activity = Schemas['ActivityOut']
 function next(a?: Activity) {
   const workspace = a?.workspace
   if (!workspace) return 'create'
+  if (workspace.phase === 'deleting') return 'wait'
   if (workspace.desired === 'stopped') return 'start'
   return workspace.phase === 'running' ? 'open' : 'wait'
 }
@@ -45,9 +48,67 @@ const activity = useQuery({
 const workspace = computed(() => activity.data.value?.workspace)
 const step = computed(() => next(activity.data.value))
 
+const chosenTeam = ref('')
+watch(
+  () => activity.data.value?.teams,
+  (teams) => {
+    if (!teams?.length) return
+    if (!teams.some((tm) => tm.id === chosenTeam.value)) {
+      chosenTeam.value = teams[0]!.id
+    }
+  },
+  { immediate: true },
+)
+
+const selectedTeam = computed(() =>
+  activity.data.value?.teams.find((tm) => tm.id === chosenTeam.value),
+)
+const workspaceTeamHint = computed(() => {
+  if (!selectedTeam.value) return ''
+  if (selectedTeam.value.course && !selectedTeam.value.member)
+    return t('modules.canvas.workspaceTeamJoinHint')
+  if (selectedTeam.value.course) return t('modules.canvas.workspaceTeamCourseHint')
+  return t('modules.canvas.workspaceTeamOwnHint')
+})
+
+function teamLabel(tm: Activity['teams'][number]) {
+  if (tm.course && !tm.member) return t('modules.canvas.teamCourseJoin', { name: tm.name })
+  if (tm.course) return t('modules.canvas.teamCourse', { name: tm.name })
+  if (tm.personal) return t('modules.canvas.teamPersonal', { name: tm.name })
+  return tm.name
+}
+
+const courseTeamDraft = ref('')
+watch(
+  () => activity.data.value?.course_team_id,
+  (bound) => {
+    courseTeamDraft.value = bound ?? ''
+  },
+  { immediate: true },
+)
+
 const create = useAction(
-  () => unwrap(api.POST('/v1/canvas/activities/{id}/workspace', { params: { path: { id } } })),
-  { invalidate: ['canvas'] },
+  () =>
+    unwrap(
+      api.POST('/v1/canvas/activities/{id}/workspace', {
+        params: { path: { id } },
+        body: { team_id: chosenTeam.value || null },
+      }),
+    ),
+  { invalidate: ['canvas', 'workspaces', 'teams'] },
+)
+const bindTeam = useAction(
+  () =>
+    unwrap(
+      api.PUT('/v1/canvas/activities/{id}/team', {
+        params: { path: { id } },
+        body: { team_id: courseTeamDraft.value || null },
+      }),
+    ),
+  {
+    invalidate: ['canvas', 'teams'],
+    success: () => t('modules.canvas.courseTeamSaved'),
+  },
 )
 const { start } = useWorkspaceActions()
 const resume = () => start.mutate(workspace.value!, { onSuccess: () => activity.refetch() })
@@ -87,6 +148,10 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         </div>
       </header>
       <dl class="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <template v-if="workspace">
+          <dt>{{ t('modules.canvas.workspaceTeam') }}</dt>
+          <dd class="text-foreground">{{ workspace.team_name }}</dd>
+        </template>
         <dt>{{ t('resources.cpu_m') }}</dt>
         <dd class="text-foreground">{{ cores(activity.data.value.cpu_m, locale) }} vCPU</dd>
         <dt>{{ t('resources.memory_mb') }}</dt>
@@ -107,13 +172,23 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
           </template>
         </dd>
       </dl>
+      <FormField
+        v-if="step === 'create' && activity.data.value.teams.length > 0"
+        :label="t('modules.canvas.workspaceTeam')"
+        :hint="workspaceTeamHint"
+      >
+        <OptionSelect
+          v-model="chosenTeam"
+          :options="activity.data.value.teams.map((tm) => ({ value: tm.id, label: teamLabel(tm) }))"
+        />
+      </FormField>
       <footer class="flex flex-wrap items-center gap-3">
         <PhaseBadge v-if="workspace" :phase="workspace.phase" />
         <Button
           v-if="step === 'create'"
           class="ml-auto"
           :loading="create.isPending.value"
-          :disabled="activity.data.value.state === 'pending'"
+          :disabled="activity.data.value.state === 'pending' || !chosenTeam"
           @click="create.mutate()"
         >
           <Play />{{ t('modules.canvas.start') }}
@@ -139,6 +214,33 @@ const open = () => router.push(`/workspaces/${workspace.value!.id}/open`)
         </Button>
       </footer>
       <p class="text-muted-foreground text-xs">{{ t('modules.canvas.filesWhere') }}</p>
+      <section v-if="activity.data.value.teaches" class="border-border space-y-3 border-t pt-4">
+        <FormField
+          :label="t('modules.canvas.courseTeam')"
+          :hint="t('modules.canvas.courseTeamHint')"
+        >
+          <div class="flex gap-2">
+            <OptionSelect
+              v-model="courseTeamDraft"
+              :options="[
+                { value: '', label: t('modules.canvas.noCourseTeam') },
+                ...activity.data.value.manageable_teams.map((tm) => ({
+                  value: tm.id,
+                  label: tm.name,
+                })),
+              ]"
+            />
+            <Button
+              variant="outline"
+              :loading="bindTeam.isPending.value"
+              :disabled="courseTeamDraft === (activity.data.value.course_team_id ?? '')"
+              @click="bindTeam.mutate()"
+            >
+              {{ t('common.save') }}
+            </Button>
+          </div>
+        </FormField>
+      </section>
     </article>
   </main>
 </template>

@@ -45,15 +45,14 @@ func (q *Queries) ActivitiesOfWorkspaces(ctx context.Context, ids []string) ([]A
 }
 
 const activityOfWorkspace = `-- name: ActivityOfWorkspace :one
-SELECT a.id, a.team_id, a.title, a.template_id, a.cpu_m, a.memory_mb, a.files, a.bundle, a.bundle_bytes, a.state, a.status_message, a.synced_at, a.created_by, a.created_at, c.title AS course_title FROM canvas_workspaces w
+SELECT a.id, a.title, a.template_id, a.cpu_m, a.memory_mb, a.files, a.bundle, a.bundle_bytes, a.state, a.status_message, a.synced_at, a.created_by, a.created_at, a.platform_id, a.context_id, c.title AS course_title FROM canvas_workspaces w
 JOIN canvas_activities a ON a.id = w.activity_id
-JOIN canvas_courses c ON c.team_id = a.team_id
+JOIN canvas_courses c ON c.platform_id = a.platform_id AND c.context_id = a.context_id
 WHERE w.workspace_id = $1
 `
 
 type ActivityOfWorkspaceRow struct {
 	ID            uuid.UUID
-	TeamID        uuid.UUID
 	Title         string
 	TemplateID    *uuid.UUID
 	CPUm          int32
@@ -66,6 +65,8 @@ type ActivityOfWorkspaceRow struct {
 	SyncedAt      *time.Time
 	CreatedBy     *uuid.UUID
 	CreatedAt     time.Time
+	PlatformID    uuid.UUID
+	ContextID     string
 	CourseTitle   string
 }
 
@@ -74,7 +75,6 @@ func (q *Queries) ActivityOfWorkspace(ctx context.Context, workspaceID string) (
 	var i ActivityOfWorkspaceRow
 	err := row.Scan(
 		&i.ID,
-		&i.TeamID,
 		&i.Title,
 		&i.TemplateID,
 		&i.CPUm,
@@ -87,32 +87,11 @@ func (q *Queries) ActivityOfWorkspace(ctx context.Context, workspaceID string) (
 		&i.SyncedAt,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.PlatformID,
+		&i.ContextID,
 		&i.CourseTitle,
 	)
 	return i, err
-}
-
-const addCourse = `-- name: AddCourse :exec
-INSERT INTO canvas_courses (platform_id, context_id, team_id, title, api_id) VALUES ($1, $2, $3, $4, $5)
-`
-
-type AddCourseParams struct {
-	PlatformID uuid.UUID
-	ContextID  string
-	TeamID     uuid.UUID
-	Title      string
-	APIID      string
-}
-
-func (q *Queries) AddCourse(ctx context.Context, arg AddCourseParams) error {
-	_, err := q.db.Exec(ctx, addCourse,
-		arg.PlatformID,
-		arg.ContextID,
-		arg.TeamID,
-		arg.Title,
-		arg.APIID,
-	)
-	return err
 }
 
 const addKey = `-- name: AddKey :exec
@@ -141,6 +120,22 @@ type AddWorkspaceParams struct {
 
 func (q *Queries) AddWorkspace(ctx context.Context, arg AddWorkspaceParams) error {
 	_, err := q.db.Exec(ctx, addWorkspace, arg.ActivityID, arg.UserID, arg.WorkspaceID)
+	return err
+}
+
+const bindCourseTeam = `-- name: BindCourseTeam :exec
+UPDATE canvas_courses SET team_id = $3
+WHERE platform_id = $1 AND context_id = $2
+`
+
+type BindCourseTeamParams struct {
+	PlatformID uuid.UUID
+	ContextID  string
+	TeamID     *uuid.UUID
+}
+
+func (q *Queries) BindCourseTeam(ctx context.Context, arg BindCourseTeamParams) error {
+	_, err := q.db.Exec(ctx, bindCourseTeam, arg.PlatformID, arg.ContextID, arg.TeamID)
 	return err
 }
 
@@ -250,59 +245,83 @@ func (q *Queries) ConnectionsOf(ctx context.Context, userID uuid.UUID) ([]Connec
 	return items, nil
 }
 
-const countCourseLearners = `-- name: CountCourseLearners :one
-SELECT count(*)::bigint FROM canvas_enrollments
-WHERE platform_id = $1 AND context_id = $2 AND NOT teaches
+const courseTeachers = `-- name: CourseTeachers :many
+SELECT DISTINCT e.user_id
+FROM canvas_enrollments e
+JOIN users u ON u.id = e.user_id
+WHERE e.platform_id = $1 AND e.context_id = $2 AND e.teaches AND u.status = 'active'
 `
 
-type CountCourseLearnersParams struct {
+type CourseTeachersParams struct {
 	PlatformID uuid.UUID
 	ContextID  string
 }
 
-func (q *Queries) CountCourseLearners(ctx context.Context, arg CountCourseLearnersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countCourseLearners, arg.PlatformID, arg.ContextID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) CourseTeachers(ctx context.Context, arg CourseTeachersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, courseTeachers, arg.PlatformID, arg.ContextID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const courseOfTeam = `-- name: CourseOfTeam :one
-SELECT c.platform_id, c.context_id, c.team_id, c.title, c.api_id, p.title AS platform_title FROM canvas_courses c JOIN canvas_platforms p ON p.id = c.platform_id
-WHERE c.team_id = $1
+const creatableTeams = `-- name: CreatableTeams :many
+SELECT t.id, t.name, (t.personal_user_id IS NOT NULL)::bool AS personal
+FROM teams t
+JOIN team_members m ON m.team_id = t.id AND m.user_id = $1
+WHERE t.status = 'active'
+  AND m.role IN ('owner', 'admin', 'member')
+ORDER BY t.personal_user_id IS NULL, lower(t.name), t.id
+LIMIT 200
 `
 
-type CourseOfTeamRow struct {
-	PlatformID    uuid.UUID
-	ContextID     string
-	TeamID        uuid.UUID
-	Title         string
-	APIID         string
-	PlatformTitle string
+type CreatableTeamsRow struct {
+	ID       uuid.UUID
+	Name     string
+	Personal bool
 }
 
-func (q *Queries) CourseOfTeam(ctx context.Context, teamID uuid.UUID) (CourseOfTeamRow, error) {
-	row := q.db.QueryRow(ctx, courseOfTeam, teamID)
-	var i CourseOfTeamRow
-	err := row.Scan(
-		&i.PlatformID,
-		&i.ContextID,
-		&i.TeamID,
-		&i.Title,
-		&i.APIID,
-		&i.PlatformTitle,
-	)
-	return i, err
+func (q *Queries) CreatableTeams(ctx context.Context, actor uuid.UUID) ([]CreatableTeamsRow, error) {
+	rows, err := q.db.Query(ctx, creatableTeams, actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CreatableTeamsRow
+	for rows.Next() {
+		var i CreatableTeamsRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Personal); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const createActivity = `-- name: CreateActivity :one
-INSERT INTO canvas_activities (team_id, title, template_id, cpu_m, memory_mb, files, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, team_id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at
+INSERT INTO canvas_activities (platform_id, context_id, title, template_id, cpu_m, memory_mb, files, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id
 `
 
 type CreateActivityParams struct {
-	TeamID     uuid.UUID
+	PlatformID uuid.UUID
+	ContextID  string
 	Title      string
 	TemplateID *uuid.UUID
 	CPUm       int32
@@ -313,7 +332,8 @@ type CreateActivityParams struct {
 
 func (q *Queries) CreateActivity(ctx context.Context, arg CreateActivityParams) (CanvasActivity, error) {
 	row := q.db.QueryRow(ctx, createActivity,
-		arg.TeamID,
+		arg.PlatformID,
+		arg.ContextID,
 		arg.Title,
 		arg.TemplateID,
 		arg.CPUm,
@@ -324,7 +344,6 @@ func (q *Queries) CreateActivity(ctx context.Context, arg CreateActivityParams) 
 	var i CanvasActivity
 	err := row.Scan(
 		&i.ID,
-		&i.TeamID,
 		&i.Title,
 		&i.TemplateID,
 		&i.CPUm,
@@ -337,6 +356,8 @@ func (q *Queries) CreateActivity(ctx context.Context, arg CreateActivityParams) 
 		&i.SyncedAt,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.PlatformID,
+		&i.ContextID,
 	)
 	return i, err
 }
@@ -401,6 +422,26 @@ func (q *Queries) EnrollInCourse(ctx context.Context, arg EnrollInCourseParams) 
 	return user_id, err
 }
 
+const enrollmentOf = `-- name: EnrollmentOf :one
+SELECT bool_or(teaches)::bool AS teaches
+FROM canvas_enrollments
+WHERE platform_id = $1 AND context_id = $2 AND user_id = $3
+GROUP BY platform_id, context_id, user_id
+`
+
+type EnrollmentOfParams struct {
+	PlatformID uuid.UUID
+	ContextID  string
+	UserID     uuid.UUID
+}
+
+func (q *Queries) EnrollmentOf(ctx context.Context, arg EnrollmentOfParams) (bool, error) {
+	row := q.db.QueryRow(ctx, enrollmentOf, arg.PlatformID, arg.ContextID, arg.UserID)
+	var teaches bool
+	err := row.Scan(&teaches)
+	return teaches, err
+}
+
 const forgetToken = `-- name: ForgetToken :exec
 DELETE FROM canvas_tokens t WHERE t.user_id = $1 AND t.platform_id = $2
     AND NOT EXISTS (SELECT 1 FROM canvas_people c WHERE c.user_id = $1 AND c.platform_id = $2)
@@ -418,7 +459,7 @@ func (q *Queries) ForgetToken(ctx context.Context, arg ForgetTokenParams) error 
 }
 
 const getActivity = `-- name: GetActivity :one
-SELECT id, team_id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at FROM canvas_activities WHERE id = $1
+SELECT id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id FROM canvas_activities WHERE id = $1
 `
 
 func (q *Queries) GetActivity(ctx context.Context, id uuid.UUID) (CanvasActivity, error) {
@@ -426,7 +467,6 @@ func (q *Queries) GetActivity(ctx context.Context, id uuid.UUID) (CanvasActivity
 	var i CanvasActivity
 	err := row.Scan(
 		&i.ID,
-		&i.TeamID,
 		&i.Title,
 		&i.TemplateID,
 		&i.CPUm,
@@ -439,12 +479,18 @@ func (q *Queries) GetActivity(ctx context.Context, id uuid.UUID) (CanvasActivity
 		&i.SyncedAt,
 		&i.CreatedBy,
 		&i.CreatedAt,
+		&i.PlatformID,
+		&i.ContextID,
 	)
 	return i, err
 }
 
 const getCourse = `-- name: GetCourse :one
-SELECT platform_id, context_id, team_id, title, api_id FROM canvas_courses WHERE platform_id = $1 AND context_id = $2
+SELECT c.platform_id, c.context_id, c.title, c.api_id,
+       t.id AS active_team_id, coalesce(t.name, '')::varchar AS team_name
+FROM canvas_courses c
+LEFT JOIN teams t ON t.id = c.team_id AND t.status = 'active' AND t.personal_user_id IS NULL
+WHERE c.platform_id = $1 AND c.context_id = $2
 `
 
 type GetCourseParams struct {
@@ -452,21 +498,31 @@ type GetCourseParams struct {
 	ContextID  string
 }
 
-func (q *Queries) GetCourse(ctx context.Context, arg GetCourseParams) (CanvasCourse, error) {
+type GetCourseRow struct {
+	PlatformID   uuid.UUID
+	ContextID    string
+	Title        string
+	APIID        string
+	ActiveTeamID *uuid.UUID
+	TeamName     string
+}
+
+func (q *Queries) GetCourse(ctx context.Context, arg GetCourseParams) (GetCourseRow, error) {
 	row := q.db.QueryRow(ctx, getCourse, arg.PlatformID, arg.ContextID)
-	var i CanvasCourse
+	var i GetCourseRow
 	err := row.Scan(
 		&i.PlatformID,
 		&i.ContextID,
-		&i.TeamID,
 		&i.Title,
 		&i.APIID,
+		&i.ActiveTeamID,
+		&i.TeamName,
 	)
 	return i, err
 }
 
 const getPlatform = `-- name: GetPlatform :one
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms WHERE id = $1
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at FROM canvas_platforms WHERE id = $1
 `
 
 func (q *Queries) GetPlatform(ctx context.Context, id uuid.UUID) (CanvasPlatform, error) {
@@ -483,7 +539,6 @@ func (q *Queries) GetPlatform(ctx context.Context, id uuid.UUID) (CanvasPlatform
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.LearnerQuota,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -536,7 +591,7 @@ func (q *Queries) ListKeys(ctx context.Context) ([]CanvasKey, error) {
 }
 
 const listPlatforms = `-- name: ListPlatforms :many
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms ORDER BY title
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at FROM canvas_platforms ORDER BY title
 `
 
 func (q *Queries) ListPlatforms(ctx context.Context) ([]CanvasPlatform, error) {
@@ -559,7 +614,6 @@ func (q *Queries) ListPlatforms(ctx context.Context) ([]CanvasPlatform, error) {
 			&i.JWKSURL,
 			&i.APIClientID,
 			&i.APIClientSecret,
-			&i.LearnerQuota,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -594,6 +648,47 @@ func (q *Queries) LockToken(ctx context.Context, arg LockTokenParams) (CanvasTok
 	return i, err
 }
 
+const manageableTeams = `-- name: ManageableTeams :many
+SELECT t.id, t.name
+FROM teams t
+LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = $1
+WHERE t.status = 'active'
+  AND t.personal_user_id IS NULL
+  AND ($2::boolean OR m.role IN ('owner', 'admin'))
+ORDER BY lower(t.name), t.id
+LIMIT 200
+`
+
+type ManageableTeamsParams struct {
+	Actor uuid.UUID
+	Every bool
+}
+
+type ManageableTeamsRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) ManageableTeams(ctx context.Context, arg ManageableTeamsParams) ([]ManageableTeamsRow, error) {
+	rows, err := q.db.Query(ctx, manageableTeams, arg.Actor, arg.Every)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ManageableTeamsRow
+	for rows.Next() {
+		var i ManageableTeamsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const personOf = `-- name: PersonOf :one
 SELECT platform_id, subject, user_id, name, email, connected_at FROM canvas_people WHERE platform_id = $1 AND subject = $2
 `
@@ -618,7 +713,7 @@ func (q *Queries) PersonOf(ctx context.Context, arg PersonOfParams) (CanvasPerso
 }
 
 const platformOf = `-- name: PlatformOf :many
-SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at FROM canvas_platforms WHERE issuer = $1 AND ($2::text = '' OR client_id = $2)
+SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at FROM canvas_platforms WHERE issuer = $1 AND ($2::text = '' OR client_id = $2)
 `
 
 type PlatformOfParams struct {
@@ -648,7 +743,6 @@ func (q *Queries) PlatformOf(ctx context.Context, arg PlatformOfParams) ([]Canva
 			&i.JWKSURL,
 			&i.APIClientID,
 			&i.APIClientSecret,
-			&i.LearnerQuota,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -670,12 +764,46 @@ func (q *Queries) Resync(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const saveCourse = `-- name: SaveCourse :one
+INSERT INTO canvas_courses (platform_id, context_id, title, api_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (platform_id, context_id) DO UPDATE SET
+    title = excluded.title,
+    api_id = CASE WHEN excluded.api_id = '' THEN canvas_courses.api_id ELSE excluded.api_id END
+RETURNING platform_id, context_id, team_id, title, api_id
+`
+
+type SaveCourseParams struct {
+	PlatformID uuid.UUID
+	ContextID  string
+	Title      string
+	APIID      string
+}
+
+func (q *Queries) SaveCourse(ctx context.Context, arg SaveCourseParams) (CanvasCourse, error) {
+	row := q.db.QueryRow(ctx, saveCourse,
+		arg.PlatformID,
+		arg.ContextID,
+		arg.Title,
+		arg.APIID,
+	)
+	var i CanvasCourse
+	err := row.Scan(
+		&i.PlatformID,
+		&i.ContextID,
+		&i.TeamID,
+		&i.Title,
+		&i.APIID,
+	)
+	return i, err
+}
+
 const savePlatform = `-- name: SavePlatform :one
 INSERT INTO canvas_platforms (title, issuer, client_id, base_url, auth_url, token_url, jwks_url)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (issuer, client_id) DO UPDATE SET
     base_url = excluded.base_url, auth_url = excluded.auth_url, token_url = excluded.token_url, jwks_url = excluded.jwks_url
-RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at
+RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at
 `
 
 type SavePlatformParams struct {
@@ -710,7 +838,6 @@ func (q *Queries) SavePlatform(ctx context.Context, arg SavePlatformParams) (Can
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.LearnerQuota,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -777,9 +904,9 @@ func (q *Queries) UpdateCourse(ctx context.Context, arg UpdateCourseParams) erro
 }
 
 const updatePlatform = `-- name: UpdatePlatform :one
-UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4, learner_quota = $5
+UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4
 WHERE id = $1
-RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, learner_quota, created_at
+RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at
 `
 
 type UpdatePlatformParams struct {
@@ -787,7 +914,6 @@ type UpdatePlatformParams struct {
 	Title           string
 	APIClientID     string
 	APIClientSecret []byte
-	LearnerQuota    json.RawMessage
 }
 
 func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) (CanvasPlatform, error) {
@@ -796,7 +922,6 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 		arg.Title,
 		arg.APIClientID,
 		arg.APIClientSecret,
-		arg.LearnerQuota,
 	)
 	var i CanvasPlatform
 	err := row.Scan(
@@ -810,7 +935,6 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 		&i.JWKSURL,
 		&i.APIClientID,
 		&i.APIClientSecret,
-		&i.LearnerQuota,
 		&i.CreatedAt,
 	)
 	return i, err

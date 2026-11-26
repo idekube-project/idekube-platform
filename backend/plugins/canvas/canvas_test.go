@@ -315,7 +315,12 @@ func setupTestInfra(t *testing.T, maxConns int) testInfra {
 			type varchar(128) NOT NULL,
 			published_at timestamptz DEFAULT now() NOT NULL
 		);
-		CREATE TABLE teams (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+		CREATE TABLE teams (
+			id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+			name varchar(128) NOT NULL DEFAULT '',
+			personal_user_id uuid,
+			status varchar(16) NOT NULL DEFAULT 'active'
+		);
 		CREATE TABLE templates (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 		CREATE TABLE workspaces (id varchar(16) PRIMARY KEY);
 	`)
@@ -336,7 +341,21 @@ func setupTestInfra(t *testing.T, maxConns int) testInfra {
 		applySQL(string(raw))
 	}
 
-	for _, name := range []string{"migrations/00001_canvas.sql", "migrations/00002_people.sql"} {
+	applySQL(`
+		CREATE TABLE team_members (
+			team_id uuid NOT NULL REFERENCES teams (id) ON DELETE CASCADE,
+			user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			role varchar(16) NOT NULL DEFAULT 'member',
+			PRIMARY KEY (team_id, user_id)
+		);
+	`)
+
+	for _, name := range []string{
+		"migrations/00001_canvas.sql",
+		"migrations/00002_people.sql",
+		"migrations/00003_enrollments.sql",
+		"migrations/00004_course_teams.sql",
+	} {
 		raw, err := migrations.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -364,19 +383,23 @@ func seedTeacherAndCourse(t *testing.T, pool *pgxpool.Pool, signer *security.Sig
 	}
 	p, err = store.New(pool).UpdatePlatform(t.Context(), store.UpdatePlatformParams{
 		ID: p.ID, Title: p.Title, APIClientID: "api-id", APIClientSecret: signer.Seal([]byte("api-secret")),
-		LearnerQuota: json.RawMessage(`{}`),
 	})
 	if err != nil {
 		t.Fatalf("update platform: %v", err)
 	}
 	var teamID uuid.UUID
-	if err := pool.QueryRow(t.Context(), "INSERT INTO teams DEFAULT VALUES RETURNING id").Scan(&teamID); err != nil {
+	if err := pool.QueryRow(t.Context(), "INSERT INTO teams (name) VALUES ('CS101 Team') RETURNING id").Scan(&teamID); err != nil {
 		t.Fatalf("insert team: %v", err)
 	}
-	if err := store.New(pool).AddCourse(t.Context(), store.AddCourseParams{
-		PlatformID: p.ID, ContextID: "ctx-1", TeamID: teamID, Title: "CS101", APIID: "42",
+	if _, err := store.New(pool).SaveCourse(t.Context(), store.SaveCourseParams{
+		PlatformID: p.ID, ContextID: "ctx-1", Title: "CS101", APIID: "42",
 	}); err != nil {
-		t.Fatalf("add course: %v", err)
+		t.Fatalf("save course: %v", err)
+	}
+	if err := store.New(pool).BindCourseTeam(t.Context(), store.BindCourseTeamParams{
+		PlatformID: p.ID, ContextID: "ctx-1", TeamID: &teamID,
+	}); err != nil {
+		t.Fatalf("bind course team: %v", err)
 	}
 	if _, err := store.New(pool).Connect(t.Context(), store.ConnectParams{
 		PlatformID: p.ID, Subject: "sub-1", UserID: userID, Name: "Tess", Email: "tess@school.test",
@@ -741,9 +764,9 @@ object_storage:
   path_style: true
 `, s3Srv.URL))
 
-	userID, _, teamID := seedTeacherAndCourse(t, infra.pool, signer, "https://lms.test", "https://lms.test/jwks")
+	userID, p, _ := seedTeacherAndCourse(t, infra.pool, signer, "https://lms.test", "https://lms.test/jwks")
 	activity, err := store.New(infra.pool).CreateActivity(t.Context(), store.CreateActivityParams{
-		TeamID: teamID, Title: "Lab 1", CPUm: 500, MemoryMB: 512, Files: json.RawMessage(`[]`), CreatedBy: &userID,
+		PlatformID: p.ID, ContextID: "ctx-1", Title: "Lab 1", CPUm: 500, MemoryMB: 512, Files: json.RawMessage(`[]`), CreatedBy: &userID,
 	})
 	if err != nil {
 		t.Fatalf("create activity: %v", err)

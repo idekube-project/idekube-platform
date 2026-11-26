@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,22 +35,37 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
 
+type CourseTeamOption struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
 type DeepLinkOut struct {
 	Course string `json:"course"`
 	// Who the LMS says is placing, and whether they connected an account.
-	Person     string `json:"person"`
-	Connected  bool   `json:"connected" doc:"Whether the teacher connected an account of the platform; until then they can do nothing else."`
-	Authorized bool   `json:"authorized" doc:"Whether the teacher allowed the platform to read their course files."`
-	// Whether the platform can read course files at all.
-	Files bool `json:"files" doc:"Whether the platform can read course files at all: it has a developer key for the REST API."`
+	Person     string             `json:"person"`
+	Connected  bool               `json:"connected" doc:"Whether the teacher connected an account of the platform; until then they can do nothing else."`
+	Authorized bool               `json:"authorized" doc:"Whether the teacher allowed the platform to read their course files."`
+	Files      bool               `json:"files" doc:"Whether the platform can read course files at all: it has a developer key for the REST API."`
+	TeamID     *uuid.UUID         `json:"team_id" doc:"The shared team currently bound to the course, if any."`
+	Teams      []CourseTeamOption `json:"teams" doc:"Shared teams the teacher administers and may bind to the course."`
 }
 
 type ActivityIn struct {
-	Title      string    `json:"title" minLength:"1" maxLength:"200"`
-	TemplateID uuid.UUID `json:"template_id"`
-	CPUm       int32     `json:"cpu_m" minimum:"100"`
-	MemoryMB   int32     `json:"memory_mb" minimum:"128"`
-	Files      []File    `json:"files" maxItems:"500"`
+	Title      string     `json:"title" minLength:"1" maxLength:"200"`
+	TemplateID uuid.UUID  `json:"template_id"`
+	TeamID     *uuid.UUID `json:"team_id,omitempty" nullable:"true" required:"false" doc:"Shared team to bind to the course so learners may join it and share its quota; null leaves the course unbound."`
+	CPUm       int32      `json:"cpu_m" minimum:"100"`
+	MemoryMB   int32      `json:"memory_mb" minimum:"128"`
+	Files      []File     `json:"files" maxItems:"500"`
+}
+
+type CourseTeamIn struct {
+	TeamID *uuid.UUID `json:"team_id" nullable:"true" doc:"Shared team to bind to the course; null unbinds it."`
+}
+
+type ActivityWorkspaceIn struct {
+	TeamID *uuid.UUID `json:"team_id,omitempty" nullable:"true" required:"false" doc:"Team to create the workspace in; defaults to the course's bound team, or the caller's personal team."`
 }
 
 type Placed struct {
@@ -58,15 +74,26 @@ type Placed struct {
 	JWT       string `json:"jwt"`
 }
 
+type ActivityTeam struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Personal bool      `json:"personal" doc:"Whether this is the caller's personal team."`
+	Course   bool      `json:"course" doc:"Whether this is the shared team bound to the course by its teachers."`
+	Member   bool      `json:"member" doc:"Whether the caller can already create workspaces in this team without joining it."`
+}
+
 type ActivityOut struct {
-	ID         uuid.UUID  `json:"id"`
-	Title      string     `json:"title"`
-	Course     string     `json:"course"`
-	TeamID     uuid.UUID  `json:"team_id"`
-	TemplateID *uuid.UUID `json:"template_id"`
-	CPUm       int32      `json:"cpu_m"`
-	MemoryMB   int32      `json:"memory_mb"`
-	Files      []File     `json:"files"`
+	ID              uuid.UUID          `json:"id"`
+	Title           string             `json:"title"`
+	Course          string             `json:"course"`
+	CourseTeamID    *uuid.UUID         `json:"course_team_id" doc:"The shared team bound to the course, if any."`
+	CourseTeamName  string             `json:"course_team_name"`
+	Teams           []ActivityTeam     `json:"teams" doc:"Teams the caller may start the workspace in, including the course's bound team."`
+	ManageableTeams []CourseTeamOption `json:"manageable_teams" doc:"Shared teams a teacher of the course may bind to it."`
+	TemplateID      *uuid.UUID         `json:"template_id"`
+	CPUm            int32              `json:"cpu_m"`
+	MemoryMB        int32              `json:"memory_mb"`
+	Files           []File             `json:"files"`
 	// pending until the course files are taken, then ready, or failed.
 	State         string     `json:"state" enum:"pending,ready,failed"`
 	StatusMessage string     `json:"status_message"`
@@ -119,6 +146,90 @@ func (c *Canvas) placer(ctx context.Context, q db.DBTX, id string) (Launch, stor
 	return l, p, actor, err
 }
 
+func (c *Canvas) manageableTeams(ctx context.Context, q db.DBTX, actor *authz.Principal, currentID *uuid.UUID, currentName string) ([]CourseTeamOption, error) {
+	rows, err := store.New(q).ManageableTeams(ctx, store.ManageableTeamsParams{
+		Actor: actor.ID, Every: actor.Can(team.Manage),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CourseTeamOption, 0, len(rows)+1)
+	if currentID != nil && !slices.ContainsFunc(rows, func(r store.ManageableTeamsRow) bool { return r.ID == *currentID }) {
+		out = append(out, CourseTeamOption{ID: *currentID, Name: currentName})
+	}
+	for _, row := range rows {
+		out = append(out, CourseTeamOption{ID: row.ID, Name: row.Name})
+	}
+	return out, nil
+}
+
+func sameTeam(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// bindCourseTeam binds or unbinds a shared team on a course, locking the team
+// before writing course rows and ensuring active course teachers are admins of
+// the bound team.
+func (c *Canvas) bindCourseTeam(ctx context.Context, tx *db.Tx, actor *authz.Principal, platformID uuid.UUID, contextID, courseTitle string, previous, next *uuid.UUID, alwaysAudit bool) error {
+	var target *uuid.UUID
+	if next != nil {
+		level, err := team.LevelOf(ctx, tx, actor, *next)
+		if err != nil {
+			return err
+		}
+		if level == team.None {
+			return apierr.NotFound("not_found", "team not found")
+		}
+		if level < team.Admin {
+			return apierr.Forbidden("forbidden", "your role in this team does not allow this")
+		}
+		locked, err := c.p.Teams.Lock(ctx, tx, *next)
+		if err != nil {
+			return err
+		}
+		if locked.PersonalUserID != nil {
+			return apierr.Forbidden("personal_team", "a personal team has no other members")
+		}
+		if level, err = team.LevelOf(ctx, tx, actor, locked.ID); err != nil {
+			return err
+		} else if level < team.Admin {
+			return apierr.Forbidden("forbidden", "your role in this team does not allow this")
+		}
+		target = &locked.ID
+	}
+	q := store.New(tx)
+	if err := q.BindCourseTeam(ctx, store.BindCourseTeamParams{
+		PlatformID: platformID, ContextID: contextID, TeamID: target,
+	}); err != nil {
+		return err
+	}
+	if target != nil {
+		teachers, err := q.CourseTeachers(ctx, store.CourseTeachersParams{PlatformID: platformID, ContextID: contextID})
+		if err != nil {
+			return err
+		}
+		for _, teacherID := range teachers {
+			if err := c.p.Teams.Join(ctx, tx, *target, teacherID, "admin"); err != nil {
+				return err
+			}
+		}
+	}
+	if alwaysAudit || !sameTeam(previous, target) {
+		recordTarget := contextID
+		if target != nil {
+			recordTarget = target.String()
+		}
+		if err := c.d.Audit.Record(ctx, tx, actor, "canvas.course", recordTarget,
+			audit.Detail{"title": courseTitle, "team": target}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Canvas) activityRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "canvas") }
 
@@ -134,9 +245,22 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			out := DeepLinkOut{
 				Course: l.Course, Person: cmpOr(l.Name, l.Email), Connected: actor != nil,
 				Files: p.APIClientID != "" && p.APIClientSecret != nil,
+				Teams: []CourseTeamOption{},
 			}
 			if actor != nil {
-				_, err = store.New(r.Tx).GetToken(ctx, store.GetTokenParams{UserID: actor.ID, PlatformID: p.ID})
+				q := store.New(r.Tx)
+				var currentName string
+				if course, cerr := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context}); cerr == nil {
+					out.TeamID, currentName = course.ActiveTeamID, course.TeamName
+				} else if !db.IsNotFound(cerr) {
+					return nil, cerr
+				}
+				teams, terr := c.manageableTeams(ctx, r.Tx, actor, out.TeamID, currentName)
+				if terr != nil {
+					return nil, terr
+				}
+				out.Teams = teams
+				_, err = q.GetToken(ctx, store.GetTokenParams{UserID: actor.ID, PlatformID: p.ID})
 				out.Authorized = err == nil
 				if db.IsNotFound(err) {
 					err = nil
@@ -203,7 +327,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 		})
 
 	place := op(http.MethodPost, "/v1/canvas/deep-links/{id}", "place_canvas_activity")
-	place.Description = "Make an activity of the course and answer the LMS with a link to it, signed by the platform."
+	place.Description = "Make an activity of the course, optionally binding a shared team to the course, and answer the LMS with a link to it, signed by the platform."
 	api.Register(a, place, api.Public,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID   string `path:"id"`
@@ -221,13 +345,26 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if _, err := template.Usable(ctx, r.Tx, actor, in.Body.TemplateID); err != nil {
 				return nil, err
 			}
+			keepUnchanged := sameTeam(course.ActiveTeamID, in.Body.TeamID)
+			if keepUnchanged && in.Body.TeamID != nil {
+				if level, lerr := team.LevelOf(ctx, r.Tx, actor, *in.Body.TeamID); lerr != nil {
+					return nil, lerr
+				} else if level >= team.Admin {
+					keepUnchanged = false
+				}
+			}
+			if !keepUnchanged {
+				if err := c.bindCourseTeam(ctx, r.Tx, actor, p.ID, session.Context, course.Title, course.ActiveTeamID, in.Body.TeamID, false); err != nil {
+					return nil, err
+				}
+			}
 			listed, err := json.Marshal(in.Body.Files)
 			if err != nil {
 				return nil, err
 			}
 			created, err := store.New(r.Tx).CreateActivity(ctx, store.CreateActivityParams{
-				TeamID: course.TeamID, Title: in.Body.Title, TemplateID: &in.Body.TemplateID, CPUm: in.Body.CPUm,
-				MemoryMB: in.Body.MemoryMB, Files: listed, CreatedBy: &actor.ID,
+				PlatformID: p.ID, ContextID: session.Context, Title: in.Body.Title, TemplateID: &in.Body.TemplateID,
+				CPUm: in.Body.CPUm, MemoryMB: in.Body.MemoryMB, Files: listed, CreatedBy: &actor.ID,
 			})
 			if err != nil {
 				return nil, err
@@ -256,7 +393,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			client := c.d.Bus.Client
 			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.launchedKey(in.ID)).Build()) })
 			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, actor,
-				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "team": course.TeamID})
+				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "course": course.Title, "team": in.Body.TeamID})
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/canvas/activities/{id}", "get_canvas_activity"), api.Authenticated,
@@ -264,34 +401,104 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			ID uuid.UUID `path:"id"`
 		},
 		) (*api.Body[ActivityOut], error) {
-			out, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			out, _, _, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
 			return api.Reply(out), err
+		})
+
+	bindTeam := op(http.MethodPut, "/v1/canvas/activities/{id}/team", "bind_canvas_course_team")
+	bindTeam.Description = "Bind, change, or unbind the shared team associated with the activity's course."
+	api.Register(a, bindTeam, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			ID   uuid.UUID `path:"id"`
+			Body CourseTeamIn
+		},
+		) (*api.Body[ActivityOut], error) {
+			out, aRow, course, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !out.Teaches {
+				return nil, apierr.Forbidden("forbidden", "only the course's teachers may bind a team to it")
+			}
+			if err := c.bindCourseTeam(ctx, r.Tx, r.Actor, aRow.PlatformID, aRow.ContextID, course.Title, course.ActiveTeamID, in.Body.TeamID, true); err != nil {
+				return nil, err
+			}
+			updated, _, _, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			return api.Reply(updated), err
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/canvas/activities/{id}/workspace", "start_canvas_activity"), api.Authenticated,
 		func(ctx context.Context, r *api.Request, in *struct {
-			ID uuid.UUID `path:"id"`
+			ID   uuid.UUID `path:"id"`
+			Body *ActivityWorkspaceIn
 		},
 		) (*api.Body[ActivityOut], error) {
-			out, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			out, _, course, enrolled, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
 			if err != nil || out.Workspace != nil {
 				return api.Reply(out), err
 			}
 			if out.TemplateID == nil {
 				return nil, apierr.Conflict("activity_template_gone", "the activity's template was deleted; ask the teacher")
 			}
+			published, ok, err := template.Latest(ctx, r.Tx, *out.TemplateID)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, apierr.NotFound("template_unavailable", "the template is disabled or has no published revision")
+			}
+			var targetTeam uuid.UUID
+			switch {
+			case in.Body != nil && in.Body.TeamID != nil:
+				targetTeam = *in.Body.TeamID
+			case course.ActiveTeamID != nil && enrolled:
+				targetTeam = *course.ActiveTeamID
+			default:
+				targetTeam, err = team.Personal(ctx, r.Tx, r.Actor.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if course.ActiveTeamID != nil && targetTeam == *course.ActiveTeamID && enrolled {
+				locked, err := c.p.Teams.Lock(ctx, r.Tx, targetTeam)
+				if err != nil {
+					return nil, err
+				}
+				level, err := team.LevelIn(ctx, r.Tx, locked.ID, r.Actor.ID)
+				if err != nil {
+					return nil, err
+				}
+				role := "member"
+				if out.Teaches {
+					role = "admin"
+				}
+				if out.Teaches && level < team.Admin || !out.Teaches && level < team.Member {
+					if err := c.p.Teams.Join(ctx, r.Tx, locked.ID, r.Actor.ID, role); err != nil {
+						return nil, err
+					}
+				}
+			}
 			start := true
 			cpu, memory := int64(out.CPUm), int64(out.MemoryMB)
-			ws, err := c.p.Workspaces.Create(ctx, r.Tx, r.Actor, out.TeamID, workspace.WorkspaceCreate{
+			ws, err := c.p.Workspaces.CreateFrom(ctx, r.Tx, r.Actor, targetTeam, published, workspace.WorkspaceCreate{
 				Name: text.Clip(out.Title, 128), TemplateID: *out.TemplateID, CPUm: &cpu, MemoryMB: &memory, Start: &start,
 				Extensions: workspace.Asked{"canvas": Asked{Activity: out.ID}},
 			})
 			if err != nil {
 				return nil, err
 			}
-			described, err := c.p.Workspaces.Out(ctx, r.Tx, ws)
-			out.Workspace = &described
-			return api.Reply(out), err
+			refreshed, _, _, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			if refreshed.Workspace == nil {
+				described, derr := c.p.Workspaces.Out(ctx, r.Tx, ws)
+				if derr != nil {
+					return nil, derr
+				}
+				refreshed.Workspace = &described
+			}
+			return api.Reply(refreshed), nil
 		})
 
 	resync := op(http.MethodPost, "/v1/canvas/activities/{id}/sync", "sync_canvas_activity")
@@ -301,7 +508,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			ID uuid.UUID `path:"id"`
 		},
 		) (*api.Body[ActivityOut], error) {
-			out, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			out, _, _, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -316,48 +523,93 @@ func (c *Canvas) activityRoutes(a *api.API) {
 		})
 }
 
-// activity is an activity as a member of its course sees it.
-func (c *Canvas) activity(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (ActivityOut, error) {
+// activity is an activity as a participant of its course (or member of its
+// bound team) sees it.
+func (c *Canvas) activity(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (ActivityOut, store.CanvasActivity, store.GetCourseRow, bool, error) {
 	q := store.New(tx)
 	a, err := q.GetActivity(ctx, id)
 	notFound := apierr.NotFound("not_found", "no such activity")
 	if db.IsNotFound(err) {
-		return ActivityOut{}, notFound
+		return ActivityOut{}, a, store.GetCourseRow{}, false, notFound
 	}
 	if err != nil {
-		return ActivityOut{}, err
+		return ActivityOut{}, a, store.GetCourseRow{}, false, err
 	}
-	level, err := team.LevelIn(ctx, tx, a.TeamID, actor.ID)
+	course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: a.PlatformID, ContextID: a.ContextID})
+	if db.IsNotFound(err) {
+		return ActivityOut{}, a, course, false, notFound
+	}
 	if err != nil {
-		return ActivityOut{}, err
+		return ActivityOut{}, a, course, false, err
 	}
-	if level < team.Viewer {
-		return ActivityOut{}, notFound
+	enrolledTeaches, err := q.EnrollmentOf(ctx, store.EnrollmentOfParams{
+		PlatformID: a.PlatformID, ContextID: a.ContextID, UserID: actor.ID,
+	})
+	enrolled := err == nil
+	if err != nil && !db.IsNotFound(err) {
+		return ActivityOut{}, a, course, false, err
 	}
-	course, err := q.CourseOfTeam(ctx, a.TeamID)
+	boundLevel := team.None
+	if course.ActiveTeamID != nil {
+		if boundLevel, err = team.LevelOf(ctx, tx, actor, *course.ActiveTeamID); err != nil {
+			return ActivityOut{}, a, course, false, err
+		}
+	}
+	if !enrolled && boundLevel < team.Viewer && !actor.Can(Manage) && !actor.Can(workspace.Read) && !actor.Can(workspace.Manage) {
+		return ActivityOut{}, a, course, false, notFound
+	}
+	teaches := enrolled && enrolledTeaches || boundLevel >= team.Admin || actor.Can(Manage)
+
+	creatable, err := q.CreatableTeams(ctx, actor.ID)
 	if err != nil {
-		return ActivityOut{}, err
+		return ActivityOut{}, a, course, enrolled, err
 	}
+	teams := make([]ActivityTeam, 0, len(creatable)+1)
+	if course.ActiveTeamID != nil {
+		inCreatable := slices.ContainsFunc(creatable, func(r store.CreatableTeamsRow) bool { return r.ID == *course.ActiveTeamID })
+		if inCreatable || enrolled {
+			teams = append(teams, ActivityTeam{
+				ID: *course.ActiveTeamID, Name: course.TeamName, Personal: false, Course: true, Member: inCreatable,
+			})
+		}
+	}
+	for _, row := range creatable {
+		if course.ActiveTeamID != nil && row.ID == *course.ActiveTeamID {
+			continue
+		}
+		teams = append(teams, ActivityTeam{
+			ID: row.ID, Name: row.Name, Personal: row.Personal, Course: false, Member: true,
+		})
+	}
+
+	manageable := []CourseTeamOption{}
+	if teaches {
+		if manageable, err = c.manageableTeams(ctx, tx, actor, course.ActiveTeamID, course.TeamName); err != nil {
+			return ActivityOut{}, a, course, enrolled, err
+		}
+	}
+
 	out := ActivityOut{
-		ID: a.ID, Title: a.Title, Course: course.Title, TeamID: a.TeamID, TemplateID: a.TemplateID, CPUm: a.CPUm,
-		MemoryMB: a.MemoryMB, Files: []File{}, State: a.State, StatusMessage: a.StatusMessage, SyncedAt: a.SyncedAt,
-		Teaches: level >= team.Admin,
+		ID: a.ID, Title: a.Title, Course: course.Title, CourseTeamID: course.ActiveTeamID,
+		CourseTeamName: course.TeamName, Teams: teams, ManageableTeams: manageable,
+		TemplateID: a.TemplateID, CPUm: a.CPUm, MemoryMB: a.MemoryMB, Files: []File{},
+		State: a.State, StatusMessage: a.StatusMessage, SyncedAt: a.SyncedAt, Teaches: teaches,
 	}
 	_ = json.Unmarshal(a.Files, &out.Files)
 	mine, err := q.WorkspaceOf(ctx, store.WorkspaceOfParams{ActivityID: a.ID, UserID: actor.ID})
 	if db.IsNotFound(err) {
-		return out, nil
+		return out, a, course, enrolled, nil
 	}
 	if err != nil {
-		return out, err
+		return out, a, course, enrolled, err
 	}
 	ws, err := c.p.Workspaces.Get(ctx, tx, mine)
 	if err != nil {
-		return out, err
+		return out, a, course, enrolled, err
 	}
 	described, err := c.p.Workspaces.Out(ctx, tx, ws)
 	out.Workspace = &described
-	return out, err
+	return out, a, course, enrolled, err
 }
 
 type snapshotOf struct {
@@ -393,11 +645,7 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		return apierr.Permanent(objectstore.Unset())
 	}
 	q := store.New(c.d.Pool)
-	course, err := q.CourseOfTeam(ctx, a.TeamID)
-	if err != nil {
-		return err
-	}
-	p, err := q.GetPlatform(ctx, course.PlatformID)
+	p, err := q.GetPlatform(ctx, a.PlatformID)
 	if err != nil {
 		return err
 	}
@@ -505,33 +753,45 @@ type (
 )
 
 // contribution is the plugin's part in workspaces: those of an activity get
-// its files, and a course's learners create workspaces only from activities.
+// its course files and resource sizing.
 func (c *Canvas) contribution() workspace.Contribution {
 	return workspace.Extend(workspace.Contribution{Plugin: Name, Provision: c.served}, workspace.Extension[Asked, Told]{
 		Key: "canvas",
 		Admit: func(ctx context.Context, tx *db.Tx, w *workspace.Admission, asked *Asked) error {
-			q := store.New(tx)
-			if _, err := q.CourseOfTeam(ctx, w.Team); db.IsNotFound(err) {
-				if asked != nil {
-					return apierr.Invalid("extensions.canvas: the team is not a course")
-				}
-				return nil
-			} else if err != nil {
-				return err
-			}
 			if asked == nil {
-				level, err := team.LevelIn(ctx, tx, w.Team, w.Actor.ID)
-				if err != nil || level >= team.Admin || w.Actor.Can(workspace.Manage) {
-					return err
-				}
-				return apierr.Forbidden("course_activity_only", "in a course, learners start workspaces from its activities")
+				return nil
 			}
+			q := store.New(tx)
 			a, err := q.GetActivity(ctx, asked.Activity)
-			if db.IsNotFound(err) || err == nil && a.TeamID != w.Team {
-				return apierr.Invalid("extensions.canvas: not an activity of the course")
+			if db.IsNotFound(err) {
+				return apierr.Invalid("extensions.canvas: no such activity")
 			}
 			if err != nil {
 				return err
+			}
+			_, err = q.EnrollmentOf(ctx, store.EnrollmentOfParams{
+				PlatformID: a.PlatformID, ContextID: a.ContextID, UserID: w.Actor.ID,
+			})
+			enrolled := err == nil
+			if err != nil && !db.IsNotFound(err) {
+				return err
+			}
+			if !enrolled && !w.Actor.Can(workspace.Manage) && !w.Actor.Can(Manage) {
+				course, cerr := q.GetCourse(ctx, store.GetCourseParams{PlatformID: a.PlatformID, ContextID: a.ContextID})
+				if cerr != nil && !db.IsNotFound(cerr) {
+					return cerr
+				}
+				allowed := false
+				if cerr == nil && course.ActiveTeamID != nil && *course.ActiveTeamID == w.Team {
+					if level, lerr := team.LevelOf(ctx, tx, w.Actor, w.Team); lerr != nil {
+						return lerr
+					} else if level >= team.Member {
+						allowed = true
+					}
+				}
+				if !allowed {
+					return apierr.Forbidden("forbidden", "you are not enrolled in this course")
+				}
 			}
 			if a.TemplateID == nil || w.Template == nil || *w.Template != *a.TemplateID {
 				return apierr.Invalid("extensions.canvas: an activity's workspace runs its template")

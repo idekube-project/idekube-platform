@@ -23,14 +23,11 @@ export default {
   apiHint:
     'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est {console}/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
   apiClientSecret: 'Son secret',
-  learnerQuota: 'Quota par étudiant',
-  learnerQuotaHint:
-    'L’équipe d’un cours dispose d’autant par étudiant ; vide garde le quota propre des équipes.',
   saved: 'Enregistré.',
   removed: '{title} est retirée.',
   removeTitle: 'Retirer {title} ?',
   removeBody:
-    'Les équipes de ses cours restent ; leurs liens dans la plateforme cessent de fonctionner.',
+    'Les équipes liées et les espaces de travail restent ; les liens de cette plateforme cessent de fonctionner.',
   connectTitle: 'Connecter votre compte {platform}',
   connectedTitle: 'Connecté',
   connectWho: '{person} ({email}) a ouvert IDEKube depuis {course}.',
@@ -55,11 +52,25 @@ export default {
   disconnected: 'Déconnecté.',
   disconnectTitle: 'Déconnecter {person} de {platform} ?',
   disconnectBody:
-    'Vous restez dans les cours rejoints, et IDEKube ne lit plus vos fichiers de cours là-bas. Le prochain lancement demandera de vous connecter à nouveau.',
+    'Vous restez dans les équipes rejointes, et IDEKube ne lit plus vos fichiers de cours là-bas. Le prochain lancement demandera de vous connecter à nouveau.',
   placeTitle: 'Placer une activité IDEKube',
   placeHint:
     'Les étudiants de {course} qui l’ouvrent démarrent un espace de travail avec ce que vous choisissez ici.',
   activityTitle: 'Titre',
+  courseTeam: 'Équipe du cours',
+  courseTeamHint:
+    'Facultatif. Les étudiants qui rejoignent cette équipe partagée utilisent son quota ; sans équipe liée, chacun utilise ses propres équipes.',
+  noCourseTeam: 'Aucune équipe liée (chacun utilise ses équipes)',
+  courseTeamSaved: 'Équipe du cours enregistrée.',
+  workspaceTeam: 'Équipe',
+  teamCourseJoin: '{name} (équipe du cours · rejoindre)',
+  teamCourse: '{name} (équipe du cours)',
+  teamPersonal: '{name} (équipe personnelle)',
+  workspaceTeamJoinHint:
+    'Le démarrage rejoint l’équipe du cours et utilise son quota ; les enseignants peuvent voir l’espace et y aider.',
+  workspaceTeamCourseHint:
+    'Utilise le quota partagé de l’équipe du cours ; les enseignants peuvent voir l’espace et y aider.',
+  workspaceTeamOwnHint: 'Utilise le quota propre de cette équipe sans rejoindre l’équipe du cours.',
   allow: 'Autoriser l’accès aux fichiers du cours',
   allowHint: 'Pour donner des fichiers à l’activité, autorisez IDEKube à les lire en votre nom.',
   filesUnset: 'Aucun administrateur n’a donné à IDEKube de clé développeur pour les fichiers.',
@@ -80,8 +91,6 @@ export default {
   errors: {
     canvas_not_connected: 'Connectez d’abord un compte IDEKube.',
     canvas_connected_elsewhere: 'Cette personne du LMS est connectée à un autre compte IDEKube.',
-    course_activity_only:
-      'Dans un cours, les étudiants démarrent leurs espaces depuis ses activités.',
     lms_unauthorized: 'Autorisez à nouveau IDEKube à lire vos fichiers sur la plateforme.',
     lms_api_unset: 'IDEKube n’a pas de clé développeur pour les fichiers de la plateforme.',
     lms_failed: 'La plateforme n’a pas répondu comme prévu. Réessayez plus tard.',
@@ -102,7 +111,7 @@ export default {
     register: 'Inscription auprès d’un LMS',
     update: 'Inscription à un LMS modifiée',
     unregister: 'Désinscription d’un LMS',
-    course: 'Équipe de cours créée',
+    course: 'Équipe liée au cours mise à jour',
     place: 'Activité placée',
   },
   settings: {

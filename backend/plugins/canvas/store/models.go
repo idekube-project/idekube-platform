@@ -43,7 +43,6 @@ type Avatar struct {
 
 type CanvasActivity struct {
 	ID            uuid.UUID
-	TeamID        uuid.UUID
 	Title         string
 	TemplateID    *uuid.UUID
 	CPUm          int32
@@ -56,12 +55,14 @@ type CanvasActivity struct {
 	SyncedAt      *time.Time
 	CreatedBy     *uuid.UUID
 	CreatedAt     time.Time
+	PlatformID    uuid.UUID
+	ContextID     string
 }
 
 type CanvasCourse struct {
 	PlatformID uuid.UUID
 	ContextID  string
-	TeamID     uuid.UUID
+	TeamID     *uuid.UUID
 	Title      string
 	APIID      string
 }
@@ -101,7 +102,6 @@ type CanvasPlatform struct {
 	JWKSURL         string
 	APIClientID     string
 	APIClientSecret []byte
-	LearnerQuota    json.RawMessage
 	CreatedAt       time.Time
 }
 

@@ -6,7 +6,6 @@ import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
-import ResourceFields from '@/components/ResourceFields.vue'
 import { Button } from '@/components/ui/button'
 import DataTable from '@/components/common/DataTable.vue'
 import Modal from '@/components/common/Modal.vue'
@@ -47,7 +46,6 @@ const editing = reactive({
   title: '',
   api_client_id: '',
   api_client_secret: '',
-  quota: {} as Record<string, number | null>,
 })
 function edit(p: Platform) {
   Object.assign(editing, {
@@ -56,7 +54,6 @@ function edit(p: Platform) {
     title: p.title,
     api_client_id: p.api_client_id,
     api_client_secret: p.api_client_id ? '**********' : '',
-    quota: { ...p.learner_quota },
   })
 }
 const save = useAction(
@@ -68,16 +65,6 @@ const save = useAction(
           title: editing.title,
           api_client_id: editing.api_client_id,
           api_client_secret: editing.api_client_secret,
-          learner_quota: {
-            workspaces: editing.quota.workspaces ?? 0,
-            cpu_m: editing.quota.cpu_m ?? 0,
-            memory_mb: editing.quota.memory_mb ?? 0,
-            storage_mb: editing.quota.storage_mb ?? 0,
-            gpu: 0,
-            archive_mb: editing.quota.archive_mb ?? 0,
-            bandwidth_mbps: editing.quota.bandwidth_mbps ?? 0,
-            accelerators: {},
-          },
         },
       }),
     ),
@@ -183,13 +170,5 @@ async function confirmRemove(p: Platform) {
     <FormField :label="t('modules.canvas.apiClientSecret')">
       <Input v-model="editing.api_client_secret" type="password" autocomplete="off" />
     </FormField>
-    <section class="space-y-2">
-      <h3 class="text-[13px] font-medium">{{ t('modules.canvas.learnerQuota') }}</h3>
-      <p class="text-muted-foreground text-xs">{{ t('modules.canvas.learnerQuotaHint') }}</p>
-      <ResourceFields
-        v-model="editing.quota"
-        :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb']"
-      />
-    </section>
   </FormDialog>
 </template>

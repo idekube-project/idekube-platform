@@ -76,7 +76,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 		})
 
 	connect := op(http.MethodPost, "/v1/canvas/launches/{id}/connect", "connect_canvas_launch")
-	connect.Description = "Connect the person a launch names to the caller, who then joins the course; again, it only joins them."
+	connect.Description = "Connect the person a launch names to the caller and record their course participation."
 	api.Register(a, connect, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
@@ -142,7 +142,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 		})
 
 	disconnect := op(http.MethodDelete, "/v1/canvas/connections/{platform_id}/{subject}", "disconnect_canvas")
-	disconnect.Description = "Disconnect a person of an LMS from the caller. The caller stays in the courses they joined."
+	disconnect.Description = "Disconnect a person of an LMS from the caller. The caller stays in the teams they joined."
 	disconnect.DefaultStatus = http.StatusNoContent
 	api.Register(a, disconnect, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {

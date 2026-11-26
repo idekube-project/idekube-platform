@@ -23,13 +23,10 @@ export default {
   apiHint:
     'A developer key of the LMS’s REST API, whose redirect URI is {console}/v1/canvas/oauth/callback: teachers pick course files with it.',
   apiClientSecret: 'Its secret',
-  learnerQuota: 'Quota per learner',
-  learnerQuotaHint:
-    'A course’s team may hold this much per learner; empty keeps the teams’ own quotas.',
   saved: 'Saved.',
   removed: '{title} is removed.',
   removeTitle: 'Remove {title}?',
-  removeBody: 'Its courses’ teams stay; their links in the LMS stop working.',
+  removeBody: 'Bound teams and workspaces stay; links from this LMS stop working.',
   connectTitle: 'Connect your {platform} account',
   connectedTitle: 'Connected',
   connectWho: '{person} ({email}) opened IDEKube from {course}.',
@@ -53,10 +50,24 @@ export default {
   disconnected: 'Disconnected.',
   disconnectTitle: 'Disconnect {person} of {platform}?',
   disconnectBody:
-    'You stay in the courses you joined, and IDEKube no longer reads your course files there. The next launch asks you to connect again.',
+    'You stay in the teams you joined, and IDEKube no longer reads your course files there. The next launch asks you to connect again.',
   placeTitle: 'Place an IDEKube activity',
   placeHint: 'Students of {course} who open it start a workspace with what you choose here.',
   activityTitle: 'Title',
+  courseTeam: 'Course team',
+  courseTeamHint:
+    'Optional. Students who choose to join this shared team share its quota; leave unbound if students use only their own teams.',
+  noCourseTeam: 'No bound team (students use their own teams)',
+  courseTeamSaved: 'Course team updated.',
+  workspaceTeam: 'Team',
+  teamCourseJoin: '{name} (course team · join and share quota)',
+  teamCourse: '{name} (course team)',
+  teamPersonal: '{name} (personal team)',
+  workspaceTeamJoinHint:
+    'Starting joins the course team and shares its quota; the course’s teachers can see and help in the workspace.',
+  workspaceTeamCourseHint:
+    'Uses the course team’s shared quota; the course’s teachers can see and help in the workspace.',
+  workspaceTeamOwnHint: 'Uses this team’s own quota without joining the course team.',
   allow: 'Allow access to course files',
   allowHint: 'To give the activity course files, allow IDEKube to read them on your behalf.',
   filesUnset: 'An administrator has not given IDEKube a developer key for course files.',
@@ -77,7 +88,6 @@ export default {
   errors: {
     canvas_not_connected: 'Connect an IDEKube account first.',
     canvas_connected_elsewhere: 'This person of the LMS is connected to another IDEKube account.',
-    course_activity_only: 'In a course, learners start workspaces from its activities.',
     lms_unauthorized: 'Allow IDEKube to read your files on the LMS again.',
     lms_api_unset: 'IDEKube has no developer key for the LMS’s course files.',
     lms_failed: 'The LMS did not answer as expected. Try again later.',
@@ -98,7 +108,7 @@ export default {
     register: 'Registered with an LMS',
     update: 'Changed an LMS registration',
     unregister: 'Unregistered from an LMS',
-    course: 'Created a course team',
+    course: 'Updated a course team binding',
     place: 'Placed an activity',
   },
   settings: {

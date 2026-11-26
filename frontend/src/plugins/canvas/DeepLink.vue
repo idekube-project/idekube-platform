@@ -42,8 +42,24 @@ const files = useQuery({
   enabled: () => !!session.data.value?.authorized,
 })
 
-const draft = reactive({ title: '', template: '', resources: { cpu_m: 2000, memory_mb: 4096 } })
+const draft = reactive({
+  title: '',
+  template: '',
+  team: '',
+  resources: { cpu_m: 2000, memory_mb: 4096 },
+})
+const teamInitialised = ref(false)
 const chosen = ref<string[]>([])
+watch(
+  () => session.data.value,
+  (data) => {
+    if (data?.connected && !teamInitialised.value) {
+      draft.team = data.team_id ?? ''
+      teamInitialised.value = true
+    }
+  },
+  { immediate: true },
+)
 watch(templates, (list) => {
   if (!draft.template && list?.[0]) draft.template = list[0].id
 })
@@ -92,6 +108,7 @@ const place = useAction(
         body: {
           title: draft.title,
           template_id: draft.template,
+          team_id: draft.team || null,
           cpu_m: draft.resources.cpu_m ?? 2000,
           memory_mb: draft.resources.memory_mb ?? 4096,
           files: (files.data.value ?? []).filter((f) => chosen.value.includes(f.id)),
@@ -154,6 +171,15 @@ function submit() {
       </header>
       <FormField :label="t('modules.canvas.activityTitle')">
         <Input v-model="draft.title" required maxlength="200" />
+      </FormField>
+      <FormField :label="t('modules.canvas.courseTeam')" :hint="t('modules.canvas.courseTeamHint')">
+        <OptionSelect
+          v-model="draft.team"
+          :options="[
+            { value: '', label: t('modules.canvas.noCourseTeam') },
+            ...session.data.value.teams.map((tm) => ({ value: tm.id, label: tm.name })),
+          ]"
+        />
       </FormField>
       <FormField :label="t('workspace.template')">
         <OptionSelect

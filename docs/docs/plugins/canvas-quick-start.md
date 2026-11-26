@@ -34,6 +34,6 @@ For teachers to give activities course files, also add an API developer key, as 
 
    ![Connecting the accounts](img/canvas-teacher-connect.png)
 
-3. Back in Canvas, pick a template and the course files, choose **Add to the course**, then **Add Item**. Students connect their own accounts the same way the first time they open the activity.
+3. Back in Canvas, optionally bind a shared team of yours to the course so students can share its quota, pick a template and the course files, choose **Add to the course**, then **Add Item**. Students connect their own accounts the first time they open the activity, and choose whether to open their workspace in the course team or in one of their own teams.
 
    ![Placing an activity](img/canvas-teacher-place.png)

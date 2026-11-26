@@ -4,8 +4,9 @@
 // platform and, signed in there and connected, works in a workspace that has
 // those files.
 //
-// A course is a team. Its instructors administer it and may help in their
-// learners' workspaces; its quota grows with the number of learners.
+// Teachers may bind a shared team of theirs to a course so its instructors
+// administer it and learners who choose to join it share its quota; learners
+// may also open activities in their own teams.
 package canvas
 
 import (

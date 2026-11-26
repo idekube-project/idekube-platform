@@ -475,6 +475,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/canvas/activities/{id}/team": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Bind, change, or unbind the shared team associated with the activity's course. */
+        put: operations["bind_canvas_course_team"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/canvas/activities/{id}/workspace": {
         parameters: {
             query?: never;
@@ -517,7 +534,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** @description Disconnect a person of an LMS from the caller. The caller stays in the courses they joined. */
+        /** @description Disconnect a person of an LMS from the caller. The caller stays in the teams they joined. */
         delete: operations["disconnect_canvas"];
         options?: never;
         head?: never;
@@ -533,7 +550,7 @@ export interface paths {
         };
         get: operations["get_canvas_deep_link"];
         put?: never;
-        /** @description Make an activity of the course and answer the LMS with a link to it, signed by the platform. */
+        /** @description Make an activity of the course, optionally binding a shared team to the course, and answer the LMS with a link to it, signed by the platform. */
         post: operations["place_canvas_activity"];
         delete?: never;
         options?: never;
@@ -630,7 +647,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Connect the person a launch names to the caller, who then joins the course; again, it only joins them. */
+        /** @description Connect the person a launch names to the caller and record their course participation. */
         post: operations["connect_canvas_launch"];
         delete?: never;
         options?: never;
@@ -3053,15 +3070,22 @@ export interface components {
             files: components["schemas"]["File"][];
             /** Format: int32 */
             memory_mb: number;
+            /** @description Shared team to bind to the course so learners may join it and share its quota; null leaves the course unbound. */
+            team_id?: string | null;
             template_id: string;
             title: string;
         };
         ActivityOut: {
             course: string;
+            /** @description The shared team bound to the course, if any. */
+            course_team_id: string | null;
+            course_team_name: string;
             /** Format: int32 */
             cpu_m: number;
             files: components["schemas"]["File"][];
             id: string;
+            /** @description Shared teams a teacher of the course may bind to it. */
+            manageable_teams: components["schemas"]["CourseTeamOption"][];
             /** Format: int32 */
             memory_mb: number;
             /** @enum {string} */
@@ -3071,11 +3095,26 @@ export interface components {
             synced_at: string | null;
             /** @description Whether the caller teaches the course and may change it. */
             teaches: boolean;
-            team_id: string;
+            /** @description Teams the caller may start the workspace in, including the course's bound team. */
+            teams: components["schemas"]["ActivityTeam"][];
             template_id: string | null;
             title: string;
             /** @description The caller's workspace for it, if they have one. */
             workspace: components["schemas"]["WorkspaceOut"];
+        };
+        ActivityTeam: {
+            /** @description Whether this is the shared team bound to the course by its teachers. */
+            course: boolean;
+            id: string;
+            /** @description Whether the caller can already create workspaces in this team without joining it. */
+            member: boolean;
+            name: string;
+            /** @description Whether this is the caller's personal team. */
+            personal: boolean;
+        };
+        ActivityWorkspaceIn: {
+            /** @description Team to create the workspace in; defaults to the course's bound team, or the caller's personal team. */
+            team_id?: string | null;
         };
         AgentOut: {
             connected: boolean;
@@ -3402,6 +3441,14 @@ export interface components {
             platform_id: string;
             subject: string;
         };
+        CourseTeamIn: {
+            /** @description Shared team to bind to the course; null unbinds it. */
+            team_id: string | null;
+        };
+        CourseTeamOption: {
+            id: string;
+            name: string;
+        };
         Credentials: {
             /** @description A Cloudflare Turnstile token, when sign-in asks for one. */
             captcha?: string;
@@ -3463,6 +3510,10 @@ export interface components {
             /** @description Whether the platform can read course files at all: it has a developer key for the REST API. */
             files: boolean;
             person: string;
+            /** @description The shared team currently bound to the course, if any. */
+            team_id: string | null;
+            /** @description Shared teams the teacher administers and may bind to the course. */
+            teams: components["schemas"]["CourseTeamOption"][];
         };
         DeviceApprove: {
             /** Format: int64 */
@@ -4269,15 +4320,12 @@ export interface components {
             created_at: string;
             id: string;
             issuer: string;
-            /** @description What each learner adds to their course team's quota. */
-            learner_quota: components["schemas"]["Quota"];
             title: string;
         };
         PlatformUpdate: {
             api_client_id: string;
             /** Format: password */
             api_client_secret: string;
-            learner_quota: components["schemas"]["Quota"];
             title: string;
         };
         PluginOut: {
@@ -6814,6 +6862,50 @@ export interface operations {
             };
         };
     };
+    bind_canvas_course_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CourseTeamIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     start_canvas_activity: {
         parameters: {
             query?: never;
@@ -6823,7 +6915,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ActivityWorkspaceIn"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

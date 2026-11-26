@@ -18,13 +18,11 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
-	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
@@ -237,12 +235,9 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if err != nil {
 			return "", apierr.NotFound("not_found", "the link names no activity of the platform")
 		}
-		course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
-		if err == nil {
-			var a store.CanvasActivity
-			if a, err = q.GetActivity(ctx, id); err == nil && a.TeamID != course.TeamID {
-				err = pgx.ErrNoRows
-			}
+		a, err := q.GetActivity(ctx, id)
+		if err == nil && (a.PlatformID != p.ID || a.ContextID != l.Context) {
+			err = pgx.ErrNoRows
 		}
 		if db.IsNotFound(err) {
 			return "", apierr.NotFound("not_found", "the activity is not of this course")
@@ -254,7 +249,9 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 	default:
 		return "", apierr.BadRequest("lti_message", "the platform does not handle %s", said.MessageType)
 	}
-	// Someone connected joins the course as what the LMS says they are now.
+	// Someone connected records their course participation; instructors also
+	// join the course's bound team as admins, while learners choose their team
+	// when starting a workspace.
 	err = db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
 		person, err := store.New(tx).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
 		if db.IsNotFound(err) {
@@ -294,8 +291,9 @@ func instructs(roles []string) bool {
 	})
 }
 
-// admit has an account join the course of a launch as what the LMS says
-// they are there. The first instructor admitted makes its team.
+// admit records an account's participation in the course of a launch.
+// Instructors create or update the course and become admins of any shared team
+// bound to it; learners only enroll and choose a team when starting an activity.
 func (c *Canvas) admit(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l Launch, account uuid.UUID) error {
 	u, err := user.Get(ctx, tx, account, false)
 	if err != nil {
@@ -304,85 +302,51 @@ func (c *Canvas) admit(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l
 	if u.Status != "active" {
 		return apierr.Forbidden("account_inactive", "account is not active")
 	}
-	_, err = c.course(ctx, tx, p, l, u.ID)
-	return err
-}
-
-// course is the team of the course of a launch, which the account joins.
-func (c *Canvas) course(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l Launch, account uuid.UUID) (store.CanvasCourse, error) {
 	q := store.New(tx)
-	course, err := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
-	switch {
-	case db.IsNotFound(err) && !l.Teaches:
-		return course, apierr.NotFound("not_found", "the course has no activities of the platform yet")
-	case db.IsNotFound(err):
-		created, err := c.p.Teams.Create(ctx, tx, l.Course, "A course of "+p.Title, account)
-		if err != nil {
-			return course, err
-		}
-		course = store.CanvasCourse{PlatformID: p.ID, ContextID: l.Context, TeamID: created.ID, Title: l.Course, APIID: l.APIID}
-		if err := q.AddCourse(ctx, store.AddCourseParams{
-			PlatformID: p.ID, ContextID: l.Context, TeamID: created.ID, Title: l.Course, APIID: l.APIID,
-		}); err != nil {
-			return course, err
-		}
-		if err := c.d.Audit.Record(ctx, tx, nil, "canvas.course", created.ID.String(), audit.Detail{"title": l.Course}); err != nil {
-			return course, err
-		}
-	case err != nil:
-		return course, err
-	default:
-		if err := q.UpdateCourse(ctx, store.UpdateCourseParams{PlatformID: p.ID, ContextID: l.Context, Title: l.Course, APIID: l.APIID}); err != nil {
-			return course, err
+	course, courseErr := q.GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: l.Context})
+	if db.IsNotFound(courseErr) && !l.Teaches {
+		return apierr.NotFound("not_found", "the course has no activities of the platform yet")
+	}
+	if courseErr != nil && !db.IsNotFound(courseErr) {
+		return courseErr
+	}
+	// Lock the bound team before writing plugin rows to follow platform lock order.
+	var boundTeam *uuid.UUID
+	if courseErr == nil && l.Teaches && course.ActiveTeamID != nil {
+		locked, err := c.p.Teams.Lock(ctx, tx, *course.ActiveTeamID)
+		if err == nil && locked.PersonalUserID == nil {
+			boundTeam = &locked.ID
+		} else if err != nil && !apierr.IsNotFound(err) {
+			return err
 		}
 	}
-	locked, err := c.p.Teams.Lock(ctx, tx, course.TeamID)
-	if err != nil {
-		return course, err
+	if db.IsNotFound(courseErr) {
+		if _, err := q.SaveCourse(ctx, store.SaveCourseParams{
+			PlatformID: p.ID, ContextID: l.Context, Title: l.Course, APIID: l.APIID,
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := q.UpdateCourse(ctx, store.UpdateCourseParams{
+			PlatformID: p.ID, ContextID: l.Context, Title: l.Course, APIID: l.APIID,
+		}); err != nil {
+			return err
+		}
 	}
 	enrolled, err := q.EnrollInCourse(ctx, store.EnrollInCourseParams{
-		PlatformID: p.ID, ContextID: l.Context, Subject: l.Subject, UserID: account, Teaches: l.Teaches,
+		PlatformID: p.ID, ContextID: l.Context, Subject: l.Subject, UserID: u.ID, Teaches: l.Teaches,
 	})
-	if db.IsNotFound(err) || err == nil && enrolled != account {
-		return course, apierr.Conflict("canvas_connected_elsewhere",
+	if db.IsNotFound(err) || err == nil && enrolled != u.ID {
+		return apierr.Conflict("canvas_connected_elsewhere",
 			"this LMS participant has already joined the course under another account")
 	}
 	if err != nil {
-		return course, err
-	}
-	role := "member"
-	if l.Teaches {
-		role = "admin"
-	}
-	if err := c.p.Teams.Join(ctx, tx, locked.ID, account, role); err != nil {
-		return course, err
-	}
-	return course, c.scale(ctx, tx, p, course)
-}
-
-// scale makes a course's quota what its learners add, when the platform says.
-func (c *Canvas) scale(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, course store.CanvasCourse) error {
-	// What a platform kept before a dimension was added is that dimension's default.
-	each := team.DefaultQuota()
-	if err := json.Unmarshal(p.LearnerQuota, &each); err != nil || each.Workspaces == 0 {
 		return err
 	}
-	learners, err := store.New(tx).CountCourseLearners(ctx, store.CountCourseLearnersParams{
-		PlatformID: p.ID, ContextID: course.ContextID,
-	})
-	if err != nil {
-		return err
+	if boundTeam != nil {
+		return c.p.Teams.Join(ctx, tx, *boundTeam, u.ID, "admin")
 	}
-	n := max(learners, 1)
-	quota := team.Quota{
-		Workspaces: each.Workspaces * n, CPUm: each.CPUm * n, MemoryMB: each.MemoryMB * n, StorageMB: each.StorageMB * n,
-		GPU: each.GPU * n, ArchiveMB: each.ArchiveMB * n, BandwidthMbps: each.BandwidthMbps * n,
-		Accelerators: map[string]int64{},
-	}
-	for class, devices := range each.Accelerators {
-		quota.Accelerators[class] = devices * n
-	}
-	return c.p.Teams.SetQuota(ctx, tx, course.TeamID, quota)
+	return nil
 }
 
 func cmpOr(values ...string) string {

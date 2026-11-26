@@ -74,6 +74,19 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
 }
 
+func (s *Workspaces) createFrom(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID,
+	published template.Published, in WorkspaceCreate,
+) (Workspace, error) {
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
+}
+
 // CreateLike creates a stopped workspace as another one is, for a plugin
 // that adds one to a group of them, e.g. a node to a cluster: of the same
 // template revision, whatever its template publishes now or whether it

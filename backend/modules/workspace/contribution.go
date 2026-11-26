@@ -528,6 +528,15 @@ func (s *Workspaces) Create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return s.create(ctx, tx, actor, team, in)
 }
 
+// CreateFrom creates a workspace as Create does, from a published template
+// revision the caller has already authorized for actor.
+func (s *Workspaces) CreateFrom(ctx context.Context, tx *db.Tx, actor *authz.Principal, team uuid.UUID,
+	published template.Published, in WorkspaceCreate,
+) (Workspace, error) {
+	in.TemplateID = published.Template
+	return s.createFrom(ctx, tx, actor, team, published, in)
+}
+
 // Out describes a workspace as the API does.
 func (s *Workspaces) Out(ctx context.Context, tx *db.Tx, ws Workspace) (WorkspaceOut, error) {
 	described, err := s.described(ctx, tx, ws)

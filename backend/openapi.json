@@ -212,6 +212,13 @@
             "minimum": 128,
             "type": "integer"
           },
+          "team_id": {
+            "description": "Shared team to bind to the course so learners may join it and share its quota; null leaves the course unbound.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "template_id": {
             "type": "string"
           },
@@ -236,6 +243,16 @@
           "course": {
             "type": "string"
           },
+          "course_team_id": {
+            "description": "The shared team bound to the course, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "course_team_name": {
+            "type": "string"
+          },
           "cpu_m": {
             "format": "int32",
             "type": "integer"
@@ -248,6 +265,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "manageable_teams": {
+            "description": "Shared teams a teacher of the course may bind to it.",
+            "items": {
+              "$ref": "#/components/schemas/CourseTeamOption"
+            },
+            "type": "array"
           },
           "memory_mb": {
             "format": "int32",
@@ -275,8 +299,12 @@
             "description": "Whether the caller teaches the course and may change it.",
             "type": "boolean"
           },
-          "team_id": {
-            "type": "string"
+          "teams": {
+            "description": "Teams the caller may start the workspace in, including the course's bound team.",
+            "items": {
+              "$ref": "#/components/schemas/ActivityTeam"
+            },
+            "type": "array"
           },
           "template_id": {
             "type": [
@@ -296,7 +324,10 @@
           "id",
           "title",
           "course",
-          "team_id",
+          "course_team_id",
+          "course_team_name",
+          "teams",
+          "manageable_teams",
           "template_id",
           "cpu_m",
           "memory_mb",
@@ -307,6 +338,50 @@
           "teaches",
           "workspace"
         ],
+        "type": "object"
+      },
+      "ActivityTeam": {
+        "additionalProperties": false,
+        "properties": {
+          "course": {
+            "description": "Whether this is the shared team bound to the course by its teachers.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "member": {
+            "description": "Whether the caller can already create workspaces in this team without joining it.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "personal": {
+            "description": "Whether this is the caller's personal team.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "personal",
+          "course",
+          "member"
+        ],
+        "type": "object"
+      },
+      "ActivityWorkspaceIn": {
+        "additionalProperties": false,
+        "properties": {
+          "team_id": {
+            "description": "Team to create the workspace in; defaults to the course's bound team, or the caller's personal team.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "AgentOut": {
@@ -1430,6 +1505,38 @@
         ],
         "type": "object"
       },
+      "CourseTeamIn": {
+        "additionalProperties": false,
+        "properties": {
+          "team_id": {
+            "description": "Shared team to bind to the course; null unbinds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "team_id"
+        ],
+        "type": "object"
+      },
+      "CourseTeamOption": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "Credentials": {
         "additionalProperties": false,
         "properties": {
@@ -1581,6 +1688,20 @@
           },
           "person": {
             "type": "string"
+          },
+          "team_id": {
+            "description": "The shared team currently bound to the course, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "teams": {
+            "description": "Shared teams the teacher administers and may bind to the course.",
+            "items": {
+              "$ref": "#/components/schemas/CourseTeamOption"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1588,7 +1709,9 @@
           "person",
           "connected",
           "authorized",
-          "files"
+          "files",
+          "team_id",
+          "teams"
         ],
         "type": "object"
       },
@@ -4326,10 +4449,6 @@
           "issuer": {
             "type": "string"
           },
-          "learner_quota": {
-            "$ref": "#/components/schemas/Quota",
-            "description": "What each learner adds to their course team's quota."
-          },
           "title": {
             "type": "string"
           }
@@ -4341,7 +4460,6 @@
           "client_id",
           "base_url",
           "api_client_id",
-          "learner_quota",
           "created_at"
         ],
         "type": "object"
@@ -4358,9 +4476,6 @@
             "type": "string",
             "writeOnly": true
           },
-          "learner_quota": {
-            "$ref": "#/components/schemas/Quota"
-          },
           "title": {
             "maxLength": 128,
             "minLength": 1,
@@ -4370,8 +4485,7 @@
         "required": [
           "title",
           "api_client_id",
-          "api_client_secret",
-          "learner_quota"
+          "api_client_secret"
         ],
         "type": "object"
       },
@@ -9995,6 +10109,67 @@
         ]
       }
     },
+    "/v1/canvas/activities/{id}/team": {
+      "put": {
+        "description": "Bind, change, or unbind the shared team associated with the activity's course.",
+        "operationId": "bind_canvas_course_team",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseTeamIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "canvas"
+        ]
+      }
+    },
     "/v1/canvas/activities/{id}/workspace": {
       "post": {
         "operationId": "start_canvas_activity",
@@ -10008,6 +10183,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityWorkspaceIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -10090,7 +10274,7 @@
     },
     "/v1/canvas/connections/{platform_id}/{subject}": {
       "delete": {
-        "description": "Disconnect a person of an LMS from the caller. The caller stays in the courses they joined.",
+        "description": "Disconnect a person of an LMS from the caller. The caller stays in the teams they joined.",
         "operationId": "disconnect_canvas",
         "parameters": [
           {
@@ -10190,7 +10374,7 @@
         ]
       },
       "post": {
-        "description": "Make an activity of the course and answer the LMS with a link to it, signed by the platform.",
+        "description": "Make an activity of the course, optionally binding a shared team to the course, and answer the LMS with a link to it, signed by the platform.",
         "operationId": "place_canvas_activity",
         "parameters": [
           {
@@ -10497,7 +10681,7 @@
     },
     "/v1/canvas/launches/{id}/connect": {
       "post": {
-        "description": "Connect the person a launch names to the caller, who then joins the course; again, it only joins them.",
+        "description": "Connect the person a launch names to the caller and record their course participation.",
         "operationId": "connect_canvas_launch",
         "parameters": [
           {

@@ -151,7 +151,6 @@ func (e *env) connectLMS(l *lms) string {
 	id := added.get("id").(string)
 	set := e.PUT("/v1/canvas/platforms/"+id, admin, map[string]any{
 		"title": "Canvas", "api_client_id": "api-id", "api_client_secret": "api-secret",
-		"learner_quota": map[string]any{"workspaces": 1, "cpu_m": 2000, "memory_mb": 4096, "storage_mb": 4096},
 	})
 	expect(e.t, set.status, http.StatusOK, set.body)
 	return id
@@ -164,8 +163,10 @@ type person struct {
 }
 
 var (
-	teacher = person{"t-1", "Tess Teacher", "tess@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor"}}
-	student = person{"s-1", "Stu Student", "stu@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#Learner"}}
+	teacher  = person{"t-1", "Tess Teacher", "tess@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor"}}
+	ta       = person{"t-2", "Tim TA", "tim@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#TeachingAssistant"}}
+	student  = person{"s-1", "Stu Student", "stu@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#Learner"}}
+	student2 = person{"s-2", "Sam Student", "sam@school.test", []string{"http://purl.imsglobal.org/vocab/lis/v2/membership#Learner"}}
 )
 
 // launch goes through a launch as the browser would: the login, the LMS's
@@ -285,11 +286,20 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	e.bucket()
 	l := e.lms()
 	e.connectLMS(l)
-	template := e.template()
 
-	asTeacher, asStudent := e.user("tess"), e.user("stu")
+	asTeacher, asTA := e.user("tess"), e.user("tim")
+	asStudent, asStudent2 := e.user("stu"), e.user("sam")
 
-	// The teacher places an activity from the course, once connected.
+	// The teacher creates a normal IDEKube shared team and a team-private template.
+	createdTeam := e.POST("/v1/teams", asTeacher, map[string]any{"name": "CS101 Shared"})
+	expect(t, createdTeam.status, http.StatusCreated, createdTeam.body)
+	courseTeam := createdTeam.get("id").(string)
+	initialWorkspacesQuota := createdTeam.get("usage", "quota", "workspaces").(json.Number).String()
+	privateTpl := e.publish(asTeacher, coderTemplate, "team")
+	// Students outside the teacher's team cannot read the private template directly.
+	expect(t, e.GET("/v1/templates/"+privateTpl, asStudent).status, http.StatusNotFound)
+
+	// The teacher places an activity from the course, once connected, and binds courseTeam.
 	id := e.landed(e.launch(l, teacher, "LtiDeepLinkingRequest", map[string]any{"canvas_course_id": "42"}, nil), "/lti/deep-link/")
 	session := "/v1/canvas/deep-links/" + id
 	opened := e.GET(session, nil)
@@ -307,6 +317,8 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	opened = e.GET(session, nil)
 	expect(t, opened.get("connected").(bool), true)
 	expect(t, opened.get("authorized").(bool), false)
+	expect(t, opened.get("team_id"), nil)
+	expect(t, opened.get("teams", 0, "id").(string), courseTeam)
 	expect(t, e.GET(session+"/templates", nil).status, http.StatusOK)
 	expect(t, e.GET(session+"/files", nil).get("code").(string), "lms_unauthorized")
 	// A teacher who declines is told so, and can ask again.
@@ -321,8 +333,14 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	listed := e.GET(session+"/files", nil)
 	expect(t, listed.status, http.StatusOK, listed.body)
 	expect(t, listed.get(1, "path").(string), "labs/lab1.py")
+
+	// A personal team cannot be bound as a course team.
+	expect(t, e.POST(session, nil, map[string]any{
+		"title": "Lab 1", "template_id": privateTpl, "team_id": e.personal(asTeacher), "cpu_m": 500, "memory_mb": 1024, "files": listed.body,
+	}).get("code").(string), "personal_team")
+
 	placed := e.POST(session, nil, map[string]any{
-		"title": "Lab 1", "template_id": template, "cpu_m": 500, "memory_mb": 1024, "files": listed.body,
+		"title": "Lab 1", "template_id": privateTpl, "team_id": courseTeam, "cpu_m": 500, "memory_mb": 1024, "files": listed.body,
 	})
 	expect(t, placed.status, http.StatusOK, placed.body)
 	expect(t, placed.get("return_url").(string), l.URL+"/courses/42/deep_linking_response")
@@ -344,7 +362,12 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	activity := item["custom"].(map[string]any)["activity"].(string)
 	e.work()
 
-	// A student opens it, signs in to the platform and connects.
+	// Another instructor / TA launching from the course automatically joins the bound team as admin.
+	taLaunch := e.landed(e.launch(l, ta, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
+	expect(t, e.POST("/v1/canvas/launches/"+taLaunch+"/connect", asTA, nil).status, http.StatusOK)
+	expect(t, e.GET("/v1/teams/"+courseTeam, asTA).get("my_role").(string), "admin")
+
+	// Student 1 opens the activity and connects, WITHOUT being automatically added to courseTeam.
 	id = e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
 	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusNotFound)
 	launch = e.GET("/v1/canvas/launches/"+id, asStudent)
@@ -353,26 +376,35 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	connected = e.POST("/v1/canvas/launches/"+id+"/connect", asStudent, nil)
 	expect(t, connected.status, http.StatusOK, connected.body)
 	expect(t, connected.get("activity").(string), activity)
+	expect(t, e.GET("/v1/teams/"+courseTeam, asStudent).status, http.StatusNotFound)
+
 	seen := e.GET("/v1/canvas/activities/"+activity, asStudent)
 	expect(t, seen.get("state").(string), "ready", seen.body)
 	expect(t, seen.get("teaches").(bool), false)
-	expect(t, seen.get("workspace"), nil)
-	team := seen.get("team_id").(string)
-	expect(t, e.GET("/v1/teams/"+team, asStudent).get("usage", "quota", "workspaces").(json.Number).String(), "1")
-	started = e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, nil)
-	expect(t, started.status, http.StatusOK, started.body)
-	ws := started.get("workspace", "id").(string)
-	expect(t, started.get("workspace", "cpu_m").(json.Number).String(), "500")
-	expect(t, e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, nil).get("workspace", "id").(string), ws)
-	expect(t, e.POST("/v1/workspaces", asStudent, map[string]any{"name": "mine", "template_id": template, "team_id": team}).get("code").(string),
-		"course_activity_only")
+	expect(t, seen.get("course_team_id").(string), courseTeam)
+	expect(t, seen.get("teams", 0, "id").(string), courseTeam)
+	expect(t, seen.get("teams", 0, "course").(bool), true)
+	expect(t, seen.get("teams", 0, "member").(bool), false)
+	stuPersonal := e.personal(asStudent)
+	expect(t, seen.get("teams", 1, "id").(string), stuPersonal)
+	expect(t, seen.get("teams", 1, "personal").(bool), true)
 
-	// Its sidecar fetches the course files.
+	// Student 1 chooses to open the activity in their OWN personal team (even with the teacher's private template).
+	startedOwn := e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, map[string]any{"team_id": stuPersonal})
+	expect(t, startedOwn.status, http.StatusOK, startedOwn.body)
+	wsOwn := startedOwn.get("workspace", "id").(string)
+	expect(t, startedOwn.get("workspace", "team_id").(string), stuPersonal)
+	expect(t, startedOwn.get("workspace", "cpu_m").(json.Number).String(), "500")
+	// Student 1 still has not joined courseTeam, and the teacher does not see their personal workspace.
+	expect(t, e.GET("/v1/teams/"+courseTeam, asStudent).status, http.StatusNotFound)
+	expect(t, e.GET("/v1/workspaces/"+wsOwn, asTeacher).status, http.StatusNotFound)
+
+	// Its sidecar still fetches the course files into the personal-team workspace.
 	e.reconcile()
-	cfg := e.sidecar(e.local, ws)
+	cfg := e.sidecar(e.local, wsOwn)
 	expect(t, len(cfg.Provision), 1)
 	expect(t, cfg.Provision[0].Dir, "intro-to-programming/lab-1")
-	signed, err := ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: ws, AccessToken: e.accessToken(ws), Blob: cfg.Provision[0].GetFetch().Blob})
+	signed, err := ask[*workerv1.BlobURL](e, e.ctx, e.local, &workerv1.Blob{Workspace: wsOwn, AccessToken: e.accessToken(wsOwn), Blob: cfg.Provision[0].GetFetch().Blob})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,11 +427,36 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	expect(t, contents["labs/lab1.py"], "print('lab 1')\n", contents)
 	expect(t, contents["README.md"], "# Intro\n")
 
-	// The teacher may help in it.
-	expect(t, e.GET("/v1/workspaces/"+ws, asTeacher).status, http.StatusOK)
+	// Student 2 opens the activity and chooses to join the teacher's bound team, sharing its quota.
+	id2 := e.landed(e.launch(l, student2, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
+	expect(t, e.POST("/v1/canvas/launches/"+id2+"/connect", asStudent2, nil).status, http.StatusOK)
+	startedShared := e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent2, map[string]any{"team_id": courseTeam})
+	expect(t, startedShared.status, http.StatusOK, startedShared.body)
+	wsShared := startedShared.get("workspace", "id").(string)
+	expect(t, startedShared.get("workspace", "team_id").(string), courseTeam)
+	expect(t, e.GET("/v1/teams/"+courseTeam, asStudent2).get("my_role").(string), "member")
+	// Quota does NOT auto-scale per learner; the team keeps its native quota, and both teacher and TA can help.
+	expect(t, e.GET("/v1/teams/"+courseTeam, asStudent2).get("usage", "quota", "workspaces").(json.Number).String(), initialWorkspacesQuota)
+	expect(t, e.GET("/v1/workspaces/"+wsShared, asTeacher).status, http.StatusOK)
+	expect(t, e.GET("/v1/workspaces/"+wsShared, asTA).status, http.StatusOK)
+	// No Canvas-special workspace block on the bound team; normal member_quota governs members.
+	publicTpl := e.template()
+	expect(t, e.PATCH("/v1/teams/"+courseTeam, asTeacher, map[string]any{"member_quota": map[string]any{"workspaces": 1}}).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces", asStudent2, map[string]any{"name": "extra", "template_id": publicTpl, "team_id": courseTeam}).get("code").(string),
+		"member_quota_exceeded.workspaces")
+	expect(t, e.PATCH("/v1/teams/"+courseTeam, asTeacher, map[string]any{"member_quota": nil}).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces", asStudent2, map[string]any{"name": "extra", "template_id": publicTpl, "team_id": courseTeam}).status, http.StatusCreated)
+
+	// Deleting the workspace lets Student 1 pick another team (e.g. joining courseTeam) next time.
+	expect(t, e.DELETE("/v1/workspaces/"+wsOwn, asStudent).status, http.StatusNoContent)
+	e.reconcile()
+	restarted := e.POST("/v1/canvas/activities/"+activity+"/workspace", asStudent, map[string]any{"team_id": courseTeam})
+	expect(t, restarted.status, http.StatusOK, restarted.body)
+	expect(t, restarted.get("workspace", "team_id").(string), courseTeam)
+	expect(t, e.GET("/v1/teams/"+courseTeam, asStudent).get("my_role").(string), "member")
 
 	// Connected, the student is let in by the next launch; disconnected,
-	// they stay in the course, and the next launch asks to connect again.
+	// they stay in the teams they joined, and the next launch asks to connect again.
 	id = e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
 	expect(t, e.GET("/v1/canvas/launches/"+id, asStudent).get("activity").(string), activity)
 	connections := e.GET("/v1/canvas/connections", asStudent)
@@ -408,18 +465,25 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	expect(t, e.GET("/v1/canvas/launches/"+id, asStudent).get("connected").(string), "none")
 	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusOK)
 
-	// Another platform account cannot claim a spent launch ID or hijack an already-enrolled LMS student's quota slot.
+	// Another platform account cannot claim a spent launch ID or hijack an already-enrolled LMS student.
 	outsider := e.user("outsider")
 	expect(t, e.POST("/v1/canvas/launches/"+id+"/connect", outsider, nil).get("code").(string), "canvas_connected_elsewhere")
 	freshID := e.landed(e.launch(l, student, "LtiResourceLinkRequest", map[string]any{"activity": activity}, nil), "/lti/launches/")
 	expect(t, e.POST("/v1/canvas/launches/"+freshID+"/connect", outsider, nil).get("code").(string), "canvas_connected_elsewhere")
-	expect(t, e.GET("/v1/teams/"+team, asStudent).get("usage", "quota", "workspaces").(json.Number).String(), "1")
+
+	// A teacher can unbind and rebind the course's team from the activity, and a course with no bound team works on personal teams.
+	unbound := e.PUT("/v1/canvas/activities/"+activity+"/team", asTeacher, map[string]any{"team_id": nil})
+	expect(t, unbound.status, http.StatusOK, unbound.body)
+	expect(t, unbound.get("course_team_id"), nil)
+	rebound := e.PUT("/v1/canvas/activities/"+activity+"/team", asTeacher, map[string]any{"team_id": courseTeam})
+	expect(t, rebound.status, http.StatusOK, rebound.body)
+	expect(t, rebound.get("course_team_id").(string), courseTeam)
 
 	// Underreporting file size in the placement payload cannot bypass MaxFilesMB during bundling.
 	expect(t, e.PATCH("/v1/settings/canvas", e.admin(), map[string]any{"max_files_mb": 1}).status, http.StatusOK)
 	oversizeDL := e.landed(e.launch(l, teacher, "LtiDeepLinkingRequest", map[string]any{"canvas_course_id": "42"}, nil), "/lti/deep-link/")
 	oversizePlaced := e.POST("/v1/canvas/deep-links/"+oversizeDL, nil, map[string]any{
-		"title": "Oversize Lab", "template_id": template, "cpu_m": 500, "memory_mb": 1024,
+		"title": "Oversize Lab", "template_id": privateTpl, "cpu_m": 500, "memory_mb": 1024,
 		"files": []map[string]any{{"id": "big", "path": "big.bin", "size": 0}},
 	})
 	expect(t, oversizePlaced.status, http.StatusOK, oversizePlaced.body)

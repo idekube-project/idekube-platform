@@ -135,22 +135,28 @@ test(
       expect((await admin.get('/v1/canvas/platforms'))[0]?.client_id).toBeTruthy()
     })
 
-    await test.step('the administrator gives it a developer key for files and a quota per learner', async () => {
+    await test.step('the administrator gives it a developer key for files', async () => {
       await ours.getByRole('button', { name: 'Edit' }).first().click()
       const dialog = ours.getByRole('dialog')
       await dialog.getByLabel('Developer key for files (client id)').fill(seed.api_client_id)
       await dialog.getByLabel('Its secret').fill(seed.api_client_secret)
-      await dialog.getByLabel('Workspaces').fill('1')
-      await dialog.getByLabel('CPU').fill('1')
-      await dialog.getByLabel('Memory').fill('2')
-      await dialog.getByLabel('Storage').fill('2')
       await dialog.getByRole('button', { name: 'Save' }).click()
       await ours.getByText('Teachers pick them').waitFor()
       const saved = (await admin.get('/v1/canvas/platforms'))[0]
-      expect([saved.api_client_id, saved.learner_quota.cpu_m]).toEqual([seed.api_client_id, 1000])
+      expect(saved.api_client_id).toBe(seed.api_client_id)
     })
 
-    await test.step('a teacher places an activity with course files in a module', async () => {
+    const teamName = `Course team ${unique()}`
+    const sharedTeam = await admin.post('/v1/teams', { name: teamName })
+    platform.later(async () => {
+      await admin.delete(`/v1/teams/${sharedTeam.id}`)
+    })
+    await admin.post(`/v1/teams/${sharedTeam.id}/members`, {
+      username: teacher.account!,
+      role: 'owner',
+    })
+
+    await test.step('a teacher binds a shared team and places an activity with course files in a module', async () => {
       const { context, page } = await inCanvas(teacher.login, teacher.password)
       await page.goto(`${canvas}/courses/${courseID}/modules`)
       await page.waitForLoadState('networkidle')
@@ -181,7 +187,9 @@ test(
       await connectAs(connecting, teacher.account!)
       await connecting.waitForEvent('close')
       await frame!.getByLabel('Title').fill('Lab 1')
-      await frame!.getByRole('combobox').first().click()
+      await frame!.getByLabel('Course team').click()
+      await frame!.getByRole('option', { name: teamName }).click()
+      await frame!.getByLabel('Template').click()
       await frame!.getByRole('option', { name }).click()
       const [popup] = await Promise.all([
         context.waitForEvent('page'),
@@ -264,16 +272,14 @@ test(
       ).toBe('idekube')
     })
 
-    await test.step('the course is a team whose quota follows its learners', async () => {
+    await test.step('the course uses the bound team and adds the student who chose it', async () => {
       const team = psql(`select c.team_id from canvas_courses c where c.title = '${course.name}'`)
+      expect(team).toBe(sharedTeam.id)
       const members = psql(
         `select string_agg(u.username || ':' || m.role, ',' order by m.role) from team_members m join users u on u.id = m.user_id where m.team_id = '${team}'`,
       )
       expect(members).toMatch(/student[^,]*:member/)
       expect(members).toMatch(/teacher[^,]*:(owner|admin)/)
-      // One learner: the platform's quota per learner, once.
-      const quota = (await admin.get(`/v1/teams/${team}`)).usage.quota
-      expect([quota.cpu_m, quota.workspaces]).toEqual([1000, 1])
     })
   },
 )
