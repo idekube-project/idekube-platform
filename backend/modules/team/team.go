@@ -297,6 +297,73 @@ func (t *Teams) quota(ctx context.Context, q db.DBTX, team store.Team) (Quota, e
 // set tells whether a JSON column holds a value.
 func set(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
+func toInt32Ptr(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	n := int32(*v)
+	return &n
+}
+
+func toIntPtr(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+// TeamLimit is how many shared teams an account may own and where that limit comes from.
+type TeamLimit struct {
+	Owned  int64  `json:"owned" doc:"Shared teams the account currently owns."`
+	Limit  int    `json:"limit" doc:"Shared teams the account may own; administrators are not limited."`
+	Source string `json:"source" enum:"custom,plan,default" doc:"Where the limit comes from: custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting)."`
+	Custom *int   `json:"custom" nullable:"true" doc:"The personal team's own override; null inherits its plan or the platform default."`
+}
+
+// resolveMaxOwnedTeams resolves an account's shared-team limit in order:
+// personal team override -> assigned plan -> default personal plan -> platform setting.
+func resolveMaxOwnedTeams(book plans, custom *int32, planID *uuid.UUID, fallback int) (int, string) {
+	if custom != nil {
+		return int(*custom), "custom"
+	}
+	if planID != nil {
+		if p := book.byID[*planID]; p != nil && p.MaxOwnedTeams != nil {
+			return int(*p.MaxOwnedTeams), "plan"
+		}
+	}
+	if p := book.byDefault["personal"]; p != nil && p.MaxOwnedTeams != nil {
+		return int(*p.MaxOwnedTeams), "plan"
+	}
+	return fallback, "default"
+}
+
+func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.Team) (int, string, error) {
+	book, err := t.plans(ctx, q)
+	if err != nil {
+		return 0, "", err
+	}
+	limit, source := resolveMaxOwnedTeams(book, personal.MaxOwnedTeams, personal.PlanID, Section.Of(t.d.Settings).MaxOwnedTeams)
+	return limit, source, nil
+}
+
+// effectiveMaxOwnedTeams resolves the shared-team ownership limit for userID via their personal team.
+func (t *Teams) effectiveMaxOwnedTeams(ctx context.Context, q db.DBTX, userID uuid.UUID) (int, string, error) {
+	personal, err := store.New(q).PersonalTeam(ctx, &userID)
+	if db.IsNotFound(err) {
+		book, perr := t.plans(ctx, q)
+		if perr != nil {
+			return 0, "", perr
+		}
+		limit, source := resolveMaxOwnedTeams(book, nil, nil, Section.Of(t.d.Settings).MaxOwnedTeams)
+		return limit, source, nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return t.maxOwnedTeamsOf(ctx, q, personal)
+}
+
 // Delta is extra use of one quota dimension.
 type Delta struct {
 	Dimension string
@@ -418,6 +485,7 @@ func save(ctx context.Context, tx *db.Tx, team store.Team) (store.Team, error) {
 	return store.New(tx).UpdateTeam(ctx, store.UpdateTeamParams{
 		ID: team.ID, Name: team.Name, Description: team.Description, Quota: team.Quota,
 		CreditPolicy: team.CreditPolicy, Status: team.Status, MemberQuota: team.MemberQuota,
+		MaxOwnedTeams: team.MaxOwnedTeams,
 	})
 }
 
@@ -541,6 +609,7 @@ func (t *Teams) Module() *module.Module {
 			return Public{
 				Prices: t.PriceList(), CreditEnforced: BillingSection.Of(t.d.Settings).Enforce,
 				InviteByEmail: t.d.Notices.Mailed(invitedKind),
+				MaxOwnedTeams: Section.Of(t.d.Settings).MaxOwnedTeams,
 			}, nil
 		}),
 		Permissions: permissions,
@@ -573,6 +642,7 @@ type Public struct {
 	Prices         map[string]float64 `json:"prices" doc:"Credits per unit of each quota dimension and hour."`
 	CreditEnforced bool               `json:"credit_enforced" doc:"Whether teams without credit cannot run compute."`
 	InviteByEmail  bool               `json:"invite_by_email" doc:"Whether people are invited to teams by address: only while invitations are sent by email."`
+	MaxOwnedTeams  int                `json:"max_owned_teams" doc:"Default shared teams one account may own unless overridden by a plan or personal team."`
 }
 
 // Belonging is the team a resource belongs to, as lists show it.

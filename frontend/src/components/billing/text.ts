@@ -15,6 +15,8 @@ export function useBillingText() {
           ...(q.gpu ? [t('billing.gpus', { n: q.gpu })] : []),
         ].join(' · ')
       : t('billing.platformDefault')
+  const teamLimit = (n: number | null | undefined) =>
+    n != null ? t('billing.maxTeams', { n }) : ''
   const policy = (p: Schemas['Policy'] | null | undefined) =>
     p
       ? [
@@ -26,11 +28,16 @@ export function useBillingText() {
           ),
         ].join(' · ') || t('billing.noAllowance')
       : t('billing.platformDefault')
-  const asked = (r: Schemas['RequestOut']) =>
-    r.kind === 'plan'
-      ? t('billing.askedPlan', { plan: r.plan_name ?? '—' })
-      : r.kind === 'credits'
-        ? t('billing.askedCredits', { n: credits(r.credits, locale.value) })
-        : t('billing.askedQuota', { quota: quota(r.quota) })
-  return { quota, policy, asked }
+  const asked = (r: Schemas['RequestOut']) => {
+    if (r.kind === 'plan') return t('billing.askedPlan', { plan: r.plan_name ?? '—' })
+    if (r.kind === 'credits')
+      return t('billing.askedCredits', { n: credits(r.credits, locale.value) })
+    if (r.quota && r.max_owned_teams != null)
+      return t('billing.askedQuota', {
+        quota: `${quota(r.quota)} · ${teamLimit(r.max_owned_teams)}`,
+      })
+    if (r.max_owned_teams != null) return t('billing.askedMaxTeams', { n: r.max_owned_teams })
+    return t('billing.askedQuota', { quota: quota(r.quota) })
+  }
+  return { quota, teamLimit, policy, asked }
 }

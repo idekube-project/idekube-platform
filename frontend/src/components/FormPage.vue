@@ -16,6 +16,7 @@ const props = defineProps<{
   ready: boolean
   dirty: boolean
   loading: boolean
+  disabled?: boolean
   error?: unknown
 }>()
 defineEmits<{ submit: [] }>()
@@ -61,7 +62,7 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
     <aside class="border-border bg-card space-y-5 rounded-xl border p-5 lg:sticky lg:top-20">
       <slot name="aside" />
       <div class="flex flex-col gap-2">
-        <Button type="submit" :loading>{{ action }}</Button>
+        <Button type="submit" :loading :disabled>{{ action }}</Button>
         <Button variant="outline" :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
       </div>
     </aside>

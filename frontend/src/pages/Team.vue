@@ -191,6 +191,7 @@ const grant = useAction(
 
 const settings = reactive({ name: '', description: '' })
 const quota = ref<ResourceValues>({})
+const maxOwnedTeams = ref<number | null>(null)
 // Devices per class, within gpu; a class without a number is limited by gpu alone.
 const tierLimits = ref<Record<string, number | null>>({})
 const policy = ref<Record<string, unknown>>({})
@@ -206,10 +207,17 @@ watch(
     if (!value) return
     Object.assign(settings, { name: value.name, description: value.description })
     quota.value = { ...value.usage.quota }
+    maxOwnedTeams.value = value.team_limit?.limit ?? null
     tierLimits.value = { ...value.usage.quota.accelerators }
     policy.value = clone(value.credit.policy)
   },
   { immediate: true },
+)
+watch(
+  () => team.value?.team_limit?.limit,
+  (limit) => {
+    if (limit != null) maxOwnedTeams.value = limit
+  },
 )
 const update = useAction(
   (body: Schemas['TeamUpdate']) => unwrap(api.PATCH('/v1/teams/{team_id}', { ...path, body })),
@@ -295,9 +303,21 @@ const breakdown = (detail: Record<string, number>) =>
     <TabPanels v-model="active" :label="t('team.sections')" :tabs>
       <template #overview>
         <div class="grid gap-5 lg:grid-cols-2">
-          <section class="border-border bg-card rounded-xl border p-5">
-            <h3 class="mb-4 font-semibold">{{ t('usage.title') }}</h3>
-            <UsageMeters :usage="team.usage" />
+          <section class="border-border bg-card space-y-4 rounded-xl border p-5">
+            <h3 class="font-semibold">{{ t('usage.title') }}</h3>
+            <UsageMeters :usage="team.usage" :team-limit="team.team_limit" />
+            <p
+              v-if="team.team_limit && team.team_limit.owned > team.team_limit.limit"
+              class="text-warning text-xs"
+              role="status"
+            >
+              {{
+                t('team.ownedTeamsOverLimit', {
+                  owned: team.team_limit.owned,
+                  limit: team.team_limit.limit,
+                })
+              }}
+            </p>
           </section>
           <section class="border-border bg-card space-y-4 rounded-xl border p-5">
             <div class="flex items-baseline justify-between gap-4">
@@ -496,6 +516,34 @@ const breakdown = (detail: Record<string, number>) =>
               @save="(limits) => update.mutate({ member_quota: limits })"
             />
           </section>
+
+          <form
+            v-if="can('team:manage') && team.personal && team.team_limit"
+            class="border-border bg-card space-y-4 rounded-xl border p-5"
+            @submit.prevent="update.mutate({ max_owned_teams: maxOwnedTeams })"
+          >
+            <div class="space-y-1">
+              <h3 class="font-semibold">{{ t('team.ownedTeams') }}</h3>
+              <p class="text-muted-foreground">
+                {{ t(`team.ownedTeamsSource.${team.team_limit.source}`) }}
+                ({{ team.team_limit.owned }} / {{ team.team_limit.limit }})
+              </p>
+            </div>
+            <FormField :label="t('billing.maxOwnedTeams')" :hint="t('team.ownedTeamsLowerHint')">
+              <Input v-model="maxOwnedTeams" type="number" min="0" step="1" required />
+            </FormField>
+            <div class="flex gap-2">
+              <Button type="submit" :loading="update.isPending.value">{{
+                t('common.save')
+              }}</Button>
+              <Button
+                v-if="team.team_limit.custom != null"
+                variant="outline"
+                @click="update.mutate({ max_owned_teams: null })"
+                >{{ t('team.ownedTeamsUseInherited') }}</Button
+              >
+            </div>
+          </form>
 
           <form
             v-if="can('team:manage')"

@@ -55,15 +55,15 @@ Allowances and limits form the **credit policy**. `billing.personal_policy` and 
 
 ## Plans
 
-A plan is a preset of a [quota](quotas.md) and a credit policy, which billing administrators (`billing:manage`, held by the `billing_admin` and `admin` roles) make on the **Billing** page. A plan that sets no quota or no policy leaves it to the platform's default for the team's kind.
+A plan is a preset of a [quota](quotas.md), a credit policy and (for personal or general plans) an optional limit on how many shared teams an account may own (`max_owned_teams`), which billing administrators (`billing:manage`, held by the `billing_admin` and `admin` roles) make on the **Billing** page. A plan that leaves any of these unset inherits the default for the team's kind.
 
-A team has, in this order: its own quota or policy, set with `team:manage`; that of the plan it was given; that of the plan that is the default of its kind, personal or shared; the platform's `teams.personal_quota` and `teams.team_quota`, and `billing.personal_policy` and `billing.team_policy`. One plan at most is the default of each kind, so that every new account, or every new course team, starts with it without anyone giving it. Changing a plan changes what every team that has it has at once.
+A team has, in this order: its own quota or policy, set with `team:manage`; that of the plan it was given; that of the plan that is the default of its kind, personal or shared; the platform's `teams.personal_quota` and `teams.team_quota`, and `billing.personal_policy` and `billing.team_policy`. For an account's shared-team limit, the order on its personal team is: its own `max_owned_teams` override (`team:manage`); that of its assigned plan; that of the default `personal` plan; and finally the platform setting `teams.max_owned_teams`. One plan at most is the default of each kind, so that every new account, or every new course team, starts with it without anyone giving it. Changing a plan changes what every team that has it has at once.
 
 Billing administrators give a team a plan on its Credits tab, or with `PUT /v1/teams/{team_id}/plan`. A plan given to teams cannot be deleted until they have another.
 
 ## Requests
 
-Admins of a team ask for more on its Credits tab: another plan, a quota of its own, or credits, saying why. A team has one request waiting at a time. Billing administrators are told, decide on the **Requests** tab of the Billing page, and may say why; approved, the team has what it asked for in the same step, and whoever asked is told either way. Whoever asked, or an admin of the team, may withdraw a request still waiting.
+Admins of a team ask for more on its Credits tab: another plan, a quota of its own (including a higher `max_owned_teams` limit on a personal team), or credits, saying why. A team has one request waiting at a time. Billing administrators are told, decide on the **Requests** tab of the Billing page, and may say why; approved, the team has what it asked for in the same step, and whoever asked is told either way. Whoever asked, or an admin of the team, may withdraw a request still waiting.
 
 | Endpoint | |
 |---|---|

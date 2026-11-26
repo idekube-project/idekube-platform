@@ -3513,6 +3513,11 @@
                 "description": "Whether people are invited to teams by address: only while invitations are sent by email.",
                 "type": "boolean"
               },
+              "max_owned_teams": {
+                "description": "Default shared teams one account may own unless overridden by a plan or personal team.",
+                "format": "int64",
+                "type": "integer"
+              },
               "prices": {
                 "additionalProperties": {
                   "format": "double",
@@ -3525,7 +3530,8 @@
             "required": [
               "prices",
               "credit_enforced",
-              "invite_by_email"
+              "invite_by_email",
+              "max_owned_teams"
             ],
             "type": "object"
           },
@@ -4293,6 +4299,15 @@
             "maxLength": 1024,
             "type": "string"
           },
+          "max_owned_teams": {
+            "description": "Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -4333,6 +4348,14 @@
           "id": {
             "type": "string"
           },
+          "max_owned_teams": {
+            "description": "Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -4351,6 +4374,7 @@
           "description",
           "quota",
           "credit_policy",
+          "max_owned_teams",
           "default_for",
           "teams",
           "created_at"
@@ -4830,6 +4854,15 @@
             ],
             "type": "string"
           },
+          "max_owned_teams": {
+            "description": "Shared teams the account may own, asked for on a personal team with kind quota.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "plan_id": {
             "description": "The plan asked for, with kind plan.",
             "type": "string"
@@ -4881,6 +4914,14 @@
               "credits"
             ],
             "type": "string"
+          },
+          "max_owned_teams": {
+            "description": "Shared teams the account asked to own, with kind quota.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "note": {
             "description": "What whoever decided said.",
@@ -4937,6 +4978,7 @@
           "plan_id",
           "plan_name",
           "quota",
+          "max_owned_teams",
           "credits",
           "reason",
           "status",
@@ -6062,6 +6104,10 @@
             "$ref": "#/components/schemas/PlanRef",
             "description": "The team's plan: the one it was given, or the default of its kind; null when it has none."
           },
+          "team_limit": {
+            "$ref": "#/components/schemas/TeamLimit",
+            "description": "For personal teams: how many shared teams its owner has and may create; null for shared teams."
+          },
           "usage": {
             "$ref": "#/components/schemas/Usage"
           }
@@ -6072,6 +6118,7 @@
           "custom_quota",
           "plan",
           "member_quota",
+          "team_limit",
           "id",
           "name",
           "description",
@@ -6079,6 +6126,45 @@
           "my_role",
           "members",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "TeamLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "custom": {
+            "description": "The personal team's own override; null inherits its plan or the platform default.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Shared teams the account may own; administrators are not limited.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "owned": {
+            "description": "Shared teams the account currently owns.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "description": "Where the limit comes from: custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).",
+            "enum": [
+              "custom",
+              "plan",
+              "default"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "owned",
+          "limit",
+          "source",
+          "custom"
         ],
         "type": "object"
       },
@@ -6148,6 +6234,15 @@
             "maxLength": 1024,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "max_owned_teams": {
+            "description": "Requires team:manage, personal teams only; null returns to its plan or the platform default.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },

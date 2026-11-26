@@ -158,6 +158,7 @@ type Team struct {
 	MemberQuota    json.RawMessage
 	PlanID         *uuid.UUID
 	BalanceMillis  int64
+	MaxOwnedTeams  *int32
 }
 
 type TeamInvitation struct {
@@ -181,14 +182,15 @@ type TeamMember struct {
 }
 
 type TeamPlan struct {
-	ID           uuid.UUID
-	Name         string
-	Description  string
-	Quota        json.RawMessage
-	CreditPolicy json.RawMessage
-	DefaultFor   *string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID            uuid.UUID
+	Name          string
+	Description   string
+	Quota         json.RawMessage
+	CreditPolicy  json.RawMessage
+	DefaultFor    *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	MaxOwnedTeams *int32
 }
 
 type TeamRequest struct {
@@ -207,6 +209,7 @@ type TeamRequest struct {
 	Note            string
 	CreatedAt       time.Time
 	DecidedAt       *time.Time
+	MaxOwnedTeams   *int32
 }
 
 type Template struct {

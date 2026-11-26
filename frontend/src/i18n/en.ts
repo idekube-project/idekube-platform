@@ -147,6 +147,13 @@ export default {
     workspaces: '{n} workspace | {n} workspaces',
     disk: '{size} of disk',
     gpus: '{n} GPU | {n} GPUs',
+    maxTeams: '{n} shared team | {n} shared teams',
+    maxOwnedTeams: 'Max owned shared teams',
+    maxTeamsPlaceholder: 'Platform default ({n})',
+    maxTeamsHint:
+      'For personal teams on this plan; empty inherits the default personal plan or platform setting.',
+    maxOwnedTeamsRequestHint:
+      'Currently {owned} owned out of {limit}. Leave unchanged to ask only for compute or storage.',
     allowance: { day: '{n} a day', week: '{n} a week', month: '{n} a month' },
     limit: { day: 'at most {n} a day', week: 'at most {n} a week', month: 'at most {n} a month' },
     planIs: 'Plan {name}',
@@ -167,6 +174,7 @@ export default {
     askedPlan: 'Plan {plan}',
     askedCredits: '{n} credits',
     askedQuota: 'Quota: {quota}',
+    askedMaxTeams: 'Max shared teams: {n}',
     team: 'Team',
     when: 'Asked',
     all: 'All',
@@ -236,8 +244,24 @@ export default {
     memory_mb: 'Memory',
     storage_mb: 'Storage',
     gpu: 'GPU',
+    teams: 'Owned teams',
     available: '{amount} available',
     shm_mb: 'Shared memory',
+  },
+  crop: {
+    zoom: 'Zoom',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    reset: 'Reset crop',
+    dragHint: 'Drag to reposition, scroll or slide to zoom.',
+    preview: 'Preview',
+    square: 'Square',
+    compact: 'Sidebar',
+    circle: 'Round',
+    uploadOriginal: 'Upload original SVG',
+    svgHint: 'Save keeps a raster 512×512 crop, or upload the original SVG vector directly.',
+    loadFailed: 'Could not read this image.',
+    exportFailed: 'Could not export the cropped image.',
   },
   usage: {
     title: 'Quota usage',
@@ -872,6 +896,20 @@ export default {
     quota: 'Quota',
     quotaDefault: 'The team follows the platform default.',
     quotaCustom: 'The team has its own quota.',
+    ownedTeams: 'Owned shared teams',
+    ownedTeamsSource: {
+      custom: 'This account has a custom limit.',
+      plan: 'Inherited from its plan.',
+      default: 'Follows the platform default.',
+    },
+    ownedTeamsLowerHint:
+      'Lowering the limit keeps existing teams intact; it only prevents creating new ones.',
+    ownedTeamsOverLimit:
+      'This account currently owns {owned} shared teams, above its limit of {limit}. Existing teams stay active, but no new team can be created until the count is below the limit or the limit is raised.',
+    ownedTeamsAtLimit:
+      'You already own {owned} of {limit} shared teams. Delete a team or ask for a higher limit to create another.',
+    ownedTeamsUseInherited: 'Use plan or platform default',
+    requestHigherLimit: 'Request a higher limit',
     policy: 'Credit policy',
     policyHint:
       'Allowances are granted at the start of every period; limits cap spending per period.',

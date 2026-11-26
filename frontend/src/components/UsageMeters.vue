@@ -6,7 +6,11 @@ import Meter from '@/components/common/Meter.vue'
 import { useAccelerators } from '@/composables/accelerators'
 import { cores, size } from '@/lib/format'
 
-const props = defineProps<{ usage: Schemas['Usage']; only?: readonly (keyof Schemas['Quota'])[] }>()
+const props = defineProps<{
+  usage: Schemas['Usage']
+  only?: readonly (keyof Schemas['Quota'])[]
+  teamLimit?: Schemas['TeamLimit'] | null
+}>()
 const { t, locale } = useI18n()
 const { title } = useAccelerators()
 
@@ -68,6 +72,13 @@ const shown = computed(() =>
       :used="tier.used"
       :limit="tier.limit"
       :text="`${tier.used} / ${tier.limit}`"
+    />
+    <Meter
+      v-if="teamLimit && !only"
+      :label="t('resources.teams')"
+      :used="teamLimit.owned"
+      :limit="teamLimit.limit"
+      :text="`${teamLimit.owned} / ${teamLimit.limit}`"
     />
   </div>
 </template>

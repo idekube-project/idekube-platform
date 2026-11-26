@@ -34,6 +34,7 @@ func TestPlanCacheKeepsTransactionReadsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	execMigration(t, pool, "00005_plans.sql")
+	execMigration(t, pool, "00007_max_owned_teams.sql")
 	row, err := store.New(pool).CreatePlan(t.Context(), store.CreatePlanParams{Name: "committed"})
 	if err != nil {
 		t.Fatal(err)

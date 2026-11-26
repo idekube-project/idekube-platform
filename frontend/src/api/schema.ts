@@ -4064,6 +4064,11 @@ export interface components {
                 credit_enforced: boolean;
                 /** @description Whether people are invited to teams by address: only while invitations are sent by email. */
                 invite_by_email: boolean;
+                /**
+                 * Format: int64
+                 * @description Default shared teams one account may own unless overridden by a plan or personal team.
+                 */
+                max_owned_teams: number;
                 /** @description Credits per unit of each quota dimension and hour. */
                 prices: {
                     [key: string]: number;
@@ -4271,6 +4276,11 @@ export interface components {
              */
             default_for?: "personal" | "shared" | "";
             description?: string;
+            /**
+             * Format: int64
+             * @description Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting.
+             */
+            max_owned_teams?: number | null;
             name: string;
             /** @description Left out, leaves the quota to the platform's default for the team's kind. */
             quota?: components["schemas"]["Quota"];
@@ -4286,6 +4296,11 @@ export interface components {
             default_for: "personal" | "shared" | "";
             description: string;
             id: string;
+            /**
+             * Format: int64
+             * @description Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting.
+             */
+            max_owned_teams: number | null;
             name: string;
             quota: components["schemas"]["Quota"];
             /**
@@ -4460,6 +4475,11 @@ export interface components {
             credits?: number;
             /** @enum {string} */
             kind: "plan" | "quota" | "credits";
+            /**
+             * Format: int64
+             * @description Shared teams the account may own, asked for on a personal team with kind quota.
+             */
+            max_owned_teams?: number | null;
             /** @description The plan asked for, with kind plan. */
             plan_id?: string;
             /** @description The quota asked for, with kind quota. */
@@ -4477,6 +4497,11 @@ export interface components {
             id: string;
             /** @enum {string} */
             kind: "plan" | "quota" | "credits";
+            /**
+             * Format: int64
+             * @description Shared teams the account asked to own, with kind quota.
+             */
+            max_owned_teams: number | null;
             /** @description What whoever decided said. */
             note: string;
             plan_id: string | null;
@@ -4846,7 +4871,31 @@ export interface components {
             personal: boolean;
             /** @description The team's plan: the one it was given, or the default of its kind; null when it has none. */
             plan: components["schemas"]["PlanRef"];
+            /** @description For personal teams: how many shared teams its owner has and may create; null for shared teams. */
+            team_limit: components["schemas"]["TeamLimit"];
             usage: components["schemas"]["Usage"];
+        };
+        TeamLimit: {
+            /**
+             * Format: int64
+             * @description The personal team's own override; null inherits its plan or the platform default.
+             */
+            custom: number | null;
+            /**
+             * Format: int64
+             * @description Shared teams the account may own; administrators are not limited.
+             */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Shared teams the account currently owns.
+             */
+            owned: number;
+            /**
+             * @description Where the limit comes from: custom (on the personal team), plan (its assigned or default personal plan), or default (the platform setting).
+             * @enum {string}
+             */
+            source: "custom" | "plan" | "default";
         };
         TeamOut: {
             /** Format: date-time */
@@ -4867,6 +4916,11 @@ export interface components {
             /** @description Requires team:manage; null returns to the platform default. */
             credit_policy?: components["schemas"]["Policy"] | null;
             description?: string | null;
+            /**
+             * Format: int64
+             * @description Requires team:manage, personal teams only; null returns to its plan or the platform default.
+             */
+            max_owned_teams?: number | null;
             /** @description What each member who is not an admin may make; null limits nobody. */
             member_quota?: components["schemas"]["Limits"] | null;
             name?: string | null;
@@ -15318,6 +15372,7 @@ export const shareInAccessValues: ReadonlyArray<FlattenedDeepRequired<components
 export const shareOutAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ShareOut"]["access"]> = ["ro", "rw"];
 export const teamBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamBatch"]["action"]> = ["delete"];
 export const teamDetailMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamDetail"]["my_role"]> = ["owner", "admin", "member", "viewer"];
+export const teamLimitSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamLimit"]["source"]> = ["custom", "plan", "default"];
 export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TeamOut"]["my_role"]> = ["owner", "admin", "member", "viewer"];
 export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateBatch"]["action"]> = ["enable", "disable", "delete"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];

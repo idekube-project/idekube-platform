@@ -276,3 +276,77 @@ func TestTeams_AsksForMoreAndBillingAdministratorDecides(t *testing.T) {
 	expect(t, e.POST("/v1/requests/"+last.get("id").(string)+"/withdraw", alice, nil).get("status"), any("withdrawn"))
 	expect(t, num(e.GET("/v1/teams/"+personal+"/requests", alice).get("total")), 4)
 }
+
+func TestTeams_MaxOwnedTeamsInPlansRequestsAndGracefulLowering(t *testing.T) {
+	extended(t)
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+
+	// Default comes from teams.max_owned_teams setting (3 -> lowered to 1).
+	e.configure("teams", team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 1})
+	expect(t, num(e.GET("/v1/meta", nil).get("team", "max_owned_teams")), 1)
+	detail := e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(detail.get("team_limit", "owned")), 0)
+	expect(t, num(detail.get("team_limit", "limit")), 1)
+	expect(t, detail.get("team_limit", "source"), any("default"))
+
+	// Create 1 team, then 2nd is blocked.
+	first := e.POST("/v1/teams", alice, map[string]any{"name": "alpha"})
+	expect(t, first.status, http.StatusCreated, first.body)
+	expect(t, e.GET("/v1/teams/"+first.get("id").(string), alice).get("team_limit"), nil)
+	blocked := e.POST("/v1/teams", alice, map[string]any{"name": "beta"})
+	expect(t, blocked.status, http.StatusUnprocessableEntity, blocked.body)
+	expect(t, blocked.get("code"), any("quota_exceeded.teams"))
+
+	// A plan with max_owned_teams raises the limit for accounts on that plan.
+	pro := e.POST("/v1/plans", admin, map[string]any{
+		"name": "team-builder", "max_owned_teams": 3,
+	})
+	expect(t, pro.status, http.StatusCreated, pro.body)
+	expect(t, num(pro.get("max_owned_teams")), 3)
+	expect(t, e.PUT("/v1/teams/"+personal+"/plan", admin, map[string]any{"plan_id": pro.get("id")}).status, http.StatusOK)
+	detail = e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(detail.get("team_limit", "limit")), 3)
+	expect(t, detail.get("team_limit", "source"), any("plan"))
+
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "beta"}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "gamma"}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "delta"}).get("code"), any("quota_exceeded.teams"))
+
+	// Lowering the limit below owned (3 -> 1) keeps all 3 existing teams intact and only prevents creating a 4th.
+	expect(t, e.PUT("/v1/plans/"+pro.get("id").(string), admin, map[string]any{
+		"name": "team-builder", "max_owned_teams": 1,
+	}).status, http.StatusOK)
+	detail = e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(detail.get("team_limit", "owned")), 3)
+	expect(t, num(detail.get("team_limit", "limit")), 1)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "delta"}).get("code"), any("quota_exceeded.teams"))
+	// Existing shared teams are still listed and active.
+	expect(t, num(e.GET("/v1/teams", alice).get("total")), 4)
+
+	// User requests higher max_owned_teams via personal team's quota request; shared team cannot.
+	expect(t, e.POST("/v1/teams/"+first.get("id").(string)+"/requests", alice, map[string]any{
+		"kind": "quota", "max_owned_teams": 5, "reason": "wrong team",
+	}).status, http.StatusUnprocessableEntity)
+	req := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
+		"kind": "quota", "max_owned_teams": 4, "reason": "need a fourth team",
+	})
+	expect(t, req.status, http.StatusCreated, req.body)
+	expect(t, num(req.get("max_owned_teams")), 4)
+	expect(t, e.POST("/v1/requests/"+req.get("id").(string)+"/approve", admin, map[string]any{"note": "ok"}).status, http.StatusOK)
+
+	detail = e.GET("/v1/teams/"+personal, alice)
+	expect(t, num(detail.get("team_limit", "limit")), 4)
+	expect(t, detail.get("team_limit", "source"), any("custom"))
+	expect(t, num(detail.get("team_limit", "custom")), 4)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "delta"}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/teams", alice, map[string]any{"name": "epsilon"}).get("code"), any("quota_exceeded.teams"))
+
+	// Admin can clear custom override back to plan/default via PATCH.
+	cleared := e.PATCH("/v1/teams/"+personal, admin, map[string]any{"max_owned_teams": nil})
+	expect(t, cleared.status, http.StatusOK, cleared.body)
+	expect(t, cleared.get("team_limit", "custom"), nil)
+	expect(t, cleared.get("team_limit", "source"), any("plan"))
+	expect(t, num(cleared.get("team_limit", "limit")), 1)
+}

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useQuery } from '@tanstack/vue-query'
 import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
+import { metaQuery } from '@/api/query'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -18,6 +20,7 @@ const open = defineModel<boolean>('open', { required: true })
 // The plan edited; none makes one.
 const props = defineProps<{ plan?: Plan }>()
 const { t } = useI18n()
+const { data: meta } = useQuery(metaQuery)
 const policyText = useSettingsText().fieldText(() => 'billing')
 
 const blankQuota = (): ResourceValues => ({
@@ -32,6 +35,7 @@ const form = reactive({
   name: '',
   description: '',
   default_for: '' as Plan['default_for'],
+  max_owned_teams: null as number | null,
   hasQuota: false,
   quota: blankQuota(),
   hasPolicy: false,
@@ -44,16 +48,23 @@ watch(open, (now) => {
     name: p?.name ?? '',
     description: p?.description ?? '',
     default_for: p?.default_for ?? '',
+    max_owned_teams: p?.max_owned_teams ?? null,
     hasQuota: !!p?.quota,
     quota: p?.quota ? { ...p.quota } : blankQuota(),
     hasPolicy: !!p?.credit_policy,
     policy: structuredClone(p?.credit_policy ?? { allowances: [], limits: [] }),
   })
 })
-const body = computed(() => ({
+const body = computed<Schemas['PlanIn']>(() => ({
   name: form.name,
   description: form.description,
   default_for: form.default_for,
+  max_owned_teams:
+    form.default_for === 'shared'
+      ? null
+      : typeof form.max_owned_teams === 'number' && Number.isFinite(form.max_owned_teams)
+        ? form.max_owned_teams
+        : null,
   ...(form.hasQuota && { quota: { ...form.quota, accelerators: {} } as Schemas['Quota'] }),
   ...(form.hasPolicy && { credit_policy: form.policy as Schemas['Policy'] }),
 }))
@@ -97,6 +108,19 @@ const save = useAction(
           { value: 'personal', label: t('billing.defaultPersonal') },
           { value: 'shared', label: t('billing.defaultShared') },
         ]"
+      />
+    </FormField>
+    <FormField
+      v-if="form.default_for !== 'shared'"
+      :label="t('billing.maxOwnedTeams')"
+      :hint="t('billing.maxTeamsHint')"
+    >
+      <Input
+        v-model="form.max_owned_teams"
+        type="number"
+        min="0"
+        step="1"
+        :placeholder="t('billing.maxTeamsPlaceholder', { n: meta?.team.max_owned_teams ?? 3 })"
       />
     </FormField>
     <label class="flex items-center justify-between gap-4">

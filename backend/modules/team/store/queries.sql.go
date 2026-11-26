@@ -107,7 +107,7 @@ func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
 }
 
 const allPlans = `-- name: AllPlans :many
-SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at FROM team_plans
+SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams FROM team_plans
 `
 
 func (q *Queries) AllPlans(ctx context.Context) ([]TeamPlan, error) {
@@ -128,6 +128,7 @@ func (q *Queries) AllPlans(ctx context.Context) ([]TeamPlan, error) {
 			&i.DefaultFor,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MaxOwnedTeams,
 		); err != nil {
 			return nil, err
 		}
@@ -230,7 +231,7 @@ func (q *Queries) ChargeUsage(ctx context.Context, arg ChargeUsageParams) error 
 }
 
 const claimMetering = `-- name: ClaimMetering :many
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis FROM teams
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams
 WHERE metered_at <= now() - make_interval(secs => $1::float8)
 ORDER BY metered_at
 LIMIT $2
@@ -267,6 +268,7 @@ func (q *Queries) ClaimMetering(ctx context.Context, arg ClaimMeteringParams) ([
 			&i.MemberQuota,
 			&i.PlanID,
 			&i.BalanceMillis,
+			&i.MaxOwnedTeams,
 		); err != nil {
 			return nil, err
 		}
@@ -443,15 +445,16 @@ func (q *Queries) CreateInvitation(ctx context.Context, arg CreateInvitationPara
 }
 
 const createPlan = `-- name: CreatePlan :one
-INSERT INTO team_plans (name, description, quota, credit_policy, default_for) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, description, quota, credit_policy, default_for, created_at, updated_at
+INSERT INTO team_plans (name, description, quota, credit_policy, default_for, max_owned_teams) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams
 `
 
 type CreatePlanParams struct {
-	Name         string
-	Description  string
-	Quota        json.RawMessage
-	CreditPolicy json.RawMessage
-	DefaultFor   *string
+	Name          string
+	Description   string
+	Quota         json.RawMessage
+	CreditPolicy  json.RawMessage
+	DefaultFor    *string
+	MaxOwnedTeams *int32
 }
 
 func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (TeamPlan, error) {
@@ -461,6 +464,7 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (TeamPla
 		arg.Quota,
 		arg.CreditPolicy,
 		arg.DefaultFor,
+		arg.MaxOwnedTeams,
 	)
 	var i TeamPlan
 	err := row.Scan(
@@ -472,13 +476,14 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (TeamPla
 		&i.DefaultFor,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const createRequest = `-- name: CreateRequest :one
-INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams
 `
 
 type CreateRequestParams struct {
@@ -490,6 +495,7 @@ type CreateRequestParams struct {
 	Reason          string
 	RequestedBy     *uuid.UUID
 	RequestedByName string
+	MaxOwnedTeams   *int32
 }
 
 func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (TeamRequest, error) {
@@ -502,6 +508,7 @@ func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (T
 		arg.Reason,
 		arg.RequestedBy,
 		arg.RequestedByName,
+		arg.MaxOwnedTeams,
 	)
 	var i TeamRequest
 	err := row.Scan(
@@ -520,13 +527,14 @@ func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (T
 		&i.Note,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const createTeam = `-- name: CreateTeam :one
 INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams
 `
 
 type CreateTeamParams struct {
@@ -554,6 +562,7 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 		&i.MemberQuota,
 		&i.PlanID,
 		&i.BalanceMillis,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
@@ -562,7 +571,7 @@ const decideRequest = `-- name: DecideRequest :one
 UPDATE team_requests
 SET status = $1, decided_by = $2, decided_by_name = $3, note = $4, decided_at = now()
 WHERE id = $5 AND status = 'pending'
-RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at
+RETURNING id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams
 `
 
 type DecideRequestParams struct {
@@ -598,6 +607,7 @@ func (q *Queries) DecideRequest(ctx context.Context, arg DecideRequestParams) (T
 		&i.Note,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
@@ -645,7 +655,7 @@ func (q *Queries) DropExpiredInvitations(ctx context.Context, teamID uuid.UUID) 
 }
 
 const getPlan = `-- name: GetPlan :one
-SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at FROM team_plans WHERE id = $1
+SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams FROM team_plans WHERE id = $1
 `
 
 func (q *Queries) GetPlan(ctx context.Context, id uuid.UUID) (TeamPlan, error) {
@@ -660,12 +670,13 @@ func (q *Queries) GetPlan(ctx context.Context, id uuid.UUID) (TeamPlan, error) {
 		&i.DefaultFor,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const getTeam = `-- name: GetTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis FROM teams WHERE id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE id = $1
 `
 
 func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -687,6 +698,7 @@ func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.MemberQuota,
 		&i.PlanID,
 		&i.BalanceMillis,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
@@ -907,20 +919,21 @@ func (q *Queries) ListOwners(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID
 }
 
 const listPlans = `-- name: ListPlans :many
-SELECT p.id, p.name, p.description, p.quota, p.credit_policy, p.default_for, p.created_at, p.updated_at, (SELECT count(*) FROM teams t WHERE t.plan_id = p.id AND t.status = 'active') AS teams
+SELECT p.id, p.name, p.description, p.quota, p.credit_policy, p.default_for, p.created_at, p.updated_at, p.max_owned_teams, (SELECT count(*) FROM teams t WHERE t.plan_id = p.id AND t.status = 'active') AS teams
 FROM team_plans p ORDER BY p.name
 `
 
 type ListPlansRow struct {
-	ID           uuid.UUID
-	Name         string
-	Description  string
-	Quota        json.RawMessage
-	CreditPolicy json.RawMessage
-	DefaultFor   *string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	Teams        int64
+	ID            uuid.UUID
+	Name          string
+	Description   string
+	Quota         json.RawMessage
+	CreditPolicy  json.RawMessage
+	DefaultFor    *string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	MaxOwnedTeams *int32
+	Teams         int64
 }
 
 func (q *Queries) ListPlans(ctx context.Context) ([]ListPlansRow, error) {
@@ -941,6 +954,7 @@ func (q *Queries) ListPlans(ctx context.Context) ([]ListPlansRow, error) {
 			&i.DefaultFor,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MaxOwnedTeams,
 			&i.Teams,
 		); err != nil {
 			return nil, err
@@ -954,7 +968,7 @@ func (q *Queries) ListPlans(ctx context.Context) ([]ListPlansRow, error) {
 }
 
 const listRequests = `-- name: ListRequests :many
-SELECT r.id, r.team_id, r.kind, r.plan_id, r.quota, r.credits, r.reason, r.status, r.requested_by, r.requested_by_name, r.decided_by, r.decided_by_name, r.note, r.created_at, r.decided_at, t.name AS team_name, p.name AS plan_name
+SELECT r.id, r.team_id, r.kind, r.plan_id, r.quota, r.credits, r.reason, r.status, r.requested_by, r.requested_by_name, r.decided_by, r.decided_by_name, r.note, r.created_at, r.decided_at, r.max_owned_teams, t.name AS team_name, p.name AS plan_name
 FROM team_requests r
 JOIN teams t ON t.id = r.team_id
 LEFT JOIN team_plans p ON p.id = r.plan_id
@@ -987,6 +1001,7 @@ type ListRequestsRow struct {
 	Note            string
 	CreatedAt       time.Time
 	DecidedAt       *time.Time
+	MaxOwnedTeams   *int32
 	TeamName        string
 	PlanName        *string
 }
@@ -1022,6 +1037,7 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 			&i.Note,
 			&i.CreatedAt,
 			&i.DecidedAt,
+			&i.MaxOwnedTeams,
 			&i.TeamName,
 			&i.PlanName,
 		); err != nil {
@@ -1037,7 +1053,7 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 
 const listTeams = `-- name: ListTeams :many
 WITH page AS (
-    SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, t.member_quota, t.plan_id, t.balance_millis, m.role AS my_role
+    SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, t.member_quota, t.plan_id, t.balance_millis, t.max_owned_teams, m.role AS my_role
     FROM teams t LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = $1
     WHERE t.status = 'active'
       AND (NOT $2::boolean OR m.user_id IS NOT NULL)
@@ -1046,7 +1062,7 @@ WITH page AS (
     ORDER BY t.personal_user_id IS NULL, lower(t.name), t.id
     LIMIT $6 OFFSET $5
 )
-SELECT p.id, p.name, p.description, p.personal_user_id, p.quota, p.credit_policy, p.status, p.metered_at, p.created_at, p.updated_at, p.credit_state, p.exhausted_at, p.member_quota, p.plan_id, p.balance_millis, p.my_role, (SELECT count(*) FROM team_members c WHERE c.team_id = p.id) AS members
+SELECT p.id, p.name, p.description, p.personal_user_id, p.quota, p.credit_policy, p.status, p.metered_at, p.created_at, p.updated_at, p.credit_state, p.exhausted_at, p.member_quota, p.plan_id, p.balance_millis, p.max_owned_teams, p.my_role, (SELECT count(*) FROM team_members c WHERE c.team_id = p.id) AS members
 FROM page p
 ORDER BY p.personal_user_id IS NULL, lower(p.name), p.id
 `
@@ -1076,6 +1092,7 @@ type ListTeamsRow struct {
 	MemberQuota    json.RawMessage
 	PlanID         *uuid.UUID
 	BalanceMillis  int64
+	MaxOwnedTeams  *int32
 	MyRole         *string
 	Members        int64
 }
@@ -1112,6 +1129,7 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 			&i.MemberQuota,
 			&i.PlanID,
 			&i.BalanceMillis,
+			&i.MaxOwnedTeams,
 			&i.MyRole,
 			&i.Members,
 		); err != nil {
@@ -1126,7 +1144,7 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 }
 
 const lockRequest = `-- name: LockRequest :one
-SELECT id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at FROM team_requests WHERE id = $1 FOR UPDATE
+SELECT id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams FROM team_requests WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, error) {
@@ -1148,12 +1166,13 @@ func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, e
 		&i.Note,
 		&i.CreatedAt,
 		&i.DecidedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const lockTeam = `-- name: LockTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis FROM teams WHERE id = $1 FOR UPDATE
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -1175,6 +1194,7 @@ func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.MemberQuota,
 		&i.PlanID,
 		&i.BalanceMillis,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
@@ -1272,7 +1292,7 @@ func (q *Queries) MyInvitations(ctx context.Context, userID *uuid.UUID) ([]MyInv
 }
 
 const personalTeam = `-- name: PersonalTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis FROM teams WHERE personal_user_id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE personal_user_id = $1
 `
 
 func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (Team, error) {
@@ -1294,12 +1314,13 @@ func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (
 		&i.MemberQuota,
 		&i.PlanID,
 		&i.BalanceMillis,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const planByName = `-- name: PlanByName :one
-SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at FROM team_plans WHERE name = $1
+SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams FROM team_plans WHERE name = $1
 `
 
 func (q *Queries) PlanByName(ctx context.Context, name string) (TeamPlan, error) {
@@ -1314,6 +1335,7 @@ func (q *Queries) PlanByName(ctx context.Context, name string) (TeamPlan, error)
 		&i.DefaultFor,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
@@ -1403,6 +1425,20 @@ type SetMeteredParams struct {
 
 func (q *Queries) SetMetered(ctx context.Context, arg SetMeteredParams) error {
 	_, err := q.db.Exec(ctx, setMetered, arg.MeteredAt, arg.Ids)
+	return err
+}
+
+const setTeamMaxOwnedTeams = `-- name: SetTeamMaxOwnedTeams :exec
+UPDATE teams SET max_owned_teams = $2 WHERE id = $1
+`
+
+type SetTeamMaxOwnedTeamsParams struct {
+	ID            uuid.UUID
+	MaxOwnedTeams *int32
+}
+
+func (q *Queries) SetTeamMaxOwnedTeams(ctx context.Context, arg SetTeamMaxOwnedTeamsParams) error {
+	_, err := q.db.Exec(ctx, setTeamMaxOwnedTeams, arg.ID, arg.MaxOwnedTeams)
 	return err
 }
 
@@ -1586,16 +1622,17 @@ func (q *Queries) TeamNames(ctx context.Context, ids []uuid.UUID) ([]TeamNamesRo
 }
 
 const updatePlan = `-- name: UpdatePlan :one
-UPDATE team_plans SET name = $2, description = $3, quota = $4, credit_policy = $5, default_for = $6 WHERE id = $1 RETURNING id, name, description, quota, credit_policy, default_for, created_at, updated_at
+UPDATE team_plans SET name = $2, description = $3, quota = $4, credit_policy = $5, default_for = $6, max_owned_teams = $7 WHERE id = $1 RETURNING id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams
 `
 
 type UpdatePlanParams struct {
-	ID           uuid.UUID
-	Name         string
-	Description  string
-	Quota        json.RawMessage
-	CreditPolicy json.RawMessage
-	DefaultFor   *string
+	ID            uuid.UUID
+	Name          string
+	Description   string
+	Quota         json.RawMessage
+	CreditPolicy  json.RawMessage
+	DefaultFor    *string
+	MaxOwnedTeams *int32
 }
 
 func (q *Queries) UpdatePlan(ctx context.Context, arg UpdatePlanParams) (TeamPlan, error) {
@@ -1606,6 +1643,7 @@ func (q *Queries) UpdatePlan(ctx context.Context, arg UpdatePlanParams) (TeamPla
 		arg.Quota,
 		arg.CreditPolicy,
 		arg.DefaultFor,
+		arg.MaxOwnedTeams,
 	)
 	var i TeamPlan
 	err := row.Scan(
@@ -1617,24 +1655,26 @@ func (q *Queries) UpdatePlan(ctx context.Context, arg UpdatePlanParams) (TeamPla
 		&i.DefaultFor,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }
 
 const updateTeam = `-- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7
+UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7, max_owned_teams = $8
 WHERE id = $1
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams
 `
 
 type UpdateTeamParams struct {
-	ID           uuid.UUID
-	Name         string
-	Description  string
-	Quota        json.RawMessage
-	CreditPolicy json.RawMessage
-	Status       string
-	MemberQuota  json.RawMessage
+	ID            uuid.UUID
+	Name          string
+	Description   string
+	Quota         json.RawMessage
+	CreditPolicy  json.RawMessage
+	Status        string
+	MemberQuota   json.RawMessage
+	MaxOwnedTeams *int32
 }
 
 func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, error) {
@@ -1646,6 +1686,7 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		arg.CreditPolicy,
 		arg.Status,
 		arg.MemberQuota,
+		arg.MaxOwnedTeams,
 	)
 	var i Team
 	err := row.Scan(
@@ -1664,6 +1705,7 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		&i.MemberQuota,
 		&i.PlanID,
 		&i.BalanceMillis,
+		&i.MaxOwnedTeams,
 	)
 	return i, err
 }

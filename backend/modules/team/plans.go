@@ -165,9 +165,10 @@ type PlanIn struct {
 	Name        string `json:"name" minLength:"1" maxLength:"64"`
 	Description string `json:"description" required:"false" maxLength:"1024"`
 	// Null leaves it to the platform's default for the team's kind.
-	Quota        *Quota  `json:"quota,omitempty" required:"false" doc:"Left out, leaves the quota to the platform's default for the team's kind."`
-	CreditPolicy *Policy `json:"credit_policy,omitempty" required:"false" doc:"Left out, leaves the credit policy to the platform's default."`
-	DefaultFor   string  `json:"default_for,omitempty" required:"false" enum:"personal,shared," doc:"The kind of team that has it unless given another plan; it takes that place from any other plan."`
+	Quota         *Quota  `json:"quota,omitempty" required:"false" doc:"Left out, leaves the quota to the platform's default for the team's kind."`
+	CreditPolicy  *Policy `json:"credit_policy,omitempty" required:"false" doc:"Left out, leaves the credit policy to the platform's default."`
+	MaxOwnedTeams *int    `json:"max_owned_teams,omitempty" required:"false" nullable:"true" minimum:"0" doc:"Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting."`
+	DefaultFor    string  `json:"default_for,omitempty" required:"false" enum:"personal,shared," doc:"The kind of team that has it unless given another plan; it takes that place from any other plan."`
 }
 
 func (in PlanIn) defaultFor() *string {
@@ -178,19 +179,23 @@ func (in PlanIn) defaultFor() *string {
 }
 
 type PlanOut struct {
-	ID           uuid.UUID `json:"id"`
-	Name         string    `json:"name"`
-	Description  string    `json:"description"`
-	Quota        *Quota    `json:"quota"`
-	CreditPolicy *Policy   `json:"credit_policy"`
-	DefaultFor   string    `json:"default_for" enum:"personal,shared," doc:"The kind of team that has it unless given another plan."`
+	ID            uuid.UUID `json:"id"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description"`
+	Quota         *Quota    `json:"quota"`
+	CreditPolicy  *Policy   `json:"credit_policy"`
+	MaxOwnedTeams *int      `json:"max_owned_teams" nullable:"true" doc:"Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting."`
+	DefaultFor    string    `json:"default_for" enum:"personal,shared," doc:"The kind of team that has it unless given another plan."`
 	// Teams given it; those that have it by default are not counted.
 	Teams     int64     `json:"teams" doc:"Teams given it; those that have it as the default of their kind are not counted."`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 func planOut(p store.TeamPlan, teams int64) (PlanOut, error) {
-	out := PlanOut{ID: p.ID, Name: p.Name, Description: p.Description, Teams: teams, CreatedAt: p.CreatedAt}
+	out := PlanOut{
+		ID: p.ID, Name: p.Name, Description: p.Description,
+		MaxOwnedTeams: toIntPtr(p.MaxOwnedTeams), Teams: teams, CreatedAt: p.CreatedAt,
+	}
 	if p.DefaultFor != nil {
 		out.DefaultFor = *p.DefaultFor
 	}
@@ -254,7 +259,8 @@ func (t *Teams) planRoutes(a *api.API) {
 			for i, row := range rows {
 				if out[i], err = planOut(store.TeamPlan{
 					ID: row.ID, Name: row.Name, Description: row.Description, Quota: row.Quota,
-					CreditPolicy: row.CreditPolicy, DefaultFor: row.DefaultFor, CreatedAt: row.CreatedAt,
+					CreditPolicy: row.CreditPolicy, DefaultFor: row.DefaultFor,
+					MaxOwnedTeams: row.MaxOwnedTeams, CreatedAt: row.CreatedAt,
 				}, row.Teams); err != nil {
 					return nil, err
 				}
@@ -272,7 +278,8 @@ func (t *Teams) planRoutes(a *api.API) {
 			}
 			row, err := q.CreatePlan(ctx, store.CreatePlanParams{
 				Name: in.Body.Name, Description: in.Body.Description,
-				Quota: jsonOrNull(in.Body.Quota), CreditPolicy: jsonOrNull(in.Body.CreditPolicy), DefaultFor: in.Body.defaultFor(),
+				Quota: jsonOrNull(in.Body.Quota), CreditPolicy: jsonOrNull(in.Body.CreditPolicy),
+				DefaultFor: in.Body.defaultFor(), MaxOwnedTeams: toInt32Ptr(in.Body.MaxOwnedTeams),
 			})
 			if err != nil {
 				return nil, err
@@ -301,7 +308,8 @@ func (t *Teams) planRoutes(a *api.API) {
 			}
 			row, err := q.UpdatePlan(ctx, store.UpdatePlanParams{
 				ID: in.PlanID, Name: in.Body.Name, Description: in.Body.Description,
-				Quota: jsonOrNull(in.Body.Quota), CreditPolicy: jsonOrNull(in.Body.CreditPolicy), DefaultFor: in.Body.defaultFor(),
+				Quota: jsonOrNull(in.Body.Quota), CreditPolicy: jsonOrNull(in.Body.CreditPolicy),
+				DefaultFor: in.Body.defaultFor(), MaxOwnedTeams: toInt32Ptr(in.Body.MaxOwnedTeams),
 			})
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "plan not found")

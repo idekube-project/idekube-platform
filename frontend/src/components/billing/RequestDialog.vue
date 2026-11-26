@@ -14,30 +14,60 @@ import { useAction } from '@/composables/action'
 import { useBillingText } from './text'
 
 type Kind = Schemas['RequestIn']['kind']
+const QUOTA_KEYS = [
+  'workspaces',
+  'cpu_m',
+  'memory_mb',
+  'storage_mb',
+  'gpu',
+  'bandwidth_mbps',
+] as const
 const open = defineModel<boolean>('open', { required: true })
 // The team asking, with what it has now to start from.
-const props = defineProps<{ teamId: string; quota: Schemas['Quota'] }>()
+const props = defineProps<{
+  teamId: string
+  quota: Schemas['Quota']
+  teamLimit?: Schemas['TeamLimit'] | null
+  initialKind?: Kind
+}>()
 const { t } = useI18n()
-const { quota: quotaText, policy } = useBillingText()
+const { quota: quotaText, teamLimit: teamLimitText, policy } = useBillingText()
 
 const { data: plans } = useQuery({ ...apiQuery('/v1/plans'), enabled: open })
 const form = reactive({
   kind: 'credits' as Kind,
   plan_id: '',
   quota: {} as ResourceValues,
+  max_owned_teams: null as number | null,
   credits: null as number | null,
   reason: '',
 })
 watch(open, (now) => {
   if (now)
     Object.assign(form, {
-      kind: 'credits',
+      kind: props.initialKind ?? 'credits',
       plan_id: '',
       quota: { ...props.quota },
+      max_owned_teams: props.teamLimit?.limit ?? null,
       credits: null,
       reason: '',
     })
 })
+function quotaRequestBody(): Partial<Schemas['RequestIn']> {
+  const quotaChanged = QUOTA_KEYS.some((k) => (form.quota[k] ?? 0) !== (props.quota[k] ?? 0))
+  const teamsRequested =
+    props.teamLimit != null &&
+    typeof form.max_owned_teams === 'number' &&
+    Number.isFinite(form.max_owned_teams) &&
+    form.max_owned_teams !== props.teamLimit.limit
+  if (teamsRequested && !quotaChanged) {
+    return { max_owned_teams: form.max_owned_teams }
+  }
+  return {
+    quota: { ...form.quota, accelerators: props.quota.accelerators } as Schemas['Quota'],
+    ...(teamsRequested && { max_owned_teams: form.max_owned_teams }),
+  }
+}
 const ask = useAction(
   () =>
     unwrap(
@@ -48,9 +78,7 @@ const ask = useAction(
           reason: form.reason,
           ...(form.kind === 'plan' && { plan_id: form.plan_id }),
           ...(form.kind === 'credits' && { credits: form.credits ?? 0 }),
-          ...(form.kind === 'quota' && {
-            quota: { ...form.quota, accelerators: props.quota.accelerators } as Schemas['Quota'],
-          }),
+          ...(form.kind === 'quota' && quotaRequestBody()),
         },
       }),
     ),
@@ -85,11 +113,24 @@ const chosen = () => plans.value?.find((p) => p.id === form.plan_id)
     <FormField v-if="form.kind === 'credits'" :label="t('billing.credits')">
       <Input v-model="form.credits" type="number" min="1" step="any" required />
     </FormField>
-    <ResourceFields
-      v-else-if="form.kind === 'quota'"
-      v-model="form.quota"
-      :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
-    />
+    <template v-else-if="form.kind === 'quota'">
+      <ResourceFields
+        v-model="form.quota"
+        :keys="['workspaces', 'cpu_m', 'memory_mb', 'storage_mb', 'gpu', 'bandwidth_mbps']"
+      />
+      <FormField
+        v-if="teamLimit"
+        :label="t('billing.maxOwnedTeams')"
+        :hint="
+          t('billing.maxOwnedTeamsRequestHint', {
+            owned: teamLimit.owned,
+            limit: teamLimit.limit,
+          })
+        "
+      >
+        <Input v-model="form.max_owned_teams" type="number" min="0" step="1" />
+      </FormField>
+    </template>
     <template v-else>
       <FormField :label="t('billing.plan')">
         <OptionSelect
@@ -99,9 +140,10 @@ const chosen = () => plans.value?.find((p) => p.id === form.plan_id)
         />
       </FormField>
       <p v-if="chosen()" class="text-muted-foreground text-xs">
-        {{ chosen()!.description }}<br />{{ quotaText(chosen()!.quota) }}<br />{{
-          policy(chosen()!.credit_policy)
-        }}
+        {{ chosen()!.description }}<br />{{ quotaText(chosen()!.quota)
+        }}<template v-if="chosen()!.max_owned_teams != null">
+          · {{ teamLimitText(chosen()!.max_owned_teams) }}</template
+        ><br />{{ policy(chosen()!.credit_policy) }}
       </p>
     </template>
     <FormField :label="t('billing.reason')">

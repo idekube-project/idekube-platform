@@ -38,6 +38,8 @@ type TeamDetail struct {
 	Plan *PlanRef `json:"plan" doc:"The team's plan: the one it was given, or the default of its kind; null when it has none."`
 	// What each member may make unless they have limits of their own.
 	MemberQuota *Limits `json:"member_quota" doc:"What each member who is not an admin may make, unless they have limits of their own; null limits nobody."`
+	// For personal teams: how many shared teams its owner has and may create.
+	TeamLimit *TeamLimit `json:"team_limit" doc:"For personal teams: how many shared teams its owner has and may create; null for shared teams."`
 }
 
 type TeamCreate struct {
@@ -46,11 +48,12 @@ type TeamCreate struct {
 }
 
 type TeamUpdate struct {
-	Name         *string              `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
-	Description  *string              `json:"description,omitempty" nullable:"true" maxLength:"1024"`
-	Quota        api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
-	CreditPolicy api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
-	MemberQuota  api.Nullable[Limits] `json:"member_quota,omitzero" doc:"What each member who is not an admin may make; null limits nobody."`
+	Name          *string              `json:"name,omitempty" nullable:"true" minLength:"1" maxLength:"128"`
+	Description   *string              `json:"description,omitempty" nullable:"true" maxLength:"1024"`
+	Quota         api.Nullable[Quota]  `json:"quota,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+	CreditPolicy  api.Nullable[Policy] `json:"credit_policy,omitzero" doc:"Requires team:manage; null returns to the platform default."`
+	MemberQuota   api.Nullable[Limits] `json:"member_quota,omitzero" doc:"What each member who is not an admin may make; null limits nobody."`
+	MaxOwnedTeams api.Nullable[int]    `json:"max_owned_teams,omitzero" minimum:"0" doc:"Requires team:manage, personal teams only; null returns to its plan or the platform default."`
 }
 
 type MemberOut struct {
@@ -155,9 +158,26 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err != nil {
 		return nil, err
 	}
+	var teamLimit *TeamLimit
+	if team.PersonalUserID != nil {
+		owned, err := q.CountOwnedSharedTeams(ctx, *team.PersonalUserID)
+		if err != nil {
+			return nil, err
+		}
+		limit, source, err := t.maxOwnedTeamsOf(ctx, tx, team)
+		if err != nil {
+			return nil, err
+		}
+		teamLimit = &TeamLimit{
+			Owned:  owned,
+			Limit:  limit,
+			Source: source,
+			Custom: toIntPtr(team.MaxOwnedTeams),
+		}
+	}
 	return api.Reply(TeamDetail{
 		TeamOut: teamOut(team, role, members), Usage: usage, Credit: credit,
-		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan,
+		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan, TeamLimit: teamLimit,
 	}), nil
 }
 
@@ -206,8 +226,14 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if limit := Section.Of(t.d.Settings).MaxOwnedTeams; owned >= int64(limit) && !r.Actor.Can(Manage) {
-				return nil, apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
+			if !r.Actor.Can(Manage) {
+				limit, _, err := t.effectiveMaxOwnedTeams(ctx, r.Tx, r.Actor.ID)
+				if err != nil {
+					return nil, err
+				}
+				if owned >= int64(limit) {
+					return nil, apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
+				}
 			}
 			team, err := t.create(ctx, r.Tx, in.Body.Name, in.Body.Description, nil, r.Actor.ID)
 			if err != nil {
@@ -237,7 +263,7 @@ func (t *Teams) routes(a *api.API) {
 			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
 				return nil, err
 			}
-			if (in.Body.Quota.Set || in.Body.CreditPolicy.Set) && !r.Actor.Can(Manage) {
+			if (in.Body.Quota.Set || in.Body.CreditPolicy.Set || in.Body.MaxOwnedTeams.Set) && !r.Actor.Can(Manage) {
 				return nil, apierr.Forbidden("forbidden", "missing permission '%s'", Manage)
 			}
 			team, err := t.Lock(ctx, r.Tx, in.TeamID)
@@ -270,6 +296,18 @@ func (t *Teams) routes(a *api.API) {
 				team.MemberQuota, fields = nil, append(fields, "member_quota")
 				if in.Body.MemberQuota.Valid {
 					team.MemberQuota, _ = json.Marshal(in.Body.MemberQuota.Value)
+				}
+			}
+			if in.Body.MaxOwnedTeams.Set {
+				if team.PersonalUserID == nil {
+					return nil, apierr.Invalid("max_owned_teams: only a personal team sets how many shared teams its owner may create")
+				}
+				if in.Body.MaxOwnedTeams.Valid && in.Body.MaxOwnedTeams.Value < 0 {
+					return nil, apierr.Invalid("max_owned_teams: must be zero or more")
+				}
+				team.MaxOwnedTeams, fields = nil, append(fields, "max_owned_teams")
+				if in.Body.MaxOwnedTeams.Valid {
+					team.MaxOwnedTeams = toInt32Ptr(&in.Body.MaxOwnedTeams.Value)
 				}
 			}
 			if team, err = save(ctx, r.Tx, team); err != nil {

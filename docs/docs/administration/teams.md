@@ -2,7 +2,9 @@
 title: Teams
 ---
 
-Workspaces and volumes belong to a **team**, not to a person. Every account has a **personal team** that only it belongs to; anyone holding `team:create` may also create **shared teams** and invite others. The team pays for what it holds and is the unit of [quota](quotas.md) and [credit](billing.md).
+Workspaces and volumes belong to a **team**, not to a person. Every account has a **personal team** that only it belongs to; anyone holding `team:create` may also create **shared teams** up to their effective `max_owned_teams` limit and invite others. The team pays for what it holds and is the unit of [quota](quotas.md) and [credit](billing.md).
+
+An account's shared-team limit is anchored to its personal team and resolved in order: the personal team's own `max_owned_teams` override (`team:manage`), its assigned [plan](billing.md#plans), the default `personal` plan, and finally the platform setting `teams.max_owned_teams`. Holders of `team:manage` are not limited. Lowering the limit keeps existing teams intact and only prevents creating new ones; accounts can request a higher limit from their personal team's Credits tab.
 
 The team switcher at the top of the sidebar picks the team the Workspaces and Volumes pages work in. A new workspace or volume goes to that team unless another one is chosen in the form.
 

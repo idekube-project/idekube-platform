@@ -22,7 +22,7 @@ import { useQueryParam } from '@/composables/urlState'
 type Plan = Schemas['PlanOut']
 const { t } = useI18n()
 const { can } = useMe()
-const { quota, policy } = useBillingText()
+const { quota, teamLimit, policy } = useBillingText()
 const tab = useQueryParam('tab')
 const active = computed({ get: () => tab.value || 'plans', set: (v) => (tab.value = v) })
 const tabs = computed(() => [
@@ -90,7 +90,12 @@ async function confirmRemove(plan: Plan) {
           <p class="text-muted-foreground text-xs">{{ row.description }}</p>
         </template>
         <template #cell-gives="{ row }">
-          <p>{{ quota(row.quota) }}</p>
+          <p>
+            {{ quota(row.quota)
+            }}<template v-if="row.max_owned_teams != null">
+              · {{ teamLimit(row.max_owned_teams) }}</template
+            >
+          </p>
           <p class="text-muted-foreground text-xs">{{ policy(row.credit_policy) }}</p>
         </template>
         <template #cell-teams="{ row }">{{ row.teams }}</template>

@@ -12,7 +12,7 @@ INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
 RETURNING *;
 
 -- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7
+UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7, max_owned_teams = $8
 WHERE id = $1
 RETURNING *;
 
@@ -143,6 +143,9 @@ SELECT count(*) FROM team_members WHERE team_id = $1;
 -- name: SetTeamQuota :exec
 UPDATE teams SET quota = $2 WHERE id = $1;
 
+-- name: SetTeamMaxOwnedTeams :exec
+UPDATE teams SET max_owned_teams = $2 WHERE id = $1;
+
 -- name: SetCreditState :exec
 UPDATE teams SET credit_state = @credit_state, exhausted_at = sqlc.narg('exhausted_at') WHERE id = @id;
 
@@ -216,10 +219,10 @@ SELECT * FROM team_plans WHERE id = $1;
 SELECT * FROM team_plans WHERE name = $1;
 
 -- name: CreatePlan :one
-INSERT INTO team_plans (name, description, quota, credit_policy, default_for) VALUES ($1, $2, $3, $4, $5) RETURNING *;
+INSERT INTO team_plans (name, description, quota, credit_policy, default_for, max_owned_teams) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *;
 
 -- name: UpdatePlan :one
-UPDATE team_plans SET name = $2, description = $3, quota = $4, credit_policy = $5, default_for = $6 WHERE id = $1 RETURNING *;
+UPDATE team_plans SET name = $2, description = $3, quota = $4, credit_policy = $5, default_for = $6, max_owned_teams = $7 WHERE id = $1 RETURNING *;
 
 -- name: ClearDefault :exec
 -- Another plan becomes the default of a kind of team.
@@ -232,8 +235,8 @@ DELETE FROM team_plans WHERE id = $1;
 UPDATE teams SET plan_id = $2 WHERE id = $1;
 
 -- name: CreateRequest :one
-INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *;
+INSERT INTO team_requests (team_id, kind, plan_id, quota, credits, reason, requested_by, requested_by_name, max_owned_teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *;
 
 -- name: ListRequests :many
 -- The requests of a team, or of every team, newest first.

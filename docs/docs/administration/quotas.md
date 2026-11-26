@@ -56,6 +56,6 @@ This team runs up to four devices, at most one of them an A100 and none an H100.
 
 A request that would exceed a limit fails with `422` and the code `quota_exceeded.<dimension>`. The check locks the team's row, so concurrent requests cannot overspend.
 
-Only additions are checked. Lowering a quota below current usage stops nothing; it only blocks further growth.
+Only additions are checked. Lowering a quota or an account's `max_owned_teams` limit below current usage stops or deletes nothing; it only blocks further growth or creating new teams.
 
-`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`.
+`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`, and for personal teams returns `team_limit` with the account's owned shared teams count, effective limit, source (`custom`, `plan`, or `default`) and custom override.

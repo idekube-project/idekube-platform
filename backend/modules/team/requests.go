@@ -22,11 +22,12 @@ import (
 // RequestIn is what a team asks of billing administrators: another plan, a
 // quota of its own, or credits.
 type RequestIn struct {
-	Kind    string     `json:"kind" enum:"plan,quota,credits"`
-	PlanID  *uuid.UUID `json:"plan_id,omitempty" required:"false" doc:"The plan asked for, with kind plan."`
-	Quota   *Quota     `json:"quota,omitempty" required:"false" doc:"The quota asked for, with kind quota."`
-	Credits float64    `json:"credits,omitempty" required:"false" minimum:"0" doc:"The credits asked for, with kind credits."`
-	Reason  string     `json:"reason" minLength:"1" maxLength:"2000"`
+	Kind          string     `json:"kind" enum:"plan,quota,credits"`
+	PlanID        *uuid.UUID `json:"plan_id,omitempty" required:"false" doc:"The plan asked for, with kind plan."`
+	Quota         *Quota     `json:"quota,omitempty" required:"false" doc:"The quota asked for, with kind quota."`
+	MaxOwnedTeams *int       `json:"max_owned_teams,omitempty" required:"false" nullable:"true" minimum:"0" doc:"Shared teams the account may own, asked for on a personal team with kind quota."`
+	Credits       float64    `json:"credits,omitempty" required:"false" minimum:"0" doc:"The credits asked for, with kind credits."`
+	Reason        string     `json:"reason" minLength:"1" maxLength:"2000"`
 }
 
 type RequestOut struct {
@@ -38,6 +39,7 @@ type RequestOut struct {
 	// Null once the plan is deleted.
 	PlanName      *string    `json:"plan_name"`
 	Quota         *Quota     `json:"quota"`
+	MaxOwnedTeams *int       `json:"max_owned_teams" nullable:"true" doc:"Shared teams the account asked to own, with kind quota."`
 	Credits       float64    `json:"credits"`
 	Reason        string     `json:"reason"`
 	Status        string     `json:"status" enum:"pending,approved,rejected,withdrawn"`
@@ -52,7 +54,8 @@ type RequestOut struct {
 func requestOut(r store.TeamRequest, teamName string, planName *string) (RequestOut, error) {
 	out := RequestOut{
 		ID: r.ID, TeamID: r.TeamID, TeamName: teamName, Kind: r.Kind, PlanID: r.PlanID, PlanName: planName,
-		Reason: r.Reason, Status: r.Status, RequestedBy: r.RequestedByName, DecidedBy: r.DecidedByName, Note: r.Note,
+		MaxOwnedTeams: toIntPtr(r.MaxOwnedTeams),
+		Reason:        r.Reason, Status: r.Status, RequestedBy: r.RequestedByName, DecidedBy: r.DecidedByName, Note: r.Note,
 		CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt, RequestedByID: r.RequestedBy,
 	}
 	if r.Credits != nil {
@@ -73,7 +76,8 @@ func listedOut(rows []store.ListRequestsRow) ([]RequestOut, error) {
 	for i, row := range rows {
 		var err error
 		if out[i], err = requestOut(store.TeamRequest{
-			ID: row.ID, TeamID: row.TeamID, Kind: row.Kind, PlanID: row.PlanID, Quota: row.Quota, Credits: row.Credits,
+			ID: row.ID, TeamID: row.TeamID, Kind: row.Kind, PlanID: row.PlanID, Quota: row.Quota,
+			MaxOwnedTeams: row.MaxOwnedTeams, Credits: row.Credits,
 			Reason: row.Reason, Status: row.Status, RequestedBy: row.RequestedBy, RequestedByName: row.RequestedByName,
 			DecidedBy: row.DecidedBy, DecidedByName: row.DecidedByName, Note: row.Note, CreatedAt: row.CreatedAt,
 			DecidedAt: row.DecidedAt,
@@ -179,8 +183,17 @@ func (t *Teams) requestRoutes(a *api.API) {
 				}
 				made.PlanID, planName = &plan.ID, plan.Name
 			case "quota":
-				if in.Body.Quota == nil {
-					return nil, apierr.Invalid("quota: a request for a quota says it")
+				if in.Body.Quota == nil && in.Body.MaxOwnedTeams == nil {
+					return nil, apierr.Invalid("quota: a request for a quota says a quota or max_owned_teams")
+				}
+				if in.Body.MaxOwnedTeams != nil {
+					if team.PersonalUserID == nil {
+						return nil, apierr.Invalid("max_owned_teams: only a personal team may ask to change the owned teams limit")
+					}
+					if *in.Body.MaxOwnedTeams < 0 {
+						return nil, apierr.Invalid("max_owned_teams: must be zero or more")
+					}
+					made.MaxOwnedTeams = toInt32Ptr(in.Body.MaxOwnedTeams)
 				}
 				made.Quota = jsonOrNull(in.Body.Quota)
 			case "credits":
@@ -340,7 +353,16 @@ func (t *Teams) grantRequest(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		}
 		return t.setPlan(ctx, tx, team.ID, r.PlanID)
 	case "quota":
-		return store.New(tx).SetTeamQuota(ctx, store.SetTeamQuotaParams{ID: team.ID, Quota: r.Quota})
+		q := store.New(tx)
+		if set(r.Quota) {
+			if err := q.SetTeamQuota(ctx, store.SetTeamQuotaParams{ID: team.ID, Quota: r.Quota}); err != nil {
+				return err
+			}
+		}
+		if r.MaxOwnedTeams != nil && team.PersonalUserID != nil {
+			return q.SetTeamMaxOwnedTeams(ctx, store.SetTeamMaxOwnedTeamsParams{ID: team.ID, MaxOwnedTeams: r.MaxOwnedTeams})
+		}
+		return nil
 	default:
 		return t.Grant(ctx, tx, actor, team, credits(*r.Credits), "request approved")
 	}

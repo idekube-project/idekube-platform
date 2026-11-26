@@ -150,6 +150,13 @@ export default {
     workspaces: '{n} espace | {n} espaces',
     disk: '{size} de disque',
     gpus: '{n} GPU | {n} GPU',
+    maxTeams: '{n} équipe partagée | {n} équipes partagées',
+    maxOwnedTeams: 'Équipes partagées au plus',
+    maxTeamsPlaceholder: 'Par défaut de la plateforme ({n})',
+    maxTeamsHint:
+      'Pour les équipes personnelles de cette offre ; vide hérite de l’offre personnelle par défaut ou du réglage de la plateforme.',
+    maxOwnedTeamsRequestHint:
+      'Actuellement {owned} possédées sur {limit}. Laissez tel quel pour ne demander que du calcul ou du stockage.',
     allowance: { day: '{n} par jour', week: '{n} par semaine', month: '{n} par mois' },
     limit: {
       day: 'au plus {n} par jour',
@@ -174,6 +181,7 @@ export default {
     askedPlan: 'Offre {plan}',
     askedCredits: '{n} crédits',
     askedQuota: 'Quota : {quota}',
+    askedMaxTeams: 'Équipes partagées au plus : {n}',
     team: 'Équipe',
     when: 'Demandée',
     all: 'Toutes',
@@ -243,8 +251,25 @@ export default {
     memory_mb: 'Mémoire',
     storage_mb: 'Stockage',
     gpu: 'GPU',
+    teams: 'Équipes possédées',
     available: '{amount} disponible',
     shm_mb: 'Mémoire partagée',
+  },
+  crop: {
+    zoom: 'Zoom',
+    zoomIn: 'Zoomer',
+    zoomOut: 'Dézoomer',
+    reset: 'Réinitialiser le cadrage',
+    dragHint: 'Faites glisser pour déplacer, utilisez la molette ou le curseur pour zoomer.',
+    preview: 'Aperçu',
+    square: 'Carré',
+    compact: 'Barre latérale',
+    circle: 'Rond',
+    uploadOriginal: 'Téléverser le SVG original',
+    svgHint:
+      'Enregistrer exporte une image 512×512 recadrée, ou téléversez directement le SVG original.',
+    loadFailed: 'Impossible de lire cette image.',
+    exportFailed: 'Impossible d’exporter l’image recadrée.',
   },
   usage: {
     title: 'Utilisation du quota',
@@ -891,6 +916,20 @@ export default {
     quota: 'Quota',
     quotaDefault: "L'équipe suit la valeur par défaut de la plateforme.",
     quotaCustom: "L'équipe a son propre quota.",
+    ownedTeams: 'Équipes partagées possédées',
+    ownedTeamsSource: {
+      custom: 'Ce compte a une limite propre.',
+      plan: 'Héritée de son offre.',
+      default: 'Suit la valeur par défaut de la plateforme.',
+    },
+    ownedTeamsLowerHint:
+      'Abaisser la limite conserve les équipes existantes et empêche seulement d’en créer de nouvelles.',
+    ownedTeamsOverLimit:
+      'Ce compte possède {owned} équipes partagées, au-delà de sa limite de {limit}. Les équipes existantes restent actives, mais aucune nouvelle équipe ne peut être créée tant que le nombre ne repasse pas sous la limite ou que celle-ci n’est pas relevée.',
+    ownedTeamsAtLimit:
+      'Vous possédez déjà {owned} équipes partagées sur {limit}. Supprimez une équipe ou demandez une limite plus élevée pour en créer une autre.',
+    ownedTeamsUseInherited: 'Utiliser l’offre ou la plateforme',
+    requestHigherLimit: 'Demander une limite plus élevée',
     policy: 'Politique de crédit',
     policyHint:
       'Les allocations sont versées au début de chaque période ; les plafonds limitent les dépenses par période.',
