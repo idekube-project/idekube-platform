@@ -59,7 +59,7 @@ func (e *env) due() {
 	e.exec("UPDATE jobs SET run_at = now() WHERE status = 'queued'")
 }
 
-func TestAJobRunsAndRecordsItsResult(t *testing.T) {
+func TestCore_JobRunsAndRecordsItsResult(t *testing.T) {
 	e := setup(t)
 	p := e.probe("test.echo", jobs.Kind{}, func(_ context.Context, job *jobs.Job) error {
 		in, err := jobs.Decode[map[string]string](job)
@@ -77,7 +77,7 @@ func TestAJobRunsAndRecordsItsResult(t *testing.T) {
 	expect(t, r.get("attempts").(json.Number).String(), "1")
 }
 
-func TestAFailingJobIsRetriedThenFails(t *testing.T) {
+func TestCore_FailingJobIsRetriedThenFails(t *testing.T) {
 	e := setup(t)
 	e.probe("test.flaky", jobs.Kind{MaxAttempts: 3}, func(context.Context, *jobs.Job) error {
 		return errors.New("boom")
@@ -105,7 +105,8 @@ func TestAFailingJobIsRetriedThenFails(t *testing.T) {
 	expect(t, r.status, http.StatusConflict, r.body)
 }
 
-func TestAPermanentErrorIsNotRetried(t *testing.T) {
+func TestCore_PermanentErrorIsNotRetried(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.probe("test.permanent", jobs.Kind{}, func(context.Context, *jobs.Job) error {
 		return apierr.Permanent(errors.New("bad payload"))
@@ -115,7 +116,7 @@ func TestAPermanentErrorIsNotRetried(t *testing.T) {
 	expect(t, e.job(id).get("status").(string), "failed")
 }
 
-func TestAJobOfACrashedReplicaRunsAgainAndTheStaleOutcomeIsDropped(t *testing.T) {
+func TestCore_JobOfCrashedReplicaRunsAgainAndStaleOutcomeDropped(t *testing.T) {
 	e := setup(t)
 	e.probe("test.ok", jobs.Kind{}, func(_ context.Context, job *jobs.Job) error {
 		job.Result = job.Attempt
@@ -138,7 +139,7 @@ func TestAJobOfACrashedReplicaRunsAgainAndTheStaleOutcomeIsDropped(t *testing.T)
 	expect(t, r.get("result").(json.Number).String(), "2")
 }
 
-func TestAJobWhoseAttemptsAllCrashedIsAbandoned(t *testing.T) {
+func TestCore_JobWhoseAttemptsAllCrashedIsAbandoned(t *testing.T) {
 	e := setup(t)
 	p := e.probe("test.crash", jobs.Kind{MaxAttempts: 2}, func(context.Context, *jobs.Job) error { return nil })
 	id := e.enqueue("test.crash", nil, jobs.Options{})
@@ -154,7 +155,7 @@ func TestAJobWhoseAttemptsAllCrashedIsAbandoned(t *testing.T) {
 	expect(t, r.get("status").(string), "failed")
 }
 
-func TestCancellingARunningJobInterruptsIt(t *testing.T) {
+func TestCore_CancellingRunningJobInterruptsIt(t *testing.T) {
 	e := setup(t)
 	started := make(chan struct{})
 	e.probe("test.slow", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
@@ -179,7 +180,7 @@ func TestCancellingARunningJobInterruptsIt(t *testing.T) {
 	expect(t, e.job(id).get("status").(string), "cancelled")
 }
 
-func TestASchedulePutsOneRunOnTheQueueAcrossReplicas(t *testing.T) {
+func TestCore_SchedulePutsOneRunOnTheQueueAcrossReplicas(t *testing.T) {
 	e := setup(t)
 	e.probe("test.tick", jobs.Kind{Every: time.Hour}, func(context.Context, *jobs.Job) error { return nil })
 	var wg sync.WaitGroup
@@ -206,7 +207,8 @@ func TestASchedulePutsOneRunOnTheQueueAcrossReplicas(t *testing.T) {
 	}
 }
 
-func TestAScheduleCanBeRetunedAndDisabled(t *testing.T) {
+func TestCore_ScheduleCanBeRetunedAndDisabled(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.probe("test.tick", jobs.Kind{Every: time.Hour}, func(context.Context, *jobs.Job) error { return nil })
 	admin := e.admin()
@@ -222,7 +224,8 @@ func TestAScheduleCanBeRetunedAndDisabled(t *testing.T) {
 	expect(t, r.get("schedule", "interval_s").(json.Number).String(), "3600")
 }
 
-func TestOnlyManualKindsCanBeEnqueuedByHand(t *testing.T) {
+func TestCore_OnlyManualKindsCanBeEnqueuedByHand(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.probe("test.manual", jobs.Kind{Manual: true}, func(context.Context, *jobs.Job) error { return nil })
 	e.probe("test.internal", jobs.Kind{}, func(context.Context, *jobs.Job) error { return nil })
@@ -236,7 +239,7 @@ func TestOnlyManualKindsCanBeEnqueuedByHand(t *testing.T) {
 
 // A keyed job triggered while one of its key runs is queued behind it, so
 // that what the trigger asks for, e.g. files taken again, is not lost.
-func TestATriggerWhileItsJobRunsIsKept(t *testing.T) {
+func TestCore_TriggerWhileItsJobRunsIsKept(t *testing.T) {
 	e := setup(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	first := true
@@ -272,7 +275,8 @@ func TestATriggerWhileItsJobRunsIsKept(t *testing.T) {
 }
 
 // A slow job holds its slot only: the others run meanwhile.
-func TestASlowJobHoldsUpNoOther(t *testing.T) {
+func TestCore_SlowJobHoldsUpNoOther(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	e.probe("test.slow", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
@@ -304,7 +308,7 @@ func TestASlowJobHoldsUpNoOther(t *testing.T) {
 
 // A replica that stops hands its running jobs back, their attempt unspent,
 // for another to run at once.
-func TestAStoppingReplicaHandsItsJobsBack(t *testing.T) {
+func TestCore_StoppingReplicaHandsItsJobsBack(t *testing.T) {
 	e := setup(t)
 	started := make(chan struct{})
 	e.probe("test.stuck", jobs.Kind{}, func(ctx context.Context, _ *jobs.Job) error {
@@ -335,7 +339,7 @@ func TestAStoppingReplicaHandsItsJobsBack(t *testing.T) {
 // A keyed job that fails, or is handed back, while a job of its key was
 // queued meanwhile ends, and the queued one does the work: a key holds one
 // queued job at most.
-func TestAJobQueuedBehindItsKeyTakesOverItsRetry(t *testing.T) {
+func TestCore_JobQueuedBehindItsKeyTakesOverItsRetry(t *testing.T) {
 	e := setup(t)
 	var successor atomic.Int64
 	e.probe("test.keyed", jobs.Kind{}, func(context.Context, *jobs.Job) error {

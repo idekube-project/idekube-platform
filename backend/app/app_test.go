@@ -8,6 +8,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
@@ -54,5 +55,24 @@ func TestAPermissionIsDeclaredBeforeItIsRequiredOrGranted(t *testing.T) {
 	granted := &module.Module{Name: "lonely", Grants: map[string][]string{"admin": {"lonely:write"}}}
 	if err := assemble(granted); err == nil || !strings.Contains(err.Error(), `"lonely:write"`) {
 		t.Errorf("granted: got %v", err)
+	}
+}
+
+func TestAnEventNobodyPublishesIsRefused(t *testing.T) {
+	ignore := func(context.Context, events.Event) error { return nil }
+	err := assemble(&module.Module{
+		Name: "late", Plugin: &plugin.Info{Title: "Late"},
+		Handlers: []events.Handler{{On: "workspace.stoped", Run: ignore}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "workspace.stoped") {
+		t.Fatal("a handler of an undeclared event was assembled:", err)
+	}
+	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"workspace.purge"}})
+	if err == nil || !strings.Contains(err.Error(), "not named late.*") {
+		t.Fatal("a plugin's event not named after it was assembled:", err)
+	}
+	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"late.stop", "late.stop"}})
+	if err == nil || !strings.Contains(err.Error(), "published by both") {
+		t.Fatal("an event declared twice was assembled:", err)
 	}
 }

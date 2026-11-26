@@ -135,9 +135,13 @@ func randomRule(r *rand.Rand, direction string, peers []string) Rule {
 
 // Workspaces w1, w2 and w3 are of the team t1, x1 of another.
 func TestIngressIsWhatTheFirstRuleThatDecidesSays(t *testing.T) {
+	iterations := 3000
+	if testing.Short() {
+		iterations = 200
+	}
 	team := map[string]string{"w1": "t1", "w2": "t1", "w3": "t1", "x1": "t2"}
 	r := rand.New(rand.NewPCG(1, 2))
-	for range 3000 {
+	for range iterations {
 		var admin []Rule
 		for range r.IntN(4) {
 			admin = append(admin, randomRule(r, "ingress", []string{PeerWorkspaces, PeerTeam}))
@@ -200,10 +204,14 @@ func (w workspaces) contains(peer string, team map[string]string) bool {
 }
 
 func TestEgressIsWhatTheFirstRuleThatDecidesSays(t *testing.T) {
+	iterations := 3000
+	if testing.Short() {
+		iterations = 200
+	}
 	blocks := []string{"10.0.0.0/8", "10.1.0.0/16", "169.254.169.254", "0.0.0.0/0", "192.168.0.0/16", "2001:db8::/32", "::/0"}
 	addresses := []string{"10.0.0.1", "10.1.2.3", "169.254.169.254", "8.8.8.8", "192.168.1.1", "2001:db8::1", "2606:4700::1"}
 	r := rand.New(rand.NewPCG(3, 4))
-	for range 3000 {
+	for range iterations {
 		var admin []Rule
 		for range r.IntN(5) {
 			admin = append(admin, randomRule(r, "egress", blocks))

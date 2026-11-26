@@ -4,7 +4,7 @@ import { expect, test, unique } from '../lib/fixtures'
 import { fromPod, inWorkspace, podIP } from '../lib/kube'
 import { coder } from '../lib/templates'
 
-test('a person handles a workspace’s files and follows its tasks', async ({ platform }) => {
+test('a person handles a workspace’s files and follows its tasks', { tag: ['@workspaces'] }, async ({ platform }) => {
   // What holds where the network keeps nothing apart: a pod reaches the workspace's.
   await platform.settings('network', { isolation: false })
   const gus = await platform.user('gus')

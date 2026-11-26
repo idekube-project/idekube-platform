@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -60,9 +63,9 @@ func hasTxControl(sqls []string) bool {
 
 func openTracedPool(t *testing.T, readOnly bool) (*pgxpool.Pool, *queryRecorder) {
 	t.Helper()
-	url := os.Getenv("IDEKUBE_DATABASE_URL")
+	url := os.Getenv("IDEKUBE_TEST_DATABASE_URL")
 	if url == "" {
-		url = "postgresql://idekube:idekube@127.0.0.1:5432/idekube"
+		url = "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"
 	}
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -91,9 +94,9 @@ func openTracedPool(t *testing.T, readOnly bool) (*pgxpool.Pool, *queryRecorder)
 
 func openTestBus(t *testing.T) *bus.Bus {
 	t.Helper()
-	url := os.Getenv("IDEKUBE_VALKEY_URL")
+	url := os.Getenv("IDEKUBE_TEST_VALKEY_URL")
 	if url == "" {
-		url = "valkey://127.0.0.1:6379/0"
+		url = "valkey://127.0.0.1:6379/15"
 	}
 	ns := fmt.Sprintf("idekube_api_test_%d", time.Now().UnixNano())
 	b, err := bus.Open(url, ns)
@@ -183,7 +186,112 @@ func doReq(t *testing.T, handler http.Handler, method, path, token string) *http
 	return rec
 }
 
+func newGuardedTestHandler(t *testing.T) http.Handler {
+	t.Helper()
+	store := settings.NewStore(nil, "")
+	if err := store.Register(Logging); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Register(guard.Section); err != nil {
+		t.Fatal(err)
+	}
+	protect, err := guard.New(nil, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(nil, store, apierr.NewErrors(), "test")
+	Register(a, Operation(http.MethodGet, "/v1/ping", "ping", "test"), Public,
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+	type input struct {
+		Body struct {
+			Username string `json:"username" minLength:"1"`
+			Password string `json:"password" minLength:"8"`
+		}
+	}
+	Register(a, Operation(http.MethodPost, "/v1/check", "check", "test"), Public,
+		func(context.Context, *Request, *input) (*struct{}, error) { return nil, nil })
+	return a.Handler(func(string, string, int, time.Duration) {}, protect)
+}
+
+func TestUnknownRoutesAnswerWithAnErrorBody(t *testing.T) {
+	h := newGuardedTestHandler(t)
+	missing := doReq(t, h, http.MethodGet, "/v1/nope", "")
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", missing.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(missing.Body.Bytes(), &body); err != nil || body["code"] != "not_found" {
+		t.Fatalf("body = %s, want code=not_found", missing.Body.String())
+	}
+
+	wrong := doReq(t, h, http.MethodDelete, "/v1/ping", "")
+	if wrong.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", wrong.Code)
+	}
+	body = nil
+	if err := json.Unmarshal(wrong.Body.Bytes(), &body); err != nil || body["code"] != "method_not_allowed" {
+		t.Fatalf("body = %s, want code=method_not_allowed", wrong.Body.String())
+	}
+}
+
+func TestEveryResponseIsGuarded(t *testing.T) {
+	h := newGuardedTestHandler(t)
+	rec := doReq(t, h, http.MethodGet, "/v1/ping", "")
+	for header, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Cache-Control":          "no-store",
+	} {
+		if got := rec.Header().Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+	if rec.Header().Get("X-Request-ID") == "" {
+		t.Error("every response carries its request id")
+	}
+	notFound := doReq(t, h, http.MethodGet, "/v1/nowhere", "")
+	if got := notFound.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("404 X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
+func TestEveryProblemOfARequestIsTold(t *testing.T) {
+	h := newGuardedTestHandler(t)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/check",
+		bytes.NewBufferString(`{"username":"","password":"short"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Code    string `json:"code"`
+		Details []struct {
+			Location string `json:"location"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if body.Code != "invalid" {
+		t.Fatalf("code = %q, want invalid", body.Code)
+	}
+	locations := map[string]bool{}
+	for _, d := range body.Details {
+		locations[d.Location] = true
+	}
+	if !locations["body.username"] || !locations["body.password"] {
+		t.Fatalf("missing field locations in %v", body.Details)
+	}
+}
+
 func TestReadPoolRoutingAndReadAfterWriteStickiness(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	for _, withBus := range []bool{true, false} {
 		name := "without_bus"
 		if withBus {

@@ -41,12 +41,16 @@ func partName(i int) string { return fmt.Sprintf("part-%05d", i) }
 
 // TransferOut writes the tree at dir to the object store, through where.
 func TransferOut(ctx context.Context, dir string, where Where, client *http.Client) error {
+	return transferOut(ctx, dir, where, client, PartSize)
+}
+
+func transferOut(ctx context.Context, dir string, where Where, client *http.Client, partSize int) error {
 	r, w := io.Pipe()
 	go func() {
 		_ = w.CloseWithError(pack(dir, w))
 	}()
 	defer func() { _ = r.Close() }()
-	buf := make([]byte, PartSize)
+	buf := make([]byte, partSize)
 	manifest := Manifest{}
 	for {
 		n, err := io.ReadFull(r, buf)

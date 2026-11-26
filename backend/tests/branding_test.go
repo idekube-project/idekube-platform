@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-func TestBrandingDressesThePlatform(t *testing.T) {
+func TestPlugins_BrandingDressesPlatform(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	expect(t, e.turn("branding", true).status, http.StatusOK)

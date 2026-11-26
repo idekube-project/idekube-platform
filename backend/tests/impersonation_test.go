@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestImpersonationActsAsTheAccountAndIsRecordedAsBoth(t *testing.T) {
+func TestAuth_ImpersonationActsAsAccountAndRecordedAsBoth(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	alice := e.user("alice")
@@ -53,7 +53,7 @@ func TestImpersonationActsAsTheAccountAndIsRecordedAsBoth(t *testing.T) {
 	expect(t, e.GET("/v1/users/me", again).get("impersonator", "username"), "admin")
 }
 
-func TestImpersonationNeedsEveryPermissionOfTheAccount(t *testing.T) {
+func TestAuth_ImpersonationNeedsEveryPermissionOfAccount(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	role := e.POST("/v1/roles", admin, map[string]any{"name": "helper", "permissions": []string{"user:impersonate", "user:read"}})

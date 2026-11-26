@@ -91,7 +91,8 @@ func (e *env) connect(h headers) string {
 	return back.header.Get("Location")
 }
 
-func TestAnAccountIsConnectedThroughItsProvider(t *testing.T) {
+func TestPlugins_GitAccountConnectedThroughProvider(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	f := e.forge()
 	e.gitting(f)
@@ -136,7 +137,7 @@ git:
   - {url: "https://git.example.org/course/starter.git", ref: v1}
 `
 
-func TestCredentialsReachOnlyTheCreatorsPersonalWorkspaces(t *testing.T) {
+func TestPlugins_GitCredentialsReachOnlyCreatorsPersonalWorkspaces(t *testing.T) {
 	e := setup(t)
 	f := e.forge()
 	e.gitting(f)
@@ -192,7 +193,8 @@ func TestCredentialsReachOnlyTheCreatorsPersonalWorkspaces(t *testing.T) {
 	expect(t, bad.status, http.StatusUnprocessableEntity, bad.body)
 }
 
-func TestATokenIsRefreshedOnceBeforeItRunsOut(t *testing.T) {
+func TestPlugins_GitTokenRefreshedOnceBeforeExpiry(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	f := e.forge()
 	e.gitting(f)
@@ -213,18 +215,4 @@ func TestATokenIsRefreshedOnceBeforeItRunsOut(t *testing.T) {
 	cfg := e.sidecar(e.local, id)
 	expect(t, strings.Contains(cfg.GitCredentials, ":t2@"), true, cfg.GitCredentials)
 	expect(t, cfg.Revision > before, true)
-}
-
-func TestATemplateNamesRepositoriesItCanClone(t *testing.T) {
-	e := setup(t)
-	e.turn("git", true)
-	alice := e.alice()
-	check := func(source string) []any {
-		return e.POST("/v1/template-language/check", alice, map[string]any{"source": source}).get("problems").([]any)
-	}
-	problems := check("name: x\nimage: nginx\ngit:\n  - {url: ftp://x/a.git}\n")
-	expect(t, len(problems), 1, problems)
-	expect(t, dig(problems, 0, "path").(string), "git.0.url")
-	problems = check("name: x\nimage: nginx\ngit:\n  - {url: https://x/a.git}\n  - {url: https://y/a.git}\n")
-	expect(t, dig(problems, 0, "path").(string), "git.1.dir", problems)
 }

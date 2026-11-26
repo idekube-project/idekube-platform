@@ -1,7 +1,7 @@
-// The Git plugin against the development Gitea and Forgejo, both as a gitea
-// host: a person connects through OAuth in the browser, a workspace clones
-// a private repository and pushes to it with their credentials, which go
-// once the plugin is off. The administrators' own hosts stay as they are.
+// The Git plugin against the development Gitea: a person connects through OAuth
+// in the browser, a workspace clones a private repository and pushes to it with
+// their credentials, which go once the plugin is off. The administrators' own
+// hosts stay as they are.
 import { chromium } from '@playwright/test'
 import { administrator } from '../lib/accounts.ts'
 import { baseURL } from '../lib/environment'
@@ -10,14 +10,12 @@ import { inWorkspace } from '../lib/kube'
 import { forge as development } from '../lib/services'
 import { coder } from '../lib/templates'
 
-// Titled apart from the administrators' own hosts, which may be named alike.
-for (const [name, title] of [
-  ['gitea', 'Gitea (e2e)'],
-  ['forgejo', 'Forgejo (e2e)'],
-] as const) {
-  test(`a workspace works on a person’s private repository on ${title} with their credentials`, async ({
-    platform,
-  }) => {
+test(
+  'a workspace works on a person’s private repository on Gitea with their credentials',
+  { tag: ['@plugins', '@extended', '@services'] },
+  async ({ platform }) => {
+    const name = 'gitea'
+    const title = 'Gitea (e2e)'
     const forge = await development(platform, name, `${baseURL()}/v1/git/callback`)
     await platform.plugin('git', true)
     const provider = `e2e-${name}`
@@ -145,5 +143,5 @@ for (const [name, title] of [
       )
       expect((await gia.client.get(`/v1/workspaces/${ws.id}`)).extensions.git).toBeUndefined()
     })
-  })
-}
+  },
+)

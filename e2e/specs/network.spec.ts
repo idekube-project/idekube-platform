@@ -6,10 +6,10 @@ import { spawnSync } from 'node:child_process'
 import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace, kubectlWorkspaces, podIP, reach } from '../lib/kube'
-import { becomes, mailpitIP, rule, running } from '../lib/network'
+import { becomes, egressTarget, rule, running } from '../lib/network'
 import { coder } from '../lib/templates'
 
-test('workspaces exchange what the network rules let through', async ({ platform, admin }) => {
+test('workspaces exchange what the network rules let through', { tag: ['@network'] }, async ({ platform, admin }) => {
   await platform.settings('network', { isolation: false, rules: [] })
   const alice = await platform.user('net-alice')
   const bob = await platform.user('net-bob')
@@ -17,7 +17,7 @@ test('workspaces exchange what the network rules let through', async ({ platform
   const web = await running(platform, alice, template, 'web')
   const client = await running(platform, alice, template, 'client')
   const outsider = await running(platform, bob, template, 'outsider')
-  const mailpit = mailpitIP()
+  const target = egressTarget()
   const policies = () =>
     kubectlWorkspaces('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'name')
       .trim()
@@ -28,11 +28,11 @@ test('workspaces exchange what the network rules let through', async ({ platform
   const drawer = () => page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
 
   await test.step('without isolation, workspaces reach each other', async () => {
-    expect([reach(outsider, podIP(web), 80), reach(client, podIP(web), 80), reach(web, mailpit, 8025)]).toEqual([
-      'open',
-      'open',
-      'open',
-    ])
+    expect([
+      reach(outsider, podIP(web), 80),
+      reach(client, podIP(web), 80),
+      reach(web, target.ip, target.port),
+    ]).toEqual(['open', 'open', 'open'])
   })
 
   await test.step('isolated, a workspace is reached by its worker alone', async () => {
@@ -48,7 +48,7 @@ test('workspaces exchange what the network rules let through', async ({ platform
     }).stdout
     expect(['200', '302']).toContain(served)
     expect(inWorkspace(web, 'getent', 'hosts', 'kubernetes.default.svc.cluster.local').status).toBe(0)
-    expect(reach(web, mailpit, 8025)).toBe('open')
+    expect(reach(web, target.ip, target.port)).toBe('open')
   })
 
   await test.step('a workspace lets one of its team in from its drawer', async () => {
@@ -79,18 +79,18 @@ test('workspaces exchange what the network rules let through', async ({ platform
   })
 
   await test.step('an exception moved before a denied address takes effect', async () => {
-    await rule(operator, { direction: 'Reached from the workspace', action: 'Deny', peer: mailpit })
+    await rule(operator, { direction: 'Reached from the workspace', action: 'Deny', peer: target.ip })
     await operator.getByRole('button', { name: 'Save' }).click()
-    await becomes('mailpit denied', web, mailpit, 8025, 'blocked')
+    await becomes('target denied', web, target.ip, target.port, 'blocked')
     await rule(operator, {
       direction: 'Reached from the workspace',
       action: 'Allow',
-      peer: `${mailpit}/32`,
-      ports: '8025',
+      peer: `${target.ip}/32`,
+      ports: String(target.port),
     })
     await operator.getByRole('button', { name: 'Move up' }).nth(2).click()
     await operator.getByRole('button', { name: 'Save' }).click()
-    await becomes('mailpit allowed on its port', web, mailpit, 8025, 'open')
+    await becomes('target allowed on its port', web, target.ip, target.port, 'open')
     const rules = (await alice.client.get(`/v1/workspaces/${web}/network`)).platform
     expect(rules.map((r: Json) => r.action)).toEqual(['deny', 'allow', 'deny'])
     await page.goto(`/workspaces?ws=${web}`)
@@ -101,6 +101,6 @@ test('workspaces exchange what the network rules let through', async ({ platform
     await admin.patch('/v1/settings/network', { isolation: false })
     await until('the policies gone', () => policies().length === 0 || policies().length, 90)
     await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
-    expect(reach(web, mailpit, 8025)).toBe('open')
+    expect(reach(web, target.ip, target.port)).toBe('open')
   })
 })

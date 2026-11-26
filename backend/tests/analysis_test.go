@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-func TestAnalysisCountsWhatPeopleDo(t *testing.T) {
+func TestPlugins_AnalysisCountsWhatPeopleDo(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin := e.admin()
 	expect(t, e.turn("analysis", true).status, http.StatusOK)

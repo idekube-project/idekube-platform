@@ -9,7 +9,8 @@ import (
 // What was deleted on a worker that is gone waits for it forever, and with
 // it the account it was deleted with: an administrator sees it on the
 // worker's page and forgets it, one at a time, once the worker is silent.
-func TestWhatWaitsForAGoneWorkerIsForgottenOneAtATime(t *testing.T) {
+func TestWorkers_WhatWaitsForGoneWorkerForgottenOneAtATime(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	remote := e.enroll("remote", "ws.remote.example.org")

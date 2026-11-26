@@ -68,6 +68,7 @@ type Authorizer struct {
 	lastMissPrune time.Time
 	flight        singleflight.Group
 	outcomes      *prometheus.CounterVec
+	now           func() time.Time
 }
 
 func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *Authorizer {
@@ -79,6 +80,7 @@ func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *
 	return &Authorizer{
 		ask: ask, trustedHops: trustedHops, running: map[string]bool{},
 		decided: map[string]decision{}, misses: map[string]*rate.Limiter{}, outcomes: outcomes,
+		now: time.Now,
 	}
 }
 
@@ -153,7 +155,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		return refuse(headers, signin), "no_credential", false
 	}
 	key := strings.Join([]string{in.Workspace, in.Ticket, in.Session, in.Token}, "\x00")
-	now := time.Now()
+	now := a.now()
 	a.mu.RLock()
 	known, ok := a.decided[key]
 	a.mu.RUnlock()

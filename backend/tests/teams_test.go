@@ -28,7 +28,7 @@ func (e *env) team(owner headers, name string, members map[string]string) string
 	return id
 }
 
-func TestTeamMembersShareWhatTheTeamHolds(t *testing.T) {
+func TestTeams_MembersShareWhatTheTeamHolds(t *testing.T) {
 	e := setup(t)
 	alice, bob, carol, dave := e.alice(), e.user("bob"), e.user("carol"), e.user("dave")
 	template := e.template()
@@ -55,7 +55,7 @@ func TestTeamMembersShareWhatTheTeamHolds(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+other+"/stop", bob, nil).status, http.StatusForbidden)
 }
 
-func TestTeamRolesAreGuarded(t *testing.T) {
+func TestTeams_RolesAreGuarded(t *testing.T) {
 	e := setup(t)
 	alice, bob := e.alice(), e.user("bob")
 	e.user("carol")
@@ -104,7 +104,8 @@ func TestTeamRolesAreGuarded(t *testing.T) {
 		http.StatusForbidden)
 }
 
-func TestAnAccountOwnsALimitedNumberOfTeams(t *testing.T) {
+func TestTeams_AccountOwnsLimitedNumberOfTeams(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	e.configure("teams", team.Settings{PersonalQuota: team.DefaultQuota(), TeamQuota: team.DefaultQuota(), MaxOwnedTeams: 1})
@@ -115,7 +116,7 @@ func TestAnAccountOwnsALimitedNumberOfTeams(t *testing.T) {
 	expect(t, mine.get("items", 0, "personal").(bool), true)
 }
 
-func TestADeletedOwnerHandsTheTeamOn(t *testing.T) {
+func TestTeams_DeletedOwnerHandsTheTeamOn(t *testing.T) {
 	e := setup(t)
 	root, alice, bob := e.admin(), e.alice(), e.user("bob")
 	shared := e.team(alice, "shared", map[string]string{"bob": "viewer"})
@@ -129,7 +130,7 @@ func TestADeletedOwnerHandsTheTeamOn(t *testing.T) {
 	expect(t, e.GET("/v1/teams/"+solo, root).status, http.StatusNotFound)
 }
 
-func TestCustomRolesBundlePermissions(t *testing.T) {
+func TestTeams_CustomRolesBundlePermissions(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	e.workspace(e.user("bob"), e.template(), nil)
@@ -185,7 +186,8 @@ func TestCustomRolesBundlePermissions(t *testing.T) {
 
 // Those who manage accounts tag them, note about them and find them by
 // their tags; nobody else sees either, the accounts themselves included.
-func TestAccountsAreTaggedAndNotedForThoseWhoManageThem(t *testing.T) {
+func TestTeams_AccountsTaggedAndNotedForManagers(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	alice, bob := e.alice(), e.user("bob")
@@ -222,7 +224,7 @@ func TestAccountsAreTaggedAndNotedForThoseWhoManageThem(t *testing.T) {
 
 // A team's admins find accounts and invite them, or send a link to an
 // address; nobody joins without accepting, and an invitation is spent once.
-func TestTeamsInviteAndPeopleAccept(t *testing.T) {
+func TestTeams_InviteAndPeopleAccept(t *testing.T) {
 	e := setup(t)
 	mails := e.mailing()
 	e.PATCH("/v1/settings/platform", e.admin(), map[string]any{"external_url": "https://idekube.example.org"})
@@ -286,7 +288,7 @@ func TestTeamsInviteAndPeopleAccept(t *testing.T) {
 
 // A team's admins say how much of what the team holds each member may make,
 // and may give one member limits of their own; admins are not limited.
-func TestMembersOfATeamAreLimitedToTheirShare(t *testing.T) {
+func TestTeams_MembersLimitedToTheirShare(t *testing.T) {
 	e := setup(t)
 	alice, bob, carol := e.alice(), e.user("bob"), e.user("carol")
 	template := e.template()
@@ -326,7 +328,8 @@ func TestMembersOfATeamAreLimitedToTheirShare(t *testing.T) {
 // The administrators decide what is sent by email: with invitations not
 // sent so, nobody is invited by address, and people invited by account
 // hear of it in the inbox alone.
-func TestInvitationsByAddressFollowWhatIsSentByEmail(t *testing.T) {
+func TestTeams_InvitationsByAddressFollowEmailSettings(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	mails := e.mailing()
 	root, alice, bob := e.admin(), e.alice(), e.user("bob")

@@ -29,7 +29,7 @@ func nodesOf(c response) []string {
 	return ids
 }
 
-func TestAClusterRunsItsNodesTogether(t *testing.T) {
+func TestCluster_RunsNodesTogether(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	made := e.cluster(alice, template, 3, nil)
@@ -128,7 +128,7 @@ func TestAClusterRunsItsNodesTogether(t *testing.T) {
 	}
 }
 
-func TestAClusterIsAdmittedWhole(t *testing.T) {
+func TestCluster_AdmittedWhole(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	me := e.personal(alice)
@@ -155,7 +155,7 @@ func TestAClusterIsAdmittedWhole(t *testing.T) {
 	expect(t, chosen.get("code").(string), "worker_full", chosen.body)
 }
 
-func TestTheWatchStopsAClusterWhole(t *testing.T) {
+func TestCluster_WatchStopsClusterWhole(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	stuck := e.cluster(alice, template, 2, nil)
@@ -221,7 +221,8 @@ func TestTheWatchStopsAClusterWhole(t *testing.T) {
 	expect(t, e.GET("/v1/clusters/"+lost.get("id").(string), alice).status, http.StatusNotFound)
 }
 
-func TestEveryNodeMountsTheSharedVolumes(t *testing.T) {
+func TestCluster_EveryNodeMountsSharedVolumes(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", Shared: true})
@@ -287,7 +288,7 @@ func TestEveryNodeMountsTheSharedVolumes(t *testing.T) {
 
 // A cluster goes to a worker whose agents hold its nodes back until all are
 // there, which they say they do when they connect.
-func TestAClusterGoesWhereAgentsHoldItsNodesBack(t *testing.T) {
+func TestCluster_GoesWhereAgentsHoldNodesBack(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": "plain"})
@@ -325,7 +326,7 @@ func deployed(spec *workerv1.WorkspaceSpec) *workerv1.WorkspaceSpec {
 // A cluster grows and shrinks while it runs: the nodes added are made like
 // the first and start, the last ones go with their homes, and those that
 // stay are only told of the others.
-func TestAClusterGrowsAndShrinksWhileItRuns(t *testing.T) {
+func TestCluster_GrowsAndShrinksWhileRunning(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	made := e.cluster(alice, template, 2, map[string]any{"cpu_m": 500})
@@ -413,7 +414,8 @@ func TestAClusterGrowsAndShrinksWhileItRuns(t *testing.T) {
 
 // Nodes a team administrator adds to a member's cluster are the member's,
 // as its first ones are: who opens one, by being its maker, opens all.
-func TestNodesAddedToAClusterAreItsMakers(t *testing.T) {
+func TestCluster_NodesAddedAreItsMakers(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice, bob, template := e.alice(), e.user("bob"), e.template()
 	lab := e.team(alice, "lab", map[string]string{"bob": "member"})

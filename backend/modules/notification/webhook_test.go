@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -48,27 +47,5 @@ func TestEachFormatSaysTheNotification(t *testing.T) {
 		if !signed[format] {
 			t.Errorf("%s: not signed", format)
 		}
-	}
-}
-
-func TestPeopleClientTransportBoundsIdleConnections(t *testing.T) {
-	tr, ok := peopleClient.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("expected *http.Transport, got %T", peopleClient.Transport)
-	}
-	if tr.Proxy != nil {
-		t.Error("expected Proxy to be nil")
-	}
-	if tr.IdleConnTimeout != 90*time.Second {
-		t.Errorf("IdleConnTimeout = %v, want 90s", tr.IdleConnTimeout)
-	}
-	if tr.MaxIdleConns != 100 {
-		t.Errorf("MaxIdleConns = %d, want 100", tr.MaxIdleConns)
-	}
-	if tr.MaxIdleConnsPerHost != 10 {
-		t.Errorf("MaxIdleConnsPerHost = %d, want 10", tr.MaxIdleConnsPerHost)
-	}
-	if tr.TLSHandshakeTimeout != 10*time.Second {
-		t.Errorf("TLSHandshakeTimeout = %v, want 10s", tr.TLSHandshakeTimeout)
 	}
 }

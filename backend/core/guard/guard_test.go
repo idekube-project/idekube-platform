@@ -101,16 +101,14 @@ func TestClientIPCachesTrustedPrefixes(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
+		wg.Go(func() {
 			if i%2 == 0 {
 				_ = g.trustedPrefixes(Section.Defaults().TrustedProxies)
 			} else {
 				_ = g.trustedPrefixes([]string{"10.0.0.0/8"})
 			}
 			_ = g.ClientIP(r)
-		}(i)
+		})
 	}
 	wg.Wait()
 }

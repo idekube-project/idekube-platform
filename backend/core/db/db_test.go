@@ -107,10 +107,10 @@ func (r *queryRecorder) reset() {
 }
 
 func testDBURL() string {
-	if u := os.Getenv("IDEKUBE_DATABASE_URL"); u != "" {
+	if u := os.Getenv("IDEKUBE_TEST_DATABASE_URL"); u != "" {
 		return u
 	}
-	return "postgresql://idekube:idekube@127.0.0.1:5432/idekube"
+	return "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"
 }
 
 func openTracedPool(t *testing.T, readOnly bool) (*pgxpool.Pool, *queryRecorder) {
@@ -146,6 +146,9 @@ func openTracedPool(t *testing.T, readOnly bool) (*pgxpool.Pool, *queryRecorder)
 }
 
 func TestOpenReadSetsReadOnlyRuntimeParam(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	pool, err := OpenRead(ctx, testDBURL())
@@ -173,6 +176,9 @@ func TestOpenReadSetsReadOnlyRuntimeParam(t *testing.T) {
 }
 
 func TestBeginReadAutocommitZeroBeginCommitAndFallbackToPrimary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	primary, primaryLog := openTracedPool(t, false)
 	replica, replicaLog := openTracedPool(t, true)
 	ctx := t.Context()

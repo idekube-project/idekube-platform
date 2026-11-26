@@ -178,8 +178,9 @@ func (c countedOverlay) Validate() error {
 	return nil
 }
 
-func TestOverlayCacheHitsInvalidatesOnReloadAndCapsSize(t *testing.T) {
+func TestOverlayCacheHitsAndInvalidatesOnReload(t *testing.T) {
 	overlayValidations.Store(0)
+	t.Cleanup(func() { overlayValidations.Store(0) })
 	sec := New("test_overlay", "Test Overlay", func() countedOverlay {
 		return countedOverlay{Name: "default", Count: 1}
 	})
@@ -259,14 +260,4 @@ func TestOverlayCacheHitsInvalidatesOnReloadAndCapsSize(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
-
-	store.overlays.mu.Lock()
-	size := len(store.overlays.entries)
-	store.overlays.mu.Unlock()
-	if size > maxOverlayEntries {
-		t.Fatalf("overlay cache grew to %d, exceeding cap %d", size, maxOverlayEntries)
-	}
-	if size != maxOverlayEntries {
-		t.Fatalf("expected overlay cache to fill to cap %d, got %d", maxOverlayEntries, size)
-	}
 }

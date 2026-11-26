@@ -34,7 +34,7 @@ resources:
   accelerator: {classes: [t4, a100], count: 1}
 `
 
-func TestDevicesAreChargedAndCappedByTier(t *testing.T) {
+func TestWorkspaces_DevicesChargedAndCappedByTier(t *testing.T) {
 	e := setup(t)
 	e.tiers()
 	e.billing(team.Billing{Prices: team.Prices{GPU: 1, Accelerators: map[string]float64{"a100": 10}}})
@@ -74,7 +74,8 @@ func TestDevicesAreChargedAndCappedByTier(t *testing.T) {
 	expect(t, dig(prices, "gpu:a100").(json.Number).String(), "10")
 }
 
-func TestARunningWorkspaceChangesItsDevicesAndSharedMemory(t *testing.T) {
+func TestWorkspaces_RunningWorkspaceChangesDevicesAndSharedMemory(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.tiers()
 	root, alice := e.admin(), e.alice()
@@ -103,7 +104,8 @@ func TestARunningWorkspaceChangesItsDevicesAndSharedMemory(t *testing.T) {
 	}
 }
 
-func TestVolumesComeInClassesOffered(t *testing.T) {
+func TestWorkspaces_VolumesComeInClassesOffered(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "archive", StorageClass: "hdd"})
@@ -126,7 +128,8 @@ func TestVolumesComeInClassesOffered(t *testing.T) {
 	expect(t, meta.get("worker", "volume_classes", 1, "expandable").(bool), false)
 }
 
-func TestAWorkspaceMountsVolumesFromTheStart(t *testing.T) {
+func TestWorkspaces_MountsVolumesFromStart(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	data := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 512}).get("id").(string)
@@ -163,7 +166,8 @@ func TestAWorkspaceMountsVolumesFromTheStart(t *testing.T) {
 	}
 }
 
-func TestAStoppedWorkspaceFollowsTheTiersItsTemplateNowOffers(t *testing.T) {
+func TestWorkspaces_StoppedWorkspaceFollowsTemplateTiers(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.tiers()
 	root, alice := e.admin(), e.alice()
@@ -190,7 +194,7 @@ func TestAStoppedWorkspaceFollowsTheTiersItsTemplateNowOffers(t *testing.T) {
 	expect(t, e.POST(path+"/start", alice, nil).status, http.StatusOK)
 }
 
-func TestASharedVolumeIsMountedBySeveralWorkspaces(t *testing.T) {
+func TestWorkspaces_SharedVolumeMountedBySeveralWorkspaces(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
@@ -237,7 +241,7 @@ func TestASharedVolumeIsMountedBySeveralWorkspaces(t *testing.T) {
 // A volume that is not shared, taken from a workspace whose pod may still
 // use it, waits for the workspace to run or stop without it before another
 // workspace mounts it.
-func TestAVolumeTakenFromAWorkspaceWaitsForItsPod(t *testing.T) {
+func TestWorkspaces_VolumeTakenFromWorkspaceWaitsForPod(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	one := e.workspace(alice, template, nil)["id"].(string)
@@ -273,7 +277,7 @@ func TestAVolumeTakenFromAWorkspaceWaitsForItsPod(t *testing.T) {
 	expect(t, mount(one, scratch).status, http.StatusOK)
 }
 
-func TestAVolumeGoesWhereItsFirstWorkspaceRuns(t *testing.T) {
+func TestWorkspaces_VolumeGoesWhereFirstWorkspaceRuns(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	volume := e.POST("/v1/volumes", alice, map[string]any{"name": "later", "size_mb": 1024})
@@ -305,7 +309,8 @@ func TestAVolumeGoesWhereItsFirstWorkspaceRuns(t *testing.T) {
 	expect(t, e.GET("/v1/volumes/"+other, alice).status, http.StatusNotFound)
 }
 
-func TestAmountsPastWhatTheyAreStoredInAreRefused(t *testing.T) {
+func TestWorkspaces_AmountsPastStorageRefused(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()
@@ -326,7 +331,8 @@ func TestAmountsPastWhatTheyAreStoredInAreRefused(t *testing.T) {
 
 // A template that names no device class lets its workspaces have devices of
 // any class their worker offers, and none unless they ask.
-func TestATemplateNamingNoDevicesLetsAWorkspaceChooseAnyOffered(t *testing.T) {
+func TestWorkspaces_TemplateNamingNoDevicesLetsChooseAnyOffered(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.tiers()
 	root, alice := e.admin(), e.alice()
@@ -349,7 +355,7 @@ func TestATemplateNamingNoDevicesLetsAWorkspaceChooseAnyOffered(t *testing.T) {
 // A volume several workspaces may mount is shared with its team or another
 // its sharer is in, read-only or read-write; members there mount it as
 // shared, and lose it when it no longer is.
-func TestAVolumeIsSharedWithATeam(t *testing.T) {
+func TestWorkspaces_VolumeSharedWithTeam(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
@@ -410,7 +416,7 @@ func TestAVolumeIsSharedWithATeam(t *testing.T) {
 // A volume is cloned into a team of the cloner's: a new volume on its
 // worker, filled from it before it is ready, from one the cloner sees,
 // their team's or one shared with it.
-func TestAVolumeIsClonedFromOneTheClonerSees(t *testing.T) {
+func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
 	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
@@ -454,7 +460,8 @@ func TestAVolumeIsClonedFromOneTheClonerSees(t *testing.T) {
 // Where workspaces are limited, each sends and receives at most what the
 // platform says unless it asks for less, and a team's running workspaces at
 // most its quota together; the worker is told the limit.
-func TestBandwidthIsLimitedAndCountedAgainstTheQuota(t *testing.T) {
+func TestWorkspaces_BandwidthLimitedAndCountedAgainstQuota(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice, template := e.admin(), e.alice(), e.template()
 	expect(t, e.PATCH("/v1/settings/workspaces", root, map[string]any{"bandwidth_mbps": 100}).status, http.StatusOK)

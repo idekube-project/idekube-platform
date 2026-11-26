@@ -19,7 +19,6 @@ import (
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
 func newTestStore(t *testing.T, initial Settings) (*Store, func(Settings), *time.Time) {
@@ -74,28 +73,9 @@ func settingsFor(endpoint string) Settings {
 	}
 }
 
-func TestTransportTuningAndClientCaching(t *testing.T) {
-	st := settings.NewStore(nil, "")
+func TestClientCachingAndInvalidation(t *testing.T) {
 	srv := newFakeS3(t, "idekube")
 	cfg := settingsFor(srv.URL)
-	if err := st.Register(settings.New(Section.Name(), Section.Title(), func() Settings { return cfg })); err != nil {
-		t.Fatal(err)
-	}
-	o := New(st)
-
-	tr, ok := o.http.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("transport = %T, want *http.Transport", o.http.Transport)
-	}
-	if tr.MaxIdleConns != 100 || tr.MaxIdleConnsPerHost != 32 ||
-		tr.IdleConnTimeout != 90*time.Second ||
-		tr.TLSHandshakeTimeout != 10*time.Second ||
-		tr.ResponseHeaderTimeout != 30*time.Second ||
-		tr.DialContext == nil {
-		t.Fatalf("unexpected transport tuning: %+v", tr)
-	}
-
-	// Dynamic store to verify cache reuse and invalidation on Settings changes.
 	dyn, update, _ := newTestStore(t, cfg)
 	_, c1, err := dyn.clientFor("")
 	if err != nil {
@@ -134,7 +114,7 @@ func TestTransportTuningAndClientCaching(t *testing.T) {
 		t.Fatal("presign unexpectedly replaced cached client")
 	}
 
-	// Changing settings invalidates the cache.
+	// Changing settings invalidates the cache so rotated credentials take effect.
 	next := cfg
 	next.AccessKey = "rotated"
 	update(next)

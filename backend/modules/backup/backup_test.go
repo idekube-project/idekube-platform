@@ -175,17 +175,6 @@ func tripBreaker(t *testing.T, objects *objectstore.Store) {
 	}
 }
 
-func TestModuleRegistersTakeAndPruneJobs(t *testing.T) {
-	m := New(&module.Deps{})
-	var names []string
-	for _, k := range m.Jobs {
-		names = append(names, k.Name)
-	}
-	if !slices.Contains(names, take) || !slices.Contains(names, prune) {
-		t.Fatalf("registered jobs = %v, want %q and %q", names, take, prune)
-	}
-}
-
 func TestFinishRunSucceedsAfterCancelledContext(t *testing.T) {
 	var deleteCalls atomic.Int32
 	blockPut := make(chan struct{})

@@ -14,7 +14,7 @@ proto/      Control plane <-> worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
 docs/       Docusaurus site
 e2e/        Browser end-to-end suite (Playwright) against a running installation
-scripts/    Developer scripts by purpose (cluster/, git/), not part of the product
+scripts/    Developer scripts by purpose (cluster/, git/, test/), not part of the product
 ```
 
 ## Commands
@@ -26,12 +26,13 @@ make dev.up            # PostgreSQL + Valkey for local development
 make backend.run       # API server on :8080 (applies migrations first)
 make frontend.run      # Vite dev server on :5173, proxies /v1 to :8080
 make gen               # regenerate protobuf and sqlc code, openapi.json and the TS clients
-make fmt lint test     # format, lint and test everything
-make ci                # what CI runs: gen.check, lint, test, docs; run it before pushing
+make fmt lint test     # format, lint and run standard tests (GROUP=<name>, TIER=extended, NOCACHE=1)
+make test.unit         # backend and frontend unit tests without PostgreSQL or Valkey (GROUP=<name>)
+make ci                # what main CI runs: gen.check, lint, full uncached tests (TIER=extended), docs; PR CI runs standard
 make hooks             # check commit messages before each commit, as CI does
 make images            # docker buildx bake, see docker-bake.hcl
 make minikube.up       # build, load and install the chart into minikube
-make e2e               # the browser end-to-end suite against that installation
+make e2e               # standard E2E suite against minikube (GROUP=<name>, TIER=extended)
 ```
 
 `make gen` output is committed. CI fails when it is stale, so run it after
@@ -51,7 +52,8 @@ still named.
 Most rules below are checked, not only written: golangci-lint (depguard,
 forbidigo) and `backend/archtest` for the backend's boundaries (store
 imports, one writer per table, the schema a module may read, every error
-code listed), assembly (`app.Assemble`) for plugins, permissions and events,
+code listed, every test assigned to a subsystem in `scripts/test/groups.json`),
+assembly (`app.Assemble`) for plugins, permissions and events,
 eslint for the frontend's, vitest for messages (every key a source names,
 every error code, audit action and setting labelled), `buf lint`/`buf
 breaking` for the worker contract, and the commit-msg hook. A check that

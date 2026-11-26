@@ -11,7 +11,8 @@ import (
 
 // Volumes, templates and teams are acted on many at once, each as alone:
 // what one cannot do is said of it and leaves the others done.
-func TestManyAreActedOnAtOnce(t *testing.T) {
+func TestWorkspaces_ManyActedOnAtOnce(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice, bob := e.admin(), e.alice(), e.user("bob")
 
@@ -38,7 +39,7 @@ func TestManyAreActedOnAtOnce(t *testing.T) {
 }
 
 // Workers and jobs are found by what is typed.
-func TestWorkersAndJobsAreSearched(t *testing.T) {
+func TestOps_WorkersAndJobsSearched(t *testing.T) {
 	e := setup(t)
 	root := e.admin()
 	expect(t, len(e.GET("/v1/workers?q=LOC", root).body.([]any)), 1)

@@ -60,7 +60,7 @@ func (e *env) sidecar(worker uuid.UUID, id string) *workerv1.SidecarConfig {
 	return cfg
 }
 
-func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
+func TestWorkspaces_SidecarFollowsChangesWhileRunning(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	remote := e.enroll("remote", "ws.example.org")
@@ -137,7 +137,7 @@ func TestASidecarFollowsWhatChangesWhileItsWorkspaceRuns(t *testing.T) {
 
 // A disabled account's keys and variables leave the sidecars of its
 // workspaces at once, and come back with the account.
-func TestADisabledCreatorHandsItsWorkspacesNothing(t *testing.T) {
+func TestWorkspaces_DisabledCreatorHandsWorkspacesNothing(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -164,7 +164,7 @@ func TestADisabledCreatorHandsItsWorkspacesNothing(t *testing.T) {
 	expect(t, e.sidecar(e.local, id).AuthorizedKeys, key+"\n")
 }
 
-func TestVariablesAreCheckedAndKeptToTheirOwners(t *testing.T) {
+func TestWorkspaces_VariablesCheckedAndKeptToOwners(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	for name, value := range map[string]string{"1ABC": "x", "A-B": "x", "IDEKUBE_TOKEN": "x", "LD_PRELOAD": "x", "OK": "two\nlines"} {
@@ -200,7 +200,8 @@ func TestVariablesAreCheckedAndKeptToTheirOwners(t *testing.T) {
 
 // What one owner holds is bounded in all, as a sidecar is handed it in one
 // message; a variable may still be replaced once the bound is reached.
-func TestAnOwnersVariablesAreBoundedInAll(t *testing.T) {
+func TestWorkspaces_OwnersVariablesBoundedInAll(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	large := strings.Repeat("x", 32000)

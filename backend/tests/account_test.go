@@ -48,7 +48,7 @@ func bearer(tokens any) headers {
 	return headers{"Authorization": "Bearer " + dig(tokens, "access_token").(string)}
 }
 
-func TestSessionsAreListedAndRevocable(t *testing.T) {
+func TestAuth_SessionsAreListedAndRevocable(t *testing.T) {
 	e := setup(t)
 	e.alice()
 	login := func() any {
@@ -108,7 +108,7 @@ func (e *env) survive(f func()) {
 	}
 }
 
-func TestSigningOutHoldsWhateverValkeyKept(t *testing.T) {
+func TestAuth_SigningOutHoldsWhateverValkeyKept(t *testing.T) {
 	e := setup(t)
 	e.alice()
 	login := func(password string) any {
@@ -146,7 +146,7 @@ func TestSigningOutHoldsWhateverValkeyKept(t *testing.T) {
 	expect(t, refreshes(desk), false)
 }
 
-func TestAPITokensActForTheirOwner(t *testing.T) {
+func TestAuth_APITokensActForTheirOwner(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	e.confirm(alice, "alice-password")
@@ -187,7 +187,8 @@ func TestAPITokensActForTheirOwner(t *testing.T) {
 	expect(t, e.GET("/v1/users/me", h).status, 401)
 }
 
-func TestSSHKeysAreValidated(t *testing.T) {
+func TestAuth_SSHKeysAreValidated(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	public, _, _ := ed25519.GenerateKey(rand.Reader)
@@ -215,7 +216,8 @@ func TestSSHKeysAreValidated(t *testing.T) {
 	expect(t, len(e.GET("/v1/users/me/ssh-keys", alice).body.([]any)), 0)
 }
 
-func TestAvatarsAreSquaredAndServed(t *testing.T) {
+func TestAuth_AvatarsAreSquaredAndServed(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	img := image.NewRGBA(image.Rect(0, 0, 600, 400))
@@ -243,14 +245,25 @@ func TestAvatarsAreSquaredAndServed(t *testing.T) {
 	expect(t, status, http.StatusNotFound)
 }
 
-func TestTOTPGuardsPasswordSignIn(t *testing.T) {
+func TestAuth_LanguageIsRemembered(t *testing.T) {
+	extended(t)
+	e := setup(t)
+	alice := e.alice()
+	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "")
+	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "zh"}).get("locale").(string), "zh")
+	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "xx"}).status, http.StatusUnprocessableEntity)
+	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "zh")
+}
+
+func TestAuth_TOTPGuardsPasswordSignIn(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	setup := e.POST("/v1/users/me/mfa/totp", alice, nil)
 	secret := setup.get("secret").(string)
 	expect(t, strings.HasPrefix(setup.get("uri").(string), "otpauth://totp/"), true)
 	expect(t, e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": "000000"}).status, 401)
-	code, _ := totp.GenerateCode(secret, time.Now())
+	now := time.Now()
+	code, _ := totp.GenerateCode(secret, now)
 	confirmed := e.POST("/v1/users/me/mfa/totp/confirm", alice, map[string]any{"code": code})
 	expect(t, confirmed.status, http.StatusOK, confirmed.body)
 	recovery := confirmed.get("codes").([]any)
@@ -266,7 +279,7 @@ func TestTOTPGuardsPasswordSignIn(t *testing.T) {
 	ticket := start()
 	// The code that confirmed TOTP cannot be replayed.
 	expect(t, e.POST("/v1/auth/mfa/verify", nil, map[string]any{"ticket": ticket, "method": "totp", "code": code}).status, 401)
-	next, _ := totp.GenerateCode(secret, time.Now().Add(30*time.Second))
+	next, _ := totp.GenerateCode(secret, now.Add(30*time.Second))
 	signed := e.POST("/v1/auth/mfa/verify", nil, map[string]any{"ticket": ticket, "method": "totp", "code": next})
 	expect(t, signed.status, http.StatusOK, signed.body)
 	expect(t, e.GET("/v1/users/me", bearer(signed.body)).get("mfa", "totp").(bool), true)
@@ -285,7 +298,7 @@ func TestTOTPGuardsPasswordSignIn(t *testing.T) {
 	for range 5 {
 		e.POST("/v1/auth/mfa/verify", nil, map[string]any{"ticket": ticket, "method": "totp", "code": "123456"})
 	}
-	good, _ := totp.GenerateCode(secret, time.Now().Add(-30*time.Second))
+	good, _ := totp.GenerateCode(secret, now.Add(-30*time.Second))
 	r := e.POST("/v1/auth/mfa/verify", nil, map[string]any{"ticket": ticket, "method": "totp", "code": good})
 	expect(t, r.get("code").(string), "mfa_expired")
 
@@ -302,7 +315,8 @@ func TestTOTPGuardsPasswordSignIn(t *testing.T) {
 	expect(t, e.GET("/v1/users/me/mfa", alice).get("recovery_codes").(json.Number).String(), "0")
 }
 
-func TestReplacingTOTPNeedsConfirmation(t *testing.T) {
+func TestAuth_ReplacingTOTPNeedsConfirmation(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	enroll := func() response {
@@ -319,7 +333,8 @@ func TestReplacingTOTPNeedsConfirmation(t *testing.T) {
 	expect(t, enroll().status, http.StatusOK)
 }
 
-func TestWebAuthnNeedsTheExternalURL(t *testing.T) {
+func TestAuth_WebAuthnNeedsTheExternalURL(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	r := e.POST("/v1/users/me/mfa/webauthn/options", alice, nil)
@@ -333,7 +348,7 @@ func TestWebAuthnNeedsTheExternalURL(t *testing.T) {
 	}
 }
 
-func TestIdentitiesAreLinkedAndUnlinked(t *testing.T) {
+func TestAuth_IdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
 	alice := e.alice()
@@ -372,7 +387,8 @@ func TestIdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	expect(t, len(e.GET("/v1/users/me/identities", alice).body.([]any)), 0)
 }
 
-func TestProvidersMayRefuseToCreateAccounts(t *testing.T) {
+func TestAuth_ProvidersMayRefuseToCreateAccounts(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	p := newIDP(t, e)
 	root := e.admin()
@@ -386,45 +402,9 @@ func TestProvidersMayRefuseToCreateAccounts(t *testing.T) {
 	expect(t, landed.Get("error"), "oidc_no_account")
 }
 
-func TestTheLanguageSomeoneReadsIsRemembered(t *testing.T) {
-	e := setup(t)
-	alice := e.alice()
-	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "")
-	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "zh"}).get("locale").(string), "zh")
-	expect(t, e.PATCH("/v1/users/me", alice, map[string]any{"locale": "xx"}).status, http.StatusUnprocessableEntity)
-	expect(t, e.GET("/v1/users/me", alice).get("locale").(string), "zh")
-}
-
-func TestAnAdministratorSettingAPasswordOrDisablingSignsTheAccountOut(t *testing.T) {
-	e := setup(t)
-	alice := e.alice()
-	id := e.GET("/v1/users/me", alice).get("id").(string)
-	login := func() any {
-		return e.POST("/v1/auth/login", nil, map[string]any{"username": "alice", "password": "alice-password"}).get("tokens")
-	}
-	refresh := func(tokens any) int {
-		return e.POST("/v1/auth/refresh", nil, map[string]any{"refresh_token": dig(tokens, "refresh_token")}).status
-	}
-
-	before := login()
-	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"password": "alice-password"}).status, http.StatusOK)
-	expect(t, refresh(before), http.StatusUnauthorized)
-
-	before = login()
-	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "disabled"}).status, http.StatusOK)
-	expect(t, e.PATCH("/v1/users/"+id, e.admin(), map[string]any{"status": "active"}).status, http.StatusOK)
-	expect(t, refresh(before), http.StatusUnauthorized)
-
-	// Nor may anyone forgive the failed sign-ins of an account above them.
-	hr := e.POST("/v1/users", e.admin(), map[string]any{"username": "hal", "password": "hal-password", "roles": []string{"user", "hr"}})
-	expect(t, hr.status, http.StatusCreated, hr.body)
-	admin := e.GET("/v1/users?q=admin", e.admin()).get("items", 0, "id").(string)
-	expect(t, e.DELETE("/v1/users/"+admin+"/sign-in/failures", e.login("hal", "hal-password")).status, http.StatusForbidden)
-}
-
 // Making another way in, an API token or an SSH key, asks the session's
 // account to confirm who it is again first, which counts for a while.
-func TestAnotherWayInAsksWhoYouAreAgain(t *testing.T) {
+func TestAuth_AnotherWayInAsksWhoYouAreAgain(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	refused := e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "ci"})
@@ -453,7 +433,7 @@ func TestAnotherWayInAsksWhoYouAreAgain(t *testing.T) {
 
 // A local account that forgot its password is sent a link to set another,
 // once a minute, that works once; nobody learns whether an account exists.
-func TestAForgottenPasswordIsResetByEmail(t *testing.T) {
+func TestAuth_ForgottenPasswordIsResetByEmail(t *testing.T) {
 	e := setup(t)
 	expect(t, e.GET("/v1/meta", nil).get("auth", "password_reset").(bool), false)
 	mails := e.mailing()

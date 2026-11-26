@@ -26,7 +26,7 @@ func (e *env) runOnce(r *reconcile.Reconciler) int {
 	return n
 }
 
-func TestARowIsClaimedByOneReplicaAtATime(t *testing.T) {
+func TestWorkers_RowClaimedByOneReplicaAtATime(t *testing.T) {
 	e := setup(t)
 	e.workspace(e.alice(), e.template(), nil)
 	r := e.reconciler("workspaces")
@@ -46,7 +46,7 @@ func TestARowIsClaimedByOneReplicaAtATime(t *testing.T) {
 	expect(t, slices.Equal(claims, []int{0, 0, 0, 0, 0, 0, 0, 1}), true, claims)
 }
 
-func TestACrashedReplicaLosesItsClaim(t *testing.T) {
+func TestWorkers_CrashedReplicaLosesClaim(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -66,7 +66,7 @@ func TestACrashedReplicaLosesItsClaim(t *testing.T) {
 // A change made while a replica acts is not lost, and lets the replica's
 // lease alone: the row is due again and is taken up once the replica has let
 // it go, never by two at once.
-func TestAChangeDuringReconciliationIsNotLost(t *testing.T) {
+func TestWorkers_ChangeDuringReconciliationNotLost(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -92,7 +92,7 @@ func TestAChangeDuringReconciliationIsNotLost(t *testing.T) {
 
 // A failure keeps the phase, tells why in words that may be shown, and
 // tries again later, ever later while it goes on failing.
-func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
+func TestWorkers_FailureToldAndTriedAgainLater(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -132,7 +132,7 @@ func TestAFailureIsToldAndTriedAgainLater(t *testing.T) {
 
 // A failure that trying again cannot fix parks the row, which is looked at
 // again once it changes.
-func TestAPermanentFailureWaitsForAChange(t *testing.T) {
+func TestWorkers_PermanentFailureWaitsForChange(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -154,7 +154,8 @@ func TestAPermanentFailureWaitsForAChange(t *testing.T) {
 
 // What the worker observed is shown; a long message in Chinese is cut
 // between characters, not inside one.
-func TestAnObservationIsToldInWholeCharacters(t *testing.T) {
+func TestWorkers_ObservationToldInWholeCharacters(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -163,7 +164,7 @@ func TestAnObservationIsToldInWholeCharacters(t *testing.T) {
 	expect(t, utf8.RuneCountInString(e.GET("/v1/workspaces/"+id, alice).get("status_message").(string)), 500)
 }
 
-func TestANudgeDuringReconciliationIsNotOverwritten(t *testing.T) {
+func TestWorkers_NudgeDuringReconciliationNotOverwritten(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -183,7 +184,7 @@ func TestANudgeDuringReconciliationIsNotOverwritten(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
 }
 
-func TestAReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
+func TestWorkers_ReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -205,7 +206,8 @@ func TestAReplicaWhoseLeaseRanOutRecordsNothing(t *testing.T) {
 	expect(t, seen.get("status_message").(string), "image not found")
 }
 
-func TestAFailedAttemptKeepsWhatWasRecordedMeanwhile(t *testing.T) {
+func TestWorkers_FailedAttemptKeepsWhatWasRecordedMeanwhile(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -216,7 +218,7 @@ func TestAFailedAttemptKeepsWhatWasRecordedMeanwhile(t *testing.T) {
 	}
 	// The worker is found silent while the attempt is under way, which leaves
 	// the lease alone; the attempt then fails and must not undo that.
-	e.exec("UPDATE workspaces SET phase = 'unreachable' WHERE id = '" + id + "'")
+	e.exec("UPDATE workspaces SET phase = 'unreachable' WHERE id = $1", id)
 	e.driver.set(nil, link.ErrClosed)
 	if err := r.Process(e.ctx, claimed[0]); err != nil {
 		t.Fatal(err)

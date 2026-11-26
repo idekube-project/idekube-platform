@@ -219,15 +219,17 @@ func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
 }
 
 func TestNoDecisionOutlivesItsCredential(t *testing.T) {
-	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/", expires: time.Now().Add(time.Second)}
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/", expires: now.Add(time.Second)}
 	authz := authorizer(a)
+	authz.now = func() time.Time { return now }
 	request := check("abc.ws.example.org", "/?idekube_ticket=good", nil)
 	if response, _ := authz.Check(t.Context(), request); response.GetOkResponse() == nil {
 		t.Fatalf("got %v", response)
 	}
 	// Once the ticket expired, neither a remembered decision nor, with the
 	// control plane out of reach, a stale one trades it for a session.
-	time.Sleep(1100 * time.Millisecond)
+	now = now.Add(2 * time.Second)
 	a.err = errors.New("down")
 	response, _ := authz.Check(t.Context(), request)
 	if code, _ := outcome(t, response); code != 503 {

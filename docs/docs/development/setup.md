@@ -63,7 +63,8 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 | `gen.check` | Regenerate and fail when the committed files are stale. |
 | `fmt` | Format the backend (gofmt, goimports) and the frontend (prettier). |
 | `lint` | Lint the backend and the frontend, type-check the frontend, `helm lint` the chart. |
-| `test` | Run backend and frontend tests. |
+| `test` | Run backend and frontend tests (`GROUP=<name>`, `TIER=standard\|extended`, `NOCACHE=1`). |
+| `test.unit` | Run backend and frontend unit tests without PostgreSQL or Valkey (`GROUP=<name>`). |
 | `images` | Build both images for this machine and load them into Docker. |
 | `images.push` | Build `linux/amd64` and `linux/arm64` images and push them to `REGISTRY`. |
 | `chart` | Package the Helm chart into `dist/`. |
@@ -80,13 +81,22 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 
 ## Tests
 
+Tests across the backend, frontend and end-to-end suite are organized into **subsystem groups** defined in `scripts/test/groups.json` (`core`, `auth`, `teams`, `templates`, `workspaces`, `network`, `cluster`, `workers`, `ops`, `plugins`) and two **tiers**:
+
+- **`standard` (default)**: high-signal, fast tests that cover core contracts, security boundaries, distributed invariants and zero-external-dependency unit tests.
+- **`extended`**: slower, heavier, secondary edge-case, DB/Valkey-backed unit tests, optional-plugin suites, and extra-infrastructure E2E specs.
+
 ```shell
-make test
+make test                              # standard tier across all subsystems
+make test TIER=extended                # standard + extended across all subsystems
+make test GROUP=auth                   # standard tests for one subsystem
+make test GROUP=auth,teams TIER=extended
+make test.unit GROUP=network           # backend and frontend unit tests only, no PostgreSQL or Valkey needed
 ```
 
-This starts the development services, creates the database `idekube_test` if needed, and runs `go test -race ./...` in `backend/` and `vitest` in `frontend/`.
+`make test` starts the development services, creates the database `idekube_test` if needed, and invokes `scripts/test/run.sh`, which runs `go test -race` (`-short` in `standard`, full in `extended`, plus `-count=1` when `NOCACHE=1`) and `vitest` for the chosen group(s). Pull-request CI runs `standard`; pushes to `main` and `make ci` run `extended` with `NOCACHE=1`.
 
-The tests in `backend/tests/` run the assembled server against real PostgreSQL and Valkey, and replace the Kubernetes driver with a fake that converges instantly or reports what a test tells it to. No cluster is needed; `IDEKUBE_TEST_DATABASE_URL` and `IDEKUBE_TEST_VALKEY_URL` point them elsewhere.
+The tests in `backend/tests/` run the assembled server against real PostgreSQL and Valkey, and replace the Kubernetes driver with a fake that converges instantly or reports what a test tells it to. No cluster is needed; `IDEKUBE_TEST_DATABASE_URL` and `IDEKUBE_TEST_VALKEY_URL` point them elsewhere. Every integration test in `backend/tests/` carries its subsystem prefix (`TestCore_`, `TestAuth_`, `TestWorkspaces_`, etc.) and extended tests call `extended(t)`; `backend/archtest` verifies that every backend, frontend and E2E test belongs to one declared subsystem.
 
 They run in parallel, each on a platform of its own:
 
@@ -94,20 +104,20 @@ They run in parallel, each on a platform of its own:
 - **A Valkey namespace per test**, named after its database, so that keys, rate limits and pub/sub are its own.
 - **Settings through the API.** A section's value lives in the platform's settings store, and tests change it with `PATCH /v1/settings/<section>` (`e.configure`), as an administrator does.
 
-Nothing a test does may rely on running alone: no package-level state, no fixed names in shared places. The other packages have plain unit tests. To run a subset:
+Nothing a test does may rely on running alone: no package-level state, no fixed names in shared places. To narrow directly with `go test`:
 
 ```shell
-cd backend && go test ./tests -run Reconcil
-cd backend && go test ./worker/...
+cd backend && go test -short ./tests -run '^TestWorkers_'
+cd backend && go test -short ./worker/...
 ```
 
-Against a running installation, `make e2e` drives the platform in a browser and checks what lands in the cluster; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
+Against a running installation, `make e2e` drives the platform in a browser and checks what lands in the cluster using the same `GROUP` and `TIER` controls; see [Local cluster](../getting-started/local-cluster.md#check-it-end-to-end).
 
 ## Before pushing
 
 ```shell
 make hooks   # once: check each commit message as CI does
-make ci      # what CI runs: gen.check, lint, test and the docs
+make ci      # what main CI runs: gen.check, lint, full uncached extended tests and the docs
 ```
 
 `make lint` holds the code to the rules of `AGENTS.md` that tools can check: golangci-lint with depguard and forbidigo for the backend's boundaries (no Kubernetes client outside `worker/`, no plugin named by the platform, no environment read outside `core/config`, every operation through `api.Register`), `buf lint` for the worker contract, eslint for the frontend's (no string a person reads outside vue-i18n, no colour outside the design tokens, no `fetch` outside `src/api`, Reka UI only in `src/components/ui`, where shadcn-vue's components are), and prettier. `backend/archtest` checks what no linter states: a module uses no other module's generated store and reads only the schema of the modules below it, every table has one writer, a plugin imports nothing of the worker contract, nothing is `internal`, migrations only expand, and every error code is listed; where the code breaks a rule today, the test lists the break as known and fails on any new one. On a pull request, CI also runs `buf breaking` against the branch it goes to and checks every commit's subject.

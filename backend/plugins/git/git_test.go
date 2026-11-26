@@ -20,10 +20,27 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/schema"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
 )
+
+func TestCloneValidationRejectsInvalidURLAndDuplicateDirs(t *testing.T) {
+	if violations := schema.Validate[[]Clone]([]any{map[string]any{"url": "ftp://x/a.git"}}); len(violations) != 1 || strings.Join(violations[0].Path, ".") != "0.url" {
+		t.Fatalf("got %+v, want single violation at 0.url", violations)
+	}
+	problems := checked([]Clone{
+		{URL: "https://x/a.git"},
+		{URL: "https://y/a.git"},
+	}, maxRepositories)
+	if len(problems) != 1 || problems[0].Path != "1.dir" {
+		t.Fatalf("got %+v, want single problem at 1.dir", problems)
+	}
+	if problems := checked([]Clone{{URL: "https://x/a.git", Dir: "../escape"}}, maxRepositories); len(problems) != 1 || problems[0].Path != "0.dir" {
+		t.Fatalf("got %+v, want traversal problem at 0.dir", problems)
+	}
+}
 
 func TestHostOf(t *testing.T) {
 	for raw, want := range map[string]string{
@@ -147,6 +164,9 @@ func testPool(t *testing.T) *pgxpool.Pool {
 }
 
 func TestListRepositoriesDoesNotHoldDBTransaction(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	pool := testPool(t)
 	signer := security.NewSigner("test-secret")
 	userID := uuid.New()

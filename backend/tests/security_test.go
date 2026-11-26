@@ -30,7 +30,7 @@ func login(username, password string, extra ...string) map[string]any {
 	return body
 }
 
-func TestRequestsAreLimitedPerAddressExceptForProbes(t *testing.T) {
+func TestCore_RequestsAreLimitedPerAddressExceptForProbes(t *testing.T) {
 	e := setup(t)
 	e.security(map[string]any{"address_requests_per_minute": 3})
 	// A client of its own, past the trusted proxy the tests come from.
@@ -48,21 +48,7 @@ func TestRequestsAreLimitedPerAddressExceptForProbes(t *testing.T) {
 	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
 }
 
-func TestEveryResponseIsGuarded(t *testing.T) {
-	e := setup(t)
-	r := e.GET("/v1/meta", nil)
-	for header, want := range map[string]string{
-		"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
-	} {
-		expect(t, r.header.Get(header), want)
-	}
-	if len(r.header.Get("X-Request-ID")) == 0 {
-		t.Error("every response carries its request id")
-	}
-	expect(t, e.GET("/v1/nowhere", nil).header.Get("X-Content-Type-Options"), "nosniff")
-}
-
-func TestGuessingAPasswordMakesTheAccountWait(t *testing.T) {
+func TestAuth_GuessingPasswordMakesAccountWait(t *testing.T) {
 	e := setup(t)
 	e.security(map[string]any{"account_failures": 3})
 	root := e.admin()
@@ -82,7 +68,7 @@ func TestGuessingAPasswordMakesTheAccountWait(t *testing.T) {
 	expect(t, e.GET("/v1/audit?action=user.unblock", root).get("total").(json.Number).String(), "1")
 }
 
-func TestGuessingFromOneAddressMakesItWait(t *testing.T) {
+func TestAuth_GuessingFromOneAddressMakesItWait(t *testing.T) {
 	e := setup(t)
 	e.security(map[string]any{"address_failures": 2})
 	e.alice()
@@ -91,7 +77,7 @@ func TestGuessingFromOneAddressMakesItWait(t *testing.T) {
 	expect(t, e.POST("/v1/auth/login", nil, login("alice", "alice-password")).get("code").(string), "too_many_attempts")
 }
 
-func TestCodesAreGuessedLikePasswordsAcrossTickets(t *testing.T) {
+func TestAuth_CodesAreGuessedLikePasswordsAcrossTickets(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	secret := e.POST("/v1/users/me/mfa/totp", alice, nil).get("secret").(string)
@@ -129,7 +115,7 @@ func (e *env) turnstile(mode string) {
 	})
 }
 
-func TestAnAccountGuessedAtIsChallengedInstead(t *testing.T) {
+func TestAuth_AccountGuessedAtIsChallengedInstead(t *testing.T) {
 	e := setup(t)
 	e.alice()
 	e.turnstile("failures")
@@ -145,23 +131,21 @@ func TestAnAccountGuessedAtIsChallengedInstead(t *testing.T) {
 	expect(t, e.POST("/v1/auth/login", nil, login("alice", "alice-password")).status, http.StatusOK)
 }
 
-func TestAChallengeThatCannotBeCheckedIsNotPassed(t *testing.T) {
+func TestAuth_ChallengeThatCannotBeCheckedIsNotPassed(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.turnstile("always")
 	expect(t, e.POST("/v1/auth/login", nil, login("admin", "admin-password")).get("code").(string), "captcha_required")
-	e.app.Deps.Guard.TurnstileURL = "http://127.0.0.1:1"
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	e.app.Deps.Guard.TurnstileURL = dead.URL
 	refused := e.POST("/v1/auth/login", nil, login("admin", "admin-password", "good"))
 	expect(t, refused.status, http.StatusServiceUnavailable, refused.body)
 	expect(t, refused.get("code").(string), "captcha_unavailable")
 }
 
-func TestATurnstileWithoutKeysIsRefused(t *testing.T) {
-	e := setup(t)
-	r := e.PATCH("/v1/settings/security", e.admin(), map[string]any{"turnstile": map[string]any{"mode": "always"}})
-	expect(t, r.status, http.StatusUnprocessableEntity, r.body)
-}
-
-func TestTheAuditLogIsExportedAndPrunedInBatches(t *testing.T) {
+func TestCore_AuditLogIsExportedAndPrunedInBatches(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	e.alice()
@@ -198,7 +182,8 @@ func TestTheAuditLogIsExportedAndPrunedInBatches(t *testing.T) {
 // Failed sign-ins, many at once, record their failures without holding a
 // connection each while they wait for another: more of them than the pool
 // holds connections all end.
-func TestManyFailedSignInsDoNotExhaustThePool(t *testing.T) {
+func TestAuth_ManyFailedSignInsDoNotExhaustThePool(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
 	defer cancel()

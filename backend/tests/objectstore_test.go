@@ -30,7 +30,7 @@ func (e *env) bucket() *httptest.Server {
 	return server
 }
 
-func TestObjectsAreKeptAndHandedOutSigned(t *testing.T) {
+func TestCore_ObjectsAreKeptAndHandedOutSigned(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	expect(t, e.POST("/v1/object-storage/check", admin, nil).get("code").(string), "object_storage_unset")
@@ -76,7 +76,7 @@ func TestObjectsAreKeptAndHandedOutSigned(t *testing.T) {
 	expect(t, e.PATCH("/v1/settings/object_storage", admin, map[string]any{"bucket": ""}).status, http.StatusUnprocessableEntity)
 }
 
-func TestAWorkspaceReadsOnlyTheBlobsItFetches(t *testing.T) {
+func TestCore_WorkspaceReadsOnlyTheBlobsItFetches(t *testing.T) {
 	e := setup(t)
 	e.bucket()
 	e.turn("base", true)

@@ -9,7 +9,6 @@ import {
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
-  type Locator,
   type Page,
 } from '@playwright/test'
 import { administrator } from './accounts.ts'
@@ -69,30 +68,21 @@ export class Client {
   put = (path: string, data?: unknown, status?: number) => this.call('PUT', path, data, status)
   patch = (path: string, data?: unknown, status?: number) => this.call('PATCH', path, data, status)
   delete = (path: string, status?: number) => this.call('DELETE', path, undefined, status)
+  dispose = () => this.api.dispose()
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// submit clicks what sends a form and expects the API to accept what it
-// sent, failing with the API's answer otherwise; it returns that answer.
-export async function submit(page: Page, button: Locator, method: string, path: RegExp): Promise<Json> {
-  const [response] = await Promise.all([
-    page.waitForResponse((r) => r.request().method() === method && path.test(new URL(r.url()).pathname)),
-    button.click(),
-  ])
-  expect(response.ok(), `${method} ${response.url()}: ${response.status()} ${await response.text()}`).toBe(true)
-  return response.status() === 204 ? undefined : response.json()
-}
-
-// until polls ok every second until it returns true, and fails with what it
-// returned last otherwise.
+// until polls ok every second until it returns true or the deadline passes,
+// failing with what it returned last otherwise.
 export async function until(what: string, ok: () => Promise<unknown> | unknown, seconds = 120): Promise<void> {
   let last: unknown
-  for (let i = 0; i < seconds; i++) {
+  const deadline = Date.now() + seconds * 1000
+  do {
     last = await ok()
     if (last === true) return
     await sleep(1000)
-  }
+  } while (Date.now() < deadline)
   throw new Error(`timed out: ${what} (last ${JSON.stringify(last)})`)
 }
 
@@ -128,8 +118,12 @@ export class Platform {
     const username = `${prefix}-${unique()}`
     const password = `${username}-password`
     const created = await this.admin.post('/v1/users', { username, password, ...extra }, 201)
-    this.later(() => this.admin.call('DELETE', `/v1/users/${created.id}`))
-    return { id: created.id, username, password, client: await Client.signIn(username, password) }
+    const client = await Client.signIn(username, password)
+    this.later(async () => {
+      await client.dispose()
+      await this.admin.call('DELETE', `/v1/users/${created.id}`)
+    })
+    return { id: created.id, username, password, client }
   }
 
   // template publishes a template as the administrator: submitted, approved
@@ -280,7 +274,11 @@ type WorkerFixtures = { adminClient: Client }
 
 export const test = base.extend<Fixtures, WorkerFixtures>({
   adminClient: [
-    async ({}, use) => use(await Client.signIn(administrator.username, administrator.password)),
+    async ({}, use) => {
+      const client = await Client.signIn(administrator.username, administrator.password)
+      await use(client)
+      await client.dispose()
+    },
     { scope: 'worker' },
   ],
   admin: async ({ adminClient }, use) => use(adminClient),

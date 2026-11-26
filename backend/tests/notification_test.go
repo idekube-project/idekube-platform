@@ -143,7 +143,7 @@ func (e *env) addressed(h headers, address string) {
 	expect(e.t, e.PATCH("/v1/users/me", h, map[string]any{"email": address}).status, http.StatusOK)
 }
 
-func TestAnAnnouncementReachesItsAudience(t *testing.T) {
+func TestOps_AnnouncementReachesAudience(t *testing.T) {
 	e := setup(t)
 	s := e.mailing()
 	admin, alice := e.admin(), e.alice()
@@ -186,7 +186,7 @@ func TestAnAnnouncementReachesItsAudience(t *testing.T) {
 	}).status, http.StatusForbidden)
 }
 
-func TestWhatHappensToAWorkspaceIsToldInTheReadersLanguage(t *testing.T) {
+func TestOps_WorkspaceEventsToldInReadersLanguage(t *testing.T) {
 	e := setup(t)
 	s := e.mailing()
 	alice := e.alice()
@@ -226,9 +226,9 @@ func TestWhatHappensToAWorkspaceIsToldInTheReadersLanguage(t *testing.T) {
 	expect(t, strings.Contains(got[0][1], "ImagePullBackOff"), true, got[0][1])
 }
 
-func TestTheAuthorHearsHowAReviewWent(t *testing.T) {
+func TestOps_AuthorHearsHowReviewWent(t *testing.T) {
+	extended(t)
 	e := setup(t)
-	e.mailing()
 	admin, alice := e.admin(), e.alice()
 	created := e.POST("/v1/templates", alice, map[string]any{"source": "name: mine\nimage: nginx\n"})
 	expect(t, created.status, http.StatusCreated, created.body)
@@ -242,7 +242,8 @@ func TestTheAuthorHearsHowAReviewWent(t *testing.T) {
 	expect(t, listed.get("items", 0, "params", "revision").(string), "1")
 }
 
-func TestWithoutAMailServerNotificationsStayInTheInbox(t *testing.T) {
+func TestOps_WithoutMailServerNotificationsStayInInbox(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	e.serve("ws.example.org")
@@ -306,7 +307,7 @@ func (h *hooked) received() []map[string]any {
 	return slices.Clone(h.posts)
 }
 
-func TestThePlatformsWebhooksHearOfWhatTheyAskFor(t *testing.T) {
+func TestOps_PlatformWebhooksHearWhatTheyAskFor(t *testing.T) {
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	h := e.hooked()
@@ -357,7 +358,7 @@ func TestThePlatformsWebhooksHearOfWhatTheyAskFor(t *testing.T) {
 	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
 }
 
-func TestPeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
+func TestOps_PeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	h := e.hooked()
@@ -386,7 +387,8 @@ func TestPeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
 	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
 }
 
-func TestAnAnnouncementReachesThePeopleOfATag(t *testing.T) {
+func TestOps_AnnouncementReachesPeopleOfTag(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	id := e.GET("/v1/users/me", alice).get("id").(string)
@@ -403,7 +405,8 @@ func TestAnAnnouncementReachesThePeopleOfATag(t *testing.T) {
 
 // No minute sends more emails than the settings allow, however often the
 // sender runs, e.g. pulled forward by every new notification.
-func TestNoMinuteSendsMoreEmailsThanAllowed(t *testing.T) {
+func TestOps_NoMinuteSendsMoreEmailsThanAllowed(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	s := e.mailing()
 	admin, alice := e.admin(), e.alice()

@@ -4,7 +4,7 @@
 import { administrator } from '../lib/accounts.ts'
 import { expect, test, until, type Json } from '../lib/fixtures'
 
-test('an operator edits settings as a form', async ({ platform, admin }) => {
+test('an operator edits settings as a form', { tag: ['@core'] }, async ({ platform, admin }) => {
   const section = async (name: string) => (await admin.get('/v1/settings')).find((s: Json) => s.name === name)
   // Put back as it was, whatever the steps change.
   await platform.settings('workspaces', { idle_timeout_s: (await section('workspaces')).value.idle_timeout_s })

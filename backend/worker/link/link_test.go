@@ -69,10 +69,13 @@ func command(id string) *workerv1.Frame {
 }
 
 func TestRequestsAreAnsweredInEitherDirectionAndInterleave(t *testing.T) {
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
 	answer := func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
 		id := in.GetCommand().GetDelete().GetId()
 		if id == "slow" {
-			time.Sleep(100 * time.Millisecond)
+			close(slowStarted)
+			<-releaseSlow
 		}
 		if id == "broken" {
 			return nil, errors.New("the cluster said no")
@@ -88,9 +91,11 @@ func TestRequestsAreAnsweredInEitherDirectionAndInterleave(t *testing.T) {
 		_, err := server.Call(ctx, command("slow"))
 		slow <- err
 	})
+	<-slowStarted
 	// The quick request is not held up by the slow one before it.
 	reply, err := server.Call(ctx, command("quick"))
 	if err != nil || reply.GetObservation().GetPhase() != workerv1.Phase_PHASE_ABSENT {
+		close(releaseSlow)
 		t.Fatalf("got %v, %v", reply, err)
 	}
 	select {
@@ -98,6 +103,7 @@ func TestRequestsAreAnsweredInEitherDirectionAndInterleave(t *testing.T) {
 		t.Errorf("the slow request finished first: %v", err)
 	default:
 	}
+	close(releaseSlow)
 	wg.Wait()
 	if err := <-slow; err != nil {
 		t.Fatal(err)

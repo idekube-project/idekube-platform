@@ -2,6 +2,7 @@ package tests
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -14,7 +15,7 @@ func (e *env) revise(id string, number int, image string) {
 	source := strings.Replace(coderTemplate, "idekube-container-coder:latest", image, 1)
 	drafted := e.PUT(base+"/draft", root, map[string]any{"source": source})
 	expect(e.t, drafted.status, http.StatusOK, drafted.body)
-	revision := base + "/revisions/" + string(rune('0'+number)) + "/"
+	revision := base + "/revisions/" + strconv.Itoa(number) + "/"
 	expect(e.t, e.POST(revision+"submit", root, nil).status, http.StatusOK)
 	approved := e.POST(revision+"approve", root, map[string]any{})
 	expect(e.t, approved.status, http.StatusOK, approved.body)
@@ -23,7 +24,7 @@ func (e *env) revise(id string, number int, image string) {
 // A workspace takes the revision its template publishes when it starts,
 // unless its people turned that off; one its template's people require is
 // taken all the same, and at once by the running ones when they ask.
-func TestAWorkspaceTakesItsTemplatesRevisionAsItsPeopleChose(t *testing.T) {
+func TestTemplates_WorkspaceTakesRevisionAsChosen(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()

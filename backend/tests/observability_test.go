@@ -10,7 +10,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
-func TestWhatAWorkerUsesIsShownAndExposed(t *testing.T) {
+func TestOps_WorkerUsageShownAndExposed(t *testing.T) {
 	e := setup(t)
 	admin, alice, bob := e.admin(), e.alice(), e.user("bob")
 	id := e.workspace(alice, e.template(), nil)["id"].(string)

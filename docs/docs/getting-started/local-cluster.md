@@ -73,10 +73,15 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 ## Check it end to end
 
 ```shell
-make e2e
+make e2e                          # standard tier (needs only make minikube.up)
+make e2e GROUP=network            # standard tests for one subsystem
+make e2e GROUP=auth TIER=extended # standard + extended for one subsystem
+make e2e TIER=extended            # full suite including extra-infrastructure specs
 ```
 
-The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, devices and volumes, the platform's defenses, and the plugins against the development services. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not. `SPECS=specs/gateway.spec.ts make e2e` runs one spec; `E2E_ALL=1 make e2e` adds those that need more than `make minikube.up`: `@canvas` (`make minikube.canvas`), `@workers` (`make minikube.worker`) and `@failures` (kills pods and containers through the minikube node). The report of the last run is in `e2e/report`.
+The suite in `e2e/` drives the installation as people do, in Chrome through Playwright and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, volumes, Calico network policies, multi-node clusters, usage reporting, the platform's defenses, and optional plugins. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not.
+
+Every test declares one subsystem tag from `scripts/test/groups.json` (`@core`, `@auth`, `@teams`, `@templates`, `@workspaces`, `@network`, `@cluster`, `@workers`, `@ops`, `@plugins`). The `standard` tier runs only self-contained tests that need nothing beyond `make minikube.up`. Slower specs and those that need extra infrastructure also carry `@extended` together with their requirement tag: `@services` (`make minikube.services`), `@multi-worker` (`make minikube.worker`), `@canvas` (`make minikube.canvas`), `@chaos` (kills pods and containers through minikube) and `@internet` (reaches Cloudflare Turnstile). `SPECS=specs/gateway.spec.ts make e2e` narrows to specific files; `TIER=extended-only` runs only extended specs. The report of the last run is in `e2e/report`.
 
 It acts as the first `super_admin` of the [test accounts](#test-accounts), and leaves the bootstrap administrator to people. It finds the installation through `kubectl`: the address from the ingress, the bootstrap administrator's password from the release secret, to make the test accounts the first time. To run it against another installation:
 

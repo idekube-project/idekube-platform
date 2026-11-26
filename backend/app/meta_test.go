@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -151,116 +150,6 @@ func TestMetaCacheSingleflightTTLAndETag(t *testing.T) {
 	}
 }
 
-func TestMetaInvalidationOnBusAndPluginMutation(t *testing.T) {
-	url := os.Getenv("IDEKUBE_VALKEY_URL")
-	if url == "" {
-		url = "valkey://127.0.0.1:6379/0"
-	}
-	ns := fmt.Sprintf("idekube_meta_test_%d", time.Now().UnixNano())
-	b, err := bus.Open(url, ns)
-	if err != nil {
-		t.Skipf("valkey unavailable: %v", err)
-	}
-	pctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	if err := b.Client.Do(pctx, b.Client.B().Ping().Build()).Error(); err != nil {
-		cancel()
-		b.Close()
-		t.Skipf("valkey unavailable: %v", err)
-	}
-	cancel()
-
-	var calls atomic.Int32
-	var banner atomic.Value
-	banner.Store("initial")
-
-	a, err := Assemble(config.Config{}, nil, b, func(*module.Deps) []*module.Module {
-		return []*module.Module{{
-			Name:   "dress",
-			Plugin: &plugin.Info{Title: "Dress"},
-			Public: module.Tells(func(context.Context, db.DBTX) (map[string]string, error) {
-				calls.Add(1)
-				return map[string]string{"banner": banner.Load().(string)}, nil
-			}),
-			Routes: func(r *api.API) {
-				api.Register(r, api.Operation(http.MethodPut, "/v1/dress", "put_dress", "dress"), api.Public,
-					func(context.Context, *api.Request, *struct{}) (*struct{}, error) {
-						banner.Store("updated-by-route")
-						return nil, nil
-					})
-			},
-		}}
-	})
-	if err != nil {
-		b.Close()
-		t.Fatalf("Assemble: %v", err)
-	}
-	t.Cleanup(a.Close)
-
-	listenCtx, stopListen := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	wg.Go(func() { b.Listen(listenCtx) })
-	t.Cleanup(func() {
-		stopListen()
-		wg.Wait()
-	})
-	handler := a.Handler()
-
-	// Wait for initial subscription replays to settle, then seed cache.
-	time.Sleep(50 * time.Millisecond)
-
-	getMeta := func() string {
-		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /v1/meta status = %d", rec.Code)
-		}
-		return rec.Header().Get("ETag")
-	}
-	waitCleared := func(topic string) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			a.metaCache.mu.RLock()
-			cleared := a.metaCache.entry == nil
-			a.metaCache.mu.RUnlock()
-			if cleared {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatalf("expected %s bus message to invalidate meta cache", topic)
-	}
-
-	for _, topic := range []string{workersTopic, settings.Topic, metaTopic} {
-		_ = getMeta()
-		a.metaCache.mu.RLock()
-		cached := a.metaCache.entry != nil
-		a.metaCache.mu.RUnlock()
-		if !cached {
-			t.Fatalf("expected cached meta entry before publishing %s", topic)
-		}
-		if err := b.Publish(t.Context(), topic); err != nil {
-			t.Fatalf("publish %s: %v", topic, err)
-		}
-		waitCleared(topic)
-	}
-
-	// Verify local settings.Publish synchronously invalidates cache too.
-	_ = getMeta()
-	a.Deps.Settings.Publish(t.Context())
-	a.metaCache.mu.RLock()
-	cleared := a.metaCache.entry == nil
-	a.metaCache.mu.RUnlock()
-	if !cleared {
-		t.Fatal("expected settings.Publish to invalidate meta cache")
-	}
-	if got := calls.Load(); got != 0 {
-		t.Fatalf("unexpected calls for disabled plugin: %d", got)
-	}
-}
-
 func TestMetaCacheInvalidateDuringInFlightLoadDoesNotStoreStale(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -301,10 +190,115 @@ func TestMetaCacheInvalidateDuringInFlightLoadDoesNotStoreStale(t *testing.T) {
 	}
 }
 
-func TestAppWithReadPoolAndClose(t *testing.T) {
-	url := os.Getenv("IDEKUBE_DATABASE_URL")
+func TestMetaInvalidationOnBus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	url := os.Getenv("IDEKUBE_TEST_VALKEY_URL")
 	if url == "" {
-		url = "postgresql://idekube:idekube@127.0.0.1:5432/idekube"
+		url = "valkey://127.0.0.1:6379/15"
+	}
+	ns := fmt.Sprintf("idekube_meta_test_%d", time.Now().UnixNano())
+	b, err := bus.Open(url, ns)
+	if err != nil {
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	pctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	if err := b.Client.Do(pctx, b.Client.B().Ping().Build()).Error(); err != nil {
+		cancel()
+		b.Close()
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	cancel()
+
+	var calls atomic.Int32
+	a, err := Assemble(config.Config{}, nil, b, func(*module.Deps) []*module.Module {
+		return []*module.Module{{
+			Name:   "dress",
+			Plugin: &plugin.Info{Title: "Dress"},
+			Public: module.Tells(func(context.Context, db.DBTX) (map[string]string, error) {
+				calls.Add(1)
+				return map[string]string{"banner": "initial"}, nil
+			}),
+		}}
+	})
+	if err != nil {
+		b.Close()
+		t.Fatalf("Assemble: %v", err)
+	}
+	t.Cleanup(a.Close)
+
+	listenCtx, stopListen := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { b.Listen(listenCtx) })
+	t.Cleanup(func() {
+		stopListen()
+		wg.Wait()
+	})
+	handler := a.Handler()
+
+	// Wait for initial subscription replays to settle, then seed cache.
+	time.Sleep(50 * time.Millisecond)
+
+	getMeta := func() {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/meta status = %d", rec.Code)
+		}
+	}
+	waitCleared := func(topic string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.metaCache.mu.RLock()
+			cleared := a.metaCache.entry == nil
+			a.metaCache.mu.RUnlock()
+			if cleared {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("expected %s bus message to invalidate meta cache", topic)
+	}
+
+	for _, topic := range []string{workersTopic, settings.Topic, metaTopic} {
+		getMeta()
+		a.metaCache.mu.RLock()
+		cached := a.metaCache.entry != nil
+		a.metaCache.mu.RUnlock()
+		if !cached {
+			t.Fatalf("expected cached meta entry before publishing %s", topic)
+		}
+		if err := b.Publish(t.Context(), topic); err != nil {
+			t.Fatalf("publish %s: %v", topic, err)
+		}
+		waitCleared(topic)
+	}
+
+	// Verify local settings.Publish synchronously invalidates cache too.
+	getMeta()
+	a.Deps.Settings.Publish(t.Context())
+	a.metaCache.mu.RLock()
+	cleared := a.metaCache.entry == nil
+	a.metaCache.mu.RUnlock()
+	if !cleared {
+		t.Fatal("expected settings.Publish to invalidate meta cache")
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("unexpected calls for disabled plugin: %d", got)
+	}
+}
+
+func TestAppWithReadPoolAndClose(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	url := os.Getenv("IDEKUBE_TEST_DATABASE_URL")
+	if url == "" {
+		url = "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

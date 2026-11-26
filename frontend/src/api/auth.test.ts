@@ -1,4 +1,5 @@
-import { beforeEach, expect, test, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
   accounts,
   clearTokens,
@@ -39,6 +40,10 @@ beforeEach(() => {
   vi.restoreAllMocks()
   assign.mockReset()
   vi.stubGlobal('location', { ...window.location, assign })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 test('concurrent refreshes share one rotation', async () => {

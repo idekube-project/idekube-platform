@@ -226,6 +226,9 @@ func TestFilesAreFetchedFromWhereTheAgentSays(t *testing.T) {
 }
 
 func TestFetchRetriesTransientErrors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	var archive bytes.Buffer
 	zipped := gzip.NewWriter(&archive)
 	packed := tar.NewWriter(zipped)

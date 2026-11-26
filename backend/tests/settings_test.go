@@ -52,7 +52,7 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 // is a change to the page. Review it, then run with -update. Each section
 // has a golden file of its own, so that a new one adds a file and changes
 // none.
-func TestSettingsDescribeTheSameForms(t *testing.T) {
+func TestCore_SettingsDescribeTheSameForms(t *testing.T) {
 	e := setup(t)
 	got := e.GET("/v1/settings", e.admin()).body.([]any)
 	kept, err := filepath.Glob("testdata/settings/*.json")
@@ -120,7 +120,7 @@ func normalized(t *testing.T, v any) any {
 // Settings that no longer validate, after an upgrade or a mistake in the
 // deployment's file, leave their section as it was and say why, rather than
 // keep replicas from starting.
-func TestSettingsThatDoNotValidateAreReported(t *testing.T) {
+func TestCore_SettingsThatDoNotValidateAreReported(t *testing.T) {
 	e := setup(t)
 	e.exec(`INSERT INTO settings (name, value) VALUES ('teams', '{"max_owned_teams": -4}')
 		ON CONFLICT (name) DO UPDATE SET value = excluded.value`)
@@ -136,7 +136,8 @@ func TestSettingsThatDoNotValidateAreReported(t *testing.T) {
 }
 
 // A section names the fields an operator set, and a reset hands one back.
-func TestSettingsNameTheFieldsSetThroughTheAPI(t *testing.T) {
+func TestCore_SettingsNameTheFieldsSetThroughTheAPI(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin := e.admin()
 	overridden := func() any {

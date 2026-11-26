@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -45,7 +46,14 @@ jobs:
       # either is upgraded: the contract only grows compatibly.
       - if: github.event_name == 'pull_request'
         run: go tool -modfile=tools.mod buf breaking ../proto --against "../.git#branch=origin/${{ github.base_ref }},subdir=proto"
-      - run: go test -race ./...
+      # Pull requests run the fast standard tier (all extended tests still compile
+      # and pass golangci-lint); pushes to main and manual runs execute extended too.
+      - if: github.event_name == 'pull_request'
+        name: Standard tests
+        run: go test -race -short ./...
+      - if: github.event_name != 'pull_request'
+        name: Full tests (standard + extended)
+        run: go test -race ./...
 
   frontend:
     runs-on: ubuntu-latest

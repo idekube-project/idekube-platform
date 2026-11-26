@@ -4,7 +4,7 @@ import { expect, test, until } from '../lib/fixtures'
 import { inWorkspace } from '../lib/kube'
 import { coder } from '../lib/templates'
 
-test('workspaces share a volume, one of them read-only', async ({ platform, admin }) => {
+test('workspaces share a volume, one of them read-only', { tag: ['@workspaces'] }, async ({ platform, admin }) => {
   await platform.sharedVolumes()
   const ivy = await platform.user('ivy')
   const template = await platform.template(coder(`Mounts ${Date.now() % 100000}`))

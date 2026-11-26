@@ -21,7 +21,7 @@ func (e *env) homeOf(h headers, workspace string) string {
 // A volume that held data and whose claim is gone from its worker's cluster
 // is lost: it is not claimed again empty, its workspace stops and does not
 // start, and its people are told, until someone has it recreated.
-func TestALostVolumeIsNotMadeAgainEmpty(t *testing.T) {
+func TestWorkspaces_LostVolumeNotMadeAgainEmpty(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -82,9 +82,8 @@ func TestALostVolumeIsNotMadeAgainEmpty(t *testing.T) {
 // An agent that remembers no control plane and whose cluster lacks the
 // volumes known to hold data is in a cluster made anew: the worker is put
 // in maintenance before anything is marked lost.
-func TestAClusterMadeAnewPutsTheWorkerInMaintenance(t *testing.T) {
+func TestWorkspaces_ClusterMadeAnewPutsWorkerInMaintenance(t *testing.T) {
 	e := setup(t)
-	go e.app.Deps.Bus.Listen(e.ctx)
 	alice := e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -115,7 +114,8 @@ func TestAClusterMadeAnewPutsTheWorkerInMaintenance(t *testing.T) {
 // A volume whose storage refuses to grow it goes back to what its claim
 // holds: it frees the quota the growth took, is charged for what it holds,
 // and says why.
-func TestAVolumeItsStorageWillNotGrowGoesBack(t *testing.T) {
+func TestWorkspaces_VolumeStorageWillNotGrowGoesBack(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	created := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024})

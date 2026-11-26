@@ -32,7 +32,7 @@ func counts(e *env) map[string]int64 {
 	return out
 }
 
-func TestABackupRestoresAnotherInstallationAsItWas(t *testing.T) {
+func TestOps_BackupRestoresAnotherInstallation(t *testing.T) {
 	from := setup(t)
 	alice := from.alice()
 	from.workspace(alice, from.template(), nil)
@@ -74,7 +74,7 @@ func restoreInto(t *testing.T, taken []byte, want map[string]int64) {
 	expect(t, err, backup.ErrVersions)
 }
 
-func TestBackupsAreTakenKeptAndHandedOut(t *testing.T) {
+func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	expect(t, e.POST("/v1/backups", admin, nil).get("code"), any("object_storage_unset"))

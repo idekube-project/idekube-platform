@@ -289,7 +289,7 @@ func (e *env) worker(id string) response {
 	return e.GET("/v1/workers/"+id, e.admin())
 }
 
-func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
+func TestWorkers_EnrolledAgentRunsWorkspacesOverLink(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()
@@ -332,7 +332,7 @@ func TestAnEnrolledAgentRunsWorkspacesOverItsLink(t *testing.T) {
 	})
 }
 
-func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
+func TestWorkers_RunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	enrolled := e.enroll("remote", "ws.remote.example.org")
@@ -374,7 +374,7 @@ func TestAWorkerRunsOnlyWhatIsPlacedOnIt(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+local, alice).get("phase").(string), "running")
 }
 
-func TestAWorkerIsRemovedOnlyEmptyUnlessForced(t *testing.T) {
+func TestWorkers_RemovedOnlyEmptyUnlessForced(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -384,6 +384,9 @@ func TestAWorkerIsRemovedOnlyEmptyUnlessForced(t *testing.T) {
 
 	refused := e.DELETE("/v1/workers/"+id, root)
 	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
+	expect(t, e.DELETE("/v1/workspaces/"+ws, alice).status, http.StatusNoContent)
+	refused = e.DELETE("/v1/workers/"+id, root)
+	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
 	expect(t, e.DELETE("/v1/workers/"+id+"?force=true", root).status, http.StatusNoContent)
 	expect(t, e.GET("/v1/workspaces/"+ws, alice).status, http.StatusNotFound)
 	expect(t, e.GET("/v1/volumes?q=dev", alice).get("total").(json.Number).String(), "0")
@@ -391,9 +394,8 @@ func TestAWorkerIsRemovedOnlyEmptyUnlessForced(t *testing.T) {
 	expect(t, audit.get("items", 0, "detail", "force").(bool), true)
 }
 
-func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
+func TestWorkers_RotatedTokenEndsOldLinks(t *testing.T) {
 	e := setup(t)
-	go e.app.Deps.Bus.Listen(e.ctx)
 	root := e.admin()
 	enrolled := e.enroll("remote", "ws.remote.example.org")
 	remote := mustUUID(t, enrolled.id)
@@ -414,7 +416,7 @@ func TestARotatedTokenEndsTheLinksOfTheOldOne(t *testing.T) {
 	e.eventually("the old link closes", func() bool { return !slices.Contains(e.fleet.Registry.Held(worker.Workspace), remote) })
 }
 
-func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
+func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	e := setup(t)
 	e.enroll("one", "ws.example.org")
 	url := "ws" + strings.TrimPrefix(e.server.URL, "http") + "/v1/workers/connect"
@@ -523,7 +525,7 @@ func TestAgentsAreAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}
 }
 
-func TestAUserMayChooseTheWorker(t *testing.T) {
+func TestWorkers_UserMayChooseWorker(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -562,17 +564,6 @@ func TestAUserMayChooseTheWorker(t *testing.T) {
 	expect(t, missing.status, http.StatusNotFound, missing.body)
 }
 
-func TestAWorkerIsNotRemovedWhileItRemovesWorkspaces(t *testing.T) {
-	e := setup(t)
-	alice := e.alice()
-	remote := e.enroll("remote", "ws.remote.example.org")
-	ws := e.workspace(alice, e.template(), map[string]any{"worker_id": remote.id})["id"].(string)
-	remote.stop()
-	expect(t, e.DELETE("/v1/workspaces/"+ws, alice).status, http.StatusNoContent)
-	refused := e.DELETE("/v1/workers/"+remote.id, e.admin())
-	expect(t, refused.get("code").(string), "worker_in_use", refused.body)
-}
-
 // dial links a bare agent of the worker whose token is given, without saying hello.
 func (e *env) dial(token string) *link.Conn {
 	e.t.Helper()
@@ -605,7 +596,7 @@ func hello(ctx context.Context, conn *link.Conn, instance string, protocol uint3
 // A newer link of an agent instance replaces its older one, which may not
 // yet be noticed dead; links of other instances of the worker stay. Why an
 // agent was refused is kept for the administrator.
-func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
+func TestWorkers_NewerLinkOfAgentReplacesOlder(t *testing.T) {
 	e := setup(t)
 	root := e.admin()
 	created := e.POST("/v1/workers", root, map[string]any{"name": "two"})
@@ -677,7 +668,7 @@ func TestANewerLinkOfAnAgentReplacesItsOlder(t *testing.T) {
 // On every link the agent tells all its cluster holds, and the control plane
 // catches up with what the link missed while it was down by looking again
 // at only the resources that differ from their rows.
-func TestAReconnectAppliesOnlyWhatDiffers(t *testing.T) {
+func TestWorkers_ReconnectAppliesOnlyWhatDiffers(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -717,7 +708,8 @@ func TestAReconnectAppliesOnlyWhatDiffers(t *testing.T) {
 // A workspace that requests more than the largest node a worker's workspaces
 // may run on would never be scheduled there: it is placed elsewhere, or
 // refused.
-func TestAWorkspaceGoesWhereANodeCanHoldIt(t *testing.T) {
+func TestWorkers_WorkspaceGoesWhereNodeCanHoldIt(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	e.exec(`UPDATE workers SET seen_at = now(), inventory = jsonb_build_object(
@@ -734,9 +726,8 @@ func TestAWorkspaceGoesWhereANodeCanHoldIt(t *testing.T) {
 // When the control plane's database goes back, e.g. is restored, its agents
 // hold their clusters as they are, applying and removing nothing, until an
 // administrator resumes the worker; so does a worker put in maintenance.
-func TestARestoredDatabaseHoldsTheWorkersAsTheyAre(t *testing.T) {
+func TestWorkers_RestoredDatabaseHoldsWorkersAsTheyAre(t *testing.T) {
 	e := setup(t)
-	go e.app.Deps.Bus.Listen(e.ctx)
 	alice, root := e.alice(), e.admin()
 	e.exec("UPDATE worker_state SET epoch = 100")
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -786,9 +777,8 @@ func TestARestoredDatabaseHoldsTheWorkersAsTheyAre(t *testing.T) {
 
 // A cluster holding resources of a later generation than their rows tells
 // the control plane its database went back: the worker goes in maintenance.
-func TestAClusterAheadOfTheDatabasePutsTheWorkerInMaintenance(t *testing.T) {
+func TestWorkers_ClusterAheadOfDatabasePutsWorkerInMaintenance(t *testing.T) {
 	e := setup(t)
-	go e.app.Deps.Bus.Listen(e.ctx)
 	alice := e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -808,7 +798,8 @@ func TestAClusterAheadOfTheDatabasePutsTheWorkerInMaintenance(t *testing.T) {
 
 // An administrator sees how each agent fares and what it logged, without
 // going to its cluster.
-func TestAWorkersAgentsTellHowTheyFareAndWhatTheyLog(t *testing.T) {
+func TestWorkers_AgentsTellHowTheyFareAndWhatTheyLog(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -832,7 +823,7 @@ func TestAWorkersAgentsTellHowTheyFareAndWhatTheyLog(t *testing.T) {
 // Of a worker's two agents, the one that leaves, e.g. replaced by a rollout,
 // says so and is sent no command while the other takes them; which one leads
 // is shown.
-func TestAnAgentThatLeavesIsSentNoCommand(t *testing.T) {
+func TestWorkers_AgentThatLeavesSentNoCommand(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()

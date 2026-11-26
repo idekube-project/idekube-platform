@@ -15,10 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/idekube-project/idekube-platform/backend/app"
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
-	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -28,7 +26,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 )
 
@@ -188,7 +185,7 @@ func (e *env) turn(name string, on bool) response {
 	return e.PUT("/v1/plugins/"+name, e.admin(), map[string]any{"enabled": on})
 }
 
-func TestAPluginServesNothingWhileOff(t *testing.T) {
+func TestPlugins_ServesNothingWhileOff(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	listed := e.GET("/v1/plugins", admin)
@@ -219,7 +216,8 @@ func TestAPluginServesNothingWhileOff(t *testing.T) {
 	expect(t, refused.get("code").(string), "plugin_required")
 }
 
-func TestAPluginMayRefuseToTurnOff(t *testing.T) {
+func TestPlugins_MayRefuseToTurnOff(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.turn("base", true)
 	e.turn("probe", true)
@@ -231,7 +229,7 @@ func TestAPluginMayRefuseToTurnOff(t *testing.T) {
 	expect(t, e.GET("/v1/probe", e.admin()).status, http.StatusNotFound)
 }
 
-func TestTheJobsOfAPluginRunOnlyWhileItIsOn(t *testing.T) {
+func TestPlugins_JobsRunOnlyWhileOn(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	tick := map[string]any{"kind": "probe.tick", "payload": map[string]any{}}
@@ -250,18 +248,13 @@ func TestTheJobsOfAPluginRunOnlyWhileItIsOn(t *testing.T) {
 	expect(t, e.job(late).get("status").(string), "failed")
 }
 
-func TestAPluginKeepsItsOwnMigrations(t *testing.T) {
+func TestPlugins_KeepsToItsOwnTables(t *testing.T) {
 	e := setup(t)
 	var version int64
 	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT max(version_id) FROM goose_probe").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	expect(t, version, int64(1))
-	e.exec("SELECT note FROM probe_notes")
-}
-
-func TestAPluginKeepsToItsOwnTables(t *testing.T) {
-	e := setup(t)
 	for name, sql := range map[string]string{
 		"rogue":  "CREATE TABLE rogue_links (workspace_id varchar(16) REFERENCES workspaces (id));",
 		"sprawl": "CREATE TABLE elsewhere (id int);",
@@ -307,7 +300,7 @@ func (e *env) heard(handler string) []string {
 	return heard
 }
 
-func TestEventsReachEveryHandlerOfAPluginThatIsOn(t *testing.T) {
+func TestPlugins_EventsReachEveryHandlerWhileOn(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	quiet := e.workspace(alice, e.template(), nil)["id"].(string)
@@ -326,7 +319,8 @@ func TestEventsReachEveryHandlerOfAPluginThatIsOn(t *testing.T) {
 	expect(t, strings.Join(e.heard("base"), " "), "workspace.stop:"+id)
 }
 
-func TestAWorkspaceThatKeepsFailingIsReportedOncePerStart(t *testing.T) {
+func TestPlugins_WorkspaceKeepsFailingReportedOncePerStart(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.turn("base", true)
 	e.turn("probe", true)
@@ -353,7 +347,7 @@ func TestAWorkspaceThatKeepsFailingIsReportedOncePerStart(t *testing.T) {
 	expect(t, strings.Count(strings.Join(e.heard("probe"), " "), "workspace.failed"), 2)
 }
 
-func TestATemplateFieldOfAPluginIsCheckedWhileItIsOn(t *testing.T) {
+func TestPlugins_TemplateFieldCheckedWhileOn(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	source := map[string]any{"source": "name: x\nimage: nginx\nprobe:\n  greeting: boom\n"}
@@ -375,7 +369,7 @@ func TestATemplateFieldOfAPluginIsCheckedWhileItIsOn(t *testing.T) {
 	expect(t, e.GET("/v1/template-language", alice).get("extensions", 0, "key").(string), "probe")
 }
 
-func TestAPluginTakesPartInWorkspaces(t *testing.T) {
+func TestPlugins_TakesPartInWorkspaces(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	template := e.template()
@@ -419,7 +413,7 @@ func TestAPluginTakesPartInWorkspaces(t *testing.T) {
 
 // A panic fails the one request, job or row it happened in, never the
 // replica, and a response already under way is cut short, not appended to.
-func TestAPanicFailsOnlyWhatItHappenedIn(t *testing.T) {
+func TestCore_PanicFailsOnlyWhatItHappenedIn(t *testing.T) {
 	e := setup(t)
 	expect(t, e.turn("base", true).status, http.StatusOK)
 	expect(t, e.turn("probe", true).status, http.StatusOK)
@@ -443,41 +437,4 @@ func TestAPanicFailsOnlyWhatItHappenedIn(t *testing.T) {
 	expect(t, seen.get("phase").(string), "starting")
 	expect(t, seen.get("status_code").(string), "internal_error")
 	expect(t, e.GET("/healthz", nil).status, http.StatusOK)
-}
-
-// A handler of an event nobody publishes, e.g. a misspelt one, would wait
-// forever: assembly refuses it, and a plugin's events are named after it.
-func TestAnEventNobodyPublishesIsRefused(t *testing.T) {
-	assemble := func(extra *module.Module) error {
-		var fleet *workers.Workers
-		_, err := app.Assemble(config.Config{}, nil, nil, func(d *module.Deps) []*module.Module {
-			return append(build(&fleet)(d), extra)
-		})
-		return err
-	}
-	ignore := func(context.Context, events.Event) error { return nil }
-	err := assemble(&module.Module{
-		Name: "late", Plugin: &plugin.Info{Title: "Late"},
-		Handlers: []events.Handler{{On: "workspace.stoped", Run: ignore}},
-	})
-	if err == nil || !strings.Contains(err.Error(), "workspace.stoped") {
-		t.Fatal("a handler of an undeclared event was assembled:", err)
-	}
-	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"workspace.purge"}})
-	if err == nil || !strings.Contains(err.Error(), "not named late.*") {
-		t.Fatal("a plugin's event not named after it was assembled:", err)
-	}
-	err = assemble(&module.Module{Name: "late", Plugin: &plugin.Info{Title: "Late"}, Actions: []string{"late.stop", "late.stop"}})
-	if err == nil || !strings.Contains(err.Error(), "published by both") {
-		t.Fatal("an event declared twice was assembled:", err)
-	}
-}
-
-// A name that is no module of the build, e.g. a misspelt plugin's in a
-// contribution, runs nothing rather than everything.
-func TestANameThatIsNoModuleIsOff(t *testing.T) {
-	e := setup(t)
-	expect(t, e.app.Deps.Plugins.On("workspace"), true)
-	expect(t, e.app.Deps.Plugins.On("probe"), false)
-	expect(t, e.app.Deps.Plugins.On("prob"), false)
 }

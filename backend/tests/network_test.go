@@ -34,7 +34,7 @@ func policyOf(t *testing.T, spec *workerv1.WorkspaceSpec) string {
 	return compact.String()
 }
 
-func TestTheRulesOfAWorkspaceComeAfterThePlatformsAndTheWorkers(t *testing.T) {
+func TestNetwork_RulesOfWorkspaceComeAfterPlatformAndWorker(t *testing.T) {
 	e := setup(t)
 	admin := e.admin()
 	template := e.template()

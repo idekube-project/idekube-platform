@@ -4,7 +4,7 @@ import { administrator } from '../lib/accounts.ts'
 import { expect, test, unique, until } from '../lib/fixtures'
 import { coder } from '../lib/templates'
 
-test('what a workspace uses is told, to its person and to administrators', async ({ platform }) => {
+test('what a workspace uses is told, to its person and to administrators', { tag: ['@ops'] }, async ({ platform }) => {
   const una = await platform.user('una')
   const template = await platform.template(coder(`Usage ${unique()}`))
   const ws = await platform.workspace(una.client, { name: 'busy', template_id: template.id })

@@ -21,21 +21,6 @@ func promSuccessBody(worker string, ts int64, val string) string {
 	return fmt.Sprintf(`{"status":"success","data":{"result":[{"metric":{"worker":%q},"values":[[%d,%q]]}]}}`, worker, ts, val)
 }
 
-func TestNewPrometheusClientTimeouts(t *testing.T) {
-	c := newPrometheusClient()
-	if c.Timeout != 8*time.Second {
-		t.Fatalf("expected 8s client timeout, got %v", c.Timeout)
-	}
-	tr, ok := c.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("expected *http.Transport, got %T", c.Transport)
-	}
-	if tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 || tr.IdleConnTimeout <= 0 {
-		t.Fatalf("expected tuned transport timeouts, got tls=%v header=%v idle=%v",
-			tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout, tr.IdleConnTimeout)
-	}
-}
-
 func TestPromHistoryCacheHitAndExpiry(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

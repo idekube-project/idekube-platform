@@ -1,0 +1,69 @@
+{
+  "core": {
+    "description": "Assembly, architecture rules, HTTP API, DB, guard, jobs, metrics, objectstore, settings, security, frontend core/i18n/lib",
+    "prefix": "TestCore_",
+    "backend": ["./app/...", "./archtest/...", "./core/..."],
+    "frontend": ["src/api/query.test.ts", "src/i18n/i18n.test.ts", "src/lib/"]
+  },
+  "auth": {
+    "description": "Users, sessions, MFA, OIDC, impersonation, password reset, brute-force defenses, access control",
+    "prefix": "TestAuth_",
+    "backend": ["./modules/access/...", "./modules/auth/...", "./modules/user/..."],
+    "frontend": ["src/api/auth.test.ts"]
+  },
+  "teams": {
+    "description": "Teams, roles, invitations, quotas, billing, plans, credits, idle limits",
+    "prefix": "TestTeams_",
+    "backend": ["./modules/team/..."],
+    "frontend": []
+  },
+  "templates": {
+    "description": "Template language, review workflow, revisions, upgrades",
+    "prefix": "TestTemplates_",
+    "backend": ["./modules/template/..."],
+    "frontend": []
+  },
+  "workspaces": {
+    "description": "Workspaces, volumes, storage, mounts, archive/restore, lost volumes, resources, variables, sidecar integration",
+    "prefix": "TestWorkspaces_",
+    "backend": ["./modules/workspace/...", "./modules/storage/...", "./modules/variable/..."],
+    "frontend": []
+  },
+  "network": {
+    "description": "Network policy compiler and platform/worker/workspace isolation rules",
+    "prefix": "TestNetwork_",
+    "backend": ["./modules/network/..."],
+    "frontend": []
+  },
+  "cluster": {
+    "description": "Multi-node clusters, gang scheduling, cluster watch, live scaling",
+    "prefix": "TestCluster_",
+    "backend": ["./modules/cluster/..."],
+    "frontend": []
+  },
+  "workers": {
+    "description": "Worker registry, agent, gateway, Kubernetes driver, link protocol, sidecar runtime, reconciler, failover",
+    "prefix": "TestWorkers_",
+    "backend": ["./modules/worker/...", "./worker/..."],
+    "frontend": []
+  },
+  "ops": {
+    "description": "Notifications, webhooks, observability, usage, backups, audit, jobs",
+    "prefix": "TestOps_",
+    "backend": [
+      "./modules/notification/...",
+      "./modules/observability/...",
+      "./modules/backup/...",
+      "./modules/audit/...",
+      "./modules/job/...",
+      "./modules/system/..."
+    ],
+    "frontend": []
+  },
+  "plugins": {
+    "description": "Plugin seams and built-in plugins (analysis, branding, canvas, git)",
+    "prefix": "TestPlugins_",
+    "backend": ["./plugins/..."],
+    "frontend": ["src/plugins/"]
+  }
+}

@@ -8,7 +8,8 @@ import (
 // The platform says how long workspaces may stay idle, and how much longer
 // a team's admins may let theirs; a team's admins set its own default and
 // most within that, and a most lowered stops what idled past it.
-func TestTeamsSetHowLongTheirWorkspacesMayIdleWithinThePlatformsCeiling(t *testing.T) {
+func TestTeams_IdleTimeoutWithinPlatformCeiling(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice, bob := e.alice(), e.user("bob")
 	template := e.template()

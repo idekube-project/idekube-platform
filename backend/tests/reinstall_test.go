@@ -12,7 +12,7 @@ import (
 // An agent installed again over a cluster that holds all it did, e.g. its
 // chart uninstalled with its memory, takes it over as it is: nothing is
 // applied again, and the worker is not held.
-func TestAnAgentInstalledAgainTakesItsClusterOver(t *testing.T) {
+func TestWorkers_AgentInstalledAgainTakesClusterOver(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -50,7 +50,8 @@ func TestAnAgentInstalledAgainTakesItsClusterOver(t *testing.T) {
 
 // An agent enrolled as a new worker over a cluster another worker ran
 // leaves that one's objects alone, and the new worker shows them, named.
-func TestAWorkerShowsWhatAnotherWorkersAgentsMade(t *testing.T) {
+func TestWorkers_ShowsWhatAnotherWorkersAgentsMade(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -77,7 +78,7 @@ func TestAWorkerShowsWhatAnotherWorkersAgentsMade(t *testing.T) {
 // Every few minutes an agent asks, in brief, whether its cluster and the
 // rows it is compared with are as at the link's last whole snapshot: if so
 // nothing more is sent, and it learns the orphans that snapshot found.
-func TestABriefSnapshotSendsTheWholeOnlyWhenSomethingChanged(t *testing.T) {
+func TestWorkers_BriefSnapshotSendsWholeOnlyWhenChanged(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	created := e.POST("/v1/workers", e.admin(), map[string]any{"name": "two"})

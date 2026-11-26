@@ -203,6 +203,9 @@ func TestPlanCacheTTLCoalescingAndInvalidation(t *testing.T) {
 }
 
 func TestPlanCacheBusInvalidation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	valkeyURL := cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15")
 	ns := "test-team-plans-" + uuid.NewString()[:8]
 	b1, err := bus.Open(valkeyURL, ns)
@@ -232,8 +235,12 @@ func TestPlanCacheBusInvalidation(t *testing.T) {
 	})
 
 	listenCtx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go b2.Listen(listenCtx)
+	var listenWG sync.WaitGroup
+	listenWG.Go(func() { b2.Listen(listenCtx) })
+	t.Cleanup(func() {
+		cancel()
+		listenWG.Wait()
+	})
 
 	// Warm t2's cache with v1.
 	book, err := t2.plans(t.Context(), nil)
@@ -322,6 +329,9 @@ func execMigration(t *testing.T, pool *pgxpool.Pool, file string) {
 }
 
 func TestBalanceTriggerBackfillAndMeterBatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	pool, _ := openTestPool(t)
 	ctx := t.Context()
 

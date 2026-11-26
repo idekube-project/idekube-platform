@@ -310,6 +310,14 @@ var pristine = sync.OnceValues(func() (string, error) {
 	return name, err
 })
 
+// extended marks a test as belonging to the extended tier, skipped under -short.
+func extended(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+}
+
 // setup gives a test a platform of its own; the test runs alongside others.
 func setup(t *testing.T) *env {
 	t.Helper()

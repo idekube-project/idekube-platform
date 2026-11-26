@@ -31,7 +31,7 @@ func (e *env) meter() {
 	e.run("team.meter")
 }
 
-func TestUsageIsChargedPerDayAndDimension(t *testing.T) {
+func TestTeams_UsageChargedPerDayAndDimension(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Prices: team.Prices{CPUCore: 4, MemoryGiB: 1, StorageGiB: 0.04}})
 	alice := e.alice()
@@ -54,7 +54,8 @@ func TestUsageIsChargedPerDayAndDimension(t *testing.T) {
 
 // What a team's workspaces send and receive is charged by the GiB, at the
 // rate their worker last measured; a sample gone stale counts no more.
-func TestTrafficIsChargedByTheGiB(t *testing.T) {
+func TestTeams_TrafficChargedByTheGiB(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.billing(team.Billing{Prices: team.Prices{NetworkGiB: 2}})
 	alice := e.alice()
@@ -73,7 +74,7 @@ func TestTrafficIsChargedByTheGiB(t *testing.T) {
 	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "1.758")
 }
 
-func TestATeamWithoutCreditCannotRunCompute(t *testing.T) {
+func TestTeams_WithoutCreditCannotRunCompute(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}, InitialCredits: 1.5})
 	root, alice, template := e.admin(), e.alice(), e.template()
@@ -100,7 +101,7 @@ func TestATeamWithoutCreditCannotRunCompute(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
 }
 
-func TestAllowancesAreGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) {
+func TestTeams_AllowancesGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) {
 	e := setup(t)
 	policy := team.Policy{
 		Allowances: []team.Allowance{{Period: "week", Credits: 5}},
@@ -125,7 +126,7 @@ func TestAllowancesAreGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) {
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "4")
 }
 
-func TestComputeIsChargedOnlyOnceItRuns(t *testing.T) {
+func TestTeams_ComputeChargedOnlyOnceItRuns(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Prices: team.Prices{CPUCore: 4}})
 	alice := e.alice()
@@ -151,7 +152,8 @@ func TestComputeIsChargedOnlyOnceItRuns(t *testing.T) {
 // A team's owners are told once each time its credit runs low, runs out,
 // and when, out of credit past the grace its storage is given, its volumes
 // are frozen: kept and charged, but neither made nor grown.
-func TestATeamIsToldAsItsCreditRunsOut(t *testing.T) {
+func TestTeams_ToldAsItsCreditRunsOut(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.billing(team.Billing{Enforce: true, Prices: team.Prices{CPUCore: 4}, InitialCredits: 3, WarnHours: 24, GraceDays: 14})
 	root, alice := e.admin(), e.alice()
@@ -189,7 +191,7 @@ func TestATeamIsToldAsItsCreditRunsOut(t *testing.T) {
 	expect(t, len(e.kinds(alice)), 4, e.kinds(alice))
 }
 
-func TestPlansGiveTeamsTheirQuotaAndCreditPolicy(t *testing.T) {
+func TestTeams_PlansGiveTeamsQuotaAndCreditPolicy(t *testing.T) {
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	personal := e.personal(alice)
@@ -229,7 +231,8 @@ func TestPlansGiveTeamsTheirQuotaAndCreditPolicy(t *testing.T) {
 	expect(t, num(e.GET("/v1/teams/"+shared.get("id").(string), alice).get("usage", "quota", "workspaces")), 30)
 }
 
-func TestATeamAsksForMoreAndABillingAdministratorDecides(t *testing.T) {
+func TestTeams_AsksForMoreAndBillingAdministratorDecides(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	personal := e.personal(alice)

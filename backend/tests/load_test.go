@@ -58,7 +58,8 @@ func (e *env) copies(of, worker string, n int) []string {
 
 // After a control plane restart every agent reconnects at once: the
 // snapshots are compared within seconds, and only what differs is applied.
-func TestLoadReconnectingWorkersApplyOnlyWhatDiffers(t *testing.T) {
+func TestWorkers_LoadReconnectingWorkersApplyOnlyWhatDiffers(t *testing.T) {
+	extended(t)
 	workers, perWorker := scale("LOAD_WORKERS", 10), scale("LOAD_WORKSPACES", 1000)
 	e := setup(t)
 	alice, template := e.alice(), e.template()

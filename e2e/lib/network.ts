@@ -30,8 +30,20 @@ export async function running(platform: Platform, who: User, template: Json, nam
   return ws.id as string
 }
 
-export const mailpitIP = () =>
-  kubectl('get', 'pod', '-n', 'idekube-dev', '-l', 'app=mailpit', '-o', 'jsonpath={.items[0].status.podIP}').trim()
+// egressTarget returns an HTTP endpoint outside the workspaces namespace that
+// every installation runs: the platform's own frontend pod.
+export const egressTarget = () => ({
+  ip: kubectl(
+    'get',
+    'pod',
+    '-l',
+    'app.kubernetes.io/component=frontend',
+    '--field-selector=status.phase=Running',
+    '-o',
+    'jsonpath={.items[0].status.podIP}',
+  ).trim(),
+  port: 8080,
+})
 
 export async function rule(
   page: Page,

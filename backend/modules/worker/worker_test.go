@@ -40,7 +40,7 @@ func TestStateCacheAndInvalidation(t *testing.T) {
 		stateCache: store.StateRow{InstallationID: id, Epoch: 42},
 		stateAt:    time.Now(),
 	}
-	got, err := w.state(context.Background())
+	got, err := w.state(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

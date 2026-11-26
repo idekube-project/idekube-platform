@@ -4,12 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -47,26 +48,41 @@ func TestAVolumeComesBackAsItWent(t *testing.T) {
 	where := func(_ context.Context, object string) (string, error) { return server.URL + "/t/" + object, nil }
 
 	from := t.TempDir()
-	write := func(name, body string, mode os.FileMode) {
+	write := func(name string, body []byte, mode os.FileMode) {
 		path := filepath.Join(from, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		if err := os.WriteFile(path, body, mode); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("notes.txt", "hello", 0o644)
-	write("project/run.sh", "#!/bin/sh\necho hi\n", 0o755)
-	write("big.bin", strings.Repeat("x", PartSize+1024), 0o600)
+	// Incompressible payload split across multiple parts exercises part chunking and reassembly.
+	const testPartSize = 4 << 10
+	big := make([]byte, testPartSize*3+512)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range big {
+		big[i] = byte(rng.Uint32())
+	}
+	write("notes.txt", []byte("hello"), 0o644)
+	write("project/run.sh", []byte("#!/bin/sh\necho hi\n"), 0o755)
+	write("big.bin", big, 0o600)
 	if err := os.Symlink("project/run.sh", filepath.Join(from, "run")); err != nil {
 		t.Fatal(err)
 	}
-	if err := TransferOut(context.Background(), from, where, server.Client()); err != nil {
+	if err := transferOut(context.Background(), from, where, server.Client(), testPartSize); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := b.objects["/t/manifest"]; !ok {
+	rawManifest, ok := b.objects["/t/manifest"]
+	if !ok {
 		t.Fatal("no manifest")
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Parts < 2 {
+		t.Fatalf("parts = %d, want >= 2 to exercise multi-part transfer", manifest.Parts)
 	}
 
 	to := t.TempDir()
@@ -82,8 +98,8 @@ func TestAVolumeComesBackAsItWent(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(to, "project/run.sh")); err != nil || info.Mode().Perm() != 0o755 {
 		t.Errorf("mode: %v %v", info, err)
 	}
-	if info, err := os.Stat(filepath.Join(to, "big.bin")); err != nil || info.Size() != PartSize+1024 {
-		t.Errorf("big: %v %v", info, err)
+	if gotBig, err := os.ReadFile(filepath.Join(to, "big.bin")); err != nil || !bytes.Equal(gotBig, big) {
+		t.Errorf("big.bin mismatch: err=%v len=%d", err, len(gotBig))
 	}
 	if link, err := os.Readlink(filepath.Join(to, "run")); err != nil || link != "project/run.sh" {
 		t.Errorf("link: %q %v", link, err)

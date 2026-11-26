@@ -76,7 +76,7 @@ gen.check: gen ## Fail when generated files are stale
 
 ##@ Quality
 
-.PHONY: fmt lint test ci hooks
+.PHONY: fmt lint test test.unit ci hooks
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
@@ -99,13 +99,24 @@ lint.chart: ## Lint the charts and render them with their defaults and with ever
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
 		--set prometheus.enabled=true --set filebeat.enabled=true > /dev/null
 
-test: dev.up ## Run backend and frontend tests
+# GROUP narrows test/test.unit/e2e to one or more subsystems (scripts/test/groups.json,
+# e.g. GROUP=auth or GROUP=auth,teams); TIER=extended includes extended tests (default: standard);
+# NOCACHE=1 passes -count=1 to go test.
+GROUP   ?= all
+TIER    ?= standard
+NOCACHE ?= 0
+
+test: dev.up ## Run backend and frontend tests (GROUP=<name>, TIER=standard|extended, NOCACHE=1)
 	docker exec idekube-dev-postgres-1 psql -U idekube -tc "SELECT 1 FROM pg_database WHERE datname = 'idekube_test'" \
 		| grep -q 1 || docker exec idekube-dev-postgres-1 createdb -U idekube idekube_test
-	cd backend && go test -race ./...
-	cd frontend && pnpm test
+	GROUP=$(GROUP) TIER=$(TIER) NOCACHE=$(NOCACHE) scripts/test/run.sh
 
-ci: gen.check lint test docs ## Run what CI runs, before pushing
+test.unit: ## Run backend and frontend unit tests without PostgreSQL or Valkey (GROUP=<name>)
+	GROUP=$(GROUP) TIER=standard NOCACHE=$(NOCACHE) scripts/test/run.sh --unit-only
+
+ci: TIER = extended
+ci: NOCACHE = 1
+ci: gen.check lint test docs ## Run what main CI runs (gen.check, lint, full uncached tests, docs)
 
 hooks: ## Check commit messages as CI does, before each commit
 	git config core.hooksPath scripts/git
@@ -175,7 +186,7 @@ minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plug
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
 		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
 
-minikube.worker: ## Run a second worker, in the minikube profile PROFILE-plain, for the @workers specs
+minikube.worker: ## Run a second worker, in the minikube profile PROFILE-plain, for @multi-worker specs
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) REGISTRY=$(REGISTRY) scripts/cluster/worker.sh up
 
 minikube.certs: ## Issue DEV_TLS_SECRET for DEV_HOST and DEV_WS_DOMAIN in DEV_ZONE (needs CLOUDFLARE_API_TOKEN)
@@ -191,7 +202,9 @@ minikube.delete: ## Delete the minikube node, a second worker's and their networ
 	$(MINIKUBE) delete
 	! docker network inspect $(PROFILE) >/dev/null 2>&1 || docker network rm $(PROFILE)
 
-# SPECS narrows the run, e.g. SPECS=specs/gateway.spec.ts; E2E_ALL=1 adds the
-# specs that need more than `minikube.up` (Canvas, a second worker, killing pods).
-e2e: ## Run the browser end-to-end suite against the minikube installation
-	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) pnpm exec playwright test $(SPECS)
+# GROUP narrows to one or more subsystems; TIER=extended adds slower and
+# extra-infrastructure specs (@services, @multi-worker, @canvas, @chaos, @internet);
+# SPECS narrows further to specific files, e.g. SPECS=specs/gateway.spec.ts.
+e2e: ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=standard|extended)
+	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \
+		GROUP=$(GROUP) TIER=$(TIER) pnpm exec playwright test $(SPECS)

@@ -80,7 +80,7 @@ func (e *env) exchange(ticket string) response {
 	return e.POST("/v1/auth/exchange", nil, map[string]any{"ticket": ticket})
 }
 
-func TestFirstSignInCreatesTheUserAndLaterOnesReuseIt(t *testing.T) {
+func TestAuth_FirstSignInCreatesUserAndLaterOnesReuseIt(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
 	p.add("c1", map[string]any{"id": 42, "account": "carol", "email": "carol@example.org", "org": map[string]any{"id": "26000"}})
@@ -105,7 +105,7 @@ func TestFirstSignInCreatesTheUserAndLaterOnesReuseIt(t *testing.T) {
 	expect(t, num(e.GET("/v1/users?q=carol", e.admin()).get("total")), 1)
 }
 
-func TestSignInIsRefused(t *testing.T) {
+func TestAuth_SignInIsRefused(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
 	p.add("outsider", map[string]any{"id": 1, "account": "mallory", "org": map[string]any{"id": "1"}})
@@ -166,7 +166,8 @@ func TestSignInIsRefused(t *testing.T) {
 	expect(t, location.Query().Get("error"), "oidc_state")
 }
 
-func TestAFailedSignInLeavesNothingBehind(t *testing.T) {
+func TestAuth_FailedSignInLeavesNothingBehind(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	p := newIDP(t, e)
 	// A disabled account's identity is refused, and nothing is made for it.

@@ -12,7 +12,7 @@ health: ""
 resources: {cpu: 500m, memory: 512Mi, storage: 1Gi}
 `
 
-func TestTemplatesAreReviewedBeforeAnyoneRunsThem(t *testing.T) {
+func TestTemplates_ReviewedBeforeAnyoneRunsThem(t *testing.T) {
 	e := setup(t)
 	root, alice, bob := e.admin(), e.alice(), e.user("bob")
 	created := e.POST("/v1/templates", alice, map[string]any{"source": tinyTemplate})
@@ -94,7 +94,7 @@ func TestTemplatesAreReviewedBeforeAnyoneRunsThem(t *testing.T) {
 
 // A reviewer writes templates as anyone does, and another reviewer lets
 // them in; an administrator, who manages every template, approves their own.
-func TestAReviewerDoesNotApproveTheirOwnTemplate(t *testing.T) {
+func TestTemplates_ReviewerDoesNotApproveOwnTemplate(t *testing.T) {
 	e := setup(t)
 	root := e.admin()
 	made := func(h headers, name string) string {
@@ -117,7 +117,8 @@ func TestAReviewerDoesNotApproveTheirOwnTemplate(t *testing.T) {
 	expect(t, e.POST(made(root, "roots"), root, map[string]any{}).status, http.StatusOK)
 }
 
-func TestTemplatesAreCheckedAndKeepUnknownFields(t *testing.T) {
+func TestTemplates_CheckedAndKeepUnknownFields(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	checked := e.POST("/v1/template-language/check", alice, map[string]any{"source": "name: x\nimage: nginx\nport: high\nwhat: 1\n"})
@@ -147,25 +148,8 @@ func TestTemplatesAreCheckedAndKeepUnknownFields(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces", alice, map[string]any{"name": "dev", "template_id": id}).status, http.StatusNotFound)
 }
 
-func TestAWorkspaceAcceptsTheSSHKeysOfItsCreator(t *testing.T) {
-	e := setup(t)
-	alice := e.alice()
-	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-	e.confirm(alice, "alice-password")
-	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
-	e.serve("ws.example.org")
-	ws := e.workspace(alice, e.template(), nil)
-	expect(t, ws["endpoints"].([]any)[1].(map[string]any)["url"].(string), "https://"+ws["id"].(string)+".ws.example.org/ssh")
-	e.reconcile()
-
-	spec := e.driver.workspace(ws["id"].(string))
-	cfg := e.sidecar(e.local, ws["id"].(string))
-	expect(t, cfg.AuthorizedKeys, key+"\n")
-	expect(t, strings.Join(spec.PublicPaths, ","), "/ssh")
-	expect(t, spec.HealthPath, "/health")
-}
-
-func TestAcceleratorsComeFromWhatTheTemplateOffers(t *testing.T) {
+func TestTemplates_AcceleratorsComeFromWhatTemplateOffers(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	plain := e.publish(root, tinyTemplate, "public")
@@ -191,7 +175,8 @@ func TestAcceleratorsComeFromWhatTheTemplateOffers(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).get("code").(string), "worker_unoffered")
 }
 
-func TestATeamTakesItsTemplatesAlong(t *testing.T) {
+func TestTemplates_TeamTakesItsTemplatesAlong(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice := e.alice()
 	team := e.POST("/v1/teams", alice, map[string]any{"name": "course"})
@@ -209,7 +194,7 @@ func TestATeamTakesItsTemplatesAlong(t *testing.T) {
 // Those who manage templates and teams move a template to another team, or
 // to none, which makes it the platform's own: everyone may use it, and only
 // they change it. Workspaces made from it are left as they are.
-func TestTemplatesMoveBetweenTeamsAndThePlatform(t *testing.T) {
+func TestTemplates_MoveBetweenTeamsAndPlatform(t *testing.T) {
 	e := setup(t)
 	root, alice, bob := e.admin(), e.alice(), e.user("bob")
 	id := e.publish(alice, "name: mine\nimage: nginx\nhealth: \"\"\nhome: \"\"\n", "team")

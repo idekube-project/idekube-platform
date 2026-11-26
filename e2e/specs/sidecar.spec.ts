@@ -5,7 +5,7 @@ import { kubectlWorkspaces } from '../lib/kube'
 import { newKey, ssh, type Key } from '../lib/ssh'
 import { coder } from '../lib/templates'
 
-test('what a person changes reaches their running workspace', async ({ platform }) => {
+test('what a person changes reaches their running workspace', { tag: ['@workspaces'] }, async ({ platform }) => {
   const fay = await platform.user('fay')
   const first = newKey('first')
   const second = newKey('second')

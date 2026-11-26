@@ -5,7 +5,7 @@ import { expect, test, until, unique } from '../lib/fixtures'
 import { fromPod, kubectlWorkspaces, podIP } from '../lib/kube'
 import { coder } from '../lib/templates'
 
-test('a workspace is served through its worker’s gateway alone', async ({ platform, browser }) => {
+test('a workspace is served through its worker’s gateway alone', { tag: ['@workspaces'] }, async ({ platform }) => {
   // What holds where the network keeps nothing apart: a pod reaches the workspace's.
   await platform.settings('network', { isolation: false })
   const erin = await platform.user('erin')
@@ -15,13 +15,14 @@ test('a workspace is served through its worker’s gateway alone', async ({ plat
   const ws = await platform.workspace(erin.client, { name: 'gw', template_id: template.id })
   const origin = ws.url.replace(/\/$/, '')
   const raw = await request.newContext({ maxRedirects: 0 })
+  platform.later(() => raw.dispose())
 
   await test.step('it is placed on the local worker and runs', async () => {
     expect(ws.worker.name).toBe('local')
     await platform.running(erin.client, ws.id)
   })
 
-  await test.step('only a Deployment stands for it in the cluster', async () => {
+  await test.step('only a StatefulSet stands for it in the cluster', async () => {
     const objects = kubectlWorkspaces(
       'get',
       'statefulset,deployment,service,ingress,secret',
@@ -59,7 +60,7 @@ test('a workspace is served through its worker’s gateway alone', async ({ plat
     }
   })
 
-  const context = await browser.newContext()
+  const context = await platform.context()
   const page = await context.newPage()
   await test.step('the editor opens through the session ticket', async () => {
     const opened = await erin.client.post(`/v1/workspaces/${ws.id}/session`, { path: '/coder/' })

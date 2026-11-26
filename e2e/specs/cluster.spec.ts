@@ -15,7 +15,7 @@ const forget = (admin: Client, id: string, nodes: string) => async () => {
   await until('its nodes gone', async () => (await admin.get(`/v1/workspaces?all=true&q=${nodes}`)).total === 0)
 }
 
-test('the nodes of a cluster run together and reach each other', async ({ platform, admin }) => {
+test('the nodes of a cluster run together and reach each other', { tag: ['@cluster'] }, async ({ platform, admin }) => {
   await platform.sharedVolumes()
   const kim = await platform.user('kim')
   const name = `Cluster ${unique()}`
@@ -140,54 +140,62 @@ test('the nodes of a cluster run together and reach each other', async ({ platfo
   })
 })
 
-test('a cluster the worker has no room for is stopped whole', async ({ platform, admin }) => {
-  await platform.settings('cluster', { start_timeout_s: 60 })
-  const lee = await platform.user('lee')
-  const template = await platform.template(coder(`Crowded ${unique()}`, '', '{cpu: 4, memory: 1Gi, storage: 512Mi}'))
+test(
+  'a cluster the worker has no room for is stopped whole',
+  { tag: ['@cluster', '@extended'] },
+  async ({ platform, admin }) => {
+    await platform.settings('cluster', { start_timeout_s: 60 })
+    const lee = await platform.user('lee')
+    const template = await platform.template(coder(`Crowded ${unique()}`, '', '{cpu: 4, memory: 1Gi, storage: 512Mi}'))
 
-  // Something besides the platform takes the node's room but for one node's.
-  const node = kubectl('describe', 'node')
-  const [, requested = '0', milli] = /cpu\s+(\d+)(m?)\s+\(/.exec(node) ?? []
-  const [, cores = '0'] = /Allocatable:[\s\S]*?cpu:\s+(\d+)/.exec(node) ?? []
-  const free = Number(cores) * 1000 - Number(requested) * (milli ? 1 : 1000)
-  const placeholder = `e2e-room-${unique()}`
-  const made = spawnSync(
-    'kubectl',
-    [
-      '--context',
-      context,
-      '-n',
-      workspacesNamespace,
-      'run',
-      placeholder,
-      '--image=registry.k8s.io/pause:3.10',
-      `--overrides={"spec":{"containers":[{"name":"${placeholder}","image":"registry.k8s.io/pause:3.10","resources":{"requests":{"cpu":"${free - 600}m"}}}]}}`,
-    ],
-    { encoding: 'utf8' },
-  )
-  expect(made.status, made.stderr).toBe(0)
-  platform.later(async () => kubectlWorkspaces('delete', 'pod', placeholder, '--wait=false'))
-  await until(
-    'it holds the room',
-    () => kubectlWorkspaces('get', 'pod', placeholder, '-o', 'jsonpath={.status.phase}') === 'Running',
-  )
+    // Something besides the platform takes the node's room but for one node's.
+    const node = kubectl('describe', 'node')
+    const [, requested = '0', milli] = /cpu\s+(\d+)(m?)\s+\(/.exec(node) ?? []
+    const [, cores = '0'] = /Allocatable:[\s\S]*?cpu:\s+(\d+)/.exec(node) ?? []
+    const free = Number(cores) * 1000 - Number(requested) * (milli ? 1 : 1000)
+    const placeholder = `e2e-room-${unique()}`
+    const made = spawnSync(
+      'kubectl',
+      [
+        '--context',
+        context,
+        '-n',
+        workspacesNamespace,
+        'run',
+        placeholder,
+        '--image=registry.k8s.io/pause:3.10',
+        `--overrides={"spec":{"containers":[{"name":"${placeholder}","image":"registry.k8s.io/pause:3.10","resources":{"requests":{"cpu":"${free - 600}m"}}}]}}`,
+      ],
+      { encoding: 'utf8' },
+    )
+    expect(made.status, made.stderr).toBe(0)
+    platform.later(async () => kubectlWorkspaces('delete', 'pod', placeholder, '--ignore-not-found', '--wait=true'))
+    await until(
+      'it holds the room',
+      () => kubectlWorkspaces('get', 'pod', placeholder, '-o', 'jsonpath={.status.phase}') === 'Running',
+    )
 
-  const made2 = await lee.client.post(
-    '/v1/clusters',
-    { name: 'crowded', template_id: template.id, size: 2, worker_id: (await platform.local()).id },
-    201,
-  )
-  platform.later(forget(admin, made2.id, 'crowded-node'))
-  const page = await platform.page(lee.username, lee.password, { locale: 'zh-CN' })
-  await test.step('one node waits for room that does not come, and the cluster stops whole', async () => {
-    await until('stopped', async () => (await cluster(lee.client, made2.id)).stop_reason === 'unschedulable', 240)
-    await until('every node stopped', async () => (await cluster(lee.client, made2.id)).phase === 'unschedulable', 180)
-    await page.goto('/clusters')
-    await page
-      .getByRole('row', { name: /crowded/ })
-      .getByText('无法调度')
-      .first()
-      .waitFor()
-    await page.getByText('已停止：工作节点未能及时容纳全部节点。').waitFor()
-  })
-})
+    const made2 = await lee.client.post(
+      '/v1/clusters',
+      { name: 'crowded', template_id: template.id, size: 2, worker_id: (await platform.local()).id },
+      201,
+    )
+    platform.later(forget(admin, made2.id, 'crowded-node'))
+    const page = await platform.page(lee.username, lee.password, { locale: 'zh-CN' })
+    await test.step('one node waits for room that does not come, and the cluster stops whole', async () => {
+      await until('stopped', async () => (await cluster(lee.client, made2.id)).stop_reason === 'unschedulable', 240)
+      await until(
+        'every node stopped',
+        async () => (await cluster(lee.client, made2.id)).phase === 'unschedulable',
+        180,
+      )
+      await page.goto('/clusters')
+      await page
+        .getByRole('row', { name: /crowded/ })
+        .getByText('无法调度')
+        .first()
+        .waitFor()
+      await page.getByText('已停止：工作节点未能及时容纳全部节点。').waitFor()
+    })
+  },
+)

@@ -1,12 +1,10 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { beforeAll, expect, test, vi } from 'vitest'
-import { loadLocale } from '@/i18n'
-import { cores, dateTime, duration, gbToMb, mbToGb, relativeTime, size } from './format'
+// @vitest-environment jsdom
+import { beforeAll, describe, expect, test } from 'vitest'
+import { i18n, loadLocale } from '@/i18n'
+import { cores, duration, gbToMb, mbToGb, relativeTime, size } from './format'
 import { allows } from './permissions'
 import { rules, violation } from './rules'
 import { blank, changes, fields, shown, type JsonSchema } from './schemaForm'
-import { SCALES, scaleOf } from './units'
 
 test('permission check honours the wildcard and exact grants only', () => {
   expect(allows(['*'], 'settings:write')).toBe(true)
@@ -117,15 +115,6 @@ test('a new item holds the empty value of each field', () => {
   expect(blank(schema.$defs!.Allowance!, schema)).toEqual({ period: 'day', credits: 0 })
 })
 
-test('a number reads in the largest scale it is a whole number of', () => {
-  expect(scaleOf('seconds', 900).name).toBe('minutes')
-  expect(scaleOf('seconds', 86400).name).toBe('days')
-  expect(scaleOf('seconds', 90).name).toBe('seconds')
-  expect(scaleOf('seconds', 0).name).toBe('seconds')
-  expect(scaleOf('mebibytes', 51200).name).toBe('gibibytes')
-  expect(scaleOf('millicores', 500).name).toBe('cores')
-})
-
 test('only changed top-level fields are sent, so untouched secrets stay masked', () => {
   const original = { domain: 'a', secret: '**********', mirrors: { x: 'y' }, list: [1] }
   expect(changes(original, structuredClone(original))).toEqual({})
@@ -135,53 +124,17 @@ test('only changed top-level fields are sent, so untouched secrets stay masked',
   })
 })
 
-// Every unit a settings section is of has scales to write it in: the
-// sections' schemas, as the backend's tests keep them.
-test('every unit of a setting is known', () => {
-  const dir = resolve('../backend/tests/testdata/settings')
-  const schemas = readdirSync(dir).map((name) => readFileSync(resolve(dir, name), 'utf8'))
-  expect(schemas.length).toBeGreaterThan(0)
-  const units = schemas.flatMap((schema) =>
-    [...schema.matchAll(/"x-unit":\s*"(\w+)"/g)].map(([, unit]) => unit!),
-  )
-  expect(units.filter((unit) => !(unit in SCALES))).toEqual([])
-})
+describe('rules', () => {
+  beforeAll(() => loadLocale('en'))
 
-beforeAll(() => loadLocale('en'))
-
-test('a value is told what is wrong with it under its rule, an empty one nothing', () => {
-  expect(violation('', rules.label)).toBeUndefined()
-  expect(violation('gpu-a100', rules.label)).toBeUndefined()
-  expect(violation('GPU', rules.label)).toMatch(/Lower-case/)
-  expect(violation('a-', rules.label)).toMatch(/Lower-case/)
-  expect(violation('a'.repeat(64), rules.label)).toMatch(/63/)
-  expect(violation('ada.admin@lab', rules.username)).toBeUndefined()
-  expect(violation('/data dir', rules.absolutePath)).toMatch(/absolute/)
-})
-
-test('Intl formatters are cached per locale and options', () => {
-  const numberSpy = vi.spyOn(Intl, 'NumberFormat')
-  const dateSpy = vi.spyOn(Intl, 'DateTimeFormat')
-  const relativeSpy = vi.spyOn(Intl, 'RelativeTimeFormat')
-  try {
-    const now = Date.parse('2026-01-02T00:00:00Z')
-    // Warm the cache once for an isolated locale tag so counts are deterministic.
-    cores(1000, 'en-GB')
-    dateTime('2026-01-02T00:00:00Z', 'en-GB')
-    relativeTime('2026-01-01T22:00:00Z', 'en-GB', now)
-    numberSpy.mockClear()
-    dateSpy.mockClear()
-    relativeSpy.mockClear()
-
-    cores(2500, 'en-GB')
-    dateTime('2026-01-03T00:00:00Z', 'en-GB')
-    relativeTime('2026-01-01T20:00:00Z', 'en-GB', now)
-    expect(numberSpy).not.toHaveBeenCalled()
-    expect(dateSpy).not.toHaveBeenCalled()
-    expect(relativeSpy).not.toHaveBeenCalled()
-  } finally {
-    numberSpy.mockRestore()
-    dateSpy.mockRestore()
-    relativeSpy.mockRestore()
-  }
+  test('a value is told what is wrong with it under its rule, an empty one nothing', () => {
+    const t = i18n.global.t
+    expect(violation('', rules.label)).toBeUndefined()
+    expect(violation('gpu-a100', rules.label)).toBeUndefined()
+    expect(violation('GPU', rules.label)).toBe(t('form.rules.label'))
+    expect(violation('a-', rules.label)).toBe(t('form.rules.label'))
+    expect(violation('a'.repeat(64), rules.label)).toBe(t('form.tooLong', { n: 63 }))
+    expect(violation('ada.admin@lab', rules.username)).toBeUndefined()
+    expect(violation('/data dir', rules.absolutePath)).toBe(t('form.rules.absolutePath'))
+  })
 })

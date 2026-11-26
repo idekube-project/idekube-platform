@@ -1,10 +1,16 @@
-import { expect, test, vi } from 'vitest'
+// @vitest-environment jsdom
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { errorCodes, errorFamilies } from '@/api/errorCodes'
 import { auditActionValues, notificationKindValues } from '@/api/schema'
 import { modules as definitions } from '@/modules'
 import en from './en'
 import fr from './fr'
 import zh from './zh'
+
+const backendPath = (rel: string) =>
+  resolve(dirname(fileURLToPath(import.meta.url)), '../../../backend', rel)
 
 type Messages = Record<string, unknown>
 
@@ -24,11 +30,12 @@ for (const [path, messages] of Object.entries(moduleMessages)) {
 }
 
 test('every locale translates every message, the modules’ too', () => {
-  expect(keys(zh)).toEqual(keys(en))
-  expect(keys(fr)).toEqual(keys(en))
+  const sorted = (messages: object) => keys(messages).sort()
+  expect(sorted(zh)).toEqual(sorted(en))
+  expect(sorted(fr)).toEqual(sorted(en))
   for (const [name, locales] of Object.entries(modules)) {
-    expect(keys(locales.zh!), name).toEqual(keys(locales.en!))
-    expect(keys(locales.fr!), name).toEqual(keys(locales.en!))
+    expect(sorted(locales.zh!), name).toEqual(sorted(locales.en!))
+    expect(sorted(locales.fr!), name).toEqual(sorted(locales.en!))
   }
 })
 
@@ -104,8 +111,7 @@ test('every audit action has a label', () => {
 test('every setting has a label', async () => {
   const { readFile, readdir } = await import('node:fs/promises')
   type Schema = { properties?: Record<string, unknown>; $defs?: Record<string, Schema> }
-  // Run from the frontend's directory, as the package's scripts do.
-  const golden = '../backend/tests/testdata/settings'
+  const golden = backendPath('tests/testdata/settings')
   const described = (await Promise.all(
     (await readdir(golden)).map(async (file) =>
       JSON.parse(await readFile(`${golden}/${file}`, 'utf8')),
@@ -159,8 +165,8 @@ test('every pattern is worded', async () => {
         if (key === 'pattern' && typeof inner === 'string') patterns.add(inner)
         else walk(inner)
   }
-  walk(JSON.parse(await readFile('../backend/openapi.json', 'utf8')))
-  const golden = '../backend/tests/testdata/settings'
+  walk(JSON.parse(await readFile(backendPath('openapi.json'), 'utf8')))
+  const golden = backendPath('tests/testdata/settings')
   for (const file of await readdir(golden))
     walk(JSON.parse(await readFile(`${golden}/${file}`, 'utf8')))
   expect([...patterns].filter((pattern) => !forms[pattern])).toEqual([])
@@ -168,38 +174,49 @@ test('every pattern is worded', async () => {
   expect(Object.values(forms).filter((form) => !words.has(`rules.${form}`))).toEqual([])
 })
 
-test('loadLocale loads only the active locale and merges module messages on demand', async () => {
-  vi.resetModules()
-  const { i18n, loadLocale, locale } = await import('./index')
-  expect(i18n.global.availableLocales).toEqual([])
-
-  expect(await loadLocale('zh')).toBe('zh')
-  expect(i18n.global.locale.value).toBe('zh')
-  expect(locale.value).toBe('zh')
-  expect(document.documentElement.lang).toBe('zh')
-  expect(i18n.global.availableLocales).toEqual(['zh'])
-  expect(i18n.global.t('common.save')).toBe(zh.common.save)
-  expect(i18n.global.te('modules.git.nav.git')).toBe(true)
-
-  expect(await loadLocale('fr')).toBe('fr')
-  expect(i18n.global.locale.value).toBe('fr')
-  expect(i18n.global.availableLocales).toEqual(['fr', 'zh'])
-  expect(i18n.global.t('common.save')).toBe(fr.common.save)
-})
-
-test('loadLocale falls back to English when loading a locale fails', async () => {
-  vi.resetModules()
-  vi.doMock('./fr', () => {
-    throw new Error('chunk failed')
+describe('loadLocale', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    document.documentElement.lang = ''
+    vi.resetModules()
   })
-  try {
+
+  afterEach(() => {
+    vi.doUnmock('./fr')
+    localStorage.clear()
+    document.documentElement.lang = ''
+    vi.resetModules()
+  })
+
+  test('loads only the active locale and merges module messages on demand', async () => {
+    const [sampleModule, sampleLocales] = Object.entries(modules)[0]!
+    const sampleKey = `modules.${sampleModule}.${keys(sampleLocales.en!)[0]!}`
+
+    const { i18n, loadLocale, locale } = await import('./index')
+    expect(i18n.global.availableLocales).toEqual([])
+
+    expect(await loadLocale('zh')).toBe('zh')
+    expect(i18n.global.locale.value).toBe('zh')
+    expect(locale.value).toBe('zh')
+    expect(document.documentElement.lang).toBe('zh')
+    expect(i18n.global.availableLocales).toEqual(['zh'])
+    expect(i18n.global.t('common.save')).toBe(zh.common.save)
+    expect(i18n.global.te(sampleKey)).toBe(true)
+
+    expect(await loadLocale('fr')).toBe('fr')
+    expect(i18n.global.locale.value).toBe('fr')
+    expect([...i18n.global.availableLocales].sort()).toEqual(['fr', 'zh'])
+    expect(i18n.global.t('common.save')).toBe(fr.common.save)
+  })
+
+  test('falls back to English when loading a locale fails', async () => {
+    vi.doMock('./fr', () => {
+      throw new Error('chunk failed')
+    })
     const { i18n, loadLocale, locale } = await import('./index')
     expect(await loadLocale('fr')).toBe('en')
     expect(i18n.global.locale.value).toBe('en')
     expect(locale.value).toBe('en')
     expect(i18n.global.t('common.save')).toBe(en.common.save)
-  } finally {
-    vi.doUnmock('./fr')
-    vi.resetModules()
-  }
+  })
 })

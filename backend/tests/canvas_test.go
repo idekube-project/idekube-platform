@@ -232,7 +232,8 @@ func (e *env) landed(launched response, page string) string {
 	return strings.TrimPrefix(target.Path, page)
 }
 
-func TestAnLMSRegistersThePlatformDynamically(t *testing.T) {
+func TestPlugins_CanvasLMSRegistersDynamically(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	l := e.lms()
 	admin := e.admin()
@@ -262,7 +263,8 @@ func TestAnLMSRegistersThePlatformDynamically(t *testing.T) {
 	expect(t, register().status, http.StatusBadRequest)
 }
 
-func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
+func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	e.bucket()
 	l := e.lms()
@@ -391,7 +393,8 @@ func TestATeacherPlacesAnActivityAndAStudentWorksOnIt(t *testing.T) {
 	expect(t, e.GET("/v1/canvas/activities/"+activity, asStudent).status, http.StatusOK)
 }
 
-func TestALaunchIsTakenOnlyAsTheLMSSignedIt(t *testing.T) {
+func TestPlugins_CanvasLaunchTakenOnlyAsSigned(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	l := e.lms()
 	e.connectLMS(l)

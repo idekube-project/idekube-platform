@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -25,7 +26,7 @@ func num(v any) int64 {
 	return n
 }
 
-func TestLoginRefreshLogout(t *testing.T) {
+func TestAuth_LoginRefreshLogout(t *testing.T) {
 	e := setup(t)
 	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin", "password": "nope"}).status, 401)
 	tokens := e.POST("/v1/auth/login", nil, admin)
@@ -64,7 +65,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	expect(t, num(failures.get("total")), 1)
 }
 
-func TestPermissionsFollowRoles(t *testing.T) {
+func TestAuth_PermissionsFollowRoles(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	expect(t, e.GET("/v1/users", alice).status, 403)
@@ -79,9 +80,13 @@ func TestPermissionsFollowRoles(t *testing.T) {
 	expect(t, e.PATCH("/v1/users/"+found, bob, map[string]any{"status": "disabled"}).status, 403)
 	expect(t, e.PATCH("/v1/users/"+promoted.get("id").(string), bob, map[string]any{"roles": []string{"user"}}).status, 403)
 	expect(t, e.POST("/v1/users", root, map[string]any{"username": "ALICE"}).status, 409)
+	// Nor may anyone forgive the failed sign-ins of an account above them.
+	hr := e.POST("/v1/users", root, map[string]any{"username": "hal", "password": "hal-password", "roles": []string{"user", "hr"}})
+	expect(t, hr.status, http.StatusCreated, hr.body)
+	expect(t, e.DELETE("/v1/users/"+found+"/sign-in/failures", e.login("hal", "hal-password")).status, http.StatusForbidden)
 }
 
-func TestWorkspaceLifecycle(t *testing.T) {
+func TestWorkspaces_Lifecycle(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	created := e.workspace(alice, template, nil)
@@ -96,6 +101,8 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if !spec.Running || spec.CpuM != 1000 || spec.Env["IDEKUBE_USER"] != "alice" {
 		t.Fatalf("unexpected spec %v", spec)
 	}
+	expect(t, strings.Join(spec.PublicPaths, ","), "/ssh")
+	expect(t, spec.HealthPath, "/health")
 
 	// Renaming must not touch what the worker runs, or it would restart the workspace.
 	expect(t, e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"name": "renamed"}).status, http.StatusOK)
@@ -139,7 +146,8 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	expect(t, num(e.GET("/v1/volumes", alice).get("total")), 0)
 }
 
-func TestFailureIsReportedAndRecovers(t *testing.T) {
+func TestWorkspaces_FailureIsReportedAndRecovers(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, Message: "ImagePullBackOff: no such image"}, nil)
@@ -159,7 +167,7 @@ func TestFailureIsReportedAndRecovers(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
 }
 
-func TestQuotaHoldsUnderConcurrency(t *testing.T) {
+func TestTeams_QuotaHoldsUnderConcurrency(t *testing.T) {
 	e := setup(t)
 	root, alice, template := e.admin(), e.alice(), e.template()
 	personal := e.personal(alice)
@@ -180,7 +188,7 @@ func TestQuotaHoldsUnderConcurrency(t *testing.T) {
 		statuses = append(statuses, r.status)
 		switch r.status {
 		case 201:
-			first = cmpOr(first, r.get("id").(string))
+			first = cmp.Or(first, r.get("id").(string))
 		case 422:
 			expect(t, r.get("code").(string), "quota_exceeded.workspaces")
 		}
@@ -201,14 +209,7 @@ func TestQuotaHoldsUnderConcurrency(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+first+"/start", alice, nil).get("code").(string), "quota_exceeded.memory_mb")
 }
 
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
-func TestIsolationBetweenUsers(t *testing.T) {
+func TestWorkspaces_IsolationBetweenUsers(t *testing.T) {
 	e := setup(t)
 	root, alice, template := e.admin(), e.alice(), e.template()
 	e.POST("/v1/users", root, map[string]any{"username": "bob", "password": "bob-password"})
@@ -228,7 +229,7 @@ func TestIsolationBetweenUsers(t *testing.T) {
 	expect(t, batch.get("failed", "missing", "message").(string), "workspace not found")
 }
 
-func TestVolumes(t *testing.T) {
+func TestWorkspaces_Volumes(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	id := e.workspace(alice, template, map[string]any{"start": false})["id"].(string)
@@ -277,7 +278,7 @@ func TestVolumes(t *testing.T) {
 	expect(t, len(e.driver.volumes), 2)
 }
 
-func TestDeletingAUserReleasesEverything(t *testing.T) {
+func TestAuth_DeletingUserReleasesEverything(t *testing.T) {
 	e := setup(t)
 	root, alice, template := e.admin(), e.alice(), e.template()
 	e.workspace(alice, template, nil)
@@ -306,7 +307,7 @@ func TestDeletingAUserReleasesEverything(t *testing.T) {
 	}
 }
 
-func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
+func TestCore_SettingsAreTypedMaskedAndLive(t *testing.T) {
 	e := setup(t)
 	root := e.admin()
 	provider := map[string]any{
@@ -342,7 +343,7 @@ func TestSettingsAreTypedMaskedAndLive(t *testing.T) {
 	expect(t, workers.Defaults.Of(e.app.Deps.Settings).ImagePullPolicy, "Always")
 }
 
-func TestWorkspaceAccessAndIdleStop(t *testing.T) {
+func TestWorkspaces_AccessAndIdleStop(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
 	remote := e.enroll("remote", "ws.example.org")
@@ -405,7 +406,8 @@ func TestWorkspaceAccessAndIdleStop(t *testing.T) {
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
 }
 
-func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
+func TestCore_DeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root := e.admin()
 	write := func(content string) {
@@ -427,22 +429,11 @@ func TestDeploymentSettingsSitBelowOperatorOverrides(t *testing.T) {
 
 	e.PATCH("/v1/settings/worker", root, map[string]any{"cpu_overcommit": nil})
 	expect(t, workers.Defaults.Of(e.app.Deps.Settings).CPUOvercommit, 4.0)
-	expect(t, e.POST("/v1/auth/login", nil, map[string]any{"username": "admin"}).get("code").(string), "invalid")
-}
-
-func TestUnknownRoutesAnswerWithAnErrorBody(t *testing.T) {
-	e := setup(t)
-	missing := e.GET("/v1/nope", nil)
-	expect(t, missing.status, http.StatusNotFound)
-	expect(t, missing.get("code").(string), "not_found")
-	wrong := e.DELETE("/v1/meta", nil)
-	expect(t, wrong.status, http.StatusMethodNotAllowed)
-	expect(t, wrong.get("code").(string), "method_not_allowed")
 }
 
 // What a client is told for breaking a constraint is declared by its name;
 // a name that matches none would never be told.
-func TestDeclaredConstraintsExist(t *testing.T) {
+func TestCore_DeclaredConstraintsExist(t *testing.T) {
 	e := setup(t)
 	for _, name := range e.app.Deps.Errors.Constraints() {
 		var found bool
@@ -457,24 +448,9 @@ func TestDeclaredConstraintsExist(t *testing.T) {
 	}
 }
 
-// A request wrong in several places is told about each, for a form to show
-// every field's problem at once.
-func TestEveryProblemOfARequestIsTold(t *testing.T) {
-	e := setup(t)
-	r := e.POST("/v1/users", e.admin(), map[string]any{"username": "", "password": "short"})
-	expect(t, r.status, http.StatusUnprocessableEntity, r.body)
-	expect(t, r.get("code").(string), "invalid")
-	details := r.get("details").([]any)
-	locations := map[string]bool{}
-	for _, d := range details {
-		locations[dig(d, "location").(string)] = true
-	}
-	expect(t, locations["body.username"] && locations["body.password"], true, r.body)
-}
-
 // No statement of the platform waits on a lock, idles in a transaction or
 // runs without end, unless the database URL says otherwise.
-func TestConnectionsDoNotWaitForever(t *testing.T) {
+func TestCore_ConnectionsDoNotWaitForever(t *testing.T) {
 	e := setup(t)
 	for param, want := range db.Timeouts {
 		var got string

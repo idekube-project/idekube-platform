@@ -20,7 +20,7 @@ import (
 func checking(t *testing.T, pod *corev1.Pod, reaches func(policed bool) bool) (*Driver, *fake.Clientset) {
 	t.Helper()
 	saved := checkWaits
-	checkWaits.answer, checkWaits.cut, checkWaits.pod, checkWaits.each = 200*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond
+	checkWaits.answer, checkWaits.cut, checkWaits.pod, checkWaits.each = 40*time.Millisecond, 60*time.Millisecond, 60*time.Millisecond, 10*time.Millisecond
 	t.Cleanup(func() { checkWaits = saved })
 	client := fake.NewClientset()
 	if pod != nil {

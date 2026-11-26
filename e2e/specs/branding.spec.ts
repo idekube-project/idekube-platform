@@ -1,7 +1,6 @@
 // The Branding plugin: an administrator dresses the platform, which every
 // visitor then sees, the sign-in page first; turned off, it looks as before.
 import { administrator } from '../lib/accounts.ts'
-import { baseURL } from '../lib/environment'
 import { expect, test, until } from '../lib/fixtures'
 
 // An 8×8 PNG, opaque red.
@@ -10,67 +9,70 @@ const PNG = Buffer.from(
   'base64',
 )
 
-test('an installation dresses the platform in its own brand', async ({ platform, browser }) => {
-  await platform.plugin('branding', true)
-  await platform.settings('branding', { primary: '', primary_dark: '' })
-  platform.later(async () => {
-    // On again for a moment, the last step having turned it off: every
-    // replica hears of it within moments.
-    await platform.admin.put('/v1/plugins/branding', { enabled: true })
-    for (const name of ['logo', 'login_background', 'background'])
-      await until(
-        `the ${name} removed`,
-        async () =>
-          (await platform.admin.api.delete(`/v1/branding/images/${name}`, { headers: platform.admin.headers })).ok(),
-        30,
+test(
+  'an installation dresses the platform in its own brand',
+  { tag: ['@plugins', '@extended'] },
+  async ({ platform }) => {
+    await platform.plugin('branding', true)
+    await platform.settings('branding', { primary: '', primary_dark: '' })
+    platform.later(async () => {
+      // On again for a moment, the last step having turned it off: every
+      // replica hears of it within moments.
+      await platform.admin.put('/v1/plugins/branding', { enabled: true })
+      for (const name of ['logo', 'login_background', 'background'])
+        await until(
+          `the ${name} removed`,
+          async () =>
+            (await platform.admin.api.delete(`/v1/branding/images/${name}`, { headers: platform.admin.headers })).ok(),
+          30,
+        )
+    })
+    const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
+
+    await test.step('the administrator sets a colour and uploads images', async () => {
+      await admin.goto('/branding')
+      await admin.getByRole('textbox', { name: 'Colour', exact: true }).fill('#aa3300')
+      await admin.getByRole('button', { name: 'Save changes' }).click()
+      await admin.getByText('Saved.').waitFor()
+      for (const [name, label] of [
+        ['logo.png', 'Logo'],
+        ['backdrop.png', 'Sign-in backdrop'],
+        ['pages.png', 'Backdrop'],
+      ] as const) {
+        await admin.getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: PNG })
+        await admin.getByText('Image saved.').last().waitFor()
+      }
+      await expect(
+        admin.getByRole('link', { name: 'IDEKube' }).locator('img[src^="/v1/branding/images/logo?v="]'),
+      ).toBeVisible()
+      // Behind every page, under a veil of the theme's background.
+      await expect
+        .poll(() => admin.locator('main').evaluate((main) => getComputedStyle(main).backgroundImage))
+        .toContain('/v1/branding/images/background?v=')
+    })
+
+    await test.step('a visitor sees it before signing in, and again at once next time', async () => {
+      const page = platform.watch(await (await platform.context()).newPage())
+      await page.goto('/login')
+      const primary = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--primary'))
+      await expect.poll(primary).toBe('#aa3300')
+      await expect(page.locator('main img[src^="/v1/branding/images/logo?v="]')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--login-backdrop'))).toContain(
+        '/v1/branding/images/login_background?v=',
       )
-  })
-  const admin = await platform.page(administrator.username, administrator.password, { locale: 'en-US' })
+      // Before the platform says anything, from what the browser kept.
+      await page.route('**/v1/meta', (route) => new Promise(() => void route))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      expect(await primary()).toBe('#aa3300')
+      await page.unroute('**/v1/meta')
+    })
 
-  await test.step('the administrator sets a colour and uploads images', async () => {
-    await admin.goto('/branding')
-    await admin.getByRole('textbox', { name: 'Colour', exact: true }).fill('#aa3300')
-    await admin.getByRole('button', { name: 'Save changes' }).click()
-    await admin.getByText('Saved.').waitFor()
-    for (const [name, label] of [
-      ['logo.png', 'Logo'],
-      ['backdrop.png', 'Sign-in backdrop'],
-      ['pages.png', 'Backdrop'],
-    ] as const) {
-      await admin.getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'image/png', buffer: PNG })
-      await admin.getByText('Image saved.').last().waitFor()
-    }
-    await expect(
-      admin.getByRole('link', { name: 'IDEKube' }).locator('img[src^="/v1/branding/images/logo?v="]'),
-    ).toBeVisible()
-    // Behind every page, under a veil of the theme's background.
-    await expect
-      .poll(() => admin.locator('main').evaluate((main) => getComputedStyle(main).backgroundImage))
-      .toContain('/v1/branding/images/background?v=')
-  })
-
-  await test.step('a visitor sees it before signing in, and again at once next time', async () => {
-    const page = await (await browser.newContext({ baseURL: baseURL() })).newPage()
-    platform.later(() => page.context().close())
-    await page.goto('/login')
-    const primary = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--primary'))
-    await expect.poll(primary).toBe('#aa3300')
-    await expect(page.locator('main img[src^="/v1/branding/images/logo?v="]')).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--login-backdrop'))).toContain(
-      '/v1/branding/images/login_background?v=',
-    )
-    // Before the platform says anything, from what the browser kept.
-    await page.route('**/v1/meta', (route) => new Promise(() => void route))
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    expect(await primary()).toBe('#aa3300')
-    await page.unroute('**/v1/meta')
-  })
-
-  await test.step('turned off, the platform looks as it always did', async () => {
-    await platform.admin.put('/v1/plugins/branding', { enabled: false })
-    await admin.reload()
-    await expect(admin.getByRole('link', { name: 'IDEKube' }).locator('img')).toHaveCount(0)
-    expect(await admin.evaluate(() => document.documentElement.style.getPropertyValue('--primary'))).toBe('')
-    expect(await admin.evaluate(() => localStorage.getItem('idekube.paint'))).toBeNull()
-  })
-})
+    await test.step('turned off, the platform looks as it always did', async () => {
+      await platform.admin.put('/v1/plugins/branding', { enabled: false })
+      await admin.reload()
+      await expect(admin.getByRole('link', { name: 'IDEKube' }).locator('img')).toHaveCount(0)
+      expect(await admin.evaluate(() => document.documentElement.style.getPropertyValue('--primary'))).toBe('')
+      expect(await admin.evaluate(() => localStorage.getItem('idekube.paint'))).toBeNull()
+    })
+  },
+)

@@ -25,7 +25,7 @@ func (e *env) kinds(h headers) []string {
 
 // A worker silent for minutes is told to those who look after workers, once
 // each time it goes silent, and its workspaces to whom they concern.
-func TestASilentWorkerIsToldOfOnce(t *testing.T) {
+func TestWorkers_SilentWorkerToldOfOnce(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")
@@ -54,7 +54,8 @@ func TestASilentWorkerIsToldOfOnce(t *testing.T) {
 
 // What befalls a workspace whose creator is gone is told to its team's
 // owners.
-func TestTheOwnersHearOfAWorkspaceWhoseCreatorIsGone(t *testing.T) {
+func TestWorkers_OwnersHearOfWorkspaceWhoseCreatorIsGone(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	e.serve("ws.example.org")
@@ -84,7 +85,7 @@ func TestTheOwnersHearOfAWorkspaceWhoseCreatorIsGone(t *testing.T) {
 // A workspace that does not run within the start timeout, e.g. for want of
 // room on its worker, is stopped, frees its quota, and its creator is told
 // why, as its worker said.
-func TestAWorkspaceThatDoesNotStartInTimeIsStopped(t *testing.T) {
+func TestWorkers_WorkspaceNotStartingInTimeStopped(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING, Message: "0/3 nodes are available: insufficient nvidia.com/gpu"}, nil)
@@ -107,7 +108,8 @@ func TestAWorkspaceThatDoesNotStartInTimeIsStopped(t *testing.T) {
 // A worker whose cluster no longer has room for what is meant to run on it,
 // e.g. once nodes were taken out, says so on its page, and those who look
 // after workers are told, once each time it comes to lack something.
-func TestAWorkerThatLacksRoomIsToldOf(t *testing.T) {
+func TestWorkers_LackingRoomToldOf(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	root, alice := e.admin(), e.alice()
 	remote := e.enroll("remote", "ws.remote.example.org")

@@ -11,7 +11,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
-func TestAVolumeIsArchivedAndRestored(t *testing.T) {
+func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
 	personal := e.personal(alice)
@@ -93,7 +93,8 @@ func TestAVolumeIsArchivedAndRestored(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
 }
 
-func TestAVolumeUnusedForLongIsArchivedOnItsOwn(t *testing.T) {
+func TestWorkspaces_VolumeUnusedForLongArchivedOnOwn(t *testing.T) {
+	extended(t)
 	e := setup(t)
 	admin, alice := e.admin(), e.alice()
 	e.bucket()
