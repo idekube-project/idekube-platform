@@ -53,6 +53,8 @@ export default {
       url: 'An http:// or https:// address.',
       gitRef: 'A branch or tag, without spaces or ~ ^ : ? * [ \\.',
       relativePath: 'A relative path of letters, digits and . _ -, parts split by /.',
+      clonePath:
+        'A relative path under home (e.g. projects/app) or a safe absolute mount path (e.g. /data/app), using letters, digits and . _ -.',
       httpHeader: 'An HTTP header name of letters, digits and hyphens, e.g. X-Client-IP.',
       other: 'Not in the form expected.',
     },

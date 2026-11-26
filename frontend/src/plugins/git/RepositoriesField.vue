@@ -12,6 +12,8 @@ import { Input } from '@/components/ui/input'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { useModules } from '@/composables/modules'
+import DirPicker from './DirPicker.vue'
+import { type MountOption } from './mounts'
 
 interface Clone {
   url: string
@@ -21,7 +23,7 @@ interface Clone {
 
 type Asked = Schemas['WorkspaceExtensionsAsked']['git']
 
-defineProps<{ asked?: Asked }>()
+defineProps<{ asked?: Asked; mounts?: MountOption[] }>()
 const emit = defineEmits<{ 'update:asked': [Asked | undefined] }>()
 const { t } = useI18n()
 
@@ -96,31 +98,25 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
         t('modules.git.connectToPick')
       }}</RouterLink>
     </p>
-    <ul class="space-y-2">
-      <li
-        v-for="(clone, index) in clones"
-        :key="index"
-        class="grid gap-2 sm:grid-cols-[1fr_8rem_10rem_auto]"
-      >
-        <Input
-          v-model="clone.url"
-          type="url"
-          :placeholder="t('modules.git.url')"
-          :aria-label="t('modules.git.url')"
-        />
-        <Input
-          v-model="clone.ref"
-          :placeholder="t('modules.git.ref')"
-          :aria-label="t('modules.git.ref')"
-        />
-        <Input
-          v-model="clone.dir"
-          :placeholder="t('modules.git.dir')"
-          :aria-label="t('modules.git.dir')"
-        />
-        <IconButton :label="t('common.delete')" @click="clones.splice(index, 1)"
-          ><Trash2
-        /></IconButton>
+    <ul class="space-y-2.5">
+      <li v-for="(clone, index) in clones" :key="index" class="space-y-2 rounded-md border p-2.5">
+        <div class="grid gap-2 sm:grid-cols-[1fr_8rem_auto]">
+          <Input
+            v-model="clone.url"
+            type="url"
+            :placeholder="t('modules.git.url')"
+            :aria-label="t('modules.git.url')"
+          />
+          <Input
+            v-model="clone.ref"
+            :placeholder="t('modules.git.ref')"
+            :aria-label="t('modules.git.ref')"
+          />
+          <IconButton :label="t('common.delete')" @click="clones.splice(index, 1)"
+            ><Trash2
+          /></IconButton>
+        </div>
+        <DirPicker v-model="clone.dir" :mounts="mounts" :repo-url="clone.url" />
       </li>
     </ul>
     <Button variant="outline" size="sm" @click="clones.push({ url: '', ref: '', dir: '' })">

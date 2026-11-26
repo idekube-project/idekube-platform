@@ -4,13 +4,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -395,5 +398,353 @@ func TestLiveProvisionClonesAddedRepoAndKeepsRemovedFiles(t *testing.T) {
 	// Template task did NOT re-run on revision bump.
 	if runs, _ := os.ReadFile(filepath.Join(home, "task_runs")); strings.Count(string(runs), "ran") != 1 {
 		t.Fatalf("template task ran %d times, want 1", strings.Count(string(runs), "ran"))
+	}
+}
+
+func TestGitConfigEscapesAndRespectsUserOverride(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	if got := GitConfig(nil); got != "" {
+		t.Fatalf("GitConfig(nil) = %q, want empty", got)
+	}
+	if got := GitConfig(&workerv1.GitIdentity{}); got != "" {
+		t.Fatalf("GitConfig(empty) = %q, want empty", got)
+	}
+
+	dir := t.TempDir()
+	sidecarCfg := filepath.Join(dir, "gitconfig")
+	content := GitConfig(&workerv1.GitIdentity{
+		Name:  "Alice \"Dev\"\n[core]\n\tsshCommand = evil",
+		Email: "alice@example.org\r\n",
+	})
+	if err := os.WriteFile(sidecarCfg, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify git reads the sanitized name/email and did not inject [core].
+	readCfg := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
+		out, _ := cmd.Output()
+		return strings.TrimSpace(string(out))
+	}
+	if got := readCfg("config", "--file", sidecarCfg, "--get", "user.name"); got != `Alice "Dev"[core]sshCommand = evil` {
+		t.Errorf("user.name = %q", got)
+	}
+	if got := readCfg("config", "--file", sidecarCfg, "--get", "user.email"); got != "alice@example.org" {
+		t.Errorf("user.email = %q", got)
+	}
+	if got := readCfg("config", "--file", sidecarCfg, "--get", "core.sshCommand"); got != "" {
+		t.Errorf("injected core.sshCommand = %q", got)
+	}
+
+	// Verify system-level include is overridden by the user's own ~/.gitconfig.
+	sysCfg := filepath.Join(dir, "system-gitconfig")
+	if err := os.WriteFile(sysCfg, []byte("[include]\n\tpath = "+sidecarCfg+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userCfg := filepath.Join(dir, ".gitconfig")
+	if err := os.WriteFile(userCfg, []byte("[user]\n\tname = Custom User\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "config", "--get", "user.name")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_SYSTEM=" + sysCfg}
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "Custom User" {
+		t.Errorf("user override failed: %q, %v", out, err)
+	}
+	cmd = exec.CommandContext(t.Context(), "git", "config", "--get", "user.email")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_SYSTEM=" + sysCfg}
+	out, err = cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "alice@example.org" {
+		t.Errorf("fallback email from sidecar failed: %q, %v", out, err)
+	}
+}
+
+func TestGitCredentialHelperMatchesStandardPathUsernameCaseAndPorts(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "git-credential.sh")
+	creds := filepath.Join(dir, "credentials")
+	if err := os.WriteFile(helper, []byte(GitCredentialHelper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "https://alice:gho_tok@github.com\nhttps://oauth2:gl_tok@gitlab.example.org\nhttp://bob:gt_tok@git.local:3000\n"
+	if err := os.WriteFile(creds, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fill := func(input string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", helper, "get")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_CREDENTIALS=" + creds}
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("helper failed: %v: %s", err, out)
+		}
+		return string(out)
+	}
+
+	cases := []struct {
+		name     string
+		in       string
+		wantUser string
+		wantPass string
+	}{
+		{"github basic", "protocol=https\nhost=github.com\n\n", "alice", "gho_tok"},
+		{"useHttpPath", "protocol=https\nhost=github.com\npath=alice/private.git\n\n", "alice", "gho_tok"},
+		{"gitlab mismatched url user", "protocol=https\nhost=gitlab.example.org\nusername=alice\npath=g/p.git\n\n", "oauth2", "gl_tok"},
+		{"mixed case host and default port", "protocol=HTTPS\nhost=GitHub.COM:443\n\n", "alice", "gho_tok"},
+		{"custom port", "protocol=http\nhost=git.local:3000\npath=bob/repo.git\n\n", "bob", "gt_tok"},
+		{"unknown host", "protocol=https\nhost=unknown.example.net\n\n", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fill(tc.in)
+			if tc.wantPass == "" {
+				if strings.TrimSpace(got) != "" {
+					t.Fatalf("got %q, want empty", got)
+				}
+				return
+			}
+			if !strings.Contains(got, "username="+tc.wantUser+"\n") || !strings.Contains(got, "password="+tc.wantPass+"\n") {
+				t.Fatalf("got %q, want user=%q pass=%q", got, tc.wantUser, tc.wantPass)
+			}
+		})
+	}
+
+	// store and erase must be no-ops and never mutate the credentials file.
+	for _, op := range []string{"store", "erase"} {
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", helper, op)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_CREDENTIALS=" + creds}
+		cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\nusername=alice\npassword=gho_tok\n\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s failed: %v: %s", op, err, out)
+		}
+	}
+	if after, _ := os.ReadFile(creds); string(after) != initial {
+		t.Fatalf("credentials file changed after store/erase: %q", after)
+	}
+}
+
+func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	execPathOut, err := exec.CommandContext(t.Context(), "git", "--exec-path").Output()
+	if err != nil {
+		t.Skip("cannot locate git exec-path")
+	}
+	httpBackend := filepath.Join(strings.TrimSpace(string(execPathOut)), "git-http-backend")
+	if _, err := os.Stat(httpBackend); err != nil {
+		t.Skip("git-http-backend not available")
+	}
+
+	// Create a bare repository served over smart HTTP requiring Basic auth.
+	repoRoot := t.TempDir()
+	bareRepo := filepath.Join(repoRoot, "demo.git")
+	runGit := func(dir string, extraEnv []string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0"}, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	seedEnv := []string{
+		"HOME=" + t.TempDir(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Seed", "GIT_AUTHOR_EMAIL=seed@example.test",
+		"GIT_COMMITTER_NAME=Seed", "GIT_COMMITTER_EMAIL=seed@example.test",
+	}
+	runGit(repoRoot, seedEnv, "init", "--bare", "-q", "-b", "main", bareRepo)
+	runGit(bareRepo, seedEnv, "config", "http.receivepack", "true")
+	seedWork := t.TempDir()
+	runGit(seedWork, seedEnv, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(seedWork, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(seedWork, seedEnv, "add", ".")
+	runGit(seedWork, seedEnv, "commit", "-q", "-m", "initial")
+	runGit(seedWork, seedEnv, "push", "-q", bareRepo, "main")
+
+	var mu sync.Mutex
+	expectedToken := "tok-v1"
+	var seenTokens []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		raw, ok := strings.CutPrefix(auth, "Basic ")
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "auth required", http.StatusUnauthorized)
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		user, pass, _ := strings.Cut(string(decoded), ":")
+		mu.Lock()
+		want := expectedToken
+		if user == "oauth2" && pass == want {
+			seenTokens = append(seenTokens, pass)
+		}
+		mu.Unlock()
+		if user != "oauth2" || pass != want {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "wrong credentials", http.StatusUnauthorized)
+			return
+		}
+		handler := &cgi.Handler{
+			Path: httpBackend,
+			Dir:  repoRoot,
+			Env: []string{
+				"GIT_PROJECT_ROOT=" + repoRoot,
+				"GIT_HTTP_EXPORT_ALL=1",
+				"REMOTE_USER=" + user,
+			},
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	// Set up a real sidecar directory, a home directory, and a mounted volume directory.
+	runDir, stateDir, homeDir, mountDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, sub := range []string{"ssh", "git"} {
+		if err := os.MkdirAll(filepath.Join(runDir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := write(filepath.Join(runDir, "git-credential.sh"), GitCredentialHelper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helperWrapper := filepath.Join(runDir, "idekube-git-credential")
+	wrapperBody := "#!/bin/sh\nexec env IDEKUBE_GIT_CREDENTIALS=" + quote(filepath.Join(runDir, "git/credentials")) +
+		" /bin/bash " + quote(filepath.Join(runDir, "git-credential.sh")) + " \"$@\"\n"
+	if err := os.WriteFile(helperWrapper, []byte(wrapperBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sysGitConfig := filepath.Join(runDir, "system-gitconfig")
+	if err := os.WriteFile(sysGitConfig, []byte(
+		"[credential]\n\thelper = "+helperWrapper+"\n[include]\n\tpath = "+filepath.Join(runDir, "gitconfig")+"\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Options{Dir: runDir, TasksDir: stateDir, Mounts: []string{homeDir, mountDir}, Log: slog.New(slog.DiscardHandler)})
+	host := strings.TrimPrefix(srv.URL, "http://")
+	repoURL := srv.URL + "/demo.git"
+	mountTarget := filepath.Join(mountDir, "projects/demo-vol")
+
+	// Revision 1: clone into BOTH $HOME-relative and absolute mounted-volume path with credentials & identity.
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision:       1,
+		GitCredentials: "http://oauth2:tok-v1@" + host + "\n",
+		GitIdentity:    &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
+		Provision: []*workerv1.Provision{
+			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
+			{Id: "git-vol-demo", Dir: mountTarget, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wsEnv := []string{
+		"HOME=" + homeDir,
+		"IDEKUBE_TASKS_DIR=" + stateDir,
+		"GIT_CONFIG_SYSTEM=" + sysGitConfig,
+	}
+	provCmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(runDir, "provision.sh"))
+	provCmd.Dir = homeDir
+	provCmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, wsEnv...)
+	if out, err := provCmd.CombinedOutput(); err != nil {
+		t.Fatalf("provision.sh rev 1 failed: %v: %s", err, out)
+	}
+
+	homeTarget := filepath.Join(homeDir, "work/demo-home")
+	for _, target := range []string{homeTarget, mountTarget} {
+		if raw, err := os.ReadFile(filepath.Join(target, "README.md")); err != nil || string(raw) != "hello\n" {
+			t.Fatalf("%s README = %q, %v", target, raw, err)
+		}
+		// Never leak tokens into .git/config.
+		gitCfg, err := os.ReadFile(filepath.Join(target, ".git/config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(gitCfg), "tok-v1") {
+			t.Fatalf("secret token leaked into %s/.git/config: %s", target, gitCfg)
+		}
+	}
+
+	// Edit, commit (relying on sidecar's default git user.name/user.email), and push from the mounted volume!
+	if err := os.WriteFile(filepath.Join(mountTarget, "pushed-v1.txt"), []byte("from-volume\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mountTarget, wsEnv, "add", "pushed-v1.txt")
+	runGit(mountTarget, wsEnv, "commit", "-q", "-m", "commit from mounted volume")
+	author := strings.TrimSpace(runGit(mountTarget, wsEnv, "log", "-1", "--format=%an <%ae>"))
+	if author != "Alice Dev <alice@example.org>" {
+		t.Fatalf("commit author = %q, want Alice Dev <alice@example.org>", author)
+	}
+	runGit(mountTarget, wsEnv, "push", "-q", "origin", "main")
+
+	// Simulate OAuth token rotation: old token becomes invalid, sidecar writes tok-v2.
+	mu.Lock()
+	expectedToken = "tok-v2"
+	mu.Unlock()
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision:       2,
+		GitCredentials: "http://oauth2:tok-v2@" + host + "\n",
+		GitIdentity:    &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
+		// Remove mountTarget from Provision while keeping homeTarget; mountTarget files must stay on disk!
+		Provision: []*workerv1.Provision{
+			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-run provision.sh after removal: mountTarget files must NOT be deleted.
+	provCmd2 := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(runDir, "provision.sh"))
+	provCmd2.Dir = homeDir
+	provCmd2.Env = append([]string{"PATH=" + os.Getenv("PATH")}, wsEnv...)
+	if out, err := provCmd2.CombinedOutput(); err != nil {
+		t.Fatalf("provision.sh rev 2 failed: %v: %s", err, out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(mountTarget, "pushed-v1.txt")); err != nil || string(raw) != "from-volume\n" {
+		t.Fatalf("removed repo files were not preserved on disk: %q, %v", raw, err)
+	}
+
+	// Push again using the refreshed tok-v2 without restarting or touching .git/config!
+	if err := os.WriteFile(filepath.Join(mountTarget, "pushed-v2.txt"), []byte("after-refresh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mountTarget, wsEnv, "add", "pushed-v2.txt")
+	runGit(mountTarget, wsEnv, "commit", "-q", "-m", "commit after token refresh")
+	runGit(mountTarget, wsEnv, "push", "-q", "origin", "main")
+
+	mu.Lock()
+	sawV1, sawV2 := false, false
+	for _, tok := range seenTokens {
+		if tok == "tok-v1" {
+			sawV1 = true
+		}
+		if tok == "tok-v2" {
+			sawV2 = true
+		}
+	}
+	mu.Unlock()
+	if !sawV1 || !sawV2 {
+		t.Fatalf("expected server to authenticate both tok-v1 and tok-v2, sawV1=%v sawV2=%v", sawV1, sawV2)
 	}
 }

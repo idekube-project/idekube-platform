@@ -89,7 +89,7 @@ func (q *Queries) Expiring(ctx context.Context, withinS float64) ([]uuid.UUID, e
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at FROM git_accounts WHERE id = $1 AND user_id = $2
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email FROM git_accounts WHERE id = $1 AND user_id = $2
 `
 
 type GetAccountParams struct {
@@ -112,12 +112,31 @@ func (q *Queries) GetAccount(ctx context.Context, arg GetAccountParams) (GitAcco
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthorName,
+		&i.AuthorEmail,
 	)
 	return i, err
 }
 
+const getUserIdentity = `-- name: GetUserIdentity :one
+SELECT username, display_name, email FROM users WHERE id = $1
+`
+
+type GetUserIdentityRow struct {
+	Username    string
+	DisplayName string
+	Email       *string
+}
+
+func (q *Queries) GetUserIdentity(ctx context.Context, id uuid.UUID) (GetUserIdentityRow, error) {
+	row := q.db.QueryRow(ctx, getUserIdentity, id)
+	var i GetUserIdentityRow
+	err := row.Scan(&i.Username, &i.DisplayName, &i.Email)
+	return i, err
+}
+
 const listAccounts = `-- name: ListAccounts :many
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at FROM git_accounts WHERE user_id = $1 ORDER BY host
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email FROM git_accounts WHERE user_id = $1 ORDER BY host
 `
 
 func (q *Queries) ListAccounts(ctx context.Context, userID uuid.UUID) ([]GitAccount, error) {
@@ -141,6 +160,8 @@ func (q *Queries) ListAccounts(ctx context.Context, userID uuid.UUID) ([]GitAcco
 			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AuthorName,
+			&i.AuthorEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -183,7 +204,7 @@ func (q *Queries) ListRepositories(ctx context.Context, ids []string) ([]GitRepo
 }
 
 const lockAccount = `-- name: LockAccount :one
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at FROM git_accounts
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email FROM git_accounts
 WHERE id = $1 AND expires_at < now() + make_interval(secs => $2::double precision)
 FOR UPDATE SKIP LOCKED
 `
@@ -210,12 +231,16 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (GitAc
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthorName,
+		&i.AuthorEmail,
 	)
 	return i, err
 }
 
 const refreshed = `-- name: Refreshed :exec
-UPDATE git_accounts SET access_token = $2, refresh_token = $3, expires_at = $4 WHERE id = $1
+UPDATE git_accounts
+SET access_token = $2, refresh_token = coalesce($3, refresh_token), expires_at = $4
+WHERE id = $1
 `
 
 type RefreshedParams struct {
@@ -236,12 +261,13 @@ func (q *Queries) Refreshed(ctx context.Context, arg RefreshedParams) error {
 }
 
 const saveAccount = `-- name: SaveAccount :one
-INSERT INTO git_accounts (user_id, host, provider, login, username, access_token, refresh_token, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO git_accounts (user_id, host, provider, login, username, access_token, refresh_token, expires_at, author_name, author_email)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (user_id, host) DO UPDATE SET
     provider = excluded.provider, login = excluded.login, username = excluded.username,
-    access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at
-RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at
+    access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at,
+    author_name = excluded.author_name, author_email = excluded.author_email
+RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email
 `
 
 type SaveAccountParams struct {
@@ -253,6 +279,8 @@ type SaveAccountParams struct {
 	AccessToken  []byte
 	RefreshToken []byte
 	ExpiresAt    *time.Time
+	AuthorName   string
+	AuthorEmail  string
 }
 
 // Connecting a host again replaces what was kept for it.
@@ -266,6 +294,8 @@ func (q *Queries) SaveAccount(ctx context.Context, arg SaveAccountParams) (GitAc
 		arg.AccessToken,
 		arg.RefreshToken,
 		arg.ExpiresAt,
+		arg.AuthorName,
+		arg.AuthorEmail,
 	)
 	var i GitAccount
 	err := row.Scan(
@@ -280,6 +310,8 @@ func (q *Queries) SaveAccount(ctx context.Context, arg SaveAccountParams) (GitAc
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthorName,
+		&i.AuthorEmail,
 	)
 	return i, err
 }

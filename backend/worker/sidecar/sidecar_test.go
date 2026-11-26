@@ -94,8 +94,11 @@ func TestGitCredentialsAreForTheUserAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := New(Options{Dir: dir, Log: slog.New(slog.DiscardHandler)})
-	if err := s.apply(&workerv1.SidecarConfig{GitCredentials: "https://alice:t0ken@git.example.org\n"}); err != nil {
+	s := New(Options{Dir: dir, Mounts: []string{"/home/idekube", "/mnt/data"}, Log: slog.New(slog.DiscardHandler)})
+	if err := s.apply(&workerv1.SidecarConfig{
+		GitCredentials: "https://alice:t0ken@git.example.org\n",
+		GitIdentity:    &workerv1.GitIdentity{Name: "Alice", Email: "alice@example.org"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "git", "credentials")
@@ -105,6 +108,45 @@ func TestGitCredentialsAreForTheUserAlone(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(path); string(raw) != "https://alice:t0ken@git.example.org\n" {
 		t.Errorf("got %q", raw)
+	}
+	cfgPath := filepath.Join(dir, "gitconfig")
+	cfgInfo, err := os.Stat(cfgPath)
+	if err != nil || cfgInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("gitconfig mode: %v, %v", cfgInfo, err)
+	}
+	if raw, _ := os.ReadFile(cfgPath); !strings.Contains(string(raw), `name = "Alice"`) || !strings.Contains(string(raw), `email = "alice@example.org"`) {
+		t.Errorf("gitconfig = %q", raw)
+	}
+}
+
+func TestSidecarRunInstallsGitHelperAndMountsList(t *testing.T) {
+	dir, tasks := t.TempDir(), t.TempDir()
+	s := New(Options{
+		Dir: dir, TasksDir: tasks, Mounts: []string{"/home/idekube", "/mnt/data"},
+		Listen: "127.0.0.1:0", Log: slog.New(slog.DiscardHandler),
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "mounts")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for sidecar startup files")
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	helperInfo, err := os.Stat(filepath.Join(dir, "git-credential.sh"))
+	if err != nil || helperInfo.Mode().Perm() != 0o755 {
+		t.Fatalf("git-credential.sh = %v, %v", helperInfo, err)
+	}
+	rawMounts, err := os.ReadFile(filepath.Join(dir, "mounts"))
+	if err != nil || string(rawMounts) != "/home/idekube\n/mnt/data\n" {
+		t.Fatalf("mounts = %q, %v", rawMounts, err)
 	}
 }
 

@@ -22,16 +22,21 @@ export default {
   removeBody: 'Les espaces de travail cessent aussitôt de l’utiliser.',
   repositories: 'Dépôts',
   repositoriesHint:
-    'Clonés dans le répertoire personnel au premier démarrage, en plus de ceux du modèle.',
+    'Clonés dans le répertoire personnel ou un volume monté au démarrage, en plus de ceux du modèle.',
   find: 'Chercher un dépôt',
   noneFound: 'Aucun dépôt ne correspond.',
   url: 'URL du dépôt',
   ref: 'Branche ou étiquette',
   dir: 'Répertoire',
+  mountPoint: 'Point de montage',
+  homeMount: 'Accueil (~)',
+  customPath: 'Chemin personnalisé',
+  customPathPlaceholder: '/mnt/data/repo',
   addByURL: 'Ajouter par URL',
   addRepository: 'Ajouter un dépôt',
   noRepositories: 'Aucun dépôt ajouté.',
   repositoryAdded: 'Dépôt ajouté.',
+  repositoryUpdated: 'Dépôt mis à jour.',
   repositoryRemoved: 'Dépôt retiré. Les fichiers sur le disque sont conservés.',
   clonedOnce: 'Cloné au premier démarrage ; ce qui a changé depuis est conservé.',
   liveCloneHint:
@@ -63,11 +68,12 @@ export default {
   externalUnset:
     'L’URL publique n’est pas réglée dans les paramètres de la plateforme : l’adresse ci-dessus est celle où vous voyez cette page.',
   register: {
-    github: 'Sur GitHub : Settings → Developer settings → OAuth Apps. La portée repo est demandée.',
+    github:
+      'Sur GitHub : Settings → Developer settings → OAuth Apps. Les portées repo, read:user et user:email sont demandées.',
     gitlab:
-      'Sur GitLab : paramètres de l’utilisateur ou du groupe → Applications, avec read_user, read_repository et write_repository.',
+      'Sur GitLab : paramètres de l’utilisateur ou du groupe → Applications, avec read_user, read_api, read_repository et write_repository.',
     gitea:
-      'Sur Gitea : paramètres utilisateur → Applications → applications OAuth2, en client confidentiel.',
+      'Sur Gitea : paramètres utilisateur → Applications → applications OAuth2, en client confidentiel. Les portées write:repository et read:user sont demandées.',
   },
   viaHosts: 'Se connecter par un hébergeur',
   connectedAs: 'Connecté en tant que {login} · {date}',

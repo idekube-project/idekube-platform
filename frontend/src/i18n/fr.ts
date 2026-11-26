@@ -55,6 +55,8 @@ export default {
       url: 'Une adresse http:// ou https://.',
       gitRef: 'Une branche ou une étiquette, sans espace ni ~ ^ : ? * [ \\.',
       relativePath: 'Un chemin relatif de lettres, chiffres et . _ -, ses parties séparées par /.',
+      clonePath:
+        'Un chemin relatif sous le répertoire personnel (p. ex. projects/app) ou absolu sous un volume monté (p. ex. /data/app), composé de lettres, chiffres et . _ -.',
       httpHeader:
         'Un nom d’en-tête HTTP composé de lettres, chiffres et tirets, p. ex. X-Client-IP.',
       other: 'Pas dans la forme attendue.',

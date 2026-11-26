@@ -26,6 +26,12 @@ var Hook string
 //go:embed run-tasks.sh
 var RunTasks string
 
+// GitCredentialHelper answers git credential lookups from the sidecar's
+// read-only credentials file.
+//
+//go:embed git-credential.sh
+var GitCredentialHelper string
+
 // quote is a word the shell reads back as s, whatever s holds.
 func quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -117,16 +123,39 @@ provision() {
     rm -f "$state/$id.exit"
     (
         set -eo pipefail
-        mkdir -p "$(dirname "$dir")"
-        tmp=$(mktemp -d "$(dirname "$dir")/.idekube.XXXXXX")
+        parent=$(dirname "$dir")
+        first_new=""
+        if [ "$(id -u)" = 0 ]; then
+            probe=$parent
+            while [ "$probe" != "/" ] && [ "$probe" != "." ] && [ ! -e "$probe" ]; do
+                first_new=$probe
+                probe=$(dirname "$probe")
+            done
+        fi
+        mkdir -p "$parent"
+        tmp=$(mktemp -d "$parent/.idekube.XXXXXX")
         trap 'rm -rf "$tmp"' EXIT
         "$@" "$tmp/files"
+        if [ "$(id -u)" = 0 ]; then
+            owner=$(stat -c '%u:%g' "$HOME" 2>/dev/null || true)
+            if [ -n "$owner" ] && [ "$owner" != "0:0" ]; then
+                chown -R "$owner" "$tmp/files"
+                if [ -n "$first_new" ]; then
+                    walk=$parent
+                    while true; do
+                        chown "$owner" "$walk"
+                        [ "$walk" = "$first_new" ] && break
+                        walk=$(dirname "$walk")
+                    done
+                fi
+            fi
+        fi
         mv -T "$tmp/files" "$dir"
     ) >> "$state/$id.log" 2>&1
     echo $? > "$state/$id.exit"
 }
 git_clone() {
-    git clone ${2:+--branch "$2"} -- "$1" "$3"
+    GIT_TERMINAL_PROMPT=0 git clone ${2:+--branch "$2"} -- "$1" "$3"
 }
 # The agent says where to read the blob, which only a pod of the workspace may ask.
 fetch_blob() {
@@ -232,6 +261,52 @@ func SSHConfig(client *workerv1.SshClient, key string) string {
 	for _, host := range client.GetHosts() {
 		fmt.Fprintf(&b, "Host %s\n  HostName %s\n  IdentityFile %s\n  StrictHostKeyChecking no\n"+
 			"  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n", host.Alias, host.Hostname, key)
+	}
+	return b.String()
+}
+
+// GitConfig renders a git configuration snippet setting the default author
+// identity when present. Included from the system gitconfig so user-level
+// ~/.gitconfig and repository .git/config always take precedence.
+func GitConfig(id *workerv1.GitIdentity) string {
+	if id == nil {
+		return ""
+	}
+	clean := func(s string) string {
+		return strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, s))
+	}
+	quoteGit := func(s string) string {
+		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+		return `"` + r.Replace(s) + `"`
+	}
+	name, email := clean(id.GetName()), clean(id.GetEmail())
+	if name == "" && email == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("# The workspace's default git identity, written by the IDEKube sidecar.\n[user]\n")
+	if name != "" {
+		fmt.Fprintf(&b, "\tname = %s\n", quoteGit(name))
+	}
+	if email != "" {
+		fmt.Fprintf(&b, "\temail = %s\n", quoteGit(email))
+	}
+	return b.String()
+}
+
+// MountsList formats the workspace's volume mount paths, one per line, for the
+// startup hook to inspect.
+func MountsList(mounts []string) string {
+	var b strings.Builder
+	for _, m := range mounts {
+		if m != "" && !strings.ContainsAny(m, "\r\n") {
+			b.WriteString(m + "\n")
+		}
 	}
 	return b.String()
 }

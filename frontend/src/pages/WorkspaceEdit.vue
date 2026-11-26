@@ -160,6 +160,17 @@ const mounted = computed(() =>
     )
     .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
 )
+const activeMounts = computed(() =>
+  (mountedVolumes.value ?? [])
+    .flatMap((v) =>
+      v.auto_delete
+        ? []
+        : v.mounts
+            .filter(({ workspace_id, read_only }) => workspace_id === id && !read_only)
+            .map(({ mount_path }) => ({ path: mount_path, name: v.name })),
+    )
+    .sort((a, b) => a.path.localeCompare(b.path)),
+)
 
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (usageWanted.value && !usageSettled.value) return undefined
@@ -230,6 +241,16 @@ watch(
 )
 
 const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
+const createMounts = computed(() => {
+  const homePath = template.value?.published?.spec.home?.replace(/\/+$/, '') ?? ''
+  return (draft.value?.volumes ?? [])
+    .filter(({ mount_path, read_only }) => !read_only && !!mount_path.trim())
+    .map(({ volume_id, mount_path }) => ({
+      path: mount_path.trim().replace(/\/+$/, ''),
+      name: volumes.value.find((v) => v.id === volume_id)?.name,
+    }))
+    .filter(({ path }) => path && path !== homePath)
+})
 watch(
   () => draft.value?.template_id,
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
@@ -500,6 +521,7 @@ const save = useAction(
         name="workspace.form"
         :template="template"
         :team="draft.team_id"
+        :mounts="createMounts"
         @ask="ask"
       />
 
@@ -559,7 +581,7 @@ const save = useAction(
           :locked="!!workspace.managed"
         />
       </div>
-      <ModuleSlot name="workspace.edit" :workspace card />
+      <ModuleSlot name="workspace.edit" :workspace :mounts="activeMounts" card />
     </template>
   </FormPage>
 </template>

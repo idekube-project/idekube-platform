@@ -3327,7 +3327,7 @@ export interface components {
             spec?: components["schemas"]["Spec"];
         };
         Clone: {
-            /** @description Where in the home directory; empty takes the repository's name. */
+            /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
             dir?: string;
             /** @description A branch or tag; empty takes the default branch. */
             ref?: string;
@@ -5593,7 +5593,7 @@ export interface components {
             };
             git?: {
                 repositories: {
-                    /** @description Where in the home directory; empty takes the repository's name. */
+                    /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
                     dir?: string;
                     /** @description A branch or tag; empty takes the default branch. */
                     ref?: string;
@@ -5609,7 +5609,7 @@ export interface components {
             cluster?: Record<string, never>;
             git?: {
                 repositories: {
-                    /** @description Where in the home directory; empty takes the repository's name. */
+                    /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
                     dir?: string;
                     /** @description A branch or tag; empty takes the default branch. */
                     ref?: string;

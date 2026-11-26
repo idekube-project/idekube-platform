@@ -79,7 +79,8 @@ type forge struct {
 
 var forges = map[string]forge{
 	"github": {
-		authorize: "/login/oauth/authorize", token: "/login/oauth/access_token", scopes: []string{"repo"},
+		authorize: "/login/oauth/authorize", token: "/login/oauth/access_token",
+		scopes: []string{"repo", "read:user", "user:email"},
 		api: func(base string) string {
 			if base == "https://github.com" {
 				return "https://api.github.com"
@@ -94,7 +95,7 @@ var forges = map[string]forge{
 	},
 	"gitlab": {
 		authorize: "/oauth/authorize", token: "/oauth/token",
-		scopes: []string{"read_user", "read_repository", "write_repository"},
+		scopes: []string{"read_user", "read_api", "read_repository", "write_repository"},
 		api:    func(base string) string { return base + "/api/v4" },
 		login:  "username", username: func(string) string { return "oauth2" },
 		repos: func(api, q string) string {
@@ -104,8 +105,9 @@ var forges = map[string]forge{
 	},
 	"gitea": {
 		authorize: "/login/oauth/authorize", token: "/login/oauth/access_token",
-		api:   func(base string) string { return base + "/api/v1" },
-		login: "login", username: func(login string) string { return login },
+		scopes: []string{"write:repository", "read:user"},
+		api:    func(base string) string { return base + "/api/v1" },
+		login:  "login", username: func(login string) string { return login },
 		repos:  func(api, _ string) string { return api + "/user/repos?limit=50" },
 		decode: decodeAs[hubRepo],
 	},
@@ -182,22 +184,76 @@ func ask(ctx context.Context, address, token string) ([]byte, error) {
 	return raw, nil
 }
 
-// login is who a token stands for on its provider.
-func login(ctx context.Context, p Provider, token string) (string, error) {
+// profile is who a token stands for on its provider, including optional commit
+// author metadata when the provider exposes it.
+type profile struct {
+	Login string
+	Name  string
+	Email string
+}
+
+type githubEmail struct {
+	Email    string `json:"email"`
+	Primary  bool   `json:"primary"`
+	Verified bool   `json:"verified"`
+}
+
+func cleanHeaderField(s string, maxLen int) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if runed := []rune(s); len(runed) > maxLen {
+		return string(runed[:maxLen])
+	}
+	return s
+}
+
+// identity resolves who a token stands for on its provider, along with their
+// display name and primary email for git commits when available.
+func identity(ctx context.Context, p Provider, token string) (profile, error) {
 	f := forges[p.Kind]
-	raw, err := ask(ctx, f.api(strings.TrimRight(p.BaseURL, "/"))+"/user", token)
+	apiBase := f.api(strings.TrimRight(p.BaseURL, "/"))
+	raw, err := ask(ctx, apiBase+"/user", token)
 	if err != nil {
-		return "", err
+		return profile{}, err
 	}
 	var user map[string]any
 	if err := json.Unmarshal(raw, &user); err != nil {
-		return "", err
+		return profile{}, err
 	}
-	name, _ := user[f.login].(string)
+	who, _ := user[f.login].(string)
+	if who == "" {
+		return profile{}, errors.New("the provider did not say who signed in")
+	}
+	name, _ := user["name"].(string)
 	if name == "" {
-		return "", errors.New("the provider did not say who signed in")
+		name, _ = user["full_name"].(string)
 	}
-	return name, nil
+	email, _ := user["email"].(string)
+	if email == "" && p.Kind == "github" {
+		if rawEmails, err := ask(ctx, apiBase+"/user/emails", token); err == nil {
+			var list []githubEmail
+			if json.Unmarshal(rawEmails, &list) == nil {
+				for _, e := range list {
+					if e.Primary && e.Verified && e.Email != "" {
+						email = e.Email
+						break
+					}
+					if email == "" && e.Verified && e.Email != "" {
+						email = e.Email
+					}
+				}
+			}
+		}
+	}
+	return profile{
+		Login: who,
+		Name:  cleanHeaderField(name, 128),
+		Email: cleanHeaderField(email, 254),
+	}, nil
 }
 
 // Repository is a repository someone may clone, as their provider lists it.

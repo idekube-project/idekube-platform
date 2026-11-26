@@ -84,6 +84,12 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	if err := write(filepath.Join(s.Dir, "run-tasks.sh"), RunTasks, 0o755); err != nil {
 		return err
 	}
+	if err := write(filepath.Join(s.Dir, "git-credential.sh"), GitCredentialHelper, 0o755); err != nil {
+		return err
+	}
+	if err := write(filepath.Join(s.Dir, "mounts"), MountsList(s.Mounts), 0o644); err != nil {
+		return err
+	}
 	// The directory outlives a restart of the sidecar, not of the pod.
 	if raw, err := os.ReadFile(filepath.Join(s.Dir, "revision")); err == nil {
 		revision, _ := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
@@ -246,6 +252,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
 		// Readable by the workspace's user, who is the sidecar's.
 		{"git/credentials", cfg.GitCredentials, 0o600},
+		{"gitconfig", GitConfig(cfg.GetGitIdentity()), 0o644},
 		{"ssh/id_idekube", cfg.GetSsh().GetIdentity(), 0o600},
 		{"ssh/config", SSHConfig(cfg.GetSsh(), filepath.Join(s.Dir, "ssh/id_idekube")), 0o644},
 		{"ssh/hosts", Hosts(cfg.GetSsh()), 0o644},

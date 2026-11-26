@@ -66,18 +66,96 @@ if [ -d /etc/ssh ]; then
     fi
 fi
 
-# Git asks the sidecar's credentials for what it fetches and pushes. The file
-# is read-only here, so the helper only answers; it never stores.
-if command -v git >/dev/null; then
-    cat > /usr/local/bin/idekube-git-credential <<EOF
-#!/bin/sh
-[ "\$1" = get ] && exec git credential-store --file $run/git/credentials get
-exit 0
-EOF
-    chmod 0755 /usr/local/bin/idekube-git-credential
-    git config --system --get-all credential.helper | grep -qx /usr/local/bin/idekube-git-credential ||
-        git config --system --add credential.helper /usr/local/bin/idekube-git-credential
+# Ensure freshly provisioned writable volume mount points are usable by the
+# workspace user (Kubernetes PVCs often arrive owned by root:root 0755). Only
+# chown the mount directory itself when owned by root so existing files on
+# shared or pre-populated volumes stay untouched; read-only mounts fail EROFS
+# and are skipped cleanly.
+user_uid=$(id -u "$user" 2>/dev/null || echo 0)
+user_gid=$(id -g "$user" 2>/dev/null || echo 0)
+if [ "$user_uid" != 0 ] && [ -f "$run/mounts" ]; then
+    while IFS= read -r m; do
+        [ -n "$m" ] && [ "$m" != "/" ] && [ ! -L "$m" ] && [ -d "$m" ] || continue
+        [ "$(stat -c %u "$m" 2>/dev/null)" = "0" ] || continue
+        chown -h "$user_uid:$user_gid" "$m" 2>/dev/null || true
+    done < "$run/mounts"
 fi
+
+# Git asks the sidecar's credentials for what it fetches and pushes, and
+# includes the sidecar's default commit identity. When the workspace user's UID
+# differs from the sidecar's, mirror the 0600 credentials file under a
+# root-owned, group-traversable directory (0750) so root can atomically update
+# it without symlink risks while keeping credentials private to $user.
+creds=$run/git/credentials
+sidecar_uid=$(stat -c %u "$run/git" 2>/dev/null || echo "$user_uid")
+if [ "$user_uid" != 0 ] && [ "$user_uid" != "$sidecar_uid" ]; then
+    mkdir -p /run/idekube-git
+    chown "0:$user_gid" /run/idekube-git
+    chmod 0750 /run/idekube-git
+    creds=/run/idekube-git/credentials
+    if [ -f "$run/git/credentials" ]; then
+        install -o "$user_uid" -g "$user_gid" -m 0600 "$run/git/credentials" "$creds.tmp" &&
+            mv -f "$creds.tmp" "$creds"
+    else
+        rm -f "$creds"
+    fi
+    if [ -d /etc/supervisor/conf.d ]; then
+        cat > /usr/local/bin/idekube-git-sync <<EOF
+#!/bin/bash
+trap 'exit 0' TERM INT
+rev=""
+while true; do
+    cur=\$(cat "$run/revision" 2>/dev/null || true)
+    if [ -n "\$cur" ] && [ "\$cur" != "\$rev" ]; then
+        rev=\$cur
+        if [ -f "$run/git/credentials" ]; then
+            install -o "$user_uid" -g "$user_gid" -m 0600 "$run/git/credentials" "$creds.tmp" &&
+                mv -f "$creds.tmp" "$creds"
+        else
+            rm -f "$creds"
+        fi
+    fi
+    sleep 2 &
+    wait \$! 2>/dev/null || true
+done
+EOF
+        chmod 0755 /usr/local/bin/idekube-git-sync
+        cat > /etc/supervisor/conf.d/zz-idekube-git-sync.conf <<EOF
+[program:idekube-git-sync]
+command=/bin/bash /usr/local/bin/idekube-git-sync
+user=root
+priority=998
+autorestart=true
+startsecs=0
+stdout_logfile=/dev/null
+redirect_stderr=true
+EOF
+    fi
+fi
+
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/idekube-git-credential <<EOF
+#!/bin/sh
+exec env IDEKUBE_GIT_CREDENTIALS="$creds" /bin/bash "$run/git-credential.sh" "\$@"
+EOF
+chmod 0755 /usr/local/bin/idekube-git-credential
+
+configure_git() {
+    local g=$1
+    [ -x "$g" ] || return 0
+    "$g" config --system --get-all credential.helper 2>/dev/null | grep -qx /usr/local/bin/idekube-git-credential ||
+        "$g" config --system --add credential.helper /usr/local/bin/idekube-git-credential
+    "$g" config --system --get-all include.path 2>/dev/null | grep -qx "$run/gitconfig" ||
+        "$g" config --system --add include.path "$run/gitconfig"
+}
+# Configure every git installation (system and conda/opt) so shells on any PATH
+# pick up both the credential helper and default commit identity, while user
+# ~/.gitconfig and repository .git/config retain higher precedence.
+default_git=$(command -v git 2>/dev/null || true)
+[ -n "$default_git" ] && configure_git "$default_git"
+for g in /usr/bin/git /usr/local/bin/git /opt/conda/bin/git /opt/conda/envs/*/bin/git /opt/*/bin/git; do
+    configure_git "$g"
+done
 
 # Tasks: supervisord runs them as the user once the services have started
 # and the sidecar has written the configuration, which may come later.

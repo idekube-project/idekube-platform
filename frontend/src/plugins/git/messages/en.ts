@@ -22,16 +22,21 @@ export default {
   removeBody: 'Workspaces stop using it at once.',
   repositories: 'Repositories',
   repositoriesHint:
-    'Cloned into the home directory when the workspace first starts, besides those of its template.',
+    'Cloned into the home directory or a mounted volume when the workspace starts, besides those of its template.',
   find: 'Find a repository',
   noneFound: 'No repository matches.',
   url: 'Repository URL',
   ref: 'Branch or tag',
   dir: 'Directory',
+  mountPoint: 'Mount point',
+  homeMount: 'Home (~)',
+  customPath: 'Custom path',
+  customPathPlaceholder: '/mnt/data/repo',
   addByURL: 'Add by URL',
   addRepository: 'Add repository',
   noRepositories: 'No repositories added.',
   repositoryAdded: 'Repository added.',
+  repositoryUpdated: 'Repository updated.',
   repositoryRemoved: 'Repository removed. Existing files on disk were kept.',
   clonedOnce: 'Cloned when the workspace first started; what changed since stays.',
   liveCloneHint:
@@ -62,11 +67,12 @@ export default {
   externalUnset:
     'The external URL is not set in the platform settings: the address above is where you see this page.',
   register: {
-    github: 'On GitHub: Settings → Developer settings → OAuth Apps. The scope repo is asked.',
+    github:
+      'On GitHub: Settings → Developer settings → OAuth Apps. The scopes repo, read:user and user:email are asked.',
     gitlab:
-      'On GitLab: user or group settings → Applications, with the scopes read_user, read_repository and write_repository.',
+      'On GitLab: user or group settings → Applications, with the scopes read_user, read_api, read_repository and write_repository.',
     gitea:
-      'On Gitea: user settings → Applications → OAuth2 applications, as a confidential client.',
+      'On Gitea: user settings → Applications → OAuth2 applications, as a confidential client. The scopes write:repository and read:user are asked.',
   },
   viaHosts: 'Connect through a host',
   connectedAs: 'Connected as {login} · {date}',

@@ -53,6 +53,8 @@ export default {
       url: '须为 http:// 或 https:// 开头的地址。',
       gitRef: '须为分支或标签名，不含空格和 ~ ^ : ? * [ \\。',
       relativePath: '须为相对路径，由字母、数字和 . _ - 组成，用 / 分隔。',
+      clonePath:
+        '须为主目录下的相对路径（如 projects/app）或挂载卷下的绝对路径（如 /data/app），由字母、数字和 . _ - 组成。',
       httpHeader: '须为 HTTP 请求头名称，由字母、数字和连字符组成，例如 X-Client-IP。',
       other: '格式不符合要求。',
     },

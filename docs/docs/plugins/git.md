@@ -18,11 +18,11 @@ settings:
 
 | Kind | Registered at | Scopes asked |
 |---|---|---|
-| `github` | Settings → Developer settings → OAuth Apps. GitHub Enterprise works with its own `base_url`. | `repo` |
-| `gitlab` | User or group settings → Applications, or the admin area for the whole instance. | `read_user`, `read_repository`, `write_repository` |
-| `gitea` (Gitea and Forgejo) | User settings → Applications → OAuth2 applications, as a confidential client. | none: the application may do what the user may |
+| `github` | Settings → Developer settings → OAuth Apps. GitHub Enterprise works with its own `base_url`. | `repo`, `read:user`, `user:email` |
+| `gitlab` | User or group settings → Applications, or the admin area for the whole instance. | `read_user`, `read_api`, `read_repository`, `write_repository` |
+| `gitea` (Gitea and Forgejo) | User settings → Applications → OAuth2 applications, as a confidential client. | `write:repository`, `read:user` |
 
-The platform's external URL must be set, since providers send people back to it. Tokens of providers that make them expire, GitLab and Gitea among them, are renewed before they run out by the job `git.refresh`; a refresh token is spent once, so only one replica renews a given account.
+The platform's external URL must be set, since providers send people back to it. Tokens of providers that make them expire, GitLab and Gitea among them, are renewed before they run out by the job `git.refresh` (and refreshed on demand if already expired when a workspace or repository listing asks for them); a refresh token is spent once, so only one replica renews a given account.
 
 ## Accounts
 
@@ -37,13 +37,13 @@ A template names the repositories every workspace clones:
 ```yaml
 git:
   - url: https://github.com/example/course.git
-    ref: v2          # a branch or tag; the default branch when left out
-    dir: course      # where in the home directory; the repository's name when left out
+    ref: v2            # a branch or tag; the default branch when left out
+    dir: course        # relative to $HOME, or an absolute path under a mounted volume (e.g. /data/course)
 ```
 
-When creating a workspace—or later from its details panel or edit page—people can add up to eight repositories in all (including the template's), picked from those their accounts reach or given by URL. Each is cloned into the home directory before the template's tasks run, one after the other, the first one to take a directory winning. Adding a repository to a running workspace clones it live without restarting the workspace or re-running template tasks; removing a repository stops syncing it and leaves all existing files on disk untouched. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again on the next revision or start. The workspace's details and edit page show whether each repository is cloned, and its tasks list each clone, named `git-<directory>`, with its output. Updating a workspace's repositories is audited as `git.repositories_update`.
+When creating a workspace—or later from its details panel or edit page—people can add up to eight repositories in all (including the template's), picked from those their accounts reach or given by URL, and choose or edit each repository's target mount point and directory (`$HOME` or any writable volume mounted on the workspace; system directories such as `/etc`, `/run`, `/var`, `/usr`, `/bin`, `/proc`, and `/sys` are rejected). Each repository is cloned before the template's tasks run, one after the other, the first one to take a directory winning. Adding a repository or changing its target directory on a running workspace clones it live without restarting the workspace or re-running template tasks; removing a repository stops syncing it and leaves all existing files on disk untouched. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again on the next revision or start. The workspace's details and edit page show whether each repository is cloned, and its tasks list each clone, named `git-<directory>`, with its output. Updating a workspace's repositories is audited as `git.repositories_update`.
 
-In the workspace, git uses the credentials through a helper the platform installs; they follow what the person connects and removes without a restart.
+In a personal workspace, git authenticates fetches and pushes through a read-only credential helper the sidecar installs (without embedding tokens in `.git/config`), and receives a default commit identity (`user.name` and `user.email`) from the connected Git account or IDEKube profile whenever the user has not set their own in `~/.gitconfig` or `.git/config`. Both credentials and identity follow account changes and token renewals without a restart.
 
 ## Turning it off
 

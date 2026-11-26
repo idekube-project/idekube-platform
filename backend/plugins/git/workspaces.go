@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -17,11 +18,22 @@ import (
 // A workspace clones at most this many repositories, its template's included.
 const maxRepositories = 8
 
-// Clone is a repository a workspace clones into its home when it starts.
+var dirPattern = regexp.MustCompile(`^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+
+// System top-level directories that repositories may never target.
+var blockedAbsoluteTop = map[string]bool{
+	"bin": true, "boot": true, "dev": true, "etc": true,
+	"lib": true, "lib32": true, "lib64": true, "libx32": true,
+	"lost+found": true, "proc": true, "root": true, "run": true,
+	"sbin": true, "sys": true, "tmp": true, "usr": true, "var": true,
+}
+
+// Clone is a repository a workspace clones when it starts, either into its
+// home directory (relative dir) or under a mounted volume (absolute dir).
 type Clone struct {
 	URL string `json:"url" maxLength:"512" pattern:"^https?://\\S+$" patternDescription:"an http(s) URL"`
 	Ref string `json:"ref,omitempty" maxLength:"255" pattern:"^[^\\s~^:?*\\[\\\\]*$" doc:"A branch or tag; empty takes the default branch." patternDescription:"a branch or tag"`
-	Dir string `json:"dir,omitempty" maxLength:"255" pattern:"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where in the home directory; empty takes the repository's name." patternDescription:"a relative path"`
+	Dir string `json:"dir,omitempty" maxLength:"255" pattern:"^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home." patternDescription:"a relative path or safe absolute mount path"`
 }
 
 // dir is where a repository goes: as asked, or under its name.
@@ -32,6 +44,34 @@ func (c Clone) dir() string {
 	return strings.TrimSuffix(path.Base(strings.TrimRight(c.URL, "/")), ".git")
 }
 
+// validateDir checks that a target directory is safe against shell injection,
+// path traversal and sensitive system locations.
+func validateDir(dir string) string {
+	if dir == "" || len(dir) > 255 || !dirPattern.MatchString(dir) {
+		return "must be a relative path or safe absolute mount path"
+	}
+	abs := strings.HasPrefix(dir, "/")
+	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "must not contain . or .. path segments"
+		}
+	}
+	if !abs {
+		return ""
+	}
+	if blockedAbsoluteTop[parts[0]] {
+		return fmt.Sprintf("cannot target system path /%s", parts[0])
+	}
+	if len(parts) < 2 {
+		return "absolute path must be a subdirectory under a mount point (e.g. /data/repo)"
+	}
+	if parts[0] == "home" && len(parts) < 3 {
+		return "absolute path under /home must be a subdirectory inside a home directory"
+	}
+	return ""
+}
+
 // step names the step that clones it, after where it goes, which no other
 // repository of the workspace takes: what the workspace shows of it finds
 // how its clone went by that name.
@@ -40,7 +80,7 @@ func (c Clone) step() string {
 }
 
 // checked finds what is wrong with repositories beyond their shape: too
-// many, or two in the same place.
+// many, unsafe directories, or two in the same place.
 func checked(clones []Clone, room int) []template.Problem {
 	var problems []template.Problem
 	if len(clones) > room {
@@ -49,10 +89,9 @@ func checked(clones []Clone, room int) []template.Problem {
 	seen := map[string]bool{}
 	for i, c := range clones {
 		dir := c.dir()
-		for part := range strings.SplitSeq(dir, "/") {
-			if part == "." || part == ".." {
-				problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: "must stay in the home directory", Severity: "error"})
-			}
+		if msg := validateDir(dir); msg != "" {
+			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: msg, Severity: "error"})
+			continue
 		}
 		if seen[c.step()] {
 			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: fmt.Sprintf("another repository goes to %s", dir), Severity: "error"})
@@ -175,9 +214,13 @@ func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *works
 	if !ws.CreatorsOwn {
 		return nil
 	}
-	credentials, err := g.credentials(ctx, q, *ws.Creator)
+	credentials, name, email, err := g.credentials(ctx, q, *ws.Creator)
+	if err != nil {
+		return err
+	}
 	p.GitCredentials(credentials)
-	return err
+	p.GitIdentity(name, email)
+	return nil
 }
 
 type Described struct {

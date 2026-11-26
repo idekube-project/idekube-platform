@@ -87,8 +87,9 @@ type Provisioning struct{ cfg *workerv1.SidecarConfig }
 // name wins.
 func (p *Provisioning) Env(name, value string) { p.cfg.Env[name] = value }
 
-// Clone has a Git repository cloned into dir, under the workspace's home,
-// once: id names the step among the workspace's.
+// Clone has a Git repository cloned into dir (relative to the workspace's home,
+// or an absolute path under a mounted volume), once: id names the step among
+// the workspace's.
 func (p *Provisioning) Clone(id, dir, url, ref string) {
 	p.cfg.Provision = append(p.cfg.Provision, &workerv1.Provision{
 		Id: id, Dir: dir, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: url, Ref: ref}},
@@ -107,6 +108,15 @@ func (p *Provisioning) Fetch(id, dir, blob string) {
 // GitCredentials are what git signs in to hosts with, as lines of its
 // credential store.
 func (p *Provisioning) GitCredentials(lines string) { p.cfg.GitCredentials = lines }
+
+// GitIdentity sets the default author name and email git uses for commits when
+// the user has not configured their own.
+func (p *Provisioning) GitIdentity(name, email string) {
+	if name == "" && email == "" {
+		return
+	}
+	p.cfg.GitIdentity = &workerv1.GitIdentity{Name: name, Email: email}
+}
 
 // Extension is a plugin's part of a workspace under its key: what may be
 // asked of it when a workspace is created, and what it tells about one.

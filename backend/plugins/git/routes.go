@@ -81,9 +81,17 @@ func (g *Git) routes(a *api.API) {
 			if err != nil {
 				return nil, apierr.Invalid("url: %v", err)
 			}
+			username := strings.TrimSpace(in.Body.Username)
+			token := strings.TrimSpace(in.Body.Token)
+			if username == "" {
+				return nil, apierr.Invalid("username: must not be empty")
+			}
+			if token == "" {
+				return nil, apierr.Invalid("token: must not be empty")
+			}
 			saved, err := g.keep(ctx, r.Tx, store.SaveAccountParams{
-				UserID: r.Actor.ID, Host: host, Login: in.Body.Username, Username: in.Body.Username,
-				AccessToken: g.d.Signer.Seal([]byte(in.Body.Token)),
+				UserID: r.Actor.ID, Host: host, Login: username, Username: username,
+				AccessToken: g.d.Signer.Seal([]byte(token)),
 			})
 			if err != nil {
 				return nil, err
@@ -178,6 +186,11 @@ func (g *Git) routes(a *api.API) {
 			if !ok {
 				return nil, apierr.BadRequest("not_listable", "only accounts connected through a provider list their repositories")
 			}
+			if account.RefreshToken != nil && account.ExpiresAt != nil && time.Until(*account.ExpiresAt) <= 0 {
+				if refreshed, ok, err := g.refreshAccount(ctx, account.ID, 0); err == nil && ok {
+					account = refreshed
+				}
+			}
 			token, err := g.d.Signer.Open(account.AccessToken)
 			if err != nil {
 				return nil, err
@@ -264,7 +277,7 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code: %v", p.Name, err)
 	}
-	who, err := login(ctx, p, token.AccessToken)
+	who, err := identity(ctx, p, token.AccessToken)
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s: %v", p.Name, err)
 	}
@@ -275,12 +288,13 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	access, refresh, expires := g.sealed(token)
 	err = db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 		if _, err := g.keep(ctx, tx, store.SaveAccountParams{
-			UserID: s.User, Host: host, Provider: p.Name, Login: who, Username: forges[p.Kind].username(who),
+			UserID: s.User, Host: host, Provider: p.Name, Login: who.Login, Username: forges[p.Kind].username(who.Login),
 			AccessToken: access, RefreshToken: refresh, ExpiresAt: expires,
+			AuthorName: who.Name, AuthorEmail: who.Email,
 		}); err != nil {
 			return err
 		}
-		return g.d.Audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who, "user": s.User})
+		return g.d.Audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who.Login, "user": s.User})
 	})
 	return p.Name, err
 }

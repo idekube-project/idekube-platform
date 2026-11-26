@@ -28,6 +28,14 @@ message SidecarConfig {
   // What the workspace's ssh client uses to reach its peers, e.g. the other
   // members of its gang.
   SshClient ssh = 7;
+  // Default git author identity (user.name, user.email) used when the user
+  // has not configured one in their own gitconfig.
+  GitIdentity git_identity = 8;
+}
+
+message GitIdentity {
+  string name = 1;
+  string email = 2;
 }
 
 message SshClient {

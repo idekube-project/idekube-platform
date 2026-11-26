@@ -74,6 +74,8 @@ type GitAccount struct {
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	AuthorName   string
+	AuthorEmail  string
 }
 
 type GitRepository struct {

@@ -71,6 +71,11 @@ const attached = computed(() =>
     )
     .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
 )
+const writableMounts = computed(() =>
+  attached.value
+    .filter((mount) => !mount.read_only && !mount.volume.auto_delete)
+    .map((mount) => ({ path: mount.mount_path, name: mount.volume.name })),
+)
 // A page served over HTTPS may not call a worker that is not: browsers block it.
 const insecure = (url: string) => window.location.protocol === 'https:' && url.startsWith('http:')
 
@@ -448,7 +453,7 @@ async function remove() {
         :locked="!!managed"
       />
 
-      <ModuleSlot name="workspace.detail" :workspace="workspace" />
+      <ModuleSlot name="workspace.detail" :workspace="workspace" :mounts="writableMounts" />
     </div>
   </Modal>
 </template>

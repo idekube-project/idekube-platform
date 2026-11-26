@@ -109,7 +109,7 @@ CPU, memory, accelerators, shared memory, bandwidth, the idle timeout, mounts, t
 
 - Changing CPU, memory, accelerators, shared memory, bandwidth, mounts or the template of a running workspace **restarts** it with the new values.
 - An increase is checked against your quota when the workspace is running, otherwise when it is next started.
-- Environment variables, network rules and Git repositories are also available on the edit page and save immediately without restarting the workspace.
+- Environment variables, network rules and Git repositories (including choosing or editing each repository's target directory under `$HOME` or a mounted volume) are also available on the edit page and save immediately without restarting the workspace.
 - The home volume is resized on the [Volumes](volumes.md) page.
 
 ## Delete

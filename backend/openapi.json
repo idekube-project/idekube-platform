@@ -1042,10 +1042,10 @@
         "additionalProperties": false,
         "properties": {
           "dir": {
-            "description": "Where in the home directory; empty takes the repository's name.",
+            "description": "Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home.",
             "maxLength": 255,
-            "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
-            "patternDescription": "a relative path",
+            "pattern": "^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+            "patternDescription": "a relative path or safe absolute mount path",
             "type": "string"
           },
           "ref": {
@@ -8277,10 +8277,10 @@
                   "additionalProperties": false,
                   "properties": {
                     "dir": {
-                      "description": "Where in the home directory; empty takes the repository's name.",
+                      "description": "Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home.",
                       "maxLength": 255,
-                      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
-                      "patternDescription": "a relative path",
+                      "pattern": "^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                      "patternDescription": "a relative path or safe absolute mount path",
                       "type": "string"
                     },
                     "ref": {
@@ -8341,10 +8341,10 @@
                   "additionalProperties": false,
                   "properties": {
                     "dir": {
-                      "description": "Where in the home directory; empty takes the repository's name.",
+                      "description": "Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home.",
                       "maxLength": 255,
-                      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
-                      "patternDescription": "a relative path",
+                      "pattern": "^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+                      "patternDescription": "a relative path or safe absolute mount path",
                       "type": "string"
                     },
                     "ref": {

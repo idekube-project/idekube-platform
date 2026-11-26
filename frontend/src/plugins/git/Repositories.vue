@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { GitBranch, Lock, Plus, Trash2, X } from 'lucide-vue-next'
+import { Check, GitBranch, Lock, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type Schemas, unwrap } from '@/api/client'
@@ -13,13 +13,56 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
+import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
+import DirPicker from './DirPicker.vue'
+import {
+  displayCloneDir,
+  joinCloneDir,
+  splitCloneDir,
+  stepNameForClone,
+  writableMounts,
+  type MountOption,
+} from './mounts'
 
-const props = defineProps<{ workspace: Schemas['WorkspaceOut']; card?: boolean }>()
+const props = defineProps<{
+  workspace: Schemas['WorkspaceOut']
+  mounts?: MountOption[]
+  card?: boolean
+}>()
 const { t } = useI18n()
+const { can } = useMe()
 
 const repositories = computed(() => props.workspace.extensions.git?.repositories ?? [])
 const locked = computed(() => !!props.workspace.managed)
+
+// Fetch active workspace volume mounts only when the parent slot did not pass them.
+const { data: fetchedVolumes } = useQuery({
+  ...apiQuery('/v1/volumes', () => ({
+    params: {
+      query: {
+        workspace_id: props.workspace.id,
+        all: can('storage:read') || can('storage:manage'),
+        limit: 100,
+      },
+    },
+  })),
+  select: (page) => page.items,
+  enabled: () => props.mounts === undefined && !!props.workspace.id,
+})
+
+const mountOptions = computed<MountOption[]>(() => {
+  if (props.mounts !== undefined) return writableMounts(props.mounts)
+  return writableMounts(
+    (fetchedVolumes.value ?? []).flatMap((v) =>
+      v.auto_delete
+        ? []
+        : v.mounts
+            .filter((m) => m.workspace_id === props.workspace.id && !m.read_only)
+            .map((m) => ({ path: m.mount_path, name: v.name, readOnly: m.read_only })),
+    ),
+  )
+})
 
 // How each clone went, as the workspace's tasks tell while it runs: the step
 // of a repository is named after where it goes.
@@ -36,10 +79,8 @@ const tasks = useQuery({
       ? 2000
       : false,
 })
-const dirOf = (repo: { url: string; dir?: string }) =>
-  repo.dir || (repo.url.replace(/\/+$/, '').split('/').pop() ?? '').replace(/\.git$/, '')
 const stateOf = (repo: { url: string; dir?: string }) =>
-  tasks.data.value?.find((task) => task.name === `git-${dirOf(repo).replaceAll('/', '-')}`)?.state
+  tasks.data.value?.find((task) => task.name === stepNameForClone(repo))?.state
 const shown = {
   pending: { tone: 'muted', label: 'modules.git.cloning' },
   running: { tone: 'info', label: 'modules.git.cloning' },
@@ -49,6 +90,8 @@ const shown = {
 
 const adding = ref(false)
 const manual = reactive({ url: '', ref: '', dir: '' })
+const editingIndex = ref<number | null>(null)
+const editDraft = reactive({ url: '', ref: '', dir: '' })
 
 const { told } = useModules()
 const offered = computed(() => !!told<{ providers: unknown[] }>('git')?.providers.length)
@@ -69,7 +112,7 @@ const { data: found, isFetching } = useQuery({
 const picked = (url: string) => repositories.value.some((c) => c.url === url)
 
 const save = useAction(
-  ({ next }: { next: Schemas['Clone'][]; action: 'add' | 'remove' }) =>
+  ({ next }: { next: Schemas['Clone'][]; action: 'add' | 'edit' | 'remove' }) =>
     unwrap(
       api.PUT('/v1/workspaces/{workspace_id}/git/repositories', {
         params: { path: { workspace_id: props.workspace.id } },
@@ -79,9 +122,24 @@ const save = useAction(
   {
     invalidate: ['workspaces', 'sidecar'],
     success: ({ action }) =>
-      t(action === 'add' ? 'modules.git.repositoryAdded' : 'modules.git.repositoryRemoved'),
+      t(
+        action === 'add'
+          ? 'modules.git.repositoryAdded'
+          : action === 'edit'
+            ? 'modules.git.repositoryUpdated'
+            : 'modules.git.repositoryRemoved',
+      ),
   },
 )
+
+function pickFromProvider(repo: Schemas['Repository']) {
+  manual.url = repo.url
+  manual.ref = repo.ref
+  if (manual.dir) {
+    const { mount } = splitCloneDir(manual.dir, mountOptions.value)
+    manual.dir = joinCloneDir(mount, '', repo.url)
+  }
+}
 
 function addClone(clone: Schemas['Clone']) {
   const cleaned: Schemas['Clone'] = {
@@ -100,7 +158,33 @@ function addClone(clone: Schemas['Clone']) {
   )
 }
 
+function startEdit(index: number) {
+  const repo = repositories.value[index]
+  if (!repo) return
+  editingIndex.value = index
+  Object.assign(editDraft, { url: repo.url, ref: repo.ref ?? '', dir: repo.dir ?? '' })
+}
+
+function saveEdit(index: number) {
+  const cleaned: Schemas['Clone'] = {
+    url: editDraft.url.trim(),
+    ...(editDraft.ref.trim() && { ref: editDraft.ref.trim() }),
+    ...(editDraft.dir.trim() && { dir: editDraft.dir.trim() }),
+  }
+  if (!cleaned.url) return
+  const next = repositories.value.map((repo, i) => (i === index ? cleaned : repo))
+  save.mutate(
+    { next, action: 'edit' },
+    {
+      onSuccess: () => {
+        editingIndex.value = null
+      },
+    },
+  )
+}
+
 function removeClone(index: number) {
+  if (editingIndex.value === index) editingIndex.value = null
   save.mutate({
     next: repositories.value.filter((_, i) => i !== index),
     action: 'remove',
@@ -128,23 +212,67 @@ function removeClone(index: number) {
       <li
         v-for="(repo, index) in repositories"
         :key="`${repo.url}:${repo.dir ?? ''}:${index}`"
-        class="flex items-center gap-2"
+        class="space-y-2"
       >
-        <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ repo.url }}</span>
-        <span v-if="repo.ref" class="text-muted-foreground text-xs">{{ repo.ref }}</span>
-        <span class="text-muted-foreground text-xs">→ ~/{{ dirOf(repo) }}</span>
-        <Badge v-if="stateOf(repo)" :variant="shown[stateOf(repo)!].tone">
-          {{ t(shown[stateOf(repo)!].label) }}
-        </Badge>
-        <IconButton
-          v-if="!locked"
-          :label="t('common.delete')"
-          :disabled="save.isPending.value"
-          @click="removeClone(index)"
+        <form
+          v-if="editingIndex === index && !locked"
+          class="border-border space-y-2 rounded-lg border p-2.5"
+          @submit.prevent="saveEdit(index)"
         >
-          <Trash2 />
-        </IconButton>
+          <div class="grid gap-2 sm:grid-cols-[1fr_8rem]">
+            <Input
+              v-model="editDraft.url"
+              type="url"
+              required
+              :placeholder="t('modules.git.url')"
+              :aria-label="t('modules.git.url')"
+            />
+            <Input
+              v-model="editDraft.ref"
+              :placeholder="t('modules.git.ref')"
+              :aria-label="t('modules.git.ref')"
+            />
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <DirPicker
+              v-model="editDraft.dir"
+              class="min-w-0 flex-1"
+              :mounts="mountOptions"
+              :repo-url="editDraft.url"
+            />
+            <Button type="submit" size="sm" :loading="save.isPending.value">
+              <Check />{{ t('common.save') }}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" @click="editingIndex = null">
+              <X />{{ t('common.cancel') }}
+            </Button>
+          </div>
+        </form>
+        <div v-else class="flex items-center gap-2">
+          <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ repo.url }}</span>
+          <span v-if="repo.ref" class="text-muted-foreground text-xs">{{ repo.ref }}</span>
+          <span class="text-muted-foreground font-mono text-xs">→ {{ displayCloneDir(repo) }}</span>
+          <Badge v-if="stateOf(repo)" :variant="shown[stateOf(repo)!].tone">
+            {{ t(shown[stateOf(repo)!].label) }}
+          </Badge>
+          <IconButton
+            v-if="!locked"
+            :label="t('common.edit')"
+            :disabled="save.isPending.value"
+            @click="startEdit(index)"
+          >
+            <Pencil />
+          </IconButton>
+          <IconButton
+            v-if="!locked"
+            :label="t('common.delete')"
+            :disabled="save.isPending.value"
+            @click="removeClone(index)"
+          >
+            <Trash2 />
+          </IconButton>
+        </div>
       </li>
     </ul>
     <p v-else class="text-muted-foreground text-sm">{{ t('modules.git.noRepositories') }}</p>
@@ -166,7 +294,7 @@ function removeClone(index: number) {
               type="button"
               class="hover:bg-accent flex h-8 w-full items-center gap-2 rounded px-2 text-left disabled:opacity-50"
               :disabled="picked(repo.url) || save.isPending.value"
-              @click="addClone({ url: repo.url, ref: repo.ref })"
+              @click="pickFromProvider(repo)"
             >
               <Lock v-if="repo.private" class="text-muted-foreground size-3.5" aria-hidden="true" />
               <span class="flex-1 truncate">{{ repo.name }}</span>
@@ -186,27 +314,32 @@ function removeClone(index: number) {
           t('modules.git.connectToPick')
         }}</RouterLink>
       </p>
-      <form class="grid gap-2 sm:grid-cols-[1fr_7rem_8rem_auto]" @submit.prevent="addClone(manual)">
-        <Input
-          v-model="manual.url"
-          type="url"
-          required
-          :placeholder="t('modules.git.url')"
-          :aria-label="t('modules.git.url')"
-        />
-        <Input
-          v-model="manual.ref"
-          :placeholder="t('modules.git.ref')"
-          :aria-label="t('modules.git.ref')"
-        />
-        <Input
-          v-model="manual.dir"
-          :placeholder="t('modules.git.dir')"
-          :aria-label="t('modules.git.dir')"
-        />
-        <Button type="submit" variant="outline" :loading="save.isPending.value">
-          <Plus />{{ t('modules.git.add') }}
-        </Button>
+      <form class="space-y-2" @submit.prevent="addClone(manual)">
+        <div class="grid gap-2 sm:grid-cols-[1fr_8rem]">
+          <Input
+            v-model="manual.url"
+            type="url"
+            required
+            :placeholder="t('modules.git.url')"
+            :aria-label="t('modules.git.url')"
+          />
+          <Input
+            v-model="manual.ref"
+            :placeholder="t('modules.git.ref')"
+            :aria-label="t('modules.git.ref')"
+          />
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <DirPicker
+            v-model="manual.dir"
+            class="min-w-0 flex-1"
+            :mounts="mountOptions"
+            :repo-url="manual.url"
+          />
+          <Button type="submit" variant="outline" :loading="save.isPending.value">
+            <Plus />{{ t('modules.git.add') }}
+          </Button>
+        </div>
       </form>
     </div>
 

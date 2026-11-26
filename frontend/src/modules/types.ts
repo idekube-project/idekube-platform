@@ -8,10 +8,11 @@ import type { RouteRecordRaw } from 'vue-router'
  * - `workspace.form`: a section of the form that creates a workspace. It gets
  *   `asked`, what the workspace asks of the module under its name, and
  *   emits `update:asked` with it, undefined to ask nothing; it also gets
- *   `template` and `team`.
+ *   `template`, `team` and optional `mounts`.
  * - `workspace.edit`: a live-saving section on a workspace's edit page, below
- *   the main form; gets `workspace` (and optional `card` flag).
- * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`.
+ *   the main form; gets `workspace`, optional `mounts` and optional `card` flag.
+ * - `workspace.detail`: a section of a workspace's drawer; gets `workspace`
+ *   and optional `mounts`.
  * - `workspace.badge`: next to a workspace's name in the list; gets
  *   `workspace`.
  * - `logo`: the platform's mark, in the sidebar and on the sign-in page,

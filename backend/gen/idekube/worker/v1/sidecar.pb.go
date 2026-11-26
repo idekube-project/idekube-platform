@@ -93,7 +93,10 @@ type SidecarConfig struct {
 	GitCredentials string `protobuf:"bytes,6,opt,name=git_credentials,json=gitCredentials,proto3" json:"git_credentials,omitempty"`
 	// What the workspace's ssh client uses to reach its peers, e.g. the other
 	// members of its gang.
-	Ssh           *SshClient `protobuf:"bytes,7,opt,name=ssh,proto3" json:"ssh,omitempty"`
+	Ssh *SshClient `protobuf:"bytes,7,opt,name=ssh,proto3" json:"ssh,omitempty"`
+	// Default git author identity (user.name, user.email) used when the user
+	// has not configured one in their own gitconfig.
+	GitIdentity   *GitIdentity `protobuf:"bytes,8,opt,name=git_identity,json=gitIdentity,proto3" json:"git_identity,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -177,6 +180,65 @@ func (x *SidecarConfig) GetSsh() *SshClient {
 	return nil
 }
 
+func (x *SidecarConfig) GetGitIdentity() *GitIdentity {
+	if x != nil {
+		return x.GitIdentity
+	}
+	return nil
+}
+
+type GitIdentity struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Email         string                 `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GitIdentity) Reset() {
+	*x = GitIdentity{}
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GitIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GitIdentity) ProtoMessage() {}
+
+func (x *GitIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GitIdentity.ProtoReflect.Descriptor instead.
+func (*GitIdentity) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *GitIdentity) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *GitIdentity) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
 type SshClient struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A private key in OpenSSH format.
@@ -188,7 +250,7 @@ type SshClient struct {
 
 func (x *SshClient) Reset() {
 	*x = SshClient{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -200,7 +262,7 @@ func (x *SshClient) String() string {
 func (*SshClient) ProtoMessage() {}
 
 func (x *SshClient) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -213,7 +275,7 @@ func (x *SshClient) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshClient.ProtoReflect.Descriptor instead.
 func (*SshClient) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{2}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SshClient) GetIdentity() string {
@@ -241,7 +303,7 @@ type SshHost struct {
 
 func (x *SshHost) Reset() {
 	*x = SshHost{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -253,7 +315,7 @@ func (x *SshHost) String() string {
 func (*SshHost) ProtoMessage() {}
 
 func (x *SshHost) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -266,7 +328,7 @@ func (x *SshHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshHost.ProtoReflect.Descriptor instead.
 func (*SshHost) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{3}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SshHost) GetAlias() string {
@@ -302,7 +364,7 @@ type Provision struct {
 
 func (x *Provision) Reset() {
 	*x = Provision{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -314,7 +376,7 @@ func (x *Provision) String() string {
 func (*Provision) ProtoMessage() {}
 
 func (x *Provision) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -327,7 +389,7 @@ func (x *Provision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Provision.ProtoReflect.Descriptor instead.
 func (*Provision) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{4}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Provision) GetId() string {
@@ -396,7 +458,7 @@ type FetchSource struct {
 
 func (x *FetchSource) Reset() {
 	*x = FetchSource{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -408,7 +470,7 @@ func (x *FetchSource) String() string {
 func (*FetchSource) ProtoMessage() {}
 
 func (x *FetchSource) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -421,7 +483,7 @@ func (x *FetchSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSource.ProtoReflect.Descriptor instead.
 func (*FetchSource) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{5}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *FetchSource) GetBlob() string {
@@ -443,7 +505,7 @@ type Blob struct {
 
 func (x *Blob) Reset() {
 	*x = Blob{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -455,7 +517,7 @@ func (x *Blob) String() string {
 func (*Blob) ProtoMessage() {}
 
 func (x *Blob) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -468,7 +530,7 @@ func (x *Blob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Blob.ProtoReflect.Descriptor instead.
 func (*Blob) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{6}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Blob) GetWorkspace() string {
@@ -502,7 +564,7 @@ type BlobURL struct {
 
 func (x *BlobURL) Reset() {
 	*x = BlobURL{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -514,7 +576,7 @@ func (x *BlobURL) String() string {
 func (*BlobURL) ProtoMessage() {}
 
 func (x *BlobURL) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -527,7 +589,7 @@ func (x *BlobURL) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobURL.ProtoReflect.Descriptor instead.
 func (*BlobURL) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{7}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *BlobURL) GetUrl() string {
@@ -548,7 +610,7 @@ type GitSource struct {
 
 func (x *GitSource) Reset() {
 	*x = GitSource{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -560,7 +622,7 @@ func (x *GitSource) String() string {
 func (*GitSource) ProtoMessage() {}
 
 func (x *GitSource) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -573,7 +635,7 @@ func (x *GitSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitSource.ProtoReflect.Descriptor instead.
 func (*GitSource) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{8}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GitSource) GetUrl() string {
@@ -604,7 +666,7 @@ type Task struct {
 
 func (x *Task) Reset() {
 	*x = Task{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -616,7 +678,7 @@ func (x *Task) String() string {
 func (*Task) ProtoMessage() {}
 
 func (x *Task) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -629,7 +691,7 @@ func (x *Task) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Task.ProtoReflect.Descriptor instead.
 func (*Task) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{9}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Task) GetName() string {
@@ -662,7 +724,7 @@ type Revisions struct {
 
 func (x *Revisions) Reset() {
 	*x = Revisions{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -674,7 +736,7 @@ func (x *Revisions) String() string {
 func (*Revisions) ProtoMessage() {}
 
 func (x *Revisions) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -687,7 +749,7 @@ func (x *Revisions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revisions.ProtoReflect.Descriptor instead.
 func (*Revisions) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{10}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Revisions) GetWorkspaces() map[string]int64 {
@@ -704,7 +766,7 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\x1fidekube/worker/v1/sidecar.proto\x12\x11idekube.worker.v1\"J\n" +
 	"\aSidecar\x12\x1c\n" +
 	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12!\n" +
-	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\x8d\x03\n" +
+	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\xd0\x03\n" +
 	"\rSidecarConfig\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12;\n" +
 	"\x03env\x18\x02 \x03(\v2).idekube.worker.v1.SidecarConfig.EnvEntryR\x03env\x12'\n" +
@@ -712,10 +774,14 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\x05tasks\x18\x04 \x03(\v2\x17.idekube.worker.v1.TaskR\x05tasks\x12:\n" +
 	"\tprovision\x18\x05 \x03(\v2\x1c.idekube.worker.v1.ProvisionR\tprovision\x12'\n" +
 	"\x0fgit_credentials\x18\x06 \x01(\tR\x0egitCredentials\x12.\n" +
-	"\x03ssh\x18\a \x01(\v2\x1c.idekube.worker.v1.SshClientR\x03ssh\x1a6\n" +
+	"\x03ssh\x18\a \x01(\v2\x1c.idekube.worker.v1.SshClientR\x03ssh\x12A\n" +
+	"\fgit_identity\x18\b \x01(\v2\x1e.idekube.worker.v1.GitIdentityR\vgitIdentity\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"Y\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"7\n" +
+	"\vGitIdentity\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\"Y\n" +
 	"\tSshClient\x12\x1a\n" +
 	"\bidentity\x18\x01 \x01(\tR\bidentity\x120\n" +
 	"\x05hosts\x18\x02 \x03(\v2\x1a.idekube.worker.v1.SshHostR\x05hosts\";\n" +
@@ -763,36 +829,38 @@ func file_idekube_worker_v1_sidecar_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_sidecar_proto_rawDescData
 }
 
-var file_idekube_worker_v1_sidecar_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_idekube_worker_v1_sidecar_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_idekube_worker_v1_sidecar_proto_goTypes = []any{
 	(*Sidecar)(nil),       // 0: idekube.worker.v1.Sidecar
 	(*SidecarConfig)(nil), // 1: idekube.worker.v1.SidecarConfig
-	(*SshClient)(nil),     // 2: idekube.worker.v1.SshClient
-	(*SshHost)(nil),       // 3: idekube.worker.v1.SshHost
-	(*Provision)(nil),     // 4: idekube.worker.v1.Provision
-	(*FetchSource)(nil),   // 5: idekube.worker.v1.FetchSource
-	(*Blob)(nil),          // 6: idekube.worker.v1.Blob
-	(*BlobURL)(nil),       // 7: idekube.worker.v1.BlobURL
-	(*GitSource)(nil),     // 8: idekube.worker.v1.GitSource
-	(*Task)(nil),          // 9: idekube.worker.v1.Task
-	(*Revisions)(nil),     // 10: idekube.worker.v1.Revisions
-	nil,                   // 11: idekube.worker.v1.SidecarConfig.EnvEntry
-	nil,                   // 12: idekube.worker.v1.Revisions.WorkspacesEntry
+	(*GitIdentity)(nil),   // 2: idekube.worker.v1.GitIdentity
+	(*SshClient)(nil),     // 3: idekube.worker.v1.SshClient
+	(*SshHost)(nil),       // 4: idekube.worker.v1.SshHost
+	(*Provision)(nil),     // 5: idekube.worker.v1.Provision
+	(*FetchSource)(nil),   // 6: idekube.worker.v1.FetchSource
+	(*Blob)(nil),          // 7: idekube.worker.v1.Blob
+	(*BlobURL)(nil),       // 8: idekube.worker.v1.BlobURL
+	(*GitSource)(nil),     // 9: idekube.worker.v1.GitSource
+	(*Task)(nil),          // 10: idekube.worker.v1.Task
+	(*Revisions)(nil),     // 11: idekube.worker.v1.Revisions
+	nil,                   // 12: idekube.worker.v1.SidecarConfig.EnvEntry
+	nil,                   // 13: idekube.worker.v1.Revisions.WorkspacesEntry
 }
 var file_idekube_worker_v1_sidecar_proto_depIdxs = []int32{
-	11, // 0: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
-	9,  // 1: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
-	4,  // 2: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
-	2,  // 3: idekube.worker.v1.SidecarConfig.ssh:type_name -> idekube.worker.v1.SshClient
-	3,  // 4: idekube.worker.v1.SshClient.hosts:type_name -> idekube.worker.v1.SshHost
-	8,  // 5: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
-	5,  // 6: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
-	12, // 7: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	12, // 0: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
+	10, // 1: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
+	5,  // 2: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
+	3,  // 3: idekube.worker.v1.SidecarConfig.ssh:type_name -> idekube.worker.v1.SshClient
+	2,  // 4: idekube.worker.v1.SidecarConfig.git_identity:type_name -> idekube.worker.v1.GitIdentity
+	4,  // 5: idekube.worker.v1.SshClient.hosts:type_name -> idekube.worker.v1.SshHost
+	9,  // 6: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
+	6,  // 7: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
+	13, // 8: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_sidecar_proto_init() }
@@ -800,7 +868,7 @@ func file_idekube_worker_v1_sidecar_proto_init() {
 	if File_idekube_worker_v1_sidecar_proto != nil {
 		return
 	}
-	file_idekube_worker_v1_sidecar_proto_msgTypes[4].OneofWrappers = []any{
+	file_idekube_worker_v1_sidecar_proto_msgTypes[5].OneofWrappers = []any{
 		(*Provision_Git)(nil),
 		(*Provision_Fetch)(nil),
 	}
@@ -810,7 +878,7 @@ func file_idekube_worker_v1_sidecar_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_sidecar_proto_rawDesc), len(file_idekube_worker_v1_sidecar_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

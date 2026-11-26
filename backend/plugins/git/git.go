@@ -84,17 +84,30 @@ func (g *Git) public(context.Context, db.DBTX) (Public, error) {
 
 func (g *Git) callback() string { return platform.ExternalURL(g.d.Settings) + "/v1/git/callback" }
 
-// credentials are the lines git-credential-store reads for someone's accounts.
-func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (string, error) {
+// credentials returns the lines git-credential-store reads for someone's
+// accounts along with the default git author name and email for commits.
+func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (creds, name, email string, err error) {
 	accounts, err := store.New(q).ListAccounts(ctx, user)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	var lines strings.Builder
+	var firstLogin, firstHost string
+	_, inTx := q.(*db.Tx)
 	for _, a := range accounts {
+		if !inTx && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			refreshed, ok, rerr := g.refreshAccount(rctx, a.ID, 0)
+			cancel()
+			if rerr != nil {
+				logging.For("git").WarnContext(ctx, "on-demand token refresh failed", "account", a.ID, "error", rerr)
+			} else if ok {
+				a = refreshed
+			}
+		}
 		token, err := g.d.Signer.Open(a.AccessToken)
 		if err != nil {
-			return "", err
+			return "", "", "", err
 		}
 		host, err := url.Parse(a.Host)
 		if err != nil {
@@ -102,8 +115,83 @@ func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (strin
 		}
 		host.User = url.UserPassword(a.Username, string(token))
 		lines.WriteString(host.String() + "\n")
+		if name == "" && a.AuthorName != "" {
+			name = a.AuthorName
+		}
+		if email == "" && a.AuthorEmail != "" {
+			email = a.AuthorEmail
+		}
+		if firstLogin == "" {
+			firstLogin = a.Login
+			firstHost = host.Hostname()
+		}
 	}
-	return lines.String(), nil
+	if name == "" || email == "" {
+		if u, uerr := store.New(q).GetUserIdentity(ctx, user); uerr == nil {
+			if name == "" {
+				name = cmp.Or(strings.TrimSpace(u.DisplayName), strings.TrimSpace(u.Username))
+			}
+			if email == "" && u.Email != nil {
+				email = strings.TrimSpace(*u.Email)
+			}
+		} else if !db.IsNotFound(uerr) {
+			return "", "", "", uerr
+		}
+	}
+	if name == "" {
+		name = firstLogin
+	}
+	if email == "" && firstLogin != "" && firstHost != "" {
+		email = firstLogin + "@users.noreply." + firstHost
+	}
+	return lines.String(), cleanHeaderField(name, 128), cleanHeaderField(email, 254), nil
+}
+
+// refreshAccount renews a single account's OAuth token inside a locked
+// transaction so a single-use refresh token is never spent concurrently.
+func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Duration) (store.GitAccount, bool, error) {
+	var updated store.GitAccount
+	var did bool
+	err := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		a, err := q.LockAccount(ctx, store.LockAccountParams{ID: id, WithinS: within.Seconds()})
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		p, ok := g.provider(a.Provider)
+		if !ok || a.RefreshToken == nil {
+			return nil
+		}
+		refresh, err := g.d.Signer.Open(a.RefreshToken)
+		if err != nil {
+			return err
+		}
+		// Without an access token, the source spends the refresh token.
+		token, err := oauth(p, g.callback()).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+		if err != nil {
+			return err
+		}
+		access, renewal, expires := g.sealed(token)
+		if err := q.Refreshed(ctx, store.RefreshedParams{
+			ID: a.ID, AccessToken: access, RefreshToken: renewal, ExpiresAt: expires,
+		}); err != nil {
+			return err
+		}
+		a.AccessToken = access
+		if renewal != nil {
+			a.RefreshToken = renewal
+		}
+		a.ExpiresAt = expires
+		updated, did = a, true
+		if g.workspaces != nil {
+			return g.workspaces.Revise(ctx, tx, a.UserID)
+		}
+		return nil
+	})
+	return updated, did, err
 }
 
 // refresh renews the tokens about to run out. Each account is refreshed in a
@@ -115,40 +203,14 @@ func (g *Git) refresh(ctx context.Context, job *jobs.Job) error {
 	}
 	renewed, failed := 0, 0
 	for _, id := range expiring {
-		err := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
-			q := store.New(tx)
-			a, err := q.LockAccount(ctx, store.LockAccountParams{ID: id, WithinS: refreshAhead.Seconds()})
-			if db.IsNotFound(err) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			p, ok := g.provider(a.Provider)
-			if !ok || a.RefreshToken == nil {
-				return nil
-			}
-			refresh, err := g.d.Signer.Open(a.RefreshToken)
-			if err != nil {
-				return err
-			}
-			// Without an access token, the source spends the refresh token.
-			token, err := oauth(p, g.callback()).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
-			if err != nil {
-				return err
-			}
-			access, renewal, expires := g.sealed(token)
-			if err := q.Refreshed(ctx, store.RefreshedParams{
-				ID: a.ID, AccessToken: access, RefreshToken: renewal, ExpiresAt: expires,
-			}); err != nil {
-				return err
-			}
-			renewed++
-			return g.workspaces.Revise(ctx, tx, a.UserID)
-		})
+		_, did, err := g.refreshAccount(ctx, id, refreshAhead)
 		if err != nil {
 			failed++
 			logging.For("git").WarnContext(ctx, "refreshing a token failed", "account", id, "error", err)
+			continue
+		}
+		if did {
+			renewed++
 		}
 	}
 	job.Result = map[string]int{"renewed": renewed, "failed": failed}
