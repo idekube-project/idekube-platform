@@ -3,3 +3,5 @@ results/
 report/
 # What `make minikube.canvas` seeded: the ids of the courses and a key of the development Canvas.
 canvas.json
+# What `make minikube.zitadel` seeded: the OIDC app credentials and accounts of the development Zitadel.
+zitadel.json

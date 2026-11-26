@@ -159,7 +159,7 @@ func TestEveryTestBelongsToASubsystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	infraTags := []string{"@services", "@multi-worker", "@canvas", "@chaos", "@internet"}
+	infraTags := []string{"@services", "@multi-worker", "@canvas", "@zitadel", "@chaos", "@internet"}
 	testCall := regexp.MustCompile(`(?m)^\s*test(?:\.(?:skip|fixme|only))?\s*\(`)
 	for _, spec := range specs {
 		if spec.IsDir() || !strings.HasSuffix(spec.Name(), ".spec.ts") {

@@ -142,7 +142,7 @@ docs: ## Build the documentation site into docs/build
 
 ##@ Local cluster
 
-.PHONY: minikube.network minikube.up minikube.accounts minikube.services minikube.canvas minikube.worker minikube.certs minikube.down minikube.delete e2e docs.shots
+.PHONY: minikube.network minikube.up minikube.accounts minikube.services minikube.canvas minikube.zitadel minikube.worker minikube.certs minikube.down minikube.delete e2e docs.shots
 # Docker's default gateway mode drops routed traffic to unpublished container
 # ports; nat-unprotected lets other machines reach the node through a route to
 # DEV_SUBNET (a NetBird network route, for example), which controls access.
@@ -191,6 +191,11 @@ minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plug
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
 		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
 
+minikube.zitadel: ## Run a Zitadel OIDC provider at zitadel.DEV_WS_DOMAIN for @zitadel E2E specs (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/zitadel.sh up
+	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/zitadel.sh seed \
+		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/zitadel.json
+
 minikube.worker: ## Run a second worker, in the minikube profile PROFILE-plain, for @multi-worker specs
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) REGISTRY=$(REGISTRY) scripts/cluster/worker.sh up
 
@@ -208,7 +213,7 @@ minikube.delete: ## Delete the minikube node, a second worker's and their networ
 	! docker network inspect $(PROFILE) >/dev/null 2>&1 || docker network rm $(PROFILE)
 
 # GROUP narrows to one or more subsystems; TIER=extended adds slower and
-# extra-infrastructure specs (@services, @multi-worker, @canvas, @chaos, @internet);
+# extra-infrastructure specs (@services, @multi-worker, @canvas, @zitadel, @chaos, @internet);
 # SPECS narrows further to specific files, e.g. SPECS=specs/gateway.spec.ts.
 e2e: ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=standard|extended)
 	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \

@@ -2,7 +2,7 @@
 title: Single sign-on
 ---
 
-Users can sign in through any number of OpenID Connect or plain OAuth 2.0 identity providers. The platform uses the authorization code flow with PKCE and reads the user from the provider's userinfo endpoint.
+Users can sign in through any number of OpenID Connect or plain OAuth 2.0 identity providers. The platform uses the authorization code flow with PKCE (`S256`), accepts either `client_secret_basic` or `client_secret_post` token authentication, and reads the user from the provider's userinfo endpoint.
 
 ## Set up a provider
 
@@ -85,3 +85,13 @@ Sign-ins through a provider skip the platform's [two-step verification](../using
 ## Enforcing single sign-on
 
 Turn `auth.password_login` off to remove password sign-in. Accounts that hold `settings:write` can still sign in with a password; see [Users and roles](users-and-roles.md#signing-in-with-a-password-when-single-sign-on-is-enforced).
+
+## Testing with Zitadel
+
+In a [local cluster](../getting-started/local-cluster.md#what-plugins-talk-to) served over HTTPS, `make minikube.zitadel` runs a development Zitadel instance at `https://zitadel.<DEV_WS_DOMAIN>`, seeds a confidential OIDC Web application with project role assertions and test accounts, and writes the credentials to `e2e/zitadel.json`. Run the Zitadel end-to-end suite against it with:
+
+```shell
+make e2e GROUP=auth TIER=extended-only SPECS=specs/oidc-zitadel.spec.ts
+```
+
+The suite exercises first-time provisioning, repeat sign-in, SSO session confirmation (`prompt=login`), local account linking and unlinking, `auto_create: false`, and `user_filter` matching on email and Zitadel project roles (`urn:zitadel:iam:org:project:roles.<role>`).

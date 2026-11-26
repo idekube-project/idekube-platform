@@ -39,7 +39,7 @@ const grepInvert = tier === 'standard' ? /@extended\b/ : undefined
 // The specs share one installation and change its settings and plugins, so
 // they run one at a time. Every test carries one subsystem tag from
 // scripts/test/groups.json; slower or extra-infrastructure specs also carry
-// @extended (plus @services, @multi-worker, @canvas, @chaos, or @internet).
+// @extended (plus @services, @multi-worker, @canvas, @zitadel, @chaos, or @internet).
 export default defineConfig({
   testDir: './specs',
   // The accounts of accounts.yaml, for the specs that sign in as one of them.
