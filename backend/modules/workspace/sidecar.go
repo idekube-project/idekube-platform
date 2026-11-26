@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
@@ -135,4 +136,9 @@ func (s *Workspaces) NudgeRevisions(q db.DBTX) {
 		return
 	}
 	publish(context.Background())
+}
+
+func (s *Workspaces) nudgeSidecars(context.Context, events.Event) error {
+	s.NudgeRevisions(nil)
+	return nil
 }

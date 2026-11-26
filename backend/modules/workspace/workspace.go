@@ -133,8 +133,21 @@ func (s *Workspaces) Module() *module.Module {
 		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach", "workspace.set_idle_limits"},
 		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
-		Handlers:   []events.Handler{{On: "volume.lost", Run: s.volumeLost}, {On: "volume.unshared", Run: s.volumeUnshared}},
-		Routes:     s.routes,
+		Handlers: []events.Handler{
+			{On: "volume.lost", Run: s.volumeLost},
+			{On: "volume.unshared", Run: s.volumeUnshared},
+			// Database triggers on ssh_keys, users.status and team_members raise
+			// workspaces.config_revision; wake agent sessions so sidecars pick up
+			// the change immediately rather than waiting for the fallback poll.
+			{On: "user.ssh_key_add", Run: s.nudgeSidecars},
+			{On: "user.ssh_key_delete", Run: s.nudgeSidecars},
+			{On: "user.update", Run: s.nudgeSidecars},
+			{On: "team.member_add", Run: s.nudgeSidecars},
+			{On: "team.member_update", Run: s.nudgeSidecars},
+			{On: "team.member_remove", Run: s.nudgeSidecars},
+			{On: "team.invitation_accept", Run: s.nudgeSidecars},
+		},
+		Routes: s.routes,
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			cfg := Section.Of(s.d.Settings)
 			return Public{IdleTimeoutS: cfg.IdleTimeoutS, BandwidthMbps: cfg.BandwidthMbps}, nil

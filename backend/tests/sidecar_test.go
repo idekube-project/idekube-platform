@@ -116,10 +116,20 @@ func TestWorkspaces_SidecarFollowsChangesWhileRunning(t *testing.T) {
 	expect(t, own.status, http.StatusOK, own.body)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 	e.confirm(alice, "alice-password")
-	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key}).status, http.StatusCreated)
+	addedKey := e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": key})
+	expect(t, addedKey.status, http.StatusCreated)
+	e.work()
+	e.eventually("the added SSH key reaches the sidecar", func() bool {
+		return strings.Contains(read("ssh/authorized_keys"), key)
+	})
 	cfg := e.sidecar(mustUUID(t, remote.id), id)
 	expect(t, cfg.Env["HF_TOKEN"], "hf_own")
 	expect(t, cfg.AuthorizedKeys, key+"\n")
+	expect(t, e.DELETE("/v1/users/me/ssh-keys/"+addedKey.get("id").(string), alice).status, http.StatusNoContent)
+	e.work()
+	e.eventually("the deleted SSH key leaves the sidecar", func() bool {
+		return !strings.Contains(read("ssh/authorized_keys"), key)
+	})
 
 	// Only the workspace's worker may ask, with its token.
 	if _, err := ask[*workerv1.SidecarConfig](e, e.ctx, e.local, &workerv1.Sidecar{Workspace: id, AccessToken: token}); err == nil {
