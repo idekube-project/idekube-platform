@@ -135,12 +135,8 @@ func (c *Canvas) keep(ctx context.Context, q db.DBTX, user, p uuid.UUID, token *
 	})
 }
 
-const (
-	// How long a replica holds the Valkey lock while refreshing one token.
-	refreshLockTTL  = 35 * time.Second
-	refreshWaitStep = 100 * time.Millisecond
-	refreshWaitMax  = 10 * time.Second
-)
+// How long a replica holds the Valkey lock while refreshing one token.
+const refreshLockTTL = 35 * time.Second
 
 var releaseRefreshLock = valkey.NewLuaScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -213,9 +209,7 @@ func (c *Canvas) refreshToken(ctx context.Context, user uuid.UUID, p store.Canva
 	if err != nil {
 		return "", err
 	}
-	if release != nil {
-		defer release()
-	}
+	defer release()
 
 	row, access, err := c.readToken(ctx, user, p)
 	if err != nil {
@@ -267,43 +261,29 @@ func (c *Canvas) refreshToken(ctx context.Context, user uuid.UUID, p store.Canva
 	return savedAccess, err
 }
 
-// acquireRefreshLock coordinates refreshes of the same (user, platform) token
-// across replicas. When another replica holds the lock, it waits briefly for
-// a fresh token to appear in the database before retrying.
+// acquireRefreshLock keeps a one-time refresh token from being spent by two replicas.
 func (c *Canvas) acquireRefreshLock(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (func(), error) {
+	unavailable := apierr.New(http.StatusServiceUnavailable, "unavailable", "the LMS token refresh cannot be coordinated; try again")
+	unavailable.RetryAfter = 1
 	if c.d.Bus == nil {
-		return nil, nil
+		return nil, unavailable
 	}
 	lockKey := c.refreshLockKey(user, p.ID)
 	owner := security.Token(16)
-	deadline := time.Now().Add(refreshWaitMax)
-	for {
-		err := c.d.Bus.Client.Do(ctx, c.d.Bus.Client.B().Set().Key(lockKey).Value(owner).Nx().Px(refreshLockTTL).Build()).Error()
-		if err == nil {
-			return func() {
-				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-				defer cancel()
-				_ = releaseRefreshLock.Exec(rctx, c.d.Bus.Client, []string{lockKey}, []string{owner}).Error()
-			}, nil
-		}
-		if !valkey.IsValkeyNil(err) {
+	err := c.d.Bus.Client.Do(ctx, c.d.Bus.Client.B().Set().Key(lockKey).Value(owner).Nx().Px(refreshLockTTL).Build()).Error()
+	if err != nil {
+		if valkey.IsValkeyNil(err) {
+			unavailable.Message = "the LMS token is being refreshed; try again"
+		} else {
 			logging.For("canvas").WarnContext(ctx, "refresh lock unavailable", "user", user, "platform", p.ID, "error", err)
-			return nil, nil
 		}
-		if row, _, readErr := c.readToken(ctx, user, p); readErr == nil && tokenFresh(row) {
-			return nil, nil
-		}
-		if time.Now().After(deadline) {
-			return nil, nil
-		}
-		timer := time.NewTimer(refreshWaitStep)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
+		return nil, unavailable
 	}
+	return func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = releaseRefreshLock.Exec(rctx, c.d.Bus.Client, []string{lockKey}, []string{owner}).Error()
+	}, nil
 }
 
 // File is a course file a teacher may give an activity.

@@ -387,6 +387,9 @@ func seedTeacherAndCourse(t *testing.T, pool *pgxpool.Pool, signer *security.Sig
 }
 
 func TestListCanvasFilesReleasesDBBeforeHTTP(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	infra := setupTestInfra(t, 1)
 	signer := security.NewSigner("test-secret")
 
@@ -455,6 +458,9 @@ func TestListCanvasFilesReleasesDBBeforeHTTP(t *testing.T) {
 }
 
 func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	infra := setupTestInfra(t, 1)
 	signer := security.NewSigner("test-secret")
 
@@ -464,7 +470,7 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 	var acquiredDuringOAuth atomic.Int32
 	var pingFailedDuringOAuth atomic.Bool
 	var oauthGate chan struct{}
-	var oauthEntered chan struct{}
+	var oauthEntered func()
 	var nextAccess, nextRefresh string
 	var nextExpiresIn int
 
@@ -487,7 +493,7 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 		spent[token] = true
 		mu.Unlock()
 		if entered != nil {
-			close(entered)
+			entered()
 		}
 		if gate != nil {
 			<-gate
@@ -573,23 +579,35 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save expiring token: %v", err)
 	}
+	peerGate := make(chan struct{})
+	releasePeer := sync.OnceFunc(func() { close(peerGate) })
+	defer releasePeer()
+	peerEntered := make(chan struct{})
 	mu.Lock()
 	nextAccess, nextRefresh, nextExpiresIn = "access-3", "r3", 3600
+	oauthGate, oauthEntered = peerGate, sync.OnceFunc(func() { close(peerEntered) })
 	mu.Unlock()
 
-	var wg2 sync.WaitGroup
-	res := make([]string, 2)
-	resErr := make([]error, 2)
-	for i, replica := range []*Canvas{c1, c2} {
-		wg2.Go(func() {
-			res[i], resErr[i] = replica.token(t.Context(), userID, p)
-		})
-	}
-	wg2.Wait()
-	for i := range 2 {
-		if resErr[i] != nil || res[i] != "access-3" {
-			t.Fatalf("replica %d got (%q, %v), want (access-3, nil)", i, res[i], resErr[i])
+	peerDone := make(chan error, 1)
+	go func() {
+		token, err := c1.token(t.Context(), userID, p)
+		if err == nil && token != "access-3" {
+			err = fmt.Errorf("token = %q, want access-3", token)
 		}
+		peerDone <- err
+	}()
+	<-peerEntered
+	_, err = c2.token(t.Context(), userID, p)
+	busy, ok := errors.AsType[*apierr.Error](err)
+	if !ok || busy.Status != http.StatusServiceUnavailable || busy.RetryAfter == 0 || apierr.NewErrors().Classify(err).Permanent {
+		t.Fatalf("concurrent replica should receive a retryable refusal, got %v", err)
+	}
+	releasePeer()
+	if err := <-peerDone; err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c2.token(t.Context(), userID, p); err != nil || token != "access-3" {
+		t.Fatalf("peer did not reuse the completed refresh: token = %q, err = %v", token, err)
 	}
 	if refreshes.Load() != 2 {
 		t.Errorf("cross-replica refreshes total = %d, want 2", refreshes.Load())
@@ -605,7 +623,7 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 	gate := make(chan struct{})
 	entered := make(chan struct{})
 	mu.Lock()
-	oauthGate, oauthEntered = gate, entered
+	oauthGate, oauthEntered = gate, sync.OnceFunc(func() { close(entered) })
 	nextAccess, nextRefresh, nextExpiresIn = "stale-access", "r-stale", 1800
 	mu.Unlock()
 
@@ -641,7 +659,59 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 	}
 }
 
+func TestTokenRefreshRequiresDistributedLock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	for _, state := range []string{"held", "unavailable", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			infra := setupTestInfra(t, 1)
+			signer := security.NewSigner("test-secret")
+			var refreshes atomic.Int32
+			lms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				refreshes.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"access_token":"renewed","refresh_token":"next","token_type":"Bearer","expires_in":3600}`)
+			}))
+			defer lms.Close()
+			userID, p, _ := seedTeacherAndCourse(t, infra.pool, signer, lms.URL, lms.URL+"/jwks")
+			expired := time.Now().Add(-time.Minute)
+			if err := store.New(infra.pool).SaveToken(t.Context(), store.SaveTokenParams{
+				UserID: userID, PlatformID: p.ID, AccessToken: signer.Seal([]byte("old")),
+				RefreshToken: signer.Seal([]byte("one-time")), ExpiresAt: &expired,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			c := newTestCanvas(t, &module.Deps{
+				Pool: infra.pool, Bus: infra.bus, Signer: signer, Settings: newTestSettings(t, nil, ""),
+			})
+			switch state {
+			case "held":
+				if err := infra.bus.Client.Do(t.Context(), infra.bus.Client.B().Set().
+					Key(c.refreshLockKey(userID, p.ID)).Value("peer").Px(refreshLockTTL).Build()).Error(); err != nil {
+					t.Fatal(err)
+				}
+			case "unavailable":
+				infra.bus.Client.Close()
+			case "missing":
+				c.d.Bus = nil
+			}
+			_, err := c.refreshToken(t.Context(), userID, p)
+			failure, ok := errors.AsType[*apierr.Error](err)
+			if !ok || failure.Status != http.StatusServiceUnavailable || failure.RetryAfter == 0 || apierr.NewErrors().Classify(err).Permanent {
+				t.Fatalf("expected a retryable refusal without a lock, got %v", err)
+			}
+			if got := refreshes.Load(); got != 0 {
+				t.Fatalf("spent a refresh token without holding the lock: %d requests", got)
+			}
+		})
+	}
+}
+
 func TestTakeOldBundleDeleteFailureIsNonFatal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	infra := setupTestInfra(t, 2)
 	signer := security.NewSigner("test-secret")
 
@@ -719,6 +789,9 @@ object_storage:
 }
 
 func TestPlatformDeleteAndUpsertPruneVerifiers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
 	infra := setupTestInfra(t, 2)
 	signer := security.NewSigner("test-secret")
 	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
