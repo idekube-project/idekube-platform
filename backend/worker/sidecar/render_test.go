@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -273,5 +276,124 @@ func TestFetchRetriesTransientErrors(t *testing.T) {
 	}
 	if got := attempts.Load(); got != 2 {
 		t.Errorf("attempts = %d, want 2", got)
+	}
+}
+
+func TestLiveProvisionClonesAddedRepoAndKeepsRemovedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	makeOrigin := func(content string) string {
+		dir := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.CommandContext(t.Context(), "git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		runGit("init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(dir, "README"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".")
+		runGit("commit", "-q", "-m", "init")
+		return dir
+	}
+
+	originA, originB := makeOrigin("from-a\n"), makeOrigin("from-b\n")
+	runDir, stateDir, home := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, sub := range []string{"ssh", "git"} {
+		if err := os.MkdirAll(filepath.Join(runDir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := write(filepath.Join(runDir, "run-tasks.sh"), RunTasks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Options{Dir: runDir, TasksDir: stateDir, Log: slog.New(slog.DiscardHandler)})
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision: 1,
+		Provision: []*workerv1.Provision{
+			{Id: "git-repo-a", Dir: "repo-a", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: originA, Ref: "main"}}},
+		},
+		Tasks: []*workerv1.Task{
+			{Name: "once", Command: "echo ran >> $HOME/task_runs"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(runDir, "run-tasks.sh"))
+	cmd.Dir = home
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + os.Getenv("PATH"),
+		"IDEKUBE_RUN_DIR=" + runDir,
+		"IDEKUBE_TASKS_DIR=" + stateDir,
+		"IDEKUBE_POLL_INTERVAL=0.1",
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+	})
+
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if cond() {
+				return
+			}
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	waitFor("repo-a clone and task", func() bool {
+		_, errA := os.Stat(filepath.Join(stateDir, "git-repo-a.exit"))
+		_, errT := os.Stat(filepath.Join(stateDir, "once.exit"))
+		return errA == nil && errT == nil
+	})
+	if raw, _ := os.ReadFile(filepath.Join(home, "repo-a/README")); string(raw) != "from-a\n" {
+		t.Fatalf("repo-a README = %q, want from-a", raw)
+	}
+	// Simulate user edits inside repo-a before removing it from workspace config.
+	if err := os.WriteFile(filepath.Join(home, "repo-a/README"), []byte("user-work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revision 2: remove repo-a and add repo-b while workspace is running.
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision: 2,
+		Provision: []*workerv1.Provision{
+			{Id: "git-repo-b", Dir: "repo-b", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: originB, Ref: "main"}}},
+		},
+		Tasks: []*workerv1.Task{
+			{Name: "once", Command: "echo ran >> $HOME/task_runs"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor("repo-b live clone", func() bool {
+		raw, err := os.ReadFile(filepath.Join(stateDir, "git-repo-b.exit"))
+		return err == nil && strings.TrimSpace(string(raw)) == "0"
+	})
+
+	// repo-b was cloned live.
+	if raw, _ := os.ReadFile(filepath.Join(home, "repo-b/README")); string(raw) != "from-b\n" {
+		t.Fatalf("repo-b README = %q, want from-b", raw)
+	}
+	// repo-a files on disk were NOT deleted or overwritten.
+	if raw, _ := os.ReadFile(filepath.Join(home, "repo-a/README")); string(raw) != "user-work\n" {
+		t.Fatalf("removed repo-a README = %q, want user-work preserved on disk", raw)
+	}
+	// Template task did NOT re-run on revision bump.
+	if runs, _ := os.ReadFile(filepath.Join(home, "task_runs")); strings.Count(string(runs), "ran") != 1 {
+		t.Fatalf("template task ran %d times, want 1", strings.Count(string(runs), "ran"))
 	}
 }

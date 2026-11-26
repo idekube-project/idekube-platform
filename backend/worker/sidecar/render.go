@@ -100,27 +100,12 @@ func Supervisor(env map[string]string, upTo43 bool) (section string, left []stri
 	return "[supervisord]\nenvironment=" + strings.Join(pairs, ",") + "\n", left
 }
 
-// Tasks is the script supervisord runs as the user to put files in place,
-// one step after the other, then run the template's tasks, each in the
-// background: its init once per home, then its command. Each step and task
-// leaves its output in <name>.log and, once done, its status in <name>.exit.
-// Steps that fetch ask the agent at agent, as the workspace with its token.
-func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task, agent, workspace string) string {
-	if len(provision) == 0 && len(tasks) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, `#!/bin/bash
-# The workspace's tasks, written by the IDEKube sidecar.
-agent=%s
-workspace=%s
-`, quote(agent), quote(workspace))
-	b.WriteString(`state=/run/idekube-tasks
-inited=$HOME/.cache/idekube/tasks
-mkdir -p "$inited"
+const provisionFunctions = `state=${IDEKUBE_TASKS_DIR:-/run/idekube-tasks}
 # Logs are appended to, so that the sidecar may rotate them under a task.
 # A step fetches into a sibling of its directory and moves it in place, so
 # that a directory that exists is done and a failed step leaves none.
+# Removing a step from the configuration stops syncing it and never deletes
+# existing files on disk.
 provision() {
     local id=$1 dir=$2
     shift 2
@@ -129,6 +114,7 @@ provision() {
         echo 0 > "$state/$id.exit"
         return
     fi
+    rm -f "$state/$id.exit"
     (
         set -eo pipefail
         mkdir -p "$(dirname "$dir")"
@@ -151,6 +137,56 @@ fetch_blob() {
     mkdir -p "$2"
     curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 --retry-delay 2 "$url" | tar -xz -C "$2"
 }
+`
+
+func writeProvisionCalls(b *strings.Builder, provision []*workerv1.Provision) {
+	for _, p := range provision {
+		switch source := p.Source.(type) {
+		case *workerv1.Provision_Git:
+			fmt.Fprintf(b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(source.Git.Url), quote(source.Git.Ref))
+		case *workerv1.Provision_Fetch:
+			fmt.Fprintf(b, "provision %s %s fetch_blob %s\n", quote(p.Id), quote(p.Dir), quote(source.Fetch.Blob))
+		}
+	}
+}
+
+// Provision is the script run at startup and whenever the sidecar revision
+// changes to clone new repositories or fetch blobs into the workspace's home.
+// Steps whose target directory already exists are skipped, and steps removed
+// from the list leave existing files on disk untouched.
+func Provision(provision []*workerv1.Provision, agent, workspace string) string {
+	if len(provision) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `#!/bin/bash
+# The workspace's provisioning steps, written by the IDEKube sidecar.
+agent=%s
+workspace=%s
+`, quote(agent), quote(workspace))
+	b.WriteString(provisionFunctions)
+	writeProvisionCalls(&b, provision)
+	return b.String()
+}
+
+// Tasks is the script supervisord runs as the user to put files in place,
+// one step after the other, then run the template's tasks, each in the
+// background: its init once per home, then its command. Each step and task
+// leaves its output in <name>.log and, once done, its status in <name>.exit.
+// Steps that fetch ask the agent at agent, as the workspace with its token.
+func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task, agent, workspace string) string {
+	if len(provision) == 0 && len(tasks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `#!/bin/bash
+# The workspace's tasks, written by the IDEKube sidecar.
+agent=%s
+workspace=%s
+`, quote(agent), quote(workspace))
+	b.WriteString(provisionFunctions)
+	b.WriteString(`inited=$HOME/.cache/idekube/tasks
+mkdir -p "$inited"
 task() {
     local name=$1 init=$2 command=$3
     (
@@ -165,13 +201,10 @@ task() {
     echo $? > "$state/$name.exit"
 }
 `)
-	for _, p := range provision {
-		switch source := p.Source.(type) {
-		case *workerv1.Provision_Git:
-			fmt.Fprintf(&b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(source.Git.Url), quote(source.Git.Ref))
-		case *workerv1.Provision_Fetch:
-			fmt.Fprintf(&b, "provision %s %s fetch_blob %s\n", quote(p.Id), quote(p.Dir), quote(source.Fetch.Blob))
-		}
+	if len(provision) > 0 {
+		b.WriteString("if [ -z \"${IDEKUBE_SKIP_PROVISION:-}\" ]; then\n")
+		writeProvisionCalls(&b, provision)
+		b.WriteString("fi\n")
 	}
 	for _, t := range tasks {
 		fmt.Fprintf(&b, "task %s %s %s &\n", quote(t.Name), quote(t.Init), quote(t.Command))

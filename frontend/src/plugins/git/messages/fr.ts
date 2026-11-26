@@ -29,7 +29,15 @@ export default {
   ref: 'Branche ou étiquette',
   dir: 'Répertoire',
   addByURL: 'Ajouter par URL',
+  addRepository: 'Ajouter un dépôt',
+  noRepositories: 'Aucun dépôt ajouté.',
+  repositoryAdded: 'Dépôt ajouté.',
+  repositoryRemoved: 'Dépôt retiré. Les fichiers sur le disque sont conservés.',
   clonedOnce: 'Cloné au premier démarrage ; ce qui a changé depuis est conservé.',
+  liveCloneHint:
+    'Les nouveaux dépôts sont clonés dans un espace en marche sans le redémarrer ; les répertoires existants sont conservés.',
+  removeKeepsFiles:
+    'Retirer un dépôt arrête seulement sa synchronisation et conserve tous les fichiers sur le disque.',
   hostsTitle: 'Hébergeur Git',
   kind: 'Type',
   kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
@@ -77,7 +85,11 @@ export default {
     provider_failed: 'L’hôte Git n’a pas répondu comme prévu. Réessayez plus tard.',
     not_listable: 'Seuls les comptes connectés via un fournisseur listent leurs dépôts.',
   },
-  audit: { connect: 'Compte Git connecté', disconnect: 'Compte Git déconnecté' },
+  audit: {
+    connect: 'Compte Git connecté',
+    disconnect: 'Compte Git déconnecté',
+    repositories_update: 'Dépôts Git d’un espace mis à jour',
+  },
   settings: {
     sections: {
       git: 'Git',

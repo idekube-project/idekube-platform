@@ -2857,6 +2857,23 @@ export interface paths {
         patch: operations["update_workspace"];
         trace?: never;
     };
+    "/v1/workspaces/{workspace_id}/git/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Replace the user-added repositories a workspace clones. New repositories clone into a running workspace without restarting it; removed repositories stop syncing and their files stay on disk. */
+        put: operations["set_workspace_git_repositories"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workspaces/{workspace_id}/mounts": {
         parameters: {
             query?: never;
@@ -3218,7 +3235,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_update" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_update" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -3265,6 +3282,13 @@ export interface components {
             problems: components["schemas"]["Problem"][];
             /** @description The template as it reads, absent when it has errors. */
             spec?: components["schemas"]["Spec"];
+        };
+        Clone: {
+            /** @description Where in the home directory; empty takes the repository's name. */
+            dir?: string;
+            /** @description A branch or tag; empty takes the default branch. */
+            ref?: string;
+            url: string;
         };
         ClusterCreate: {
             accelerator?: string;
@@ -3525,6 +3549,9 @@ export interface components {
             team_id: string | null;
             /** @description Shared teams the teacher administers and may bind to the course. */
             teams: components["schemas"]["CourseTeamOption"][];
+        };
+        Described: {
+            repositories: components["schemas"]["Clone"][];
         };
         DeviceApprove: {
             /** Format: int64 */
@@ -4511,6 +4538,10 @@ export interface components {
         };
         RefreshRequest: {
             refresh_token: string;
+        };
+        RepositoriesUpdate: {
+            /** @description Repositories to clone besides the template's; removing one stops syncing it without deleting files on disk. */
+            repositories: components["schemas"]["Clone"][];
         };
         Repository: {
             /** @description e.g. owner/project. */
@@ -14943,6 +14974,50 @@ export interface operations {
             };
         };
     };
+    set_workspace_git_repositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoriesUpdate"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Described"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     set_workspace_mounts: {
         parameters: {
             query?: never;
@@ -15424,7 +15499,7 @@ export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];

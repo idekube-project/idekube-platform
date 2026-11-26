@@ -35,6 +35,15 @@ func (q *Queries) AddRepository(ctx context.Context, arg AddRepositoryParams) er
 	return err
 }
 
+const clearRepositories = `-- name: ClearRepositories :exec
+DELETE FROM git_repositories WHERE workspace_id = $1
+`
+
+func (q *Queries) ClearRepositories(ctx context.Context, workspaceID string) error {
+	_, err := q.db.Exec(ctx, clearRepositories, workspaceID)
+	return err
+}
+
 const deleteAccount = `-- name: DeleteAccount :one
 DELETE FROM git_accounts WHERE id = $1 AND user_id = $2 RETURNING host
 `

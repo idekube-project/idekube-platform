@@ -744,6 +744,7 @@
           "cluster.update",
           "git.connect",
           "git.disconnect",
+          "git.repositories_update",
           "job.cancel",
           "job.create",
           "job.retry",
@@ -1013,6 +1014,35 @@
         },
         "required": [
           "problems"
+        ],
+        "type": "object"
+      },
+      "Clone": {
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "description": "Where in the home directory; empty takes the repository's name.",
+            "maxLength": 255,
+            "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+            "patternDescription": "a relative path",
+            "type": "string"
+          },
+          "ref": {
+            "description": "A branch or tag; empty takes the default branch.",
+            "maxLength": 255,
+            "pattern": "^[^\\s~^:?*\\[\\\\]*$",
+            "patternDescription": "a branch or tag",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 512,
+            "pattern": "^https?://\\S+$",
+            "patternDescription": "an http(s) URL",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
         ],
         "type": "object"
       },
@@ -1763,6 +1793,21 @@
           "files",
           "team_id",
           "teams"
+        ],
+        "type": "object"
+      },
+      "Described": {
+        "additionalProperties": false,
+        "properties": {
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/Clone"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "repositories"
         ],
         "type": "object"
       },
@@ -4935,6 +4980,23 @@
         },
         "required": [
           "refresh_token"
+        ],
+        "type": "object"
+      },
+      "RepositoriesUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "repositories": {
+            "description": "Repositories to clone besides the template's; removing one stops syncing it without deleting files on disk.",
+            "items": {
+              "$ref": "#/components/schemas/Clone"
+            },
+            "maxItems": 8,
+            "type": "array"
+          }
+        },
+        "required": [
+          "repositories"
         ],
         "type": "object"
       },
@@ -20728,6 +20790,67 @@
         },
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspace_id}/git/repositories": {
+      "put": {
+        "description": "Replace the user-added repositories a workspace clones. New repositories clone into a running workspace without restarting it; removed repositories stop syncing and their files stay on disk.",
+        "operationId": "set_workspace_git_repositories",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepositoriesUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Described"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "git"
         ]
       }
     },

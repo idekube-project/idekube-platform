@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
@@ -61,6 +62,43 @@ func checked(clones []Clone, room int) []template.Problem {
 	return problems
 }
 
+// validateUserRepositories checks user-provided repositories against both
+// themselves and the workspace's template repositories, enforcing maxRepositories
+// across the combined set and rejecting colliding target directories.
+func validateUserRepositories(spec json.RawMessage, userRepos []Clone, fieldPrefix string) error {
+	var tplRepos []Clone
+	if len(spec) > 0 {
+		var err error
+		tplRepos, _, err = template.Extract[[]Clone](spec, "git")
+		if err != nil {
+			return err
+		}
+	}
+	room := max(0, maxRepositories-len(tplRepos))
+	if problems := checked(userRepos, room); len(problems) > 0 {
+		p := problems[0]
+		if p.Path == "" {
+			return apierr.Invalid("%s: %s", fieldPrefix, p.Message)
+		}
+		return apierr.Invalid("%s.%s: %s", fieldPrefix, p.Path, p.Message)
+	}
+	tplSteps := make(map[string]bool, len(tplRepos))
+	for _, c := range tplRepos {
+		tplSteps[c.step()] = true
+	}
+	for i, c := range userRepos {
+		if tplSteps[c.step()] {
+			return apierr.Invalid("%s.%d.dir: another repository goes to %s", fieldPrefix, i, c.dir())
+		}
+	}
+	return nil
+}
+
+// RepositoriesUpdate replaces the user-added repositories cloned into a workspace.
+type RepositoriesUpdate struct {
+	Repositories []Clone `json:"repositories" maxItems:"8" doc:"Repositories to clone besides the template's; removing one stops syncing it without deleting files on disk."`
+}
+
 // field is `git:` in templates: the repositories every workspace clones.
 var field = template.Field(Name, "git", func(clones []Clone) []template.Problem {
 	return checked(clones, maxRepositories)
@@ -74,14 +112,11 @@ type Asked struct {
 func (g *Git) contribution() workspace.Contribution {
 	return workspace.Extend(workspace.Contribution{Plugin: Name, Provision: g.served}, workspace.Extension[Asked, Described]{
 		Key: "git",
-		Admit: func(_ context.Context, _ *db.Tx, _ *workspace.Admission, asked *Asked) error {
+		Admit: func(_ context.Context, _ *db.Tx, a *workspace.Admission, asked *Asked) error {
 			if asked == nil {
 				return nil
 			}
-			if problems := checked(asked.Repositories, maxRepositories); len(problems) > 0 {
-				return apierr.Invalid("extensions.git.repositories.%s: %s", problems[0].Path, problems[0].Message)
-			}
-			return nil
+			return validateUserRepositories(a.Spec, asked.Repositories, "extensions.git.repositories")
 		},
 		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *Asked) error {
 			if asked == nil {

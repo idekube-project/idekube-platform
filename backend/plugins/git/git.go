@@ -49,7 +49,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 	p.Workspaces.Contribute(g.contribution())
 	return &module.Module{
 		Name:    Name,
-		Actions: []string{"git.connect", "git.disconnect"},
+		Actions: []string{"git.connect", "git.disconnect", "git.repositories_update"},
 		Plugin: &plugin.Info{
 			Title:       "Git",
 			Description: "Clones repositories into workspaces and lets git use people's accounts on GitHub, GitLab, Gitea and other hosts.",

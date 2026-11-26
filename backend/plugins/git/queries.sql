@@ -36,5 +36,8 @@ UPDATE git_accounts SET access_token = $2, refresh_token = $3, expires_at = $4 W
 -- name: AddRepository :exec
 INSERT INTO git_repositories (workspace_id, position, url, ref, dir) VALUES ($1, $2, $3, $4, $5);
 
+-- name: ClearRepositories :exec
+DELETE FROM git_repositories WHERE workspace_id = $1;
+
 -- name: ListRepositories :many
 SELECT * FROM git_repositories WHERE workspace_id = ANY(@ids::varchar[]) ORDER BY workspace_id, position;

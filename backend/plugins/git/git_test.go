@@ -42,6 +42,38 @@ func TestCloneValidationRejectsInvalidURLAndDuplicateDirs(t *testing.T) {
 	}
 }
 
+func TestValidateUserRepositoriesCountsTemplateAndRejectsCollisions(t *testing.T) {
+	spec := json.RawMessage(`{"git":[{"url":"https://x/starter.git"},{"url":"https://x/docs.git","dir":"guides"}]}`)
+
+	// Within combined limit (2 template + 6 user = 8) passes.
+	six := make([]Clone, 6)
+	for i := range six {
+		six[i] = Clone{URL: fmt.Sprintf("https://x/r%d.git", i)}
+	}
+	if err := validateUserRepositories(spec, six, "repositories"); err != nil {
+		t.Fatalf("6 user + 2 template should pass: %v", err)
+	}
+
+	// Exceeding combined limit (2 template + 7 user = 9) fails.
+	seven := append(six, Clone{URL: "https://x/r6.git"})
+	if err := validateUserRepositories(spec, seven, "repositories"); err == nil {
+		t.Fatal("7 user + 2 template should fail maxRepositories")
+	}
+
+	// Colliding with a template repo target directory fails.
+	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/starter.git"}}, "repositories"); err == nil {
+		t.Fatal("colliding with template default dir should fail")
+	}
+	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/other.git", Dir: "guides"}}, "repositories"); err == nil {
+		t.Fatal("colliding with template explicit dir should fail")
+	}
+
+	// Clearing all user repos always succeeds.
+	if err := validateUserRepositories(spec, nil, "repositories"); err != nil {
+		t.Fatalf("clearing user repos failed: %v", err)
+	}
+}
+
 func TestHostOf(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://GitHub.com/org/repo": "https://github.com",

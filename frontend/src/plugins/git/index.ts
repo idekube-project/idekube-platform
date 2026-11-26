@@ -15,6 +15,7 @@ export default defineModule({
   settings: { page: 'git' },
   slots: {
     'workspace.form': defineAsyncComponent(() => import('./RepositoriesField.vue')),
+    'workspace.edit': defineAsyncComponent(() => import('./Repositories.vue')),
     'workspace.detail': defineAsyncComponent(() => import('./Repositories.vue')),
   },
   profileTabs: [{ value: 'git', component: defineAsyncComponent(() => import('./Accounts.vue')) }],

@@ -27,7 +27,13 @@ export default {
   ref: '分支或标签',
   dir: '目录',
   addByURL: '按地址添加',
+  addRepository: '添加仓库',
+  noRepositories: '尚未添加仓库。',
+  repositoryAdded: '仓库已添加。',
+  repositoryRemoved: '仓库已移除，磁盘上的现有文件已保留。',
   clonedOnce: '在工作空间第一次启动时克隆；之后的改动会保留。',
+  liveCloneHint: '新添加的仓库会直接克隆到运行中的工作空间，无需重启；已有目录会保持不变。',
+  removeKeepsFiles: '移除仓库只会停止同步，不会删除磁盘上的任何文件。',
   hostsTitle: 'Git 平台',
   kind: '类型',
   kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
@@ -71,7 +77,11 @@ export default {
     provider_failed: 'Git 主机没有按预期应答，请稍后再试。',
     not_listable: '只有通过平台连接的账号才能列出仓库。',
   },
-  audit: { connect: '连接 Git 账号', disconnect: '断开 Git 账号' },
+  audit: {
+    connect: '连接 Git 账号',
+    disconnect: '断开 Git 账号',
+    repositories_update: '更新工作空间 Git 仓库',
+  },
   settings: {
     sections: {
       git: 'Git',

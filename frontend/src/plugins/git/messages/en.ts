@@ -29,7 +29,14 @@ export default {
   ref: 'Branch or tag',
   dir: 'Directory',
   addByURL: 'Add by URL',
+  addRepository: 'Add repository',
+  noRepositories: 'No repositories added.',
+  repositoryAdded: 'Repository added.',
+  repositoryRemoved: 'Repository removed. Existing files on disk were kept.',
   clonedOnce: 'Cloned when the workspace first started; what changed since stays.',
+  liveCloneHint:
+    'New repositories clone into a running workspace without restarting it; existing directories are kept.',
+  removeKeepsFiles: 'Removing a repository only stops syncing it and keeps all files on disk.',
   hostsTitle: 'Git host',
   kind: 'Kind',
   kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
@@ -77,7 +84,11 @@ export default {
     provider_failed: 'The Git host did not answer as expected. Try again later.',
     not_listable: 'Only accounts connected through a provider list their repositories.',
   },
-  audit: { connect: 'Connected a Git account', disconnect: 'Disconnected a Git account' },
+  audit: {
+    connect: 'Connected a Git account',
+    disconnect: 'Disconnected a Git account',
+    repositories_update: 'Updated workspace Git repositories',
+  },
   settings: {
     sections: {
       git: 'Git',

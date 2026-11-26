@@ -14,6 +14,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -189,6 +190,44 @@ func (g *Git) routes(a *api.API) {
 				found = []Repository{}
 			}
 			return api.Reply(found), nil
+		})
+
+	setRepos := op(http.MethodPut, "/v1/workspaces/{workspace_id}/git/repositories", "set_workspace_git_repositories")
+	setRepos.Description = "Replace the user-added repositories a workspace clones. New repositories clone into a running workspace without restarting it; removed repositories stop syncing and their files stay on disk."
+	api.Register(a, setRepos, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkspaceID string `path:"workspace_id"`
+			Body        RepositoriesUpdate
+		},
+		) (*api.Body[Described], error) {
+			ws, err := g.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateUserRepositories(ws.Workspace.Spec, in.Body.Repositories, "repositories"); err != nil {
+				return nil, err
+			}
+			q := store.New(r.Tx)
+			if err := q.ClearRepositories(ctx, ws.Workspace.ID); err != nil {
+				return nil, err
+			}
+			out := make([]Clone, 0, len(in.Body.Repositories))
+			for i, c := range in.Body.Repositories {
+				if err := q.AddRepository(ctx, store.AddRepositoryParams{
+					WorkspaceID: ws.Workspace.ID, Position: int32(i), URL: c.URL, Ref: c.Ref, Dir: c.Dir,
+				}); err != nil {
+					return nil, err
+				}
+				out = append(out, c)
+			}
+			if err := g.workspaces.Reconfigure(ctx, r.Tx, []string{ws.Workspace.ID}); err != nil {
+				return nil, err
+			}
+			if err := g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.repositories_update", ws.Workspace.ID,
+				audit.Detail{"name": ws.Workspace.Name, "count": len(out)}); err != nil {
+				return nil, err
+			}
+			return api.Reply(Described{Repositories: out}), nil
 		})
 }
 

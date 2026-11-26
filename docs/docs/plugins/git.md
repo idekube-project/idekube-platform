@@ -41,7 +41,7 @@ git:
     dir: course      # where in the home directory; the repository's name when left out
 ```
 
-When creating a workspace, people add up to eight repositories in all, picked from those their accounts reach or given by URL. Each is cloned into the home directory before the template's tasks run, one after the other, the first one to take a directory winning. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again at the next start. The workspace's details show whether each repository is cloned, and its tasks list each clone, named `git-<directory>`, with its output.
+When creating a workspace—or later from its details panel or edit page—people can add up to eight repositories in all (including the template's), picked from those their accounts reach or given by URL. Each is cloned into the home directory before the template's tasks run, one after the other, the first one to take a directory winning. Adding a repository to a running workspace clones it live without restarting the workspace or re-running template tasks; removing a repository stops syncing it and leaves all existing files on disk untouched. A clone happens once: it is done when its directory exists, and one that fails leaves nothing behind and is tried again on the next revision or start. The workspace's details and edit page show whether each repository is cloned, and its tasks list each clone, named `git-<directory>`, with its output. Updating a workspace's repositories is audited as `git.repositories_update`.
 
 In the workspace, git uses the credentials through a helper the platform installs; they follow what the person connects and removes without a restart.
 
