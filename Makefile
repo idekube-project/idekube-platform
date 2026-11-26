@@ -177,6 +177,11 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 	# Rolled out: earlier builds are no longer referenced, in the node or locally.
 	$(MINIKUBE) image ls | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r $(MINIKUBE) image rm
 	docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^$(REGISTRY)/idekube-platform-[a-z]+:dev-' | grep -v ':$(TAG)$$' | xargs -r docker rmi >/dev/null
+	$(if $(and $(DEV_WS_DOMAIN),$(DEV_TLS_SECRET)),@if kubectl --context $(PROFILE) -n $(NAMESPACE) get secret $(DEV_TLS_SECRET) >/dev/null 2>&1; then \
+		$(MAKE) PROFILE=$(PROFILE) NAMESPACE=$(NAMESPACE) minikube.zitadel; \
+	else \
+		echo "skipping Zitadel OIDC setup: secret $(DEV_TLS_SECRET) not found in $(NAMESPACE) (run make minikube.certs, then make minikube.zitadel)" >&2; \
+	fi)
 	@echo "open $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')  (admin / $$(kubectl --context $(PROFILE) -n $(NAMESPACE) get secret idekube -o jsonpath='{.data.admin-password}' | base64 -d))"
 
 minikube.accounts: ## Make the minikube installation hold the test accounts of e2e/accounts.yaml (every e2e run does too)
@@ -191,10 +196,12 @@ minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plug
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
 		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
 
-minikube.zitadel: ## Run a Zitadel OIDC provider at zitadel.DEV_WS_DOMAIN for @zitadel E2E specs (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
+minikube.zitadel: ## Run a Zitadel OIDC provider at zitadel.DEV_WS_DOMAIN and register it in auth settings (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/zitadel.sh up
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/zitadel.sh seed \
-		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/zitadel.json
+		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/zitadel.json.tmp \
+		&& mv e2e/zitadel.json.tmp e2e/zitadel.json \
+		|| { rm -f e2e/zitadel.json.tmp; exit 1; }
 
 minikube.worker: ## Run a second worker, in the minikube profile PROFILE-plain, for @multi-worker specs
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) REGISTRY=$(REGISTRY) scripts/cluster/worker.sh up

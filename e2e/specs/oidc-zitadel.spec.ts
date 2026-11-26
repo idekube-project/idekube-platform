@@ -7,6 +7,28 @@ import { baseURL } from '../lib/environment'
 import { expect, test, type Json } from '../lib/fixtures'
 import { authenticateAtZitadel, createZitadelUser, loadZitadel, providerConfig } from '../lib/zitadel'
 
+function upsertProvider(providers: Json[], entry: Record<string, unknown>): Record<string, unknown>[] {
+  let replaced = false
+  const next = providers.map((p: Json) => {
+    if (p.name !== entry.name) return p
+    replaced = true
+    return entry
+  })
+  return replaced ? next : [...next, entry]
+}
+
+function providerMatches(existing: Json | undefined, desired: Record<string, unknown>): boolean {
+  if (!existing) return false
+  return (
+    existing.display_name === desired.display_name &&
+    existing.issuer === desired.issuer &&
+    existing.client_id === desired.client_id &&
+    existing.auto_create === (desired.auto_create ?? true) &&
+    JSON.stringify(existing.scopes ?? []) === JSON.stringify(desired.scopes ?? ['openid', 'profile', 'email']) &&
+    JSON.stringify(existing.user_filter ?? {}) === JSON.stringify(desired.user_filter ?? {})
+  )
+}
+
 async function configureProvider(
   platform: {
     admin: { get: (path: string) => Promise<Json> }
@@ -14,9 +36,12 @@ async function configureProvider(
   },
   entry: Record<string, unknown>,
 ) {
-  const before = (await platform.admin.get('/v1/settings')).find((s: Json) => s.name === 'auth').value.providers
+  const before = (await platform.admin.get('/v1/settings')).find((s: Json) => s.name === 'auth').value
+    .providers as Json[]
+  const existing = before.find((p: Json) => p.name === entry.name)
+  if (providerMatches(existing, entry)) return
   await platform.settings('auth', {
-    providers: [...before.filter((p: Json) => p.name !== entry.name), entry],
+    providers: upsertProvider(before, entry),
   })
 }
 
@@ -26,6 +51,8 @@ test(
   async ({ platform, admin }) => {
     const seed = loadZitadel()
     await configureProvider(platform, providerConfig(seed))
+    const meta = await admin.get('/v1/meta')
+    expect(meta.auth.providers).toContainEqual({ name: 'zitadel', display_name: 'Zitadel' })
     const upstream = await createZitadelUser(platform, seed, { prefix: 'zlogin', roles: ['idekube-member'] })
 
     const signIn = async (): Promise<Page> => {

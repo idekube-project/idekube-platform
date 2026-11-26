@@ -88,7 +88,7 @@ Turn `auth.password_login` off to remove password sign-in. Accounts that hold `s
 
 ## Testing with Zitadel
 
-In a [local cluster](../getting-started/local-cluster.md#what-plugins-talk-to) served over HTTPS, `make minikube.zitadel` runs a development Zitadel instance at `https://zitadel.<DEV_WS_DOMAIN>`, seeds a confidential OIDC Web application with project role assertions and test accounts, and writes the credentials to `e2e/zitadel.json`. Run the Zitadel end-to-end suite against it with:
+In a [local cluster](../getting-started/local-cluster.md#what-plugins-talk-to) served over HTTPS (`DEV_WS_DOMAIN` and `DEV_TLS_SECRET` configured), `make minikube.up` and `make minikube.zitadel` run a development Zitadel instance at `https://zitadel.<DEV_WS_DOMAIN>`, seed a confidential OIDC Web application with project role assertions and test accounts, write the credentials to `e2e/zitadel.json`, and automatically register `zitadel` as an active provider in `auth.providers` (preserving any other configured providers) so Zitadel SSO appears on the sign-in page immediately. Run `scripts/cluster/zitadel.sh register` to re-register an existing seed file at any time, and run the Zitadel end-to-end suite against it with:
 
 ```shell
 make e2e GROUP=auth TIER=extended-only SPECS=specs/oidc-zitadel.spec.ts

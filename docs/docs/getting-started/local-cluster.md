@@ -20,7 +20,8 @@ The target:
 2. builds the `apiserver`, `agent` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
 3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus), with the worker `local` and its agent in the same namespace;
 4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `worker.workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
-5. prints the URL and the administrator's credentials.
+5. when `DEV_WS_DOMAIN` and `DEV_TLS_SECRET` are configured (and the TLS secret exists in the namespace), runs `make minikube.zitadel` so Zitadel is deployed, seeded, and registered in `auth.providers` ready to test on the sign-in page;
+6. prints the URL and the administrator's credentials.
 
 The `nip.io` names resolve to the minikube node IP, so that IP must be reachable from your machine.
 
@@ -60,7 +61,7 @@ Some plugins reach services outside the platform. `make minikube.services` runs 
 | Forgejo | Forgejo, the fork of Gitea, at `http://forgejo.<node IP>.nip.io`, which the [Git](../plugins/git.md) plugin takes as a `gitea` host. It is set up as Gitea is, with `forgejo admin user create`. Its data is gone with its pod. | http://forgejo.192.168.58.2.nip.io |
 | SeaweedFS | The platform's [object store](../administration/storage.md#object-storage), with a bucket `idekube`. Its data is gone with its pod. | `kubectl -n idekube-dev port-forward svc/seaweedfs 8333` |
 | Canvas | An LMS for the [Canvas](../plugins/canvas.md) plugin, at `https://canvas.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.canvas` runs it; it is not part of `minikube.services`, as it needs 3 GiB of memory and ten minutes to start. It then makes the people and courses of the [test accounts](#test-accounts) and a developer key for its files (`scripts/cluster/canvas.sh seed`), and keeps the ids of the courses and the key in `e2e/canvas.json`, which is not committed. Its data is gone with its pod. | `https://canvas.<DEV_WS_DOMAIN>`, as one of the [test accounts](#test-accounts) |
-| Zitadel | An OpenID Connect identity provider for [single sign-on](../administration/single-sign-on.md), at `https://zitadel.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.zitadel` runs it with an ephemeral PostgreSQL sidecar and seeds an IDEKube project, OIDC application and test users (`scripts/cluster/zitadel.sh seed`) into `e2e/zitadel.json`, which is not committed. Its data is gone with its pod. | `https://zitadel.<DEV_WS_DOMAIN>` |
+| Zitadel | An OpenID Connect identity provider for [single sign-on](../administration/single-sign-on.md), at `https://zitadel.<DEV_WS_DOMAIN>` under the workspaces' wildcard name and certificate. `make minikube.zitadel` (also invoked automatically by `make minikube.up` when `DEV_WS_DOMAIN` and `DEV_TLS_SECRET` are set) runs it with an ephemeral PostgreSQL sidecar, seeds an IDEKube project, OIDC application and test users (`scripts/cluster/zitadel.sh seed`) into `e2e/zitadel.json` (untracked), and registers `zitadel` in `auth.providers` (`scripts/cluster/zitadel.sh register`) so Zitadel SSO appears immediately on the sign-in page. Its data is gone with its pod. | `https://zitadel.<DEV_WS_DOMAIN>` |
 
 ## Test accounts
 
