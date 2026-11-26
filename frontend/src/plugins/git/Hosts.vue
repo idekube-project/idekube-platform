@@ -14,6 +14,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import CheckedInput from '@/components/common/CheckedInput.vue'
 import { brandOf, mark } from '@/lib/brands'
 import { rules } from '@/lib/rules'
@@ -43,13 +44,17 @@ const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/settings'),
   select: (all) => {
     const value = (name: string) => all.find((s) => s.name === name)?.value
+    const git = value('git') as
+      { providers?: Provider[]; allow_insecure_http?: boolean } | undefined
     return {
-      providers: (value('git') as { providers: Provider[] } | undefined)?.providers ?? [],
+      providers: git?.providers ?? [],
+      allowInsecureHTTP: git?.allow_insecure_http ?? false,
       external: (value('platform') as { external_url?: string } | undefined)?.external_url ?? '',
     }
   },
 })
 const providers = computed(() => data.value?.providers)
+const allowInsecureHTTP = computed(() => data.value?.allowInsecureHTTP ?? false)
 const callback = computed(
   () => `${(data.value?.external || window.location.origin).replace(/\/+$/, '')}/v1/git/callback`,
 )
@@ -68,6 +73,17 @@ const save = useAction(
       }),
     ),
   { invalidate: ['settings', 'meta'], success: () => t('modules.git.hostsSaved') },
+)
+
+const saveSecurity = useAction(
+  (allow: boolean) =>
+    unwrap(
+      api.PATCH('/v1/settings/{name}', {
+        params: { path: { name: 'git' } },
+        body: { allow_insecure_http: allow } as never,
+      }),
+    ),
+  { invalidate: ['settings', 'meta'], success: () => t('modules.git.securitySaved') },
 )
 
 const blank = (): Provider => ({
@@ -130,6 +146,25 @@ async function remove(p: Provider) {
       <p v-if="data && !data.external" class="text-warning text-xs">
         {{ t('modules.git.externalUnset') }}
       </p>
+    </section>
+
+    <section
+      class="border-border bg-card flex items-center justify-between gap-4 rounded-xl border p-5"
+    >
+      <div class="space-y-1">
+        <h2 class="text-base font-semibold">
+          {{ t('modules.git.settings.fields.git.allow_insecure_http') }}
+        </h2>
+        <p class="text-muted-foreground text-sm">
+          {{ t('modules.git.settings.hints.git.allow_insecure_http') }}
+        </p>
+      </div>
+      <Switch
+        :model-value="allowInsecureHTTP"
+        :disabled="saveSecurity.isPending.value"
+        :aria-label="t('modules.git.settings.fields.git.allow_insecure_http')"
+        @update:model-value="(v) => saveSecurity.mutate(!!v)"
+      />
     </section>
 
     <DataTable

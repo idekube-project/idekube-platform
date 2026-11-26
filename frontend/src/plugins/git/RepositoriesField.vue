@@ -7,18 +7,21 @@ import { type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import FormSection from '@/components/FormSection.vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { useModules } from '@/composables/modules'
 import DirPicker from './DirPicker.vue'
-import { type MountOption } from './mounts'
+import { CLONE_MODES, isGitHubRepo, type CloneMode, type MountOption } from './mounts'
 
 interface Clone {
   url: string
   ref: string
   dir: string
+  mode: CloneMode
+  shallow: boolean
 }
 
 type Asked = Schemas['WorkspaceExtensionsAsked']['git']
@@ -34,10 +37,12 @@ watch(
   (list) => {
     const repositories = list
       .filter(({ url }) => url.trim())
-      .map(({ url, ref, dir }) => ({
+      .map(({ url, ref, dir, mode, shallow }) => ({
         url: url.trim(),
         ...(ref.trim() && { ref: ref.trim() }),
         ...(dir.trim() && { dir: dir.trim() }),
+        ...(mode !== 'rw' && { mode }),
+        ...(shallow && { shallow: true }),
       }))
     emit('update:asked', repositories.length ? { repositories } : undefined)
   },
@@ -46,10 +51,18 @@ watch(
 
 // Whether any host is offered to connect an account on, and pick from.
 const { told } = useModules()
-const offered = computed(() => !!told<{ providers: unknown[] }>('git')?.providers.length)
+const gitMeta = computed(() =>
+  told<{ providers: { name: string; kind: string }[]; allow_insecure_http?: boolean }>('git'),
+)
+const offered = computed(() => !!gitMeta.value?.providers.length)
+const modeOptions = computed(() =>
+  CLONE_MODES.map((m) => ({ value: m, label: t(`modules.git.modes.${m}`) })),
+)
 const { data: accounts } = useQuery({
   ...apiQuery('/v1/git/accounts'),
 })
+const showGithubRoNotice = (url: string, mode: CloneMode) =>
+  mode === 'ro' && isGitHubRepo(url, accounts.value, gitMeta.value?.providers)
 const listable = computed(() => (accounts.value ?? []).filter(({ provider }) => provider))
 const account = ref('')
 watch(listable, (list) => (account.value ||= list[0]?.id ?? ''), { immediate: true })
@@ -81,7 +94,9 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
             type="button"
             class="hover:bg-accent flex h-8 w-full items-center gap-2 rounded px-2 text-left disabled:opacity-50"
             :disabled="picked(repo.url)"
-            @click="clones.push({ url: repo.url, ref: repo.ref, dir: '' })"
+            @click="
+              clones.push({ url: repo.url, ref: repo.ref, dir: '', mode: 'rw', shallow: false })
+            "
           >
             <Lock v-if="repo.private" class="text-muted-foreground size-3.5" aria-hidden="true" />
             <span class="flex-1 truncate">{{ repo.name }}</span>
@@ -117,9 +132,28 @@ const picked = (url: string) => clones.value.some((c) => c.url === url)
           /></IconButton>
         </div>
         <DirPicker v-model="clone.dir" :mounts="mounts" :repo-url="clone.url" />
+        <div class="flex flex-wrap items-center gap-3">
+          <OptionSelect
+            v-model="clone.mode"
+            class="w-44"
+            :aria-label="t('modules.git.modeLabel')"
+            :options="modeOptions"
+          />
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs">
+            <Checkbox v-model="clone.shallow" />
+            <span>{{ t('modules.git.shallow') }}</span>
+          </label>
+        </div>
+        <p v-if="showGithubRoNotice(clone.url, clone.mode)" class="text-warning text-xs">
+          {{ t('modules.git.githubRoNotice') }}
+        </p>
       </li>
     </ul>
-    <Button variant="outline" size="sm" @click="clones.push({ url: '', ref: '', dir: '' })">
+    <Button
+      variant="outline"
+      size="sm"
+      @click="clones.push({ url: '', ref: '', dir: '', mode: 'rw', shallow: false })"
+    >
       <Plus />{{ t('modules.git.addByURL') }}
     </Button>
   </FormSection>

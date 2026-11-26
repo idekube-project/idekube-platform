@@ -45,7 +45,7 @@ type Git struct {
 
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	g := &Git{d: d, workspaces: p.Workspaces}
-	p.Templates.Extend(field)
+	p.Templates.Extend(g.field())
 	p.Workspaces.Contribute(g.contribution())
 	return &module.Module{
 		Name:    Name,
@@ -63,58 +63,56 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 }
 
 type ProviderOut struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	Kind  string `json:"kind"`
+	Name             string `json:"name"`
+	Title            string `json:"title"`
+	Kind             string `json:"kind"`
+	SupportsReadOnly bool   `json:"supports_read_only"`
 }
 
-// public tells the UI which providers people may connect through.
-// Public is the hosts people may connect their accounts on.
+// Public is the hosts people may connect their accounts on and whether plain
+// HTTP Git URLs are permitted by the administrator.
 type Public struct {
-	Providers []ProviderOut `json:"providers"`
+	Providers         []ProviderOut `json:"providers"`
+	AllowInsecureHTTP bool          `json:"allow_insecure_http"`
+}
+
+func (g *Git) allowInsecureHTTP() bool {
+	if g == nil || g.d == nil || g.d.Settings == nil {
+		return false
+	}
+	return Section.Of(g.d.Settings).AllowInsecureHTTP
 }
 
 func (g *Git) public(context.Context, db.DBTX) (Public, error) {
-	providers := []ProviderOut{}
-	for _, p := range Section.Of(g.d.Settings).Providers {
-		providers = append(providers, ProviderOut{Name: p.Name, Title: cmp.Or(p.Title, p.Name), Kind: p.Kind})
+	s := Section.Of(g.d.Settings)
+	providers := make([]ProviderOut, 0, len(s.Providers))
+	for _, p := range s.Providers {
+		providers = append(providers, ProviderOut{
+			Name:             p.Name,
+			Title:            cmp.Or(p.Title, p.Name),
+			Kind:             p.Kind,
+			SupportsReadOnly: len(forges[p.Kind].roScopes) > 0,
+		})
 	}
-	return Public{Providers: providers}, nil
+	return Public{Providers: providers, AllowInsecureHTTP: s.AllowInsecureHTTP}, nil
 }
 
 func (g *Git) callback() string { return platform.ExternalURL(g.d.Settings) + "/v1/git/callback" }
 
-// credentials returns the lines git-credential-store reads for someone's
-// accounts along with the default git author name and email for commits.
-func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (creds, name, email string, err error) {
+// repoCredentials returns repo-scoped credentials strictly matching the
+// repositories attached to the workspace, along with the user's default commit
+// identity. When listed is empty, no credentials are returned.
+func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, listed []Clone, allowHTTP bool) (creds []workspace.GitCredential, name, email string, err error) {
 	accounts, err := store.New(q).ListAccounts(ctx, user)
 	if err != nil {
-		return "", "", "", err
+		return nil, "", "", err
 	}
-	var lines strings.Builder
 	var firstLogin, firstHost string
-	_, inTx := q.(*db.Tx)
+	byHost := make(map[string]store.GitAccount, len(accounts))
 	for _, a := range accounts {
-		if !inTx && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
-			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			refreshed, ok, rerr := g.refreshAccount(rctx, a.ID, 0)
-			cancel()
-			if rerr != nil {
-				logging.For("git").WarnContext(ctx, "on-demand token refresh failed", "account", a.ID, "error", rerr)
-			} else if ok {
-				a = refreshed
-			}
+		if norm, herr := hostOf(a.Host, true); herr == nil {
+			byHost[norm] = a
 		}
-		token, err := g.d.Signer.Open(a.AccessToken)
-		if err != nil {
-			return "", "", "", err
-		}
-		host, err := url.Parse(a.Host)
-		if err != nil {
-			continue
-		}
-		host.User = url.UserPassword(a.Username, string(token))
-		lines.WriteString(host.String() + "\n")
 		if name == "" && a.AuthorName != "" {
 			name = a.AuthorName
 		}
@@ -122,8 +120,10 @@ func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (creds
 			email = a.AuthorEmail
 		}
 		if firstLogin == "" {
-			firstLogin = a.Login
-			firstHost = host.Hostname()
+			if parsed, perr := url.Parse(a.Host); perr == nil {
+				firstLogin = a.Login
+				firstHost = parsed.Hostname()
+			}
 		}
 	}
 	if name == "" || email == "" {
@@ -135,7 +135,7 @@ func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (creds
 				email = strings.TrimSpace(*u.Email)
 			}
 		} else if !db.IsNotFound(uerr) {
-			return "", "", "", uerr
+			return nil, "", "", uerr
 		}
 	}
 	if name == "" {
@@ -144,7 +144,51 @@ func (g *Git) credentials(ctx context.Context, q db.DBTX, user uuid.UUID) (creds
 	if email == "" && firstLogin != "" && firstHost != "" {
 		email = firstLogin + "@users.noreply." + firstHost
 	}
-	return lines.String(), cleanHeaderField(name, 128), cleanHeaderField(email, 254), nil
+	name = cleanHeaderField(name, 128)
+	email = cleanHeaderField(email, 254)
+	if len(listed) == 0 {
+		return nil, name, email, nil
+	}
+
+	_, inTx := q.(*db.Tx)
+	refreshedHosts := map[string]bool{}
+	for _, c := range listed {
+		proto, host, repoPath, cerr := repoCoord(c.URL, allowHTTP)
+		if cerr != nil {
+			continue
+		}
+		hostKey := proto + "://" + host
+		a, ok := byHost[hostKey]
+		if !ok {
+			continue
+		}
+		if !inTx && !refreshedHosts[hostKey] && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
+			refreshedHosts[hostKey] = true
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			refreshed, did, rerr := g.refreshAccount(rctx, a.ID, 0)
+			cancel()
+			if rerr != nil {
+				logging.For("git").WarnContext(ctx, "on-demand token refresh failed", "account", a.ID, "error", rerr)
+			} else if did {
+				a = refreshed
+				byHost[hostKey] = a
+			}
+		}
+		token, err := g.d.Signer.Open(a.AccessToken)
+		if err != nil {
+			return nil, "", "", err
+		}
+		creds = append(creds, workspace.GitCredential{
+			Protocol: proto,
+			Host:     host,
+			Path:     repoPath,
+			Username: a.Username,
+			Password: string(token),
+			Mode:     c.effectiveMode(),
+			StepID:   c.step(),
+		})
+	}
+	return creds, name, email, nil
 }
 
 // refreshAccount renews a single account's OAuth token inside a locked
@@ -170,7 +214,7 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			return err
 		}
 		// Without an access token, the source spends the refresh token.
-		token, err := oauth(p, g.callback()).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+		token, err := oauthForScope(p, g.callback(), a.Scope).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
 		if err != nil {
 			return err
 		}

@@ -54,6 +54,12 @@
       }
     },
     "properties": {
+      "allow_insecure_http": {
+        "description": "Allow plain http:// Git hosts and repository URLs. Leave off outside isolated development environments.",
+        "title": "Allow Insecure Http",
+        "type": "boolean",
+        "x-advanced": true
+      },
       "providers": {
         "description": "The OAuth applications registered on Git hosts, with \u003cexternal_url\u003e/v1/git/callback as their callback.",
         "items": {
@@ -66,11 +72,13 @@
     "title": "Settings",
     "type": "object",
     "x-order": [
-      "providers"
+      "providers",
+      "allow_insecure_http"
     ]
   },
   "title": "Git",
   "value": {
+    "allow_insecure_http": false,
     "providers": []
   }
 }

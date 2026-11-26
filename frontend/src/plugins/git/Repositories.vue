@@ -11,17 +11,21 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
 import DirPicker from './DirPicker.vue'
 import {
+  CLONE_MODES,
   displayCloneDir,
+  isGitHubRepo,
   joinCloneDir,
   splitCloneDir,
   stepNameForClone,
   writableMounts,
+  type CloneMode,
   type MountOption,
 } from './mounts'
 
@@ -89,16 +93,24 @@ const shown = {
 } as const
 
 const adding = ref(false)
-const manual = reactive({ url: '', ref: '', dir: '' })
+const manual = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
 const editingIndex = ref<number | null>(null)
-const editDraft = reactive({ url: '', ref: '', dir: '' })
+const editDraft = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
 
 const { told } = useModules()
-const offered = computed(() => !!told<{ providers: unknown[] }>('git')?.providers.length)
+const gitMeta = computed(() =>
+  told<{ providers: { name: string; kind: string }[]; allow_insecure_http?: boolean }>('git'),
+)
+const offered = computed(() => !!gitMeta.value?.providers.length)
+const modeOptions = computed(() =>
+  CLONE_MODES.map((m) => ({ value: m, label: t(`modules.git.modes.${m}`) })),
+)
 const { data: accounts } = useQuery({
   ...apiQuery('/v1/git/accounts'),
-  enabled: adding,
+  enabled: () => adding.value || editingIndex.value !== null,
 })
+const showGithubRoNotice = (url: string, mode: CloneMode) =>
+  mode === 'ro' && isGitHubRepo(url, accounts.value, gitMeta.value?.providers)
 const listable = computed(() => (accounts.value ?? []).filter(({ provider }) => provider))
 const account = ref('')
 watch(listable, (list) => (account.value ||= list[0]?.id ?? ''), { immediate: true })
@@ -141,18 +153,26 @@ function pickFromProvider(repo: Schemas['Repository']) {
   }
 }
 
-function addClone(clone: Schemas['Clone']) {
+function addClone(clone: {
+  url: string
+  ref?: string
+  dir?: string
+  mode?: CloneMode
+  shallow?: boolean
+}) {
   const cleaned: Schemas['Clone'] = {
     url: clone.url.trim(),
     ...(clone.ref?.trim() && { ref: clone.ref.trim() }),
     ...(clone.dir?.trim() && { dir: clone.dir.trim() }),
+    ...(clone.mode && clone.mode !== 'rw' && { mode: clone.mode }),
+    ...(clone.shallow && { shallow: true }),
   }
   if (!cleaned.url) return
   save.mutate(
     { next: [...repositories.value, cleaned], action: 'add' },
     {
       onSuccess: () => {
-        Object.assign(manual, { url: '', ref: '', dir: '' })
+        Object.assign(manual, { url: '', ref: '', dir: '', mode: 'rw', shallow: false })
       },
     },
   )
@@ -162,7 +182,13 @@ function startEdit(index: number) {
   const repo = repositories.value[index]
   if (!repo) return
   editingIndex.value = index
-  Object.assign(editDraft, { url: repo.url, ref: repo.ref ?? '', dir: repo.dir ?? '' })
+  Object.assign(editDraft, {
+    url: repo.url,
+    ref: repo.ref ?? '',
+    dir: repo.dir ?? '',
+    mode: (repo.mode ?? 'rw') as CloneMode,
+    shallow: !!repo.shallow,
+  })
 }
 
 function saveEdit(index: number) {
@@ -170,6 +196,8 @@ function saveEdit(index: number) {
     url: editDraft.url.trim(),
     ...(editDraft.ref.trim() && { ref: editDraft.ref.trim() }),
     ...(editDraft.dir.trim() && { dir: editDraft.dir.trim() }),
+    ...(editDraft.mode !== 'rw' && { mode: editDraft.mode }),
+    ...(editDraft.shallow && { shallow: true }),
   }
   if (!cleaned.url) return
   const next = repositories.value.map((repo, i) => (i === index ? cleaned : repo))
@@ -234,6 +262,21 @@ function removeClone(index: number) {
             />
           </div>
           <DirPicker v-model="editDraft.dir" :mounts="mountOptions" :repo-url="editDraft.url" />
+          <div class="flex flex-wrap items-center gap-3">
+            <OptionSelect
+              v-model="editDraft.mode"
+              class="w-44"
+              :aria-label="t('modules.git.modeLabel')"
+              :options="modeOptions"
+            />
+            <label class="inline-flex cursor-pointer items-center gap-2 text-xs">
+              <Checkbox v-model="editDraft.shallow" />
+              <span>{{ t('modules.git.shallow') }}</span>
+            </label>
+          </div>
+          <p v-if="showGithubRoNotice(editDraft.url, editDraft.mode)" class="text-warning text-xs">
+            {{ t('modules.git.githubRoNotice') }}
+          </p>
           <div class="flex items-center justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" @click="editingIndex = null">
               <X />{{ t('common.cancel') }}
@@ -243,11 +286,15 @@ function removeClone(index: number) {
             </Button>
           </div>
         </form>
-        <div v-else class="flex items-center gap-2">
+        <div v-else class="flex flex-wrap items-center gap-2">
           <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ repo.url }}</span>
           <span v-if="repo.ref" class="text-muted-foreground text-xs">{{ repo.ref }}</span>
           <span class="text-muted-foreground font-mono text-xs">→ {{ displayCloneDir(repo) }}</span>
+          <Badge v-if="repo.mode && repo.mode !== 'rw'" variant="muted">
+            {{ t(`modules.git.modes.${repo.mode}`) }}
+          </Badge>
+          <Badge v-if="repo.shallow" variant="muted">{{ t('modules.git.shallow') }}</Badge>
           <Badge v-if="stateOf(repo)" :variant="shown[stateOf(repo)!].tone">
             {{ t(shown[stateOf(repo)!].label) }}
           </Badge>
@@ -325,6 +372,21 @@ function removeClone(index: number) {
           />
         </div>
         <DirPicker v-model="manual.dir" :mounts="mountOptions" :repo-url="manual.url" />
+        <div class="flex flex-wrap items-center gap-3">
+          <OptionSelect
+            v-model="manual.mode"
+            class="w-44"
+            :aria-label="t('modules.git.modeLabel')"
+            :options="modeOptions"
+          />
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs">
+            <Checkbox v-model="manual.shallow" />
+            <span>{{ t('modules.git.shallow') }}</span>
+          </label>
+        </div>
+        <p v-if="showGithubRoNotice(manual.url, manual.mode)" class="text-warning text-xs">
+          {{ t('modules.git.githubRoNotice') }}
+        </p>
         <div class="flex justify-end">
           <Button type="submit" variant="outline" size="sm" :loading="save.isPending.value">
             <Plus />{{ t('modules.git.add') }}

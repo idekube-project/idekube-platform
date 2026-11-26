@@ -26,8 +26,8 @@ var Hook string
 //go:embed run-tasks.sh
 var RunTasks string
 
-// GitCredentialHelper answers git credential lookups from the sidecar's
-// read-only credentials file.
+// GitCredentialHelper answers git credential lookups from the sidecar over
+// its Unix domain socket without writing credentials to disk.
 //
 //go:embed git-credential.sh
 var GitCredentialHelper string
@@ -155,7 +155,30 @@ provision() {
     echo $? > "$state/$id.exit"
 }
 git_clone() {
-    GIT_TERMINAL_PROMPT=0 git clone ${2:+--branch "$2"} -- "$1" "$3"
+    local id=$1 url=$2 ref=$3 mode=$4 shallow=$5 dest=$6
+    local args=()
+    if [ -n "$ref" ]; then
+        args+=(--branch "$ref")
+    fi
+    if [ "$shallow" = "1" ]; then
+        args+=(--depth 1)
+        if [ -n "$ref" ]; then
+            args+=(--single-branch)
+        fi
+    fi
+    if [ "$mode" = "clone_only" ]; then
+        local sock=${IDEKUBE_GIT_SOCK:-/run/idekube/git.sock}
+        local rc=0
+        (
+            trap 'curl -fsS --max-time 5 --unix-socket "$sock" -X POST -H "X-IDEKube-Clone-Step: $id" "http://localhost/clone-done" >/dev/null 2>&1 || true' EXIT
+            IDEKUBE_GIT_CLONE_STEP="$id" GIT_TERMINAL_PROMPT=0 git -c credential.useHttpPath=true clone "${args[@]}" -- "$url" "$dest"
+        ) || rc=$?
+        return "$rc"
+    fi
+    GIT_TERMINAL_PROMPT=0 git -c credential.useHttpPath=true clone "${args[@]}" -- "$url" "$dest"
+    if [ "$mode" = "ro" ]; then
+        git -C "$dest" remote set-url --push origin no_push
+    fi
 }
 # The agent says where to read the blob, which only a pod of the workspace may ask.
 fetch_blob() {
@@ -172,7 +195,16 @@ func writeProvisionCalls(b *strings.Builder, provision []*workerv1.Provision) {
 	for _, p := range provision {
 		switch source := p.Source.(type) {
 		case *workerv1.Provision_Git:
-			fmt.Fprintf(b, "provision %s %s git_clone %s %s\n", quote(p.Id), quote(p.Dir), quote(source.Git.Url), quote(source.Git.Ref))
+			mode := source.Git.Mode
+			if mode == "" {
+				mode = "rw"
+			}
+			shallow := "0"
+			if source.Git.Shallow {
+				shallow = "1"
+			}
+			fmt.Fprintf(b, "provision %s %s git_clone %s %s %s %s %s\n",
+				quote(p.Id), quote(p.Dir), quote(p.Id), quote(source.Git.Url), quote(source.Git.Ref), quote(mode), quote(shallow))
 		case *workerv1.Provision_Fetch:
 			fmt.Fprintf(b, "provision %s %s fetch_blob %s\n", quote(p.Id), quote(p.Dir), quote(source.Fetch.Blob))
 		}

@@ -76,6 +76,7 @@ type GitAccount struct {
 	UpdatedAt    time.Time
 	AuthorName   string
 	AuthorEmail  string
+	Scope        string
 }
 
 type GitRepository struct {
@@ -84,6 +85,8 @@ type GitRepository struct {
 	URL         string
 	Ref         string
 	Dir         string
+	Mode        string
+	Shallow     bool
 }
 
 type Job struct {

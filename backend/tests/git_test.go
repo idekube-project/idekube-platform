@@ -71,9 +71,12 @@ func (e *env) gitting(f *forge) {
 	admin := e.admin()
 	expect(e.t, e.turn("git", true).status, http.StatusOK)
 	e.PATCH("/v1/settings/platform", admin, map[string]any{"external_url": "https://idekube.example.org"})
-	set := e.PATCH("/v1/settings/git", admin, map[string]any{"providers": []map[string]any{{
-		"name": "forge", "kind": "gitea", "title": "Forge", "base_url": f.URL, "client_id": "id", "client_secret": "secret",
-	}}})
+	set := e.PATCH("/v1/settings/git", admin, map[string]any{
+		"allow_insecure_http": true,
+		"providers": []map[string]any{{
+			"name": "forge", "kind": "gitea", "title": "Forge", "base_url": f.URL, "client_id": "id", "client_secret": "secret",
+		}},
+	})
 	expect(e.t, set.status, http.StatusOK, set.body)
 }
 
@@ -147,17 +150,37 @@ func TestPlugins_GitCredentialsReachOnlyCreatorsPersonalWorkspaces(t *testing.T)
 	expect(t, added.status, http.StatusCreated, added.body)
 	template := e.publish(e.admin(), gitTemplate, "public")
 	repos := map[string]any{"extensions": map[string]any{"git": map[string]any{
-		"repositories": []map[string]any{{"url": f.URL + "/alice-git/project.git", "dir": "work/project"}},
+		"repositories": []map[string]any{{"url": f.URL + "/alice-git/project.git", "dir": "work/project", "mode": "ro", "shallow": true}},
 	}}}
 	mine := e.workspace(alice, template, repos)
 	expect(t, dig(mine, "extensions", "git", "repositories", 0, "dir").(string), "work/project")
+	expect(t, dig(mine, "extensions", "git", "repositories", 0, "mode").(string), "ro")
+	expect(t, dig(mine, "extensions", "git", "repositories", 0, "shallow").(bool), true)
 	cfg := e.sidecar(e.local, mine["id"].(string))
 	expect(t, len(cfg.Provision), 2)
 	expect(t, cfg.Provision[0].Dir, "starter")
 	expect(t, cfg.Provision[0].GetGit().Ref, "v1")
 	expect(t, cfg.Provision[1].Dir, "work/project")
+	expect(t, cfg.Provision[1].GetGit().Mode, "ro")
+	expect(t, cfg.Provision[1].GetGit().Shallow, true)
+	expect(t, cfg.GitCredentials, "")
 	host := strings.TrimPrefix(f.URL, "http://")
-	expect(t, cfg.GitCredentials, "http://alice-git:t1@"+host+"\nhttps://al:p%40ss@git.example.org\n")
+	expect(t, len(cfg.GitRepoCredentials), 2)
+	expect(t, cfg.GitRepoCredentials[0].Host, "git.example.org")
+	expect(t, cfg.GitRepoCredentials[0].Path, "course/starter")
+	expect(t, cfg.GitRepoCredentials[0].Username, "al")
+	expect(t, cfg.GitRepoCredentials[0].Password, "p@ss")
+	expect(t, cfg.GitRepoCredentials[1].Host, host)
+	expect(t, cfg.GitRepoCredentials[1].Path, "alice-git/project")
+	expect(t, cfg.GitRepoCredentials[1].Username, "alice-git")
+	expect(t, cfg.GitRepoCredentials[1].Password, "t1")
+	expect(t, cfg.GitRepoCredentials[1].Mode, "ro")
+
+	// A workspace with zero repositories gets zero credentials even in the personal team.
+	emptyWS := e.workspace(alice, e.template(), nil)
+	emptyCfg := e.sidecar(e.local, emptyWS["id"].(string))
+	expect(t, emptyCfg.GitCredentials, "")
+	expect(t, len(emptyCfg.GitRepoCredentials), 0)
 
 	// In a team's workspace, which others may open, nobody's credentials go.
 	course := e.team(alice, "course", nil)
@@ -165,6 +188,7 @@ func TestPlugins_GitCredentialsReachOnlyCreatorsPersonalWorkspaces(t *testing.T)
 	cfg = e.sidecar(e.local, shared["id"].(string))
 	expect(t, len(cfg.Provision), 1)
 	expect(t, cfg.GitCredentials, "")
+	expect(t, len(cfg.GitRepoCredentials), 0)
 
 	// Nor in someone else's personal team, where its creator may put it:
 	// there it is theirs to open.
@@ -175,22 +199,37 @@ func TestPlugins_GitCredentialsReachOnlyCreatorsPersonalWorkspaces(t *testing.T)
 	given := e.workspace(admin, template, map[string]any{"team_id": e.personal(alice)})
 	cfg = e.sidecar(e.local, given["id"].(string))
 	expect(t, cfg.GitCredentials, "")
+	expect(t, len(cfg.GitRepoCredentials), 0)
 	expect(t, cfg.Env["ROOT_TOKEN"], "")
 	ownCfg := e.sidecar(e.local, e.workspace(admin, template, nil)["id"].(string))
-	expect(t, ownCfg.GitCredentials, "https://root:r00t@git.example.org\n")
+	expect(t, len(ownCfg.GitRepoCredentials), 1)
+	expect(t, ownCfg.GitRepoCredentials[0].Username, "root")
+	expect(t, ownCfg.GitRepoCredentials[0].Password, "r00t")
+	expect(t, ownCfg.GitRepoCredentials[0].Path, "course/starter")
 	expect(t, ownCfg.Env["ROOT_TOKEN"], "r00t")
 
 	// Removing an account takes it away at once.
 	before := e.sidecar(e.local, mine["id"].(string)).Revision
-	expect(t, e.DELETE("/v1/git/accounts/"+added.get("id").(string), alice).status, http.StatusNoContent)
+	deleted := e.DELETE("/v1/git/accounts/"+added.get("id").(string), alice)
+	expect(t, deleted.status, http.StatusOK, deleted.body)
+	expect(t, deleted.get("upstream_revoked").(bool), false)
+	expect(t, deleted.get("upstream_note").(string), "personal_token")
 	after := e.sidecar(e.local, mine["id"].(string))
 	expect(t, after.Revision > before, true)
-	expect(t, after.GitCredentials, "http://alice-git:t1@"+host+"\n")
+	expect(t, len(after.GitRepoCredentials), 1)
+	expect(t, after.GitRepoCredentials[0].Host, host)
 
 	bad := e.POST("/v1/workspaces", alice, map[string]any{"name": "x", "template_id": template, "extensions": map[string]any{
 		"git": map[string]any{"repositories": []map[string]any{{"url": "https://x/a.git", "dir": "../up"}}},
 	}})
 	expect(t, bad.status, http.StatusUnprocessableEntity, bad.body)
+
+	// Embedded userinfo is always rejected with git_url_userinfo.
+	badUserinfo := e.POST("/v1/workspaces", alice, map[string]any{"name": "u", "template_id": template, "extensions": map[string]any{
+		"git": map[string]any{"repositories": []map[string]any{{"url": "https://user:pass@x/a.git"}}},
+	}})
+	expect(t, badUserinfo.status, http.StatusUnprocessableEntity, badUserinfo.body)
+	expect(t, badUserinfo.get("code").(string), "git_url_userinfo")
 }
 
 func TestPlugins_GitTokenRefreshedOnceBeforeExpiry(t *testing.T) {
@@ -200,7 +239,9 @@ func TestPlugins_GitTokenRefreshedOnceBeforeExpiry(t *testing.T) {
 	e.gitting(f)
 	alice := e.alice()
 	e.connect(alice)
-	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	id := e.workspace(alice, e.template(), map[string]any{"extensions": map[string]any{"git": map[string]any{
+		"repositories": []map[string]any{{"url": f.URL + "/alice-git/project.git"}},
+	}}})["id"].(string)
 	before := e.sidecar(e.local, id).Revision
 	e.run("git.refresh")
 	expect(t, f.refreshes.Load(), int32(0))
@@ -213,6 +254,38 @@ func TestPlugins_GitTokenRefreshedOnceBeforeExpiry(t *testing.T) {
 	wg.Wait()
 	expect(t, f.refreshes.Load(), int32(1))
 	cfg := e.sidecar(e.local, id)
-	expect(t, strings.Contains(cfg.GitCredentials, ":t2@"), true, cfg.GitCredentials)
+	expect(t, len(cfg.GitRepoCredentials), 1)
+	expect(t, cfg.GitRepoCredentials[0].Password, "t2")
 	expect(t, cfg.Revision > before, true)
+}
+
+func TestPlugins_GitRejectsPlainHTTPByDefault(t *testing.T) {
+	e := setup(t)
+	admin := e.admin()
+	expect(t, e.turn("git", true).status, http.StatusOK)
+	alice := e.alice()
+
+	// Plain http:// PAT account is rejected by default with git_insecure_url.
+	badPAT := e.POST("/v1/git/accounts", alice, map[string]any{"url": "http://git.local:3000", "username": "al", "token": "tok"})
+	expect(t, badPAT.status, http.StatusUnprocessableEntity, badPAT.body)
+	expect(t, badPAT.get("code").(string), "git_insecure_url")
+
+	// Plain http:// repository on workspace creation is rejected by default with git_insecure_url.
+	tpl := e.template()
+	badWS := e.POST("/v1/workspaces", alice, map[string]any{"name": "h", "template_id": tpl, "extensions": map[string]any{
+		"git": map[string]any{"repositories": []map[string]any{{"url": "http://git.local/org/repo.git"}}},
+	}})
+	expect(t, badWS.status, http.StatusUnprocessableEntity, badWS.body)
+	expect(t, badWS.get("code").(string), "git_insecure_url")
+
+	// Plain http:// provider in settings is rejected while allow_insecure_http is false.
+	badSettings := e.PATCH("/v1/settings/git", admin, map[string]any{
+		"providers": []map[string]any{{"name": "g", "kind": "gitea", "base_url": "http://git.local:3000", "client_id": "id", "client_secret": "s"}},
+	})
+	expect(t, badSettings.status, http.StatusUnprocessableEntity, badSettings.body)
+
+	// Opting in allows plain http://.
+	expect(t, e.PATCH("/v1/settings/git", admin, map[string]any{"allow_insecure_http": true}).status, http.StatusOK)
+	okPAT := e.POST("/v1/git/accounts", alice, map[string]any{"url": "http://git.local:3000", "username": "al", "token": "tok"})
+	expect(t, okPAT.status, http.StatusCreated, okPAT.body)
 }

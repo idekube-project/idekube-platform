@@ -463,25 +463,41 @@ func TestGitConfigEscapesAndRespectsUserOverride(t *testing.T) {
 	}
 }
 
-func TestGitCredentialHelperMatchesStandardPathUsernameCaseAndPorts(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("needs git")
+func TestGitCredentialHelperMatchesScopedReposOverUnixSocket(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("needs curl")
 	}
 	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	helper := filepath.Join(dir, "git-credential.sh")
-	creds := filepath.Join(dir, "credentials")
 	if err := os.WriteFile(helper, []byte(GitCredentialHelper), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	initial := "https://alice:gho_tok@github.com\nhttps://oauth2:gl_tok@gitlab.example.org\nhttp://bob:gt_tok@git.local:3000\n"
-	if err := os.WriteFile(creds, []byte(initial), 0o600); err != nil {
+	s := New(Options{Dir: dir, TasksDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)})
+	gitSrv, _, sockPath, err := s.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gitSrv.Close(); _ = os.Remove(sockPath) })
+
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision: 1,
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "https", Host: "github.com", Path: "alice/private", Username: "alice", Password: "gho_tok", Mode: "rw", StepId: "git-priv"},
+			{Protocol: "https", Host: "gitlab.example.org", Path: "g/p", Username: "oauth2", Password: "gl_tok", Mode: "ro", StepId: "git-gp"},
+			{Protocol: "http", Host: "git.local:3000", Path: "bob/repo", Username: "bob", Password: "gt_tok", Mode: "rw", StepId: "git-bob"},
+			{Protocol: "https", Host: "github.com", Path: "alice/starter", Username: "alice", Password: "once_tok", Mode: "clone_only", StepId: "git-starter"},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 
-	fill := func(input string) string {
+	fill := func(input string, extraEnv ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "/bin/bash", helper, "get")
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_CREDENTIALS=" + creds}
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_SOCK=" + sockPath}, extraEnv...)
 		cmd.Stdin = strings.NewReader(input)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -493,19 +509,24 @@ func TestGitCredentialHelperMatchesStandardPathUsernameCaseAndPorts(t *testing.T
 	cases := []struct {
 		name     string
 		in       string
+		env      []string
 		wantUser string
 		wantPass string
 	}{
-		{"github basic", "protocol=https\nhost=github.com\n\n", "alice", "gho_tok"},
-		{"useHttpPath", "protocol=https\nhost=github.com\npath=alice/private.git\n\n", "alice", "gho_tok"},
-		{"gitlab mismatched url user", "protocol=https\nhost=gitlab.example.org\nusername=alice\npath=g/p.git\n\n", "oauth2", "gl_tok"},
-		{"mixed case host and default port", "protocol=HTTPS\nhost=GitHub.COM:443\n\n", "alice", "gho_tok"},
-		{"custom port", "protocol=http\nhost=git.local:3000\npath=bob/repo.git\n\n", "bob", "gt_tok"},
-		{"unknown host", "protocol=https\nhost=unknown.example.net\n\n", "", ""},
+		{"github exact with .git", "protocol=https\nhost=github.com\npath=alice/private.git\n\n", nil, "alice", "gho_tok"},
+		{"github exact without .git", "protocol=https\nhost=github.com\npath=alice/private\n\n", nil, "alice", "gho_tok"},
+		{"github mixed case and default port", "protocol=HTTPS\nhost=GitHub.COM:443\npath=/alice/private.git\n\n", nil, "alice", "gho_tok"},
+		{"gitlab mismatched url user", "protocol=https\nhost=gitlab.example.org\nusername=alice\npath=g/p.git\n\n", nil, "oauth2", "gl_tok"},
+		{"custom port", "protocol=http\nhost=git.local:3000\npath=bob/repo.git\n\n", nil, "bob", "gt_tok"},
+		{"host-only denied", "protocol=https\nhost=github.com\n\n", nil, "", ""},
+		{"unattached repo on same host denied", "protocol=https\nhost=github.com\npath=alice/other.git\n\n", nil, "", ""},
+		{"clone_only denied at runtime", "protocol=https\nhost=github.com\npath=alice/starter.git\n\n", nil, "", ""},
+		{"clone_only allowed during matching step", "protocol=https\nhost=github.com\npath=alice/starter.git\n\n", []string{"IDEKUBE_GIT_CLONE_STEP=git-starter"}, "alice", "once_tok"},
+		{"unknown host", "protocol=https\nhost=unknown.example.net\npath=a/b.git\n\n", nil, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := fill(tc.in)
+			got := fill(tc.in, tc.env...)
 			if tc.wantPass == "" {
 				if strings.TrimSpace(got) != "" {
 					t.Fatalf("got %q, want empty", got)
@@ -518,23 +539,23 @@ func TestGitCredentialHelperMatchesStandardPathUsernameCaseAndPorts(t *testing.T
 		})
 	}
 
-	// store and erase must be no-ops and never mutate the credentials file.
+	// store and erase must be no-ops.
 	for _, op := range []string{"store", "erase"} {
 		cmd := exec.CommandContext(t.Context(), "/bin/bash", helper, op)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_CREDENTIALS=" + creds}
-		cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\nusername=alice\npassword=gho_tok\n\n")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "IDEKUBE_GIT_SOCK=" + sockPath}
+		cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\npath=alice/private.git\nusername=alice\npassword=gho_tok\n\n")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s failed: %v: %s", op, err, out)
 		}
 	}
-	if after, _ := os.ReadFile(creds); string(after) != initial {
-		t.Fatalf("credentials file changed after store/erase: %q", after)
-	}
 }
 
-func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
+func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("needs git")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("needs curl")
 	}
 	execPathOut, err := exec.CommandContext(t.Context(), "git", "--exec-path").Output()
 	if err != nil {
@@ -545,9 +566,9 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 		t.Skip("git-http-backend not available")
 	}
 
-	// Create a bare repository served over smart HTTP requiring Basic auth.
+	// Create two bare repositories served over smart HTTP requiring Basic auth:
+	// demo.git (2 commits for shallow check) and starter.git (for clone_only & ro checks).
 	repoRoot := t.TempDir()
-	bareRepo := filepath.Join(repoRoot, "demo.git")
 	runGit := func(dir string, extraEnv []string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)
@@ -565,16 +586,27 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 		"GIT_AUTHOR_NAME=Seed", "GIT_AUTHOR_EMAIL=seed@example.test",
 		"GIT_COMMITTER_NAME=Seed", "GIT_COMMITTER_EMAIL=seed@example.test",
 	}
-	runGit(repoRoot, seedEnv, "init", "--bare", "-q", "-b", "main", bareRepo)
-	runGit(bareRepo, seedEnv, "config", "http.receivepack", "true")
-	seedWork := t.TempDir()
-	runGit(seedWork, seedEnv, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seedWork, "README.md"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
+	seedRepo := func(name string, commits int) {
+		bare := filepath.Join(repoRoot, name+".git")
+		runGit(repoRoot, seedEnv, "init", "--bare", "-q", "-b", "main", bare)
+		runGit(bare, seedEnv, "config", "http.receivepack", "true")
+		work := t.TempDir()
+		runGit(work, seedEnv, "init", "-q", "-b", "main")
+		for i := range commits {
+			if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("hello\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, "commit.txt"), []byte(strings.Repeat("x", i+1)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(work, seedEnv, "add", ".")
+			runGit(work, seedEnv, "commit", "-q", "-m", "commit")
+		}
+		runGit(work, seedEnv, "push", "-q", bare, "main")
 	}
-	runGit(seedWork, seedEnv, "add", ".")
-	runGit(seedWork, seedEnv, "commit", "-q", "-m", "initial")
-	runGit(seedWork, seedEnv, "push", "-q", bareRepo, "main")
+	seedRepo("demo", 2)
+	seedRepo("readonly", 2)
+	seedRepo("starter", 2)
 
 	var mu sync.Mutex
 	expectedToken := "tok-v1"
@@ -618,42 +650,54 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Set up a real sidecar directory, a home directory, and a mounted volume directory.
+	// Set up a real sidecar directory with Unix socket IPC, a home directory, and a mounted volume directory.
 	runDir, stateDir, homeDir, mountDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	for _, sub := range []string{"ssh", "git"} {
-		if err := os.MkdirAll(filepath.Join(runDir, sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(runDir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if err := write(filepath.Join(runDir, "git-credential.sh"), GitCredentialHelper, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	s := New(Options{Dir: runDir, TasksDir: stateDir, Mounts: []string{homeDir, mountDir}, Log: slog.New(slog.DiscardHandler)})
+	gitSrv, _, sockPath, err := s.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gitSrv.Close(); _ = os.Remove(sockPath) })
+
 	helperWrapper := filepath.Join(runDir, "idekube-git-credential")
-	wrapperBody := "#!/bin/sh\nexec env IDEKUBE_GIT_CREDENTIALS=" + quote(filepath.Join(runDir, "git/credentials")) +
+	wrapperBody := "#!/bin/sh\nexec env IDEKUBE_GIT_SOCK=" + quote(sockPath) +
 		" /bin/bash " + quote(filepath.Join(runDir, "git-credential.sh")) + " \"$@\"\n"
 	if err := os.WriteFile(helperWrapper, []byte(wrapperBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	sysGitConfig := filepath.Join(runDir, "system-gitconfig")
 	if err := os.WriteFile(sysGitConfig, []byte(
-		"[credential]\n\thelper = "+helperWrapper+"\n[include]\n\tpath = "+filepath.Join(runDir, "gitconfig")+"\n",
+		"[credential]\n\thelper = "+helperWrapper+"\n\tuseHttpPath = true\n[include]\n\tpath = "+filepath.Join(runDir, "gitconfig")+"\n",
 	), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	s := New(Options{Dir: runDir, TasksDir: stateDir, Mounts: []string{homeDir, mountDir}, Log: slog.New(slog.DiscardHandler)})
 	host := strings.TrimPrefix(srv.URL, "http://")
-	repoURL := srv.URL + "/demo.git"
+	demoURL := srv.URL + "/demo.git"
+	roURL := srv.URL + "/readonly.git"
+	starterURL := srv.URL + "/starter.git"
 	mountTarget := filepath.Join(mountDir, "projects/demo-vol")
 
-	// Revision 1: clone into BOTH $HOME-relative and absolute mounted-volume path with credentials & identity.
+	// Revision 1: clone rw (home + volume), ro (shallow), and clone_only (shallow).
 	if err := s.apply(&workerv1.SidecarConfig{
-		Revision:       1,
-		GitCredentials: "http://oauth2:tok-v1@" + host + "\n",
-		GitIdentity:    &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
+		Revision: 1,
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "http", Host: host, Path: "demo", Username: "oauth2", Password: "tok-v1", Mode: "rw", StepId: "git-home-demo"},
+			{Protocol: "http", Host: host, Path: "readonly", Username: "oauth2", Password: "tok-v1", Mode: "ro", StepId: "git-ro"},
+			{Protocol: "http", Host: host, Path: "starter", Username: "oauth2", Password: "tok-v1", Mode: "clone_only", StepId: "git-starter"},
+		},
+		GitIdentity: &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
 		Provision: []*workerv1.Provision{
-			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
-			{Id: "git-vol-demo", Dir: mountTarget, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
+			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: demoURL, Ref: "main", Mode: "rw"}}},
+			{Id: "git-vol-demo", Dir: mountTarget, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: demoURL, Ref: "main", Mode: "rw"}}},
+			{Id: "git-ro", Dir: "work/ro", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: roURL, Ref: "main", Mode: "ro", Shallow: true}}},
+			{Id: "git-starter", Dir: "work/starter", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: starterURL, Ref: "main", Mode: "clone_only", Shallow: true}}},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -662,6 +706,7 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 	wsEnv := []string{
 		"HOME=" + homeDir,
 		"IDEKUBE_TASKS_DIR=" + stateDir,
+		"IDEKUBE_GIT_SOCK=" + sockPath,
 		"GIT_CONFIG_SYSTEM=" + sysGitConfig,
 	}
 	provCmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(runDir, "provision.sh"))
@@ -672,7 +717,9 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 	}
 
 	homeTarget := filepath.Join(homeDir, "work/demo-home")
-	for _, target := range []string{homeTarget, mountTarget} {
+	roTarget := filepath.Join(homeDir, "work/ro")
+	starterTarget := filepath.Join(homeDir, "work/starter")
+	for _, target := range []string{homeTarget, mountTarget, roTarget, starterTarget} {
 		if raw, err := os.ReadFile(filepath.Join(target, "README.md")); err != nil || string(raw) != "hello\n" {
 			t.Fatalf("%s README = %q, %v", target, raw, err)
 		}
@@ -684,6 +731,25 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 		if strings.Contains(string(gitCfg), "tok-v1") {
 			t.Fatalf("secret token leaked into %s/.git/config: %s", target, gitCfg)
 		}
+	}
+
+	// Shallow repos have depth 1 (vs 2 commits upstream).
+	if count := strings.TrimSpace(runGit(roTarget, wsEnv, "rev-list", "--count", "HEAD")); count != "1" {
+		t.Fatalf("shallow ro repo commit count = %q, want 1", count)
+	}
+	if count := strings.TrimSpace(runGit(starterTarget, wsEnv, "rev-list", "--count", "HEAD")); count != "1" {
+		t.Fatalf("shallow clone_only repo commit count = %q, want 1", count)
+	}
+	// ro repo has push URL disabled ("no_push").
+	if pushURL := strings.TrimSpace(runGit(roTarget, wsEnv, "remote", "get-url", "--push", "origin")); pushURL != "no_push" {
+		t.Fatalf("ro push URL = %q, want no_push", pushURL)
+	}
+	// clone_only repo credential was purged immediately after clone: runtime fetch must fail auth.
+	fetchCmd := exec.CommandContext(t.Context(), "git", "fetch", "origin")
+	fetchCmd.Dir = starterTarget
+	fetchCmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0"}, wsEnv...)
+	if out, err := fetchCmd.CombinedOutput(); err == nil {
+		t.Fatalf("clone_only runtime git fetch unexpectedly succeeded: %s", out)
 	}
 
 	// Edit, commit (relying on sidecar's default git user.name/user.email), and push from the mounted volume!
@@ -698,17 +764,19 @@ func TestProvisionMountPathsAndGitPushWithRefreshedCredentials(t *testing.T) {
 	}
 	runGit(mountTarget, wsEnv, "push", "-q", "origin", "main")
 
-	// Simulate OAuth token rotation: old token becomes invalid, sidecar writes tok-v2.
+	// Simulate OAuth token rotation: old token becomes invalid, sidecar updates in-memory credentials to tok-v2.
 	mu.Lock()
 	expectedToken = "tok-v2"
 	mu.Unlock()
 	if err := s.apply(&workerv1.SidecarConfig{
-		Revision:       2,
-		GitCredentials: "http://oauth2:tok-v2@" + host + "\n",
-		GitIdentity:    &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
+		Revision: 2,
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "http", Host: host, Path: "demo", Username: "oauth2", Password: "tok-v2", Mode: "rw", StepId: "git-home-demo"},
+		},
+		GitIdentity: &workerv1.GitIdentity{Name: "Alice Dev", Email: "alice@example.org"},
 		// Remove mountTarget from Provision while keeping homeTarget; mountTarget files must stay on disk!
 		Provision: []*workerv1.Provision{
-			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: repoURL, Ref: "main"}}},
+			{Id: "git-home-demo", Dir: "work/demo-home", Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: demoURL, Ref: "main", Mode: "rw"}}},
 		},
 	}); err != nil {
 		t.Fatal(err)

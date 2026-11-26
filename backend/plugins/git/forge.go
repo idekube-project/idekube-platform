@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -27,7 +29,8 @@ type Provider struct {
 }
 
 type Settings struct {
-	Providers []Provider `json:"providers" doc:"The OAuth applications registered on Git hosts, with <external_url>/v1/git/callback as their callback."`
+	Providers         []Provider `json:"providers" doc:"The OAuth applications registered on Git hosts, with <external_url>/v1/git/callback as their callback."`
+	AllowInsecureHTTP bool       `json:"allow_insecure_http" advanced:"true" doc:"Allow plain http:// Git hosts and repository URLs. Leave off outside isolated development environments."`
 }
 
 func (s Settings) Validate() error {
@@ -37,7 +40,7 @@ func (s Settings) Validate() error {
 			return fmt.Errorf("providers: %s is named twice", p.Name)
 		}
 		seen[p.Name] = true
-		if _, err := hostOf(p.BaseURL); err != nil {
+		if _, err := hostOf(p.BaseURL, s.AllowInsecureHTTP); err != nil {
 			return fmt.Errorf("providers: %s: %w", p.Name, err)
 		}
 	}
@@ -55,20 +58,102 @@ func (g *Git) provider(name string) (Provider, bool) {
 	return Provider{}, false
 }
 
-// hostOf is what git matches credentials against: scheme://host[:port].
-func hostOf(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return "", errors.New("not an http(s) URL of a host")
+var (
+	errURLUserinfo   = errors.New("URL must not contain credentials (user:password@)")
+	errInsecureURL   = errors.New("plain http:// URLs are disabled; use https:// or enable git.allow_insecure_http")
+	errInvalidURL    = errors.New("not a valid https:// Git URL")
+	errEmptyRepoPath = errors.New("repository URL must include a repository path")
+)
+
+func normalizeHost(scheme, host string) string {
+	host = strings.ToLower(host)
+	switch scheme {
+	case "https":
+		return strings.TrimSuffix(host, ":443")
+	case "http":
+		return strings.TrimSuffix(host, ":80")
 	}
-	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+	return host
+}
+
+func parseGitURL(raw string, allowHTTP bool) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return nil, errInvalidURL
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return nil, errInvalidURL
+	}
+	if u.User != nil {
+		return nil, errURLUserinfo
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "https":
+	case "http":
+		if !allowHTTP {
+			return nil, errInsecureURL
+		}
+	default:
+		return nil, errInvalidURL
+	}
+	u.Scheme = scheme
+	u.Host = normalizeHost(scheme, u.Host)
+	return u, nil
+}
+
+// hostOf is what git matches credentials against: scheme://host[:port].
+func hostOf(raw string, allowHTTP bool) (string, error) {
+	u, err := parseGitURL(raw, allowHTTP)
+	if err != nil {
+		return "", err
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func normalizeRepoPath(rawPath string) string {
+	p := strings.Trim(strings.TrimSpace(rawPath), "/")
+	return strings.TrimSuffix(p, ".git")
+}
+
+// repoCoord extracts the normalized (protocol, host, repoPath) tuple used to
+// scope credentials strictly to an attached repository.
+func repoCoord(raw string, allowHTTP bool) (protocol, host, repoPath string, err error) {
+	u, err := parseGitURL(raw, allowHTTP)
+	if err != nil {
+		return "", "", "", err
+	}
+	repoPath = normalizeRepoPath(u.Path)
+	if repoPath == "" {
+		return "", "", "", errEmptyRepoPath
+	}
+	return u.Scheme, u.Host, repoPath, nil
+}
+
+func validateCloneURL(raw string, allowHTTP bool) error {
+	_, _, _, err := repoCoord(raw, allowHTTP)
+	return err
+}
+
+func urlAPIError(field string, err error) error {
+	switch {
+	case errors.Is(err, errURLUserinfo):
+		return apierr.New(http.StatusUnprocessableEntity, "git_url_userinfo", "%s: %v", field, err)
+	case errors.Is(err, errInsecureURL):
+		return apierr.New(http.StatusUnprocessableEntity, "git_insecure_url", "%s: %v", field, err)
+	default:
+		return apierr.Invalid("%s: %v", field, err)
+	}
 }
 
 // forge is how one kind of Git host does OAuth and answers its API.
 type forge struct {
 	authorize, token string
 	scopes           []string
-	api              func(base string) string
+	// Read-only OAuth scopes, when the forge supports them without write access.
+	roScopes []string
+	api      func(base string) string
 	// The field of the signed-in user that holds their login.
 	login string
 	// Who git presents an OAuth token as.
@@ -95,9 +180,10 @@ var forges = map[string]forge{
 	},
 	"gitlab": {
 		authorize: "/oauth/authorize", token: "/oauth/token",
-		scopes: []string{"read_user", "read_api", "read_repository", "write_repository"},
-		api:    func(base string) string { return base + "/api/v4" },
-		login:  "username", username: func(string) string { return "oauth2" },
+		scopes:   []string{"read_user", "read_api", "read_repository", "write_repository"},
+		roScopes: []string{"read_user", "read_api", "read_repository"},
+		api:      func(base string) string { return base + "/api/v4" },
+		login:    "username", username: func(string) string { return "oauth2" },
 		repos: func(api, q string) string {
 			return api + "/projects?membership=true&simple=true&order_by=last_activity_at&per_page=50&search=" + url.QueryEscape(q)
 		},
@@ -105,9 +191,10 @@ var forges = map[string]forge{
 	},
 	"gitea": {
 		authorize: "/login/oauth/authorize", token: "/login/oauth/access_token",
-		scopes: []string{"write:repository", "read:user"},
-		api:    func(base string) string { return base + "/api/v1" },
-		login:  "login", username: func(login string) string { return login },
+		scopes:   []string{"write:repository", "read:user"},
+		roScopes: []string{"read:repository", "read:user"},
+		api:      func(base string) string { return base + "/api/v1" },
+		login:    "login", username: func(login string) string { return login },
 		repos:  func(api, _ string) string { return api + "/user/repos?limit=50" },
 		decode: decodeAs[hubRepo],
 	},
@@ -149,13 +236,99 @@ func decodeAs[T interface{ repository() Repository }](raw []byte) ([]Repository,
 	return out, nil
 }
 
-// oauth is the OAuth client of a provider.
+// oauth is the OAuth client of a provider using its default read-write scopes.
 func oauth(p Provider, callback string) *oauth2.Config {
+	return oauthForScope(p, callback, ModeRW)
+}
+
+// oauthForScope returns the OAuth client configured for the requested scope
+// ("rw" or "ro").
+func oauthForScope(p Provider, callback, scope string) *oauth2.Config {
 	f := forges[p.Kind]
+	scopes := f.scopes
+	if scope == ModeRO && len(f.roScopes) > 0 {
+		scopes = f.roScopes
+	}
 	base := strings.TrimRight(p.BaseURL, "/")
 	return &oauth2.Config{
-		ClientID: p.ClientID, ClientSecret: string(p.ClientSecret), RedirectURL: callback, Scopes: f.scopes,
+		ClientID: p.ClientID, ClientSecret: string(p.ClientSecret), RedirectURL: callback, Scopes: scopes,
 		Endpoint: oauth2.Endpoint{AuthURL: base + f.authorize, TokenURL: base + f.token},
+	}
+}
+
+// revokeToken revokes an OAuth account's upstream tokens when supported by the
+// provider. It must be called outside any database transaction.
+func revokeToken(ctx context.Context, p Provider, accessToken, refreshToken string) (revoked bool, note string, err error) {
+	base := strings.TrimRight(p.BaseURL, "/")
+	switch p.Kind {
+	case "github":
+		apiBase := forges["github"].api(base)
+		endpoint := apiBase + "/applications/" + url.PathEscape(p.ClientID) + "/grant"
+		payload, err := json.Marshal(map[string]string{"access_token": accessToken})
+		if err != nil {
+			return false, "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return false, "", err
+		}
+		req.SetBasicAuth(p.ClientID, string(p.ClientSecret))
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+			return true, "", nil
+		}
+		return false, "", fmt.Errorf("github grant revocation answered %s", resp.Status)
+
+	case "gitlab":
+		post := func(tok, hint string) error {
+			form := url.Values{
+				"client_id":       {p.ClientID},
+				"client_secret":   {string(p.ClientSecret)},
+				"token":           {tok},
+				"token_type_hint": {hint},
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/oauth/revoke", strings.NewReader(form.Encode()))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Accept", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = resp.Body.Close() }()
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("gitlab %s revocation answered %s", hint, resp.Status)
+			}
+			return nil
+		}
+		if refreshToken != "" {
+			if err := post(refreshToken, "refresh_token"); err != nil {
+				return false, "", err
+			}
+		}
+		if accessToken != "" {
+			if err := post(accessToken, "access_token"); err != nil {
+				return false, "", err
+			}
+		}
+		return true, "", nil
+
+	case "gitea":
+		return false, "gitea_no_revoke", nil
+
+	default:
+		return false, "provider_removed", nil
 	}
 }
 

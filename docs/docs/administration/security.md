@@ -66,6 +66,15 @@ Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: 
 
 The web UI is served with a Content Security Policy that allows scripts and frames only from the platform itself and from Cloudflare Turnstile, and with `X-Frame-Options: DENY`, `Strict-Transport-Security` and a `Permissions-Policy` that turns off the camera, microphone, location and payments.
 
+## Git credentials and transport
+
+When the [Git plugin](../plugins/git.md) is enabled, workspace credentials follow least privilege and stay off disk:
+
+- **HTTPS by default, never embedded userinfo:** Provider URLs, token hosts, and repository URLs reject embedded credentials (`user:password@`) unconditionally and require `https://` unless an administrator explicitly enables `git.allow_insecure_http`.
+- **In-memory Unix socket IPC:** The sidecar holds credentials strictly in memory (never writing a plaintext credentials file into `/run/idekube`) and serves them over `/run/idekube/git.sock` with `SO_PEERCRED` peer-UID verification rejecting `nobody` (UID `65534`).
+- **Repository-scoped and mode-restricted:** Only workspaces in a user's personal team with attached repositories receive credentials, scoped via `credential.useHttpPath=true` to the exact attached `(scheme, host, path)`. Workspaces with zero repositories receive none, and `clone_only` credentials are purged from sidecar memory immediately after initial clone.
+- **Upstream revocation on unlink:** Disconnecting a GitHub or GitLab account revokes the upstream OAuth grant or tokens outside any database transaction before removing the local record, failing closed unless the user explicitly confirms a forced local disconnect.
+
 ## Rotating the secret key
 
 The secret key signs tokens and seals what the platform must read back, such as second-factor seeds and Git tokens. To replace it, after a leak for example, set the new key and keep the old one among the previous keys:

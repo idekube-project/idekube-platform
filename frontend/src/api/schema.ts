@@ -862,6 +862,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
+        /** @description Revoke an OAuth account upstream when supported, then unlink it locally. Set force=true to remove it locally even if upstream revocation fails. */
         delete: operations["delete_git_account"];
         options?: never;
         head?: never;
@@ -3106,6 +3107,15 @@ export interface components {
             /** Format: int64 */
             count: number;
         };
+        AccountDeletedOut: {
+            /**
+             * @description Why the upstream token was not revoked when upstream_revoked is false.
+             * @enum {string}
+             */
+            upstream_note?: "gitea_no_revoke" | "personal_token" | "provider_removed" | "forced_local";
+            /** @description Whether the upstream Git host revoked the OAuth token. */
+            upstream_revoked: boolean;
+        };
         AccountOut: {
             /** Format: date-time */
             created_at: string;
@@ -3120,6 +3130,11 @@ export interface components {
             login: string;
             /** @description The provider it was connected through; empty for a token. */
             provider: string;
+            /**
+             * @description Access scope granted to this account: rw (read & write) or ro (read-only).
+             * @enum {string}
+             */
+            scope: "rw" | "ro";
         };
         ActivityIn: {
             /** Format: int32 */
@@ -3329,8 +3344,15 @@ export interface components {
         Clone: {
             /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
             dir?: string;
+            /**
+             * @description Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).
+             * @enum {string}
+             */
+            mode?: "rw" | "ro" | "clone_only";
             /** @description A branch or tag; empty takes the default branch. */
             ref?: string;
+            /** @description Clone only the latest commit (--depth 1). */
+            shallow?: boolean;
             url: string;
         };
         ClusterCreate: {
@@ -4205,9 +4227,11 @@ export interface components {
                 primary_dark: string;
             };
             git?: {
+                allow_insecure_http: boolean;
                 providers: {
                     kind: string;
                     name: string;
+                    supports_read_only: boolean;
                     title: string;
                 }[];
             };
@@ -5188,6 +5212,11 @@ export interface components {
             ticket: string;
         };
         TokenIn: {
+            /**
+             * @description Access scope of this token: rw (default) or ro (read-only).
+             * @enum {string}
+             */
+            scope?: "rw" | "ro";
             token: string;
             /** @description Of the host, e.g. https://git.example.org. */
             url: string;
@@ -5599,8 +5628,15 @@ export interface components {
                 repositories: {
                     /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
                     dir?: string;
+                    /**
+                     * @description Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).
+                     * @enum {string}
+                     */
+                    mode?: "rw" | "ro" | "clone_only";
                     /** @description A branch or tag; empty takes the default branch. */
                     ref?: string;
+                    /** @description Clone only the latest commit (--depth 1). */
+                    shallow?: boolean;
                     url: string;
                 }[];
             };
@@ -5615,8 +5651,15 @@ export interface components {
                 repositories: {
                     /** @description Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home. */
                     dir?: string;
+                    /**
+                     * @description Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).
+                     * @enum {string}
+                     */
+                    mode?: "rw" | "ro" | "clone_only";
                     /** @description A branch or tag; empty takes the default branch. */
                     ref?: string;
+                    /** @description Clone only the latest commit (--depth 1). */
+                    shallow?: boolean;
                     url: string;
                 }[];
             };
@@ -8507,7 +8550,10 @@ export interface operations {
     };
     delete_git_account: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Remove the account locally even if upstream token revocation fails. */
+                force?: boolean;
+            };
             header?: never;
             path: {
                 account_id: string;
@@ -8516,12 +8562,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description No Content */
-            204: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AccountDeletedOut"];
+                };
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
@@ -8545,7 +8593,10 @@ export interface operations {
     };
     connect_git_provider: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Access scope to request: rw (default) or ro (read-only, where supported by the provider). */
+                scope?: "rw" | "ro";
+            };
             header?: never;
             path: {
                 name: string;
@@ -15754,6 +15805,7 @@ type ReadonlyArray<T> = [
 export const pathsV1BrandingImagesNameGetParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["get"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
 export const pathsV1BrandingImagesNamePutParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["put"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
 export const pathsV1BrandingImagesNameDeleteParametersPathNameValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/branding/images/{name}"]["delete"]["parameters"]["path"]["name"]> = ["logo", "favicon", "login_background", "background"];
+export const pathsV1GitProvidersNameConnectPostParametersQueryScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/git/providers/{name}/connect"]["post"]["parameters"]["query"]["scope"]> = ["rw", "ro"];
 export const pathsV1JobsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/jobs"]["get"]["parameters"]["query"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled", ""];
 export const pathsV1RequestsGetParametersQueryStatusValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/requests"]["get"]["parameters"]["query"]["status"]> = ["pending", "approved", "rejected", "withdrawn", ""];
 export const pathsV1TeamsGetParametersQueryKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/teams"]["get"]["parameters"]["query"]["kind"]> = ["personal", "shared", ""];
@@ -15763,6 +15815,8 @@ export const pathsV1UsageHistoryGetParametersQueryOfValues: ReadonlyArray<Flatte
 export const pathsV1UsageHistoryGetParametersQuerySpanValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/history"]["get"]["parameters"]["query"]["span"]> = ["1h", "6h", "24h", "7d"];
 export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/usage/workspaces"]["get"]["parameters"]["query"]["by"]> = ["cpu", "memory", "gpu"];
 export const pathsV1VolumesGetParametersQueryArchivedValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/volumes"]["get"]["parameters"]["query"]["archived"]> = ["exclude", "only", "all", ""];
+export const accountDeletedOutUpstream_noteValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountDeletedOut"]["upstream_note"]> = ["gitea_no_revoke", "personal_token", "provider_removed", "forced_local"];
+export const accountOutScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountOut"]["scope"]> = ["rw", "ro"];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
@@ -15770,6 +15824,7 @@ export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const approveDecisionValidityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ApproveDecision"]["validity"]> = ["permanent", "7d", "1m", ""];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
 export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_update", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const cloneModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Clone"]["mode"]> = ["rw", "ro", "clone_only"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];
@@ -15818,6 +15873,7 @@ export const teamOutMy_roleValues: ReadonlyArray<FlattenedDeepRequired<component
 export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateBatch"]["action"]> = ["enable", "disable", "delete"];
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
+export const tokenInScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenIn"]["scope"]> = ["rw", "ro"];
 export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
@@ -15829,4 +15885,6 @@ export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<component
 export const workerResumeStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerResume"]["state"]> = ["active", "cordoned"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned", "maintenance"];
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];
+export const workspaceExtensionsGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensions"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
+export const workspaceExtensionsAskedGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensionsAsked"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
 export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];

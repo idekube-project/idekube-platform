@@ -12,14 +12,35 @@ export default {
     'Only workspaces of your personal team use your accounts; workspaces of a team, which others may open, clone public repositories only.',
   host: 'Host',
   hostHint: 'The address of the Git host, e.g. https://git.example.org.',
+  hostHintHttps:
+    'The HTTPS address of the Git host, e.g. https://git.example.org (without credentials in the URL).',
   username: 'Username',
   tokenLabel: 'Token',
-  tokenHint: 'A personal access token allowed to read and write repositories.',
+  tokenHint: 'A personal access token allowed to access your repositories.',
+  scopeLabel: 'Access scope',
+  scopes: {
+    rw: 'Read & write',
+    ro: 'Read-only',
+  },
   tokenAdded: 'Token added.',
   connected: 'Your {provider} account is connected.',
   removed: 'The account for {host} is removed.',
+  removedRevoked: 'The account for {host} was disconnected and its token was revoked upstream.',
+  removedManualRevokeGitea:
+    'The account for {host} was disconnected locally. Revoke the OAuth application in Gitea/Forgejo settings to invalidate the token upstream.',
+  removedManualRevokeToken:
+    'The token for {host} was removed locally. Revoke the personal access token on {host} if it is no longer needed.',
+  removedManualRevokeProvider:
+    'The account for {host} was removed locally because its provider is no longer configured. Revoke its token directly on {host}.',
+  removedForced:
+    'The account for {host} was removed locally, but upstream token revocation failed. Revoke the token directly on {host}.',
   removeTitle: 'Remove the account for {host}?',
-  removeBody: 'Workspaces stop using it at once.',
+  removeBody:
+    'Workspaces stop using it at once. Supported providers also revoke the token upstream.',
+  forceRemoveTitle: 'Could not revoke token on {host}. Remove locally anyway?',
+  forceRemoveBody:
+    'Upstream revocation failed, so the token may remain active on the Git host until you revoke it there manually.',
+  forceRemoveAction: 'Remove locally anyway',
   repositories: 'Repositories',
   repositoriesHint:
     'Cloned into the home directory or a mounted volume when the workspace starts, besides those of its template.',
@@ -28,6 +49,15 @@ export default {
   url: 'Repository URL',
   ref: 'Branch or tag',
   dir: 'Directory',
+  modeLabel: 'Credential mode',
+  modes: {
+    rw: 'Read & write',
+    ro: 'Read-only (no push)',
+    clone_only: 'Clone only (no runtime credentials)',
+  },
+  shallow: 'Shallow clone (--depth 1)',
+  githubRoNotice:
+    'GitHub classic OAuth does not offer a private read-only scope: Read-only disables pushes locally, while Clone only removes credentials immediately after cloning.',
   mountPoint: 'Mount point',
   homeMount: 'Home (~)',
   customPath: 'Custom path',
@@ -56,6 +86,7 @@ export default {
   addHost: 'Add a Git host',
   editHost: 'Edit the Git host',
   hostsSaved: 'Git hosts saved.',
+  securitySaved: 'Git security setting saved.',
   removeHostTitle: 'Remove {title}?',
   removeHostBody:
     'People can no longer connect through it, and accounts connected through it stop being renewed.',
@@ -89,6 +120,11 @@ export default {
     connection_expired: 'The connection expired. Start again.',
     provider_failed: 'The Git host did not answer as expected. Try again later.',
     not_listable: 'Only accounts connected through a provider list their repositories.',
+    git_url_userinfo: 'Git URLs must not contain embedded credentials (user:password@).',
+    git_insecure_url:
+      'Plain http:// Git URLs are disabled. Use https:// or ask an administrator to enable insecure HTTP.',
+    git_revoke_failed:
+      'Could not revoke the token on the upstream Git host. Try again or confirm a forced local disconnect.',
   },
   audit: {
     connect: 'Connected a Git account',
@@ -102,6 +138,7 @@ export default {
     fields: {
       git: {
         providers: 'Git hosts',
+        allow_insecure_http: 'Allow insecure HTTP URLs',
         Provider: {
           name: 'Name',
           kind: 'Kind',
@@ -116,6 +153,8 @@ export default {
       git: {
         providers:
           'People connect their accounts on them. Register each with {console}/v1/git/callback as its callback.',
+        allow_insecure_http:
+          'Allow plain http:// Git hosts and repository URLs. Leave off outside isolated development environments.',
         Provider: {
           title: 'The name when empty.',
           base_url: 'e.g. https://github.com or https://gitlab.example.org.',

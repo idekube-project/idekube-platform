@@ -22,8 +22,8 @@ message SidecarConfig {
   repeated Task tasks = 4;
   // Files to put in place, in order, before the tasks run.
   repeated Provision provision = 5;
-  // Credentials git uses in the workspace, in the format of
-  // git-credential-store: one https://user:password@host per line.
+  // Legacy host-wide credentials kept for rolling-upgrade compatibility;
+  // new control planes populate git_repo_credentials instead.
   string git_credentials = 6;
   // What the workspace's ssh client uses to reach its peers, e.g. the other
   // members of its gang.
@@ -31,6 +31,21 @@ message SidecarConfig {
   // Default git author identity (user.name, user.email) used when the user
   // has not configured one in their own gitconfig.
   GitIdentity git_identity = 8;
+  // Repo-scoped git credentials served strictly from sidecar memory over IPC.
+  repeated GitCredential git_repo_credentials = 9;
+}
+
+message GitCredential {
+  string protocol = 1;
+  string host = 2;
+  // Normalized repository path without leading/trailing slashes or .git suffix.
+  string path = 3;
+  string username = 4;
+  string password = 5;
+  // Access mode: "rw", "ro", or "clone_only".
+  string mode = 6;
+  // Provisioning step ID that owns this repository (used to scope clone_only).
+  string step_id = 7;
 }
 
 message GitIdentity {
@@ -85,6 +100,10 @@ message GitSource {
   string url = 1;
   // A branch or tag; empty takes the default branch.
   string ref = 2;
+  // Clone only the latest commit (--depth 1).
+  bool shallow = 3;
+  // Access mode: "rw", "ro", or "clone_only". Empty defaults to "rw".
+  string mode = 4;
 }
 
 // A task of the workspace's template, run when it starts.

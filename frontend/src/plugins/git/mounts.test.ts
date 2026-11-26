@@ -3,6 +3,7 @@ import {
   CUSTOM_MOUNT,
   displayCloneDir,
   effectiveCloneDir,
+  isGitHubRepo,
   joinCloneDir,
   repoNameFromUrl,
   splitCloneDir,
@@ -58,5 +59,22 @@ describe('git mount path helpers', () => {
     expect(displayCloneDir({ url, dir: '/mnt/data/app' })).toBe('/mnt/data/app')
     expect(stepNameForClone({ url })).toBe('git-starter')
     expect(stepNameForClone({ url, dir: '/mnt/data/app' })).toBe('git--mnt-data-app')
+  })
+
+  test('detects github.com and configured GitHub Enterprise hosts', () => {
+    const accounts = [
+      { host: 'https://ghe.corp.example', provider: 'ghe' },
+      { host: 'https://gitlab.corp.example', provider: 'gl' },
+    ]
+    const providers = [
+      { name: 'ghe', kind: 'github' },
+      { name: 'gl', kind: 'gitlab' },
+    ]
+    expect(isGitHubRepo('https://github.com/org/repo.git', accounts, providers)).toBe(true)
+    expect(isGitHubRepo('https://ghe.corp.example/org/repo.git', accounts, providers)).toBe(true)
+    expect(isGitHubRepo('https://gitlab.corp.example/org/repo.git', accounts, providers)).toBe(
+      false,
+    )
+    expect(isGitHubRepo('not-a-url', accounts, providers)).toBe(false)
   })
 })

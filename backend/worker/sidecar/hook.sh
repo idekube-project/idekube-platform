@@ -81,62 +81,13 @@ if [ "$user_uid" != 0 ] && [ -f "$run/mounts" ]; then
     done < "$run/mounts"
 fi
 
-# Git asks the sidecar's credentials for what it fetches and pushes, and
-# includes the sidecar's default commit identity. When the workspace user's UID
-# differs from the sidecar's, mirror the 0600 credentials file under a
-# root-owned, group-traversable directory (0750) so root can atomically update
-# it without symlink risks while keeping credentials private to $user.
-creds=$run/git/credentials
-sidecar_uid=$(stat -c %u "$run/git" 2>/dev/null || echo "$user_uid")
-if [ "$user_uid" != 0 ] && [ "$user_uid" != "$sidecar_uid" ]; then
-    mkdir -p /run/idekube-git
-    chown "0:$user_gid" /run/idekube-git
-    chmod 0750 /run/idekube-git
-    creds=/run/idekube-git/credentials
-    if [ -f "$run/git/credentials" ]; then
-        install -o "$user_uid" -g "$user_gid" -m 0600 "$run/git/credentials" "$creds.tmp" &&
-            mv -f "$creds.tmp" "$creds"
-    else
-        rm -f "$creds"
-    fi
-    if [ -d /etc/supervisor/conf.d ]; then
-        cat > /usr/local/bin/idekube-git-sync <<EOF
-#!/bin/bash
-trap 'exit 0' TERM INT
-rev=""
-while true; do
-    cur=\$(cat "$run/revision" 2>/dev/null || true)
-    if [ -n "\$cur" ] && [ "\$cur" != "\$rev" ]; then
-        rev=\$cur
-        if [ -f "$run/git/credentials" ]; then
-            install -o "$user_uid" -g "$user_gid" -m 0600 "$run/git/credentials" "$creds.tmp" &&
-                mv -f "$creds.tmp" "$creds"
-        else
-            rm -f "$creds"
-        fi
-    fi
-    sleep 2 &
-    wait \$! 2>/dev/null || true
-done
-EOF
-        chmod 0755 /usr/local/bin/idekube-git-sync
-        cat > /etc/supervisor/conf.d/zz-idekube-git-sync.conf <<EOF
-[program:idekube-git-sync]
-command=/bin/bash /usr/local/bin/idekube-git-sync
-user=root
-priority=998
-autorestart=true
-startsecs=0
-stdout_logfile=/dev/null
-redirect_stderr=true
-EOF
-    fi
-fi
-
+# Git asks the sidecar over its Unix domain socket for repo-scoped credentials
+# (kept solely in sidecar memory, never written to disk) and includes the
+# sidecar's default commit identity.
 mkdir -p /usr/local/bin
 cat > /usr/local/bin/idekube-git-credential <<EOF
 #!/bin/sh
-exec env IDEKUBE_GIT_CREDENTIALS="$creds" /bin/bash "$run/git-credential.sh" "\$@"
+exec env IDEKUBE_GIT_SOCK="$run/git.sock" /bin/bash "$run/git-credential.sh" "\$@"
 EOF
 chmod 0755 /usr/local/bin/idekube-git-credential
 
@@ -145,6 +96,7 @@ configure_git() {
     [ -x "$g" ] || return 0
     "$g" config --system --get-all credential.helper 2>/dev/null | grep -qx /usr/local/bin/idekube-git-credential ||
         "$g" config --system --add credential.helper /usr/local/bin/idekube-git-credential
+    "$g" config --system credential.useHttpPath true
     "$g" config --system --get-all include.path 2>/dev/null | grep -qx "$run/gitconfig" ||
         "$g" config --system --add include.path "$run/gitconfig"
 }

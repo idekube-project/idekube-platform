@@ -12,14 +12,35 @@ export default {
     'Seuls les espaces de travail de votre équipe personnelle utilisent vos comptes ; ceux d’une équipe, que d’autres peuvent ouvrir, ne clonent que des dépôts publics.',
   host: 'Hôte',
   hostHint: 'L’adresse de l’hôte Git, par exemple https://git.example.org.',
+  hostHintHttps:
+    'L’adresse HTTPS de l’hôte Git, par exemple https://git.example.org (sans identifiants dans l’URL).',
   username: 'Nom d’utilisateur',
   tokenLabel: 'Jeton',
-  tokenHint: 'Un jeton d’accès personnel autorisé à lire et écrire les dépôts.',
+  tokenHint: 'Un jeton d’accès personnel autorisé à accéder à vos dépôts.',
+  scopeLabel: 'Portée d’accès',
+  scopes: {
+    rw: 'Lecture et écriture',
+    ro: 'Lecture seule',
+  },
   tokenAdded: 'Jeton ajouté.',
   connected: 'Votre compte {provider} est connecté.',
   removed: 'Le compte pour {host} est retiré.',
+  removedRevoked: 'Le compte pour {host} a été déconnecté et son jeton révoqué en amont.',
+  removedManualRevokeGitea:
+    'Le compte pour {host} a été déconnecté localement. Révoquez l’application OAuth dans les paramètres Gitea/Forgejo pour invalider le jeton en amont.',
+  removedManualRevokeToken:
+    'Le jeton pour {host} a été retiré localement. Révoquez ce jeton personnel sur {host} s’il n’est plus utile.',
+  removedManualRevokeProvider:
+    'Le compte pour {host} a été retiré localement car son fournisseur n’est plus configuré. Révoquez le jeton directement sur {host}.',
+  removedForced:
+    'Le compte pour {host} a été retiré localement, mais la révocation en amont a échoué. Révoquez le jeton directement sur {host}.',
   removeTitle: 'Retirer le compte pour {host} ?',
-  removeBody: 'Les espaces de travail cessent aussitôt de l’utiliser.',
+  removeBody:
+    'Les espaces de travail cessent aussitôt de l’utiliser. Les fournisseurs pris en charge révoquent aussi le jeton en amont.',
+  forceRemoveTitle: 'Impossible de révoquer le jeton sur {host}. Retirer localement quand même ?',
+  forceRemoveBody:
+    'La révocation en amont a échoué : le jeton peut rester actif sur l’hôte Git tant que vous ne l’y révoquez pas manuellement.',
+  forceRemoveAction: 'Retirer localement quand même',
   repositories: 'Dépôts',
   repositoriesHint:
     'Clonés dans le répertoire personnel ou un volume monté au démarrage, en plus de ceux du modèle.',
@@ -28,6 +49,15 @@ export default {
   url: 'URL du dépôt',
   ref: 'Branche ou étiquette',
   dir: 'Répertoire',
+  modeLabel: 'Mode d’identifiants',
+  modes: {
+    rw: 'Lecture et écriture',
+    ro: 'Lecture seule (sans push)',
+    clone_only: 'Clonage seul (aucun identifiant à l’exécution)',
+  },
+  shallow: 'Clonage superficiel (--depth 1)',
+  githubRoNotice:
+    'GitHub OAuth classique n’offre pas de portée privée en lecture seule : Lecture seule bloque le push localement, tandis que Clonage seul supprime les identifiants dès la fin du clonage.',
   mountPoint: 'Point de montage',
   homeMount: 'Accueil (~)',
   customPath: 'Chemin personnalisé',
@@ -57,6 +87,7 @@ export default {
   addHost: 'Ajouter un hébergeur Git',
   editHost: 'Modifier l’hébergeur Git',
   hostsSaved: 'Hébergeurs Git enregistrés.',
+  securitySaved: 'Paramètre de sécurité Git enregistré.',
   removeHostTitle: 'Retirer {title} ?',
   removeHostBody:
     'On ne peut plus s’y connecter, et les comptes connectés par lui ne sont plus renouvelés.',
@@ -90,6 +121,12 @@ export default {
     connection_expired: 'La connexion a expiré. Recommencez.',
     provider_failed: 'L’hôte Git n’a pas répondu comme prévu. Réessayez plus tard.',
     not_listable: 'Seuls les comptes connectés via un fournisseur listent leurs dépôts.',
+    git_url_userinfo:
+      'Les URL Git ne doivent pas contenir d’identifiants intégrés (user:password@).',
+    git_insecure_url:
+      'Les URL Git en http:// en clair sont désactivées. Utilisez https:// ou demandez à un administrateur d’activer HTTP non sécurisé.',
+    git_revoke_failed:
+      'Impossible de révoquer le jeton sur l’hôte Git distant. Réessayez ou confirmez une déconnexion locale forcée.',
   },
   audit: {
     connect: 'Compte Git connecté',
@@ -103,6 +140,7 @@ export default {
     fields: {
       git: {
         providers: 'Hébergeurs Git',
+        allow_insecure_http: 'Autoriser les URL HTTP non sécurisées',
         Provider: {
           name: 'Nom',
           kind: 'Type',
@@ -117,6 +155,8 @@ export default {
       git: {
         providers:
           'On y connecte son compte. Enregistrez chacun avec {console}/v1/git/callback comme URL de rappel.',
+        allow_insecure_http:
+          'Autorise les hôtes et URL de dépôts Git en http:// en clair. Laisser désactivé hors des environnements de développement isolés.',
         Provider: {
           title: 'Le nom si vide.',
           base_url: 'p. ex. https://github.com ou https://gitlab.example.org.',

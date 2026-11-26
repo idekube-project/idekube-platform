@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,18 +28,28 @@ type AccountOut struct {
 	Host      string     `json:"host" doc:"scheme://host, what git uses the account for."`
 	Provider  string     `json:"provider" doc:"The provider it was connected through; empty for a token."`
 	Login     string     `json:"login"`
+	Scope     string     `json:"scope" enum:"rw,ro" doc:"Access scope granted to this account: rw (read & write) or ro (read-only)."`
 	ExpiresAt *time.Time `json:"expires_at" doc:"When its token runs out; it is renewed before, when the provider allows."`
 	CreatedAt time.Time  `json:"created_at"`
 }
 
 func accountOut(a store.GitAccount) AccountOut {
-	return AccountOut{ID: a.ID, Host: a.Host, Provider: a.Provider, Login: a.Login, ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt}
+	return AccountOut{
+		ID: a.ID, Host: a.Host, Provider: a.Provider, Login: a.Login,
+		Scope: cmp.Or(a.Scope, ModeRW), ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt,
+	}
+}
+
+type AccountDeletedOut struct {
+	UpstreamRevoked bool   `json:"upstream_revoked" doc:"Whether the upstream Git host revoked the OAuth token."`
+	UpstreamNote    string `json:"upstream_note,omitempty" enum:"gitea_no_revoke,personal_token,provider_removed,forced_local" doc:"Why the upstream token was not revoked when upstream_revoked is false."`
 }
 
 type TokenIn struct {
 	URL      string `json:"url" maxLength:"300" doc:"Of the host, e.g. https://git.example.org."`
 	Username string `json:"username" minLength:"1" maxLength:"128"`
 	Token    string `json:"token" minLength:"1" maxLength:"4096"`
+	Scope    string `json:"scope,omitempty" enum:"rw,ro" doc:"Access scope of this token: rw (default) or ro (read-only)."`
 }
 
 type ConnectOut struct {
@@ -49,6 +60,7 @@ type ConnectOut struct {
 type state struct {
 	User     uuid.UUID `json:"user"`
 	Provider string    `json:"provider"`
+	Scope    string    `json:"scope,omitempty"`
 	// The browser that started it; see api.Flow.
 	Browser string `json:"browser"`
 }
@@ -77,9 +89,9 @@ func (g *Git) routes(a *api.API) {
 	add.Description = "Keep a token for a Git host. Workspaces of the caller's personal team use it from then on."
 	api.Register(a, add, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body TokenIn }) (*api.Body[AccountOut], error) {
-			host, err := hostOf(in.Body.URL)
+			host, err := hostOf(in.Body.URL, g.allowInsecureHTTP())
 			if err != nil {
-				return nil, apierr.Invalid("url: %v", err)
+				return nil, urlAPIError("url", err)
 			}
 			username := strings.TrimSpace(in.Body.Username)
 			token := strings.TrimSpace(in.Body.Token)
@@ -89,9 +101,10 @@ func (g *Git) routes(a *api.API) {
 			if token == "" {
 				return nil, apierr.Invalid("token: must not be empty")
 			}
+			scope := cmp.Or(in.Body.Scope, ModeRW)
 			saved, err := g.keep(ctx, r.Tx, store.SaveAccountParams{
 				UserID: r.Actor.ID, Host: host, Login: username, Username: username,
-				AccessToken: g.d.Signer.Seal([]byte(token)),
+				AccessToken: g.d.Signer.Seal([]byte(token)), Scope: scope,
 			})
 			if err != nil {
 				return nil, err
@@ -99,11 +112,51 @@ func (g *Git) routes(a *api.API) {
 			return api.Reply(accountOut(saved)), g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.connect", host, nil)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account"), api.Personal,
+	del := op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account")
+	del.Description = "Revoke an OAuth account upstream when supported, then unlink it locally. Set force=true to remove it locally even if upstream revocation fails."
+	api.Register(a, del, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			AccountID uuid.UUID `path:"account_id"`
+			Force     bool      `query:"force" doc:"Remove the account locally even if upstream token revocation fails."`
 		},
-		) (*struct{}, error) {
+		) (*api.Body[AccountDeletedOut], error) {
+			// Read the account and call the upstream forge outside r.Tx so no
+			// database connection or lock is held across external HTTP calls.
+			account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "no such account")
+			}
+			if err != nil {
+				return nil, err
+			}
+			var revoked bool
+			var note string
+			if account.Provider == "" {
+				note = "personal_token"
+			} else if p, ok := g.provider(account.Provider); !ok {
+				note = "provider_removed"
+			} else {
+				access, err := g.d.Signer.Open(account.AccessToken)
+				if err != nil {
+					return nil, err
+				}
+				var refresh []byte
+				if account.RefreshToken != nil {
+					refresh, err = g.d.Signer.Open(account.RefreshToken)
+					if err != nil {
+						return nil, err
+					}
+				}
+				revoked, note, err = revokeToken(ctx, p, string(access), string(refresh))
+				if err != nil {
+					if !in.Force {
+						return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "%s could not revoke the token: %v", p.Name, err)
+					}
+					logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", p.Name, "error", err)
+					revoked, note = false, "forced_local"
+				}
+			}
+
 			host, err := store.New(r.Tx).DeleteAccount(ctx, store.DeleteAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "no such account")
@@ -111,10 +164,19 @@ func (g *Git) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := g.workspaces.Revise(ctx, r.Tx, r.Actor.ID); err != nil {
-				return nil, err
+			if g.workspaces != nil {
+				if err := g.workspaces.Revise(ctx, r.Tx, r.Actor.ID); err != nil {
+					return nil, err
+				}
 			}
-			return nil, g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.disconnect", host, nil)
+			if g.d.Audit != nil {
+				if err := g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.disconnect", host, audit.Detail{
+					"provider": account.Provider, "upstream_revoked": revoked, "forced": in.Force,
+				}); err != nil {
+					return nil, err
+				}
+			}
+			return api.Reply(AccountDeletedOut{UpstreamRevoked: revoked, UpstreamNote: note}), nil
 		})
 
 	connect := op(http.MethodPost, "/v1/git/providers/{name}/connect", "connect_git_provider")
@@ -122,19 +184,24 @@ func (g *Git) routes(a *api.API) {
 		"The provider sends it back to /v1/git/callback, which returns to the profile."
 	api.Register(a, connect, api.Personal,
 		func(ctx context.Context, r *api.Request, in *struct {
-			Name string `path:"name"`
+			Name  string `path:"name"`
+			Scope string `query:"scope" enum:"rw,ro" doc:"Access scope to request: rw (default) or ro (read-only, where supported by the provider)."`
 		},
 		) (*connecting, error) {
 			p, ok := g.provider(in.Name)
 			if !ok {
 				return nil, apierr.NotFound("not_found", "no provider named %s", in.Name)
 			}
+			scope := cmp.Or(in.Scope, ModeRW)
+			if scope == ModeRO && len(forges[p.Kind].roScopes) == 0 {
+				return nil, apierr.Invalid("scope: %s does not support read-only OAuth scopes", p.Kind)
+			}
 			external, err := platform.RequireExternalURL(g.d.Settings)
 			if err != nil {
 				return nil, err
 			}
 			cookie, bound := api.Flow(external, stateTTL)
-			raw, err := json.Marshal(state{User: r.Actor.ID, Provider: p.Name, Browser: bound})
+			raw, err := json.Marshal(state{User: r.Actor.ID, Provider: p.Name, Scope: scope, Browser: bound})
 			if err != nil {
 				return nil, err
 			}
@@ -143,7 +210,7 @@ func (g *Git) routes(a *api.API) {
 			if err := client.Do(ctx, client.B().Set().Key(g.stateKey(nonce)).Value(string(raw)).Ex(stateTTL).Build()).Error(); err != nil {
 				return nil, err
 			}
-			return &connecting{SetCookie: cookie, Body: ConnectOut{URL: oauth(p, g.callback()).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}}, nil
+			return &connecting{SetCookie: cookie, Body: ConnectOut{URL: oauthForScope(p, g.callback(), scope).AuthCodeURL(nonce, oauth2.AccessTypeOffline)}}, nil
 		})
 
 	// Where providers send the browser back: no bearer token comes along,
@@ -217,7 +284,7 @@ func (g *Git) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := validateUserRepositories(ws.Workspace.Spec, in.Body.Repositories, "repositories"); err != nil {
+			if err := validateUserRepositories(ws.Workspace.Spec, in.Body.Repositories, "repositories", g.allowInsecureHTTP()); err != nil {
 				return nil, err
 			}
 			q := store.New(r.Tx)
@@ -226,8 +293,10 @@ func (g *Git) routes(a *api.API) {
 			}
 			out := make([]Clone, 0, len(in.Body.Repositories))
 			for i, c := range in.Body.Repositories {
+				c.Mode = c.effectiveMode()
 				if err := q.AddRepository(ctx, store.AddRepositoryParams{
 					WorkspaceID: ws.Workspace.ID, Position: int32(i), URL: c.URL, Ref: c.Ref, Dir: c.Dir,
+					Mode: c.Mode, Shallow: c.Shallow,
 				}); err != nil {
 					return nil, err
 				}
@@ -273,7 +342,8 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	if !ok {
 		return "", apierr.NotFound("not_found", "no provider named %s", s.Provider)
 	}
-	token, err := oauth(p, g.callback()).Exchange(ctx, code)
+	scope := cmp.Or(s.Scope, ModeRW)
+	token, err := oauthForScope(p, g.callback(), scope).Exchange(ctx, code)
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code: %v", p.Name, err)
 	}
@@ -281,7 +351,7 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s: %v", p.Name, err)
 	}
-	host, err := hostOf(p.BaseURL)
+	host, err := hostOf(p.BaseURL, g.allowInsecureHTTP())
 	if err != nil {
 		return "", err
 	}
@@ -290,11 +360,11 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 		if _, err := g.keep(ctx, tx, store.SaveAccountParams{
 			UserID: s.User, Host: host, Provider: p.Name, Login: who.Login, Username: forges[p.Kind].username(who.Login),
 			AccessToken: access, RefreshToken: refresh, ExpiresAt: expires,
-			AuthorName: who.Name, AuthorEmail: who.Email,
+			AuthorName: who.Name, AuthorEmail: who.Email, Scope: scope,
 		}); err != nil {
 			return err
 		}
-		return g.d.Audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who.Login, "user": s.User})
+		return g.d.Audit.Record(ctx, tx, nil, "git.connect", host, map[string]any{"provider": p.Name, "login": who.Login, "user": s.User, "scope": scope})
 	})
 	return p.Name, err
 }

@@ -83,3 +83,27 @@ export function joinCloneDir(mount: string, sub: string, repoUrl = ''): string {
   const leaf = cleanSub || repoNameFromUrl(repoUrl)
   return leaf ? `${mount}/${leaf}` : ''
 }
+
+export const CLONE_MODES = ['rw', 'ro', 'clone_only'] as const
+export type CloneMode = (typeof CLONE_MODES)[number]
+
+/** Reports whether a repository URL targets github.com or a configured GitHub provider. */
+export function isGitHubRepo(
+  rawUrl: string,
+  accounts?: ReadonlyArray<{ host: string; provider: string }>,
+  providers?: ReadonlyArray<{ name: string; kind: string }>,
+): boolean {
+  let origin: string
+  let hostname: string
+  try {
+    const u = new URL(rawUrl.trim())
+    origin = u.origin.toLowerCase()
+    hostname = u.hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  if (hostname === 'github.com' || hostname.endsWith('.github.com')) return true
+  if (!accounts?.length || !providers?.length) return false
+  const githubProviders = new Set(providers.filter((p) => p.kind === 'github').map((p) => p.name))
+  return accounts.some((a) => githubProviders.has(a.provider) && a.host.toLowerCase() === origin)
+}

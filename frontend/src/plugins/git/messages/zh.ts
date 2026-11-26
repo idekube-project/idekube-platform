@@ -11,14 +11,32 @@ export default {
     '只有个人团队里的工作空间会使用你的账号；团队的工作空间可能被其他人打开，只能克隆公开仓库。',
   host: '主机',
   hostHint: 'Git 主机的地址，例如 https://git.example.org。',
+  hostHintHttps: 'Git 主机的 HTTPS 地址，例如 https://git.example.org（不能在 URL 中包含凭据）。',
   username: '用户名',
   tokenLabel: '令牌',
-  tokenHint: '可以读写仓库的个人访问令牌。',
+  tokenHint: '用于访问仓库的个人访问令牌。',
+  scopeLabel: '访问范围',
+  scopes: {
+    rw: '读写',
+    ro: '只读',
+  },
   tokenAdded: '令牌已添加。',
   connected: '你的 {provider} 账号已连接。',
   removed: '{host} 的账号已移除。',
+  removedRevoked: '{host} 的账号已断开，且上游令牌已吊销。',
+  removedManualRevokeGitea:
+    '{host} 的账号已在本地断开。请在 Gitea/Forgejo 的应用设置中手动撤销 OAuth 授权以使上游令牌失效。',
+  removedManualRevokeToken:
+    '{host} 的令牌已在本地移除。如果不再需要，请在 {host} 上手动吊销该个人访问令牌。',
+  removedManualRevokeProvider:
+    '由于对应平台已移除，{host} 的账号已在本地断开。请直接在 {host} 上吊销该令牌。',
+  removedForced:
+    '{host} 的账号已强制在本地移除，但上游令牌吊销失败。请直接在 {host} 上手动吊销该令牌。',
   removeTitle: '移除 {host} 的账号？',
-  removeBody: '工作空间会立即停止使用它。',
+  removeBody: '工作空间会立即停止使用它；支持的平台还会同时在上游吊销令牌。',
+  forceRemoveTitle: '无法在 {host} 上吊销令牌，仍要在本地移除？',
+  forceRemoveBody: '上游令牌吊销失败，该令牌在手动吊销前可能仍在 Git 平台上有效。',
+  forceRemoveAction: '仍强制在本地移除',
   repositories: '仓库',
   repositoriesHint: '工作空间启动时克隆到主目录或已挂载的存储卷，模板自带的仓库之外再加上这些。',
   find: '查找仓库',
@@ -26,6 +44,15 @@ export default {
   url: '仓库地址',
   ref: '分支或标签',
   dir: '目录',
+  modeLabel: '凭据模式',
+  modes: {
+    rw: '读写',
+    ro: '只读（禁止推送）',
+    clone_only: '仅克隆（运行时无凭据）',
+  },
+  shallow: '浅克隆 (--depth 1)',
+  githubRoNotice:
+    'GitHub 经典 OAuth 不提供私有仓库只读权限：只读模式仅在本地禁用推送；若需严格的只读/无写入隔离，请选择“仅克隆”模式。',
   mountPoint: '挂载位置',
   homeMount: '主目录 (~)',
   customPath: '自定义路径',
@@ -52,6 +79,7 @@ export default {
   addHost: '添加 Git 平台',
   editHost: '编辑 Git 平台',
   hostsSaved: 'Git 平台已保存。',
+  securitySaved: 'Git 安全设置已保存。',
   removeHostTitle: '移除 {title}？',
   removeHostBody: '用户将无法再通过它连接账号，已连接的账号也不再续期。',
   noHosts: '还没有 Git 平台',
@@ -83,6 +111,10 @@ export default {
     connection_expired: '连接已过期，请重新开始。',
     provider_failed: 'Git 主机没有按预期应答，请稍后再试。',
     not_listable: '只有通过平台连接的账号才能列出仓库。',
+    git_url_userinfo: 'Git 地址中不能包含内嵌凭据（user:password@）。',
+    git_insecure_url:
+      '已禁用明文 http:// Git 地址。请改用 https://，或由管理员开启不安全 HTTP 选项。',
+    git_revoke_failed: '无法在上游 Git 平台吊销令牌，请重试或确认强制本地断开。',
   },
   audit: {
     connect: '连接 Git 账号',
@@ -96,6 +128,7 @@ export default {
     fields: {
       git: {
         providers: 'Git 托管平台',
+        allow_insecure_http: '允许不安全的 HTTP 地址',
         Provider: {
           name: '名称',
           kind: '类型',
@@ -109,6 +142,8 @@ export default {
     hints: {
       git: {
         providers: '用户在这些平台上关联账号。注册应用时回调地址填写 {console}/v1/git/callback。',
+        allow_insecure_http:
+          '允许使用明文 http:// 的 Git 主机与仓库地址。除隔离的本地开发环境外请保持关闭。',
         Provider: {
           title: '留空则显示名称。',
           base_url: '例如 https://github.com 或 https://gitlab.example.org。',

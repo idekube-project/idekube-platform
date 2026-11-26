@@ -70,15 +70,19 @@ type Sidecar struct {
 	Options
 	started time.Time
 	mu      sync.Mutex
-	// The revision of what was written, 0 before anything was.
+	// The revision of what was applied in this process, 0 before anything was.
+	// Starting at 0 ensures the agent re-pushes configuration into memory after
+	// a sidecar restart.
 	revision  atomic.Int64
 	tasks     atomic.Pointer[[]string]
 	httpAddr  atomic.Pointer[string]
 	agentAddr atomic.Pointer[string]
+	git       *gitCredStore
+	peerUIDFn func(*net.UnixConn) (uint32, error)
 }
 
 func New(o Options) *Sidecar {
-	return &Sidecar{Options: o, started: time.Now()}
+	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.TasksDir)}
 }
 
 // HTTPAddr returns the bound address of the plain HTTP listener once started.
@@ -97,15 +101,15 @@ func (s *Sidecar) AgentAddr() string {
 	return ""
 }
 
-// Run installs the startup hook and serves the agent, the probes and the
-// gateway until ctx ends; it keeps the tasks' logs bounded meanwhile.
+// Run installs the startup hook and serves the agent, the probes, the git
+// credential socket and the gateway until ctx ends; it keeps the tasks' logs
+// bounded meanwhile.
 func (s *Sidecar) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(s.Dir, "ssh"), 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(s.Dir, "git"), 0o700); err != nil {
-		return err
-	}
+	// Remove any legacy on-disk credential file left by an earlier sidecar.
+	_ = os.Remove(filepath.Join(s.Dir, "git", "credentials"))
 	if err := write(filepath.Join(s.Dir, "hook.sh"), Hook, 0o755); err != nil {
 		return err
 	}
@@ -117,11 +121,6 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	}
 	if err := write(filepath.Join(s.Dir, "mounts"), MountsList(s.Mounts), 0o644); err != nil {
 		return err
-	}
-	// The directory outlives a restart of the sidecar, not of the pod.
-	if raw, err := os.ReadFile(filepath.Join(s.Dir, "revision")); err == nil {
-		revision, _ := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
-		s.revision.Store(revision)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -177,6 +176,16 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		}
 	}
 
+	gitSrv, gitErrs, sockPath, err := s.startGitIPC(ctx)
+	if err != nil {
+		_ = httpLn.Close()
+		if agentLn != nil {
+			_ = agentLn.Close()
+		}
+		return err
+	}
+	defer func() { _ = os.Remove(sockPath) }()
+
 	listening := make(chan error, 2)
 	go func() {
 		if err := server.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -194,7 +203,7 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	shutdownAll := func() error {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err := server.Shutdown(shutdown)
+		err := errors.Join(gitSrv.Shutdown(shutdown), server.Shutdown(shutdown))
 		if agentServer != nil {
 			err = errors.Join(err, agentServer.Shutdown(shutdown))
 		}
@@ -208,6 +217,9 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		case err := <-listening:
 			_ = shutdownAll()
 			return fmt.Errorf("serving: %w", err)
+		case err := <-gitErrs:
+			_ = shutdownAll()
+			return fmt.Errorf("git ipc: %w", err)
 		case <-rotate.C:
 			s.rotate()
 		case <-ctx.Done():
@@ -338,8 +350,6 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"supervisord.conf", current, 0o644},
 		{"supervisord-4.3.conf", older, 0o644},
 		{"ssh/authorized_keys", cfg.AuthorizedKeys, 0o644},
-		// Readable by the workspace's user, who is the sidecar's.
-		{"git/credentials", cfg.GitCredentials, 0o600},
 		{"gitconfig", GitConfig(cfg.GetGitIdentity()), 0o644},
 		{"ssh/id_idekube", cfg.GetSsh().GetIdentity(), 0o600},
 		{"ssh/config", SSHConfig(cfg.GetSsh(), filepath.Join(s.Dir, "ssh/id_idekube")), 0o644},
@@ -352,6 +362,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 			return err
 		}
 	}
+	s.gitStore().update(cfg)
 	names := make([]string, 0, len(cfg.Provision)+len(cfg.Tasks))
 	for _, p := range cfg.Provision {
 		names = append(names, p.Id)

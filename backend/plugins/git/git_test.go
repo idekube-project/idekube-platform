@@ -3,14 +3,18 @@ package git
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,11 +40,11 @@ func TestCloneValidationRejectsInvalidURLAndDuplicateDirs(t *testing.T) {
 	problems := checked([]Clone{
 		{URL: "https://x/a.git"},
 		{URL: "https://y/a.git"},
-	}, maxRepositories)
+	}, maxRepositories, false)
 	if len(problems) != 1 || problems[0].Path != "1.dir" {
 		t.Fatalf("got %+v, want single problem at 1.dir", problems)
 	}
-	if problems := checked([]Clone{{URL: "https://x/a.git", Dir: "../escape"}}, maxRepositories); len(problems) != 1 || problems[0].Path != "0.dir" {
+	if problems := checked([]Clone{{URL: "https://x/a.git", Dir: "../escape"}}, maxRepositories, false); len(problems) != 1 || problems[0].Path != "0.dir" {
 		t.Fatalf("got %+v, want traversal problem at 0.dir", problems)
 	}
 }
@@ -65,7 +69,7 @@ func TestCloneDirValidationAllowsRelativeAndMountPathsAndBlocksUnsafe(t *testing
 		if violations := schema.Validate[[]Clone]([]any{raw}); len(violations) != 0 {
 			t.Errorf("schema.Validate(%q) = %+v, want valid", dir, violations)
 		}
-		if problems := checked([]Clone{{URL: "https://github.com/org/app.git", Dir: dir}}, maxRepositories); len(problems) != 0 {
+		if problems := checked([]Clone{{URL: "https://github.com/org/app.git", Dir: dir}}, maxRepositories, false); len(problems) != 0 {
 			t.Errorf("checked(%q) = %+v, want valid", dir, problems)
 		}
 	}
@@ -74,14 +78,14 @@ func TestCloneDirValidationAllowsRelativeAndMountPathsAndBlocksUnsafe(t *testing
 	if problems := checked([]Clone{
 		{URL: "https://github.com/org/a.git", Dir: "data/app"},
 		{URL: "https://github.com/org/b.git", Dir: "/data/app"},
-	}, maxRepositories); len(problems) != 0 {
+	}, maxRepositories, false); len(problems) != 0 {
 		t.Errorf("relative and absolute paths should not collide: %+v", problems)
 	}
 	// Two absolute paths targeting the exact same mount directory must collide.
 	if problems := checked([]Clone{
 		{URL: "https://github.com/org/a.git", Dir: "/mnt/data/app"},
 		{URL: "https://github.com/org/b.git", Dir: "/mnt/data/app"},
-	}, maxRepositories); len(problems) != 1 || problems[0].Path != "1.dir" {
+	}, maxRepositories, false); len(problems) != 1 || problems[0].Path != "1.dir" {
 		t.Errorf("duplicate absolute dir got %+v, want collision at 1.dir", problems)
 	}
 
@@ -123,13 +127,13 @@ func TestCloneDirValidationAllowsRelativeAndMountPathsAndBlocksUnsafe(t *testing
 		"/data/a|b",
 	}
 	for _, dir := range invalid {
-		if problems := checked([]Clone{{URL: "https://github.com/org/app.git", Dir: dir}}, maxRepositories); len(problems) == 0 {
+		if problems := checked([]Clone{{URL: "https://github.com/org/app.git", Dir: dir}}, maxRepositories, false); len(problems) == 0 {
 			t.Errorf("checked(%q) succeeded, want rejection", dir)
 		}
 	}
 }
 
-func TestForgeOAuthScopesIncludeWriteAndIdentity(t *testing.T) {
+func TestForgeOAuthScopesIncludeWriteReadOnlyAndIdentity(t *testing.T) {
 	want := map[string][]string{
 		"github": {"repo", "read:user", "user:email"},
 		"gitlab": {"read_user", "read_api", "read_repository", "write_repository"},
@@ -156,6 +160,19 @@ func TestForgeOAuthScopesIncludeWriteAndIdentity(t *testing.T) {
 				t.Errorf("forge %q authorize URL scopes %v missing %q", kind, got, s)
 			}
 		}
+	}
+
+	// Read-only OAuth scopes omit write grants on GitLab and Gitea; GitHub has none.
+	if len(forges["github"].roScopes) != 0 {
+		t.Errorf("github roScopes = %v, want empty", forges["github"].roScopes)
+	}
+	glRO := oauthForScope(Provider{Name: "gl", Kind: "gitlab", BaseURL: "https://gitlab.example.test", ClientID: "cid"}, "https://app.test/v1/git/callback", ModeRO)
+	if slices.Contains(glRO.Scopes, "write_repository") || !slices.Contains(glRO.Scopes, "read_repository") {
+		t.Errorf("gitlab RO scopes = %v", glRO.Scopes)
+	}
+	gtRO := oauthForScope(Provider{Name: "gt", Kind: "gitea", BaseURL: "https://gitea.example.test", ClientID: "cid"}, "https://app.test/v1/git/callback", ModeRO)
+	if slices.Contains(gtRO.Scopes, "write:repository") || !slices.Contains(gtRO.Scopes, "read:repository") {
+		t.Errorf("gitea RO scopes = %v", gtRO.Scopes)
 	}
 }
 
@@ -209,46 +226,186 @@ func TestValidateUserRepositoriesCountsTemplateAndRejectsCollisions(t *testing.T
 	for i := range six {
 		six[i] = Clone{URL: fmt.Sprintf("https://x/r%d.git", i)}
 	}
-	if err := validateUserRepositories(spec, six, "repositories"); err != nil {
+	if err := validateUserRepositories(spec, six, "repositories", false); err != nil {
 		t.Fatalf("6 user + 2 template should pass: %v", err)
 	}
 
 	// Exceeding combined limit (2 template + 7 user = 9) fails.
 	seven := append(six, Clone{URL: "https://x/r6.git"})
-	if err := validateUserRepositories(spec, seven, "repositories"); err == nil {
+	if err := validateUserRepositories(spec, seven, "repositories", false); err == nil {
 		t.Fatal("7 user + 2 template should fail maxRepositories")
 	}
 
 	// Colliding with a template repo target directory fails.
-	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/starter.git"}}, "repositories"); err == nil {
+	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/starter.git"}}, "repositories", false); err == nil {
 		t.Fatal("colliding with template default dir should fail")
 	}
-	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/other.git", Dir: "guides"}}, "repositories"); err == nil {
+	if err := validateUserRepositories(spec, []Clone{{URL: "https://y/other.git", Dir: "guides"}}, "repositories", false); err == nil {
 		t.Fatal("colliding with template explicit dir should fail")
 	}
 
+	// Userinfo in URL is unconditionally rejected with git_url_userinfo.
+	for _, allowHTTP := range []bool{false, true} {
+		err := validateUserRepositories(spec, []Clone{{URL: "https://alice:secret@git.example.org/org/repo.git"}}, "repositories", allowHTTP)
+		if err == nil || !strings.Contains(err.Error(), "credentials") {
+			t.Fatalf("userinfo allowHTTP=%v: got %v", allowHTTP, err)
+		}
+		if ae, ok := errors.AsType[*apierr.Error](err); !ok || ae.Code != "git_url_userinfo" {
+			t.Fatalf("userinfo allowHTTP=%v: got %T %v, want git_url_userinfo", allowHTTP, err, err)
+		}
+	}
+
+	// Plain http:// is rejected by default with git_insecure_url and allowed when enabled.
+	if err := validateUserRepositories(spec, []Clone{{URL: "http://git.local/org/repo.git"}}, "repositories", false); err == nil {
+		t.Fatal("http:// should fail when allowHTTP=false")
+	} else if ae, ok := errors.AsType[*apierr.Error](err); !ok || ae.Code != "git_insecure_url" {
+		t.Fatalf("http:// error = %T %v, want git_insecure_url", err, err)
+	}
+	if err := validateUserRepositories(spec, []Clone{{URL: "http://git.local/org/repo.git", Mode: ModeRO, Shallow: true}}, "repositories", true); err != nil {
+		t.Fatalf("http:// with allowHTTP=true failed: %v", err)
+	}
+
 	// Clearing all user repos always succeeds.
-	if err := validateUserRepositories(spec, nil, "repositories"); err != nil {
+	if err := validateUserRepositories(spec, nil, "repositories", false); err != nil {
 		t.Fatalf("clearing user repos failed: %v", err)
 	}
 }
 
-func TestHostOf(t *testing.T) {
-	for raw, want := range map[string]string{
-		"https://GitHub.com/org/repo": "https://github.com",
-		"http://git.local:3000/a":     "http://git.local:3000",
-	} {
-		got, err := hostOf(raw)
-		if err != nil || got != want {
-			t.Errorf("hostOf(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
+func TestHostOfAndSettingsURLPolicy(t *testing.T) {
+	got, err := hostOf("https://GitHub.com:443/org/repo", false)
+	if err != nil || got != "https://github.com" {
+		t.Errorf("hostOf https = (%q, %v), want (https://github.com, nil)", got, err)
+	}
+	if _, err := hostOf("http://git.local:3000/a", false); err == nil {
+		t.Error("hostOf http with allowHTTP=false succeeded, want error")
+	}
+	got, err = hostOf("http://git.local:3000/a", true)
+	if err != nil || got != "http://git.local:3000" {
+		t.Errorf("hostOf http with allowHTTP=true = (%q, %v)", got, err)
+	}
+	for _, bad := range []string{"", "ftp://git.example.org", "https://user:pass@git.example.org", "http://user@git.local:3000", "not-a-url"} {
+		if got, err := hostOf(bad, true); err == nil {
+			t.Errorf("hostOf(%q, true) = %q, want error", bad, got)
 		}
 	}
-	for _, bad := range []string{"", "ftp://git.example.org", "https://user:pass@git.example.org", "not-a-url"} {
-		if got, err := hostOf(bad); err == nil {
-			t.Errorf("hostOf(%q) = %q, want error", bad, got)
-		}
+	if err := (Settings{Providers: []Provider{{Name: "g", Kind: "gitea", BaseURL: "http://git.local:3000"}}}).Validate(); err == nil {
+		t.Error("Settings.Validate allowed http provider when AllowInsecureHTTP is false")
+	}
+	if err := (Settings{AllowInsecureHTTP: true, Providers: []Provider{{Name: "g", Kind: "gitea", BaseURL: "http://git.local:3000"}}}).Validate(); err != nil {
+		t.Errorf("Settings.Validate rejected http provider when AllowInsecureHTTP is true: %v", err)
+	}
+	if err := (Settings{AllowInsecureHTTP: true, Providers: []Provider{{Name: "g", Kind: "gitea", BaseURL: "https://u:p@git.local"}}}).Validate(); err == nil {
+		t.Error("Settings.Validate allowed userinfo in provider BaseURL")
 	}
 }
+
+func TestRevokeTokenGitHubGitLabAndGitea(t *testing.T) {
+	t.Run("github", func(t *testing.T) {
+		var status atomicStatus
+		status.set(http.StatusNoContent)
+		var gotMethod, gotPath, gotAuth, gotAccept, gotAPIVer, gotToken string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotMethod, gotPath = r.Method, r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			gotAccept = r.Header.Get("Accept")
+			gotAPIVer = r.Header.Get("X-GitHub-Api-Version")
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]string
+			_ = json.Unmarshal(raw, &body)
+			gotToken = body["access_token"]
+			w.WriteHeader(status.get())
+		}))
+		defer srv.Close()
+
+		p := Provider{Name: "gh", Kind: "github", BaseURL: srv.URL, ClientID: "cid", ClientSecret: "csec"}
+		revoked, note, err := revokeToken(t.Context(), p, "gho_secret", "")
+		if err != nil || !revoked || note != "" {
+			t.Fatalf("github 204: revoked=%v note=%q err=%v", revoked, note, err)
+		}
+		wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("cid:csec"))
+		if gotMethod != http.MethodDelete || gotPath != "/api/v3/applications/cid/grant" ||
+			gotAuth != wantAuth || gotAccept != "application/vnd.github+json" ||
+			gotAPIVer != "2022-11-28" || gotToken != "gho_secret" {
+			t.Fatalf("unexpected github request: %s %s auth=%q accept=%q ver=%q tok=%q",
+				gotMethod, gotPath, gotAuth, gotAccept, gotAPIVer, gotToken)
+		}
+
+		// 404 (already revoked upstream) still succeeds.
+		status.set(http.StatusNotFound)
+		if revoked, _, err := revokeToken(t.Context(), p, "gho_secret", ""); err != nil || !revoked {
+			t.Fatalf("github 404: revoked=%v err=%v", revoked, err)
+		}
+
+		// 500 fails closed.
+		status.set(http.StatusInternalServerError)
+		if revoked, _, err := revokeToken(t.Context(), p, "gho_secret", ""); err == nil || revoked {
+			t.Fatalf("github 500: revoked=%v err=%v, want error", revoked, err)
+		}
+	})
+
+	t.Run("gitlab", func(t *testing.T) {
+		var mu sync.Mutex
+		var order []string
+		var failOn string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/oauth/revoke" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = r.ParseForm()
+			if r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "csec" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			hint := r.Form.Get("token_type_hint")
+			tok := r.Form.Get("token")
+			mu.Lock()
+			order = append(order, hint+":"+tok)
+			shouldFail := failOn == hint
+			mu.Unlock()
+			if shouldFail {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		p := Provider{Name: "gl", Kind: "gitlab", BaseURL: srv.URL, ClientID: "cid", ClientSecret: "csec"}
+		revoked, note, err := revokeToken(t.Context(), p, "gl-access", "gl-refresh")
+		if err != nil || !revoked || note != "" {
+			t.Fatalf("gitlab revoke: revoked=%v note=%q err=%v", revoked, note, err)
+		}
+		if !slices.Equal(order, []string{"refresh_token:gl-refresh", "access_token:gl-access"}) {
+			t.Fatalf("gitlab revoke order = %v, want refresh_token first then access_token", order)
+		}
+
+		// Failure on refresh_token aborts fail-closed.
+		mu.Lock()
+		order = nil
+		failOn = "refresh_token"
+		mu.Unlock()
+		if revoked, _, err := revokeToken(t.Context(), p, "gl-access", "gl-refresh"); err == nil || revoked {
+			t.Fatalf("gitlab refresh failure: revoked=%v err=%v, want error", revoked, err)
+		}
+	})
+
+	t.Run("gitea", func(t *testing.T) {
+		p := Provider{Name: "gt", Kind: "gitea", BaseURL: "https://gitea.example.test", ClientID: "cid", ClientSecret: "csec"}
+		revoked, note, err := revokeToken(t.Context(), p, "tok", "ref")
+		if err != nil || revoked || note != "gitea_no_revoke" {
+			t.Fatalf("gitea revoke: revoked=%v note=%q err=%v", revoked, note, err)
+		}
+	})
+}
+
+type atomicStatus struct {
+	mu   sync.Mutex
+	code int
+}
+
+func (a *atomicStatus) set(c int) { a.mu.Lock(); a.code = c; a.mu.Unlock() }
+func (a *atomicStatus) get() int  { a.mu.Lock(); defer a.mu.Unlock(); return a.code }
 
 func TestRepositoriesFiltersAndBounds(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +489,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 
 	var migSQL strings.Builder
-	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql"} {
+	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql"} {
 		migration, err := migrations.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -389,7 +546,7 @@ func TestListRepositoriesDoesNotHoldDBTransaction(t *testing.T) {
 	defer forgeSrv.Close()
 
 	cfgFile := t.TempDir() + "/settings.yaml"
-	cfg := fmt.Sprintf("git:\n  providers:\n    - name: forge\n      kind: gitea\n      base_url: %s\n      client_id: id\n      client_secret: secret\n", forgeSrv.URL)
+	cfg := fmt.Sprintf("git:\n  allow_insecure_http: true\n  providers:\n    - name: forge\n      kind: gitea\n      base_url: %s\n      client_id: id\n      client_secret: secret\n", forgeSrv.URL)
 	if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
@@ -411,6 +568,7 @@ func TestListRepositoriesDoesNotHoldDBTransaction(t *testing.T) {
 		Login:       "alice",
 		Username:    "alice",
 		AccessToken: signer.Seal([]byte("secret-token")),
+		Scope:       ModeRW,
 	})
 	if err != nil {
 		t.Fatalf("save account: %v", err)
@@ -476,7 +634,7 @@ func TestCredentialsResolvesIdentityAndRefreshesExpiredTokens(t *testing.T) {
 	defer forgeSrv.Close()
 
 	cfgFile := t.TempDir() + "/settings.yaml"
-	cfg := fmt.Sprintf("platform:\n  external_url: https://idekube.test\ngit:\n  providers:\n    - name: forge\n      kind: gitea\n      base_url: %s\n      client_id: id\n      client_secret: secret\n", forgeSrv.URL)
+	cfg := fmt.Sprintf("platform:\n  external_url: https://idekube.test\ngit:\n  allow_insecure_http: true\n  providers:\n    - name: forge\n      kind: gitea\n      base_url: %s\n      client_id: id\n      client_secret: secret\n", forgeSrv.URL)
 	if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
@@ -503,20 +661,55 @@ func TestCredentialsResolvesIdentityAndRefreshesExpiredTokens(t *testing.T) {
 		ExpiresAt:    &past,
 		AuthorName:   "Alice Git",
 		AuthorEmail:  "",
+		Scope:        ModeRW,
 	})
 	if err != nil {
 		t.Fatalf("save account: %v", err)
 	}
+	// Save a second account on another host to prove unattached hosts are never injected.
+	if _, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID:      userID,
+		Host:        "https://other.example.org",
+		Login:       "alice-other",
+		Username:    "alice-other",
+		AccessToken: signer.Seal([]byte("unrelated-secret")),
+		Scope:       ModeRW,
+	}); err != nil {
+		t.Fatalf("save other account: %v", err)
+	}
 
 	g := &Git{d: &module.Deps{Pool: pool, Settings: st, Signer: signer}}
-	creds, name, email, err := g.credentials(t.Context(), pool, userID)
+
+	// Zero repositories attached -> zero credentials, while identity still resolves.
+	noCreds, name, email, err := g.repoCredentials(t.Context(), pool, userID, nil, true)
 	if err != nil {
-		t.Fatalf("credentials: %v", err)
+		t.Fatalf("repoCredentials(nil): %v", err)
 	}
-	if !strings.Contains(creds, ":fresh-tok@") {
-		t.Fatalf("expected on-demand refreshed token in credentials, got %q", creds)
+	if len(noCreds) != 0 {
+		t.Fatalf("zero repos still returned %d credentials", len(noCreds))
 	}
-	// AuthorName from git account wins; empty AuthorEmail falls back to IDEKube user email.
+	if name != "Alice Git" || email != "alice@idekube.test" {
+		t.Fatalf("identity = (%q, %q), want (Alice Git, alice@idekube.test)", name, email)
+	}
+
+	// Defense-in-depth: http:// repo gets ZERO credentials when allowHTTP=false.
+	listed := []Clone{{URL: forgeSrv.URL + "/alice/app.git", Mode: ModeRO}}
+	blockedCreds, _, _, err := g.repoCredentials(t.Context(), pool, userID, listed, false)
+	if err != nil {
+		t.Fatalf("repoCredentials(allowHTTP=false): %v", err)
+	}
+	if len(blockedCreds) != 0 {
+		t.Fatalf("http repo got credentials when allowHTTP=false: %+v", blockedCreds)
+	}
+
+	// With allowHTTP=true, ONLY the attached repo receives its refreshed credential.
+	creds, name, email, err := g.repoCredentials(t.Context(), pool, userID, listed, true)
+	if err != nil {
+		t.Fatalf("repoCredentials: %v", err)
+	}
+	if len(creds) != 1 || creds[0].Password != "fresh-tok" || creds[0].Path != "alice/app" || creds[0].Mode != ModeRO {
+		t.Fatalf("creds = %+v, want single refreshed cred for alice/app (ro)", creds)
+	}
 	if name != "Alice Git" || email != "alice@idekube.test" {
 		t.Fatalf("identity = (%q, %q), want (Alice Git, alice@idekube.test)", name, email)
 	}
@@ -540,14 +733,130 @@ func TestCredentialsResolvesIdentityAndRefreshesExpiredTokens(t *testing.T) {
 		Login:       "bob-gh",
 		Username:    "bob-gh",
 		AccessToken: signer.Seal([]byte("ghp_123")),
+		Scope:       ModeRW,
 	}); err != nil {
 		t.Fatalf("save bob account: %v", err)
 	}
-	_, bobName, bobEmail, err := g.credentials(t.Context(), pool, userNoEmail)
+	_, bobName, bobEmail, err := g.repoCredentials(t.Context(), pool, userNoEmail, nil, false)
 	if err != nil {
-		t.Fatalf("bob credentials: %v", err)
+		t.Fatalf("bob repoCredentials: %v", err)
 	}
 	if bobName != "bob" || bobEmail != "bob-gh@users.noreply.github.com" {
 		t.Fatalf("bob identity = (%q, %q), want (bob, bob-gh@users.noreply.github.com)", bobName, bobEmail)
+	}
+}
+
+func TestDeleteAccountRevokesUpstreamOutsideDBTxAndSupportsForce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool := testPool(t)
+	signer := security.NewSigner("test-secret")
+	userID := uuid.New()
+	if _, err := pool.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	var status atomicStatus
+	status.set(http.StatusInternalServerError)
+	var acquiredDuringHTTP int32
+	var pingErrDuringHTTP error
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		acquiredDuringHTTP = pool.Stat().AcquiredConns()
+		// With pool_max_conns=1, this deadlocks if delete_git_account holds r.Tx open.
+		pingErrDuringHTTP = pool.Ping(r.Context())
+		w.WriteHeader(status.get())
+	}))
+	defer ghSrv.Close()
+
+	cfgFile := t.TempDir() + "/settings.yaml"
+	cfg := fmt.Sprintf("git:\n  allow_insecure_http: true\n  providers:\n    - name: gh\n      kind: github\n      base_url: %s\n      client_id: cid\n      client_secret: csec\n", ghSrv.URL)
+	if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	st := settings.NewStore(pool, cfgFile)
+	_ = st.Register(platform.Section)
+	_ = st.Register(Section)
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatalf("reload settings: %v", err)
+	}
+
+	acct, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID:      userID,
+		Host:        ghSrv.URL,
+		Provider:    "gh",
+		Login:       "alice",
+		Username:    "alice",
+		AccessToken: signer.Seal([]byte("gho_tok")),
+		Scope:       ModeRW,
+	})
+	if err != nil {
+		t.Fatalf("save account: %v", err)
+	}
+
+	g := &Git{d: &module.Deps{Pool: pool, Settings: st, Signer: signer}}
+	a := api.New(pool, st, apierr.NewErrors(), "test")
+	a.Authenticate(func(_ context.Context, _ db.DBTX, _ string) (*authz.Principal, error) {
+		return authz.NewPrincipal(userID, "alice", nil, nil), nil
+	})
+	g.routes(a)
+
+	doDelete := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, path, nil)
+		req.Header.Set("Authorization", "Bearer test")
+		rec := httptest.NewRecorder()
+		a.Mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Upstream failure fails closed (502 git_revoke_failed) and leaves the account intact.
+	rec := doDelete("/v1/git/accounts/" + acct.ID.String())
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "git_revoke_failed") {
+		t.Fatalf("fail-closed delete = %d %s, want 502 git_revoke_failed", rec.Code, rec.Body.String())
+	}
+	if acquiredDuringHTTP != 0 || pingErrDuringHTTP != nil {
+		t.Fatalf("DB conn held during upstream revoke: acquired=%d ping=%v", acquiredDuringHTTP, pingErrDuringHTTP)
+	}
+	if _, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct.ID, UserID: userID}); err != nil {
+		t.Fatalf("account was removed despite upstream revocation failure: %v", err)
+	}
+
+	// ?force=true removes locally even when upstream revocation fails.
+	rec = doDelete("/v1/git/accounts/" + acct.ID.String() + "?force=true")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forced delete = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var out AccountDeletedOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.UpstreamRevoked || out.UpstreamNote != "forced_local" {
+		t.Fatalf("forced out = %+v, want {false forced_local}", out)
+	}
+
+	// Re-add and verify clean upstream 204 revocation succeeds without force.
+	acct2, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID:      userID,
+		Host:        ghSrv.URL,
+		Provider:    "gh",
+		Login:       "alice",
+		Username:    "alice",
+		AccessToken: signer.Seal([]byte("gho_tok2")),
+		Scope:       ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status.set(http.StatusNoContent)
+	rec = doDelete("/v1/git/accounts/" + acct2.ID.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clean delete = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var cleanOut AccountDeletedOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleanOut); err != nil {
+		t.Fatal(err)
+	}
+	if !cleanOut.UpstreamRevoked || cleanOut.UpstreamNote != "" {
+		t.Fatalf("clean out = %+v, want {true \"\"}", cleanOut)
 	}
 }

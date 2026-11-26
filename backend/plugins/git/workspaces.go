@@ -15,8 +15,13 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
 )
 
-// A workspace clones at most this many repositories, its template's included.
-const maxRepositories = 8
+const (
+	// A workspace clones at most this many repositories, its template's included.
+	maxRepositories = 8
+	ModeRW          = "rw"
+	ModeRO          = "ro"
+	ModeCloneOnly   = "clone_only"
+)
 
 var dirPattern = regexp.MustCompile(`^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 
@@ -31,9 +36,22 @@ var blockedAbsoluteTop = map[string]bool{
 // Clone is a repository a workspace clones when it starts, either into its
 // home directory (relative dir) or under a mounted volume (absolute dir).
 type Clone struct {
-	URL string `json:"url" maxLength:"512" pattern:"^https?://\\S+$" patternDescription:"an http(s) URL"`
-	Ref string `json:"ref,omitempty" maxLength:"255" pattern:"^[^\\s~^:?*\\[\\\\]*$" doc:"A branch or tag; empty takes the default branch." patternDescription:"a branch or tag"`
-	Dir string `json:"dir,omitempty" maxLength:"255" pattern:"^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home." patternDescription:"a relative path or safe absolute mount path"`
+	URL     string `json:"url" maxLength:"512" pattern:"^https?://\\S+$" patternDescription:"an http(s) URL"`
+	Ref     string `json:"ref,omitempty" maxLength:"255" pattern:"^[^\\s~^:?*\\[\\\\]*$" doc:"A branch or tag; empty takes the default branch." patternDescription:"a branch or tag"`
+	Dir     string `json:"dir,omitempty" maxLength:"255" pattern:"^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" doc:"Where to clone: relative to the home directory (e.g. projects/app) or an absolute path under a mounted volume (e.g. /mnt/data/app); empty takes the repository's name under home." patternDescription:"a relative path or safe absolute mount path"`
+	Mode    string `json:"mode,omitempty" enum:"rw,ro,clone_only" doc:"Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime)."`
+	Shallow bool   `json:"shallow,omitempty" doc:"Clone only the latest commit (--depth 1)."`
+}
+
+func (c Clone) effectiveMode() string {
+	if c.Mode == "" {
+		return ModeRW
+	}
+	return c.Mode
+}
+
+func validMode(mode string) bool {
+	return mode == "" || mode == ModeRW || mode == ModeRO || mode == ModeCloneOnly
 }
 
 // dir is where a repository goes: as asked, or under its name.
@@ -80,14 +98,20 @@ func (c Clone) step() string {
 }
 
 // checked finds what is wrong with repositories beyond their shape: too
-// many, unsafe directories, or two in the same place.
-func checked(clones []Clone, room int) []template.Problem {
+// many, disallowed URLs, unsafe directories, invalid modes, or two in the same place.
+func checked(clones []Clone, room int, allowHTTP bool) []template.Problem {
 	var problems []template.Problem
 	if len(clones) > room {
 		problems = append(problems, template.Problem{Message: fmt.Sprintf("at most %d repositories are cloned", room), Severity: "error"})
 	}
 	seen := map[string]bool{}
 	for i, c := range clones {
+		if err := validateCloneURL(c.URL, allowHTTP); err != nil {
+			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.url", i), Message: err.Error(), Severity: "error"})
+		}
+		if !validMode(c.Mode) {
+			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.mode", i), Message: "must be rw, ro, or clone_only", Severity: "error"})
+		}
 		dir := c.dir()
 		if msg := validateDir(dir); msg != "" {
 			problems = append(problems, template.Problem{Path: fmt.Sprintf("%d.dir", i), Message: msg, Severity: "error"})
@@ -103,8 +127,13 @@ func checked(clones []Clone, room int) []template.Problem {
 
 // validateUserRepositories checks user-provided repositories against both
 // themselves and the workspace's template repositories, enforcing maxRepositories
-// across the combined set and rejecting colliding target directories.
-func validateUserRepositories(spec json.RawMessage, userRepos []Clone, fieldPrefix string) error {
+// across the combined set, URL security rules, and rejecting colliding target directories.
+func validateUserRepositories(spec json.RawMessage, userRepos []Clone, fieldPrefix string, allowHTTP bool) error {
+	for i, c := range userRepos {
+		if err := validateCloneURL(c.URL, allowHTTP); err != nil {
+			return urlAPIError(fmt.Sprintf("%s.%d.url", fieldPrefix, i), err)
+		}
+	}
 	var tplRepos []Clone
 	if len(spec) > 0 {
 		var err error
@@ -114,7 +143,7 @@ func validateUserRepositories(spec json.RawMessage, userRepos []Clone, fieldPref
 		}
 	}
 	room := max(0, maxRepositories-len(tplRepos))
-	if problems := checked(userRepos, room); len(problems) > 0 {
+	if problems := checked(userRepos, room, allowHTTP); len(problems) > 0 {
 		p := problems[0]
 		if p.Path == "" {
 			return apierr.Invalid("%s: %s", fieldPrefix, p.Message)
@@ -139,9 +168,11 @@ type RepositoriesUpdate struct {
 }
 
 // field is `git:` in templates: the repositories every workspace clones.
-var field = template.Field(Name, "git", func(clones []Clone) []template.Problem {
-	return checked(clones, maxRepositories)
-})
+func (g *Git) field() template.Extension {
+	return template.Field(Name, "git", func(clones []Clone) []template.Problem {
+		return checked(clones, maxRepositories, g.allowInsecureHTTP())
+	})
+}
 
 // Asked is what creating a workspace asks of the plugin.
 type Asked struct {
@@ -155,7 +186,7 @@ func (g *Git) contribution() workspace.Contribution {
 			if asked == nil {
 				return nil
 			}
-			return validateUserRepositories(a.Spec, asked.Repositories, "extensions.git.repositories")
+			return validateUserRepositories(a.Spec, asked.Repositories, "extensions.git.repositories", g.allowInsecureHTTP())
 		},
 		Created: func(ctx context.Context, tx *db.Tx, w workspace.Seen, asked *Asked) error {
 			if asked == nil {
@@ -165,6 +196,7 @@ func (g *Git) contribution() workspace.Contribution {
 			for i, c := range asked.Repositories {
 				if err := q.AddRepository(ctx, store.AddRepositoryParams{
 					WorkspaceID: w.ID, Position: int32(i), URL: c.URL, Ref: c.Ref, Dir: c.Dir,
+					Mode: c.effectiveMode(), Shallow: c.Shallow,
 				}); err != nil {
 					return err
 				}
@@ -187,7 +219,7 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]Clone, error) 
 		return nil, err
 	}
 	for _, r := range own {
-		listed = append(listed, Clone{URL: r.URL, Ref: r.Ref, Dir: r.Dir})
+		listed = append(listed, Clone{URL: r.URL, Ref: r.Ref, Dir: r.Dir, Mode: r.Mode, Shallow: r.Shallow})
 	}
 	seen := map[string]bool{}
 	var out []Clone
@@ -201,24 +233,30 @@ func clones(ctx context.Context, q db.DBTX, ws workspace.Seen) ([]Clone, error) 
 }
 
 // served has the sidecar clone the repositories and, in a workspace of its
-// creator's own personal team, give git the creator's credentials. Anywhere
-// others may open the workspace, nobody's credentials are handed out.
+// creator's own personal team, gives the sidecar repo-scoped credentials for
+// those repositories alone. Anywhere others may open the workspace, or when no
+// repositories are attached, no credentials are handed out.
 func (g *Git) served(ctx context.Context, q db.DBTX, ws workspace.Seen, p *workspace.Provisioning) error {
 	listed, err := clones(ctx, q, ws)
 	if err != nil {
 		return err
 	}
 	for _, c := range listed {
-		p.Clone(c.step(), c.dir(), c.URL, c.Ref)
+		p.CloneWith(c.step(), c.dir(), c.URL, c.Ref, workspace.GitCloneOptions{
+			Mode:    c.effectiveMode(),
+			Shallow: c.Shallow,
+		})
 	}
 	if !ws.CreatorsOwn {
 		return nil
 	}
-	credentials, name, email, err := g.credentials(ctx, q, *ws.Creator)
+	creds, name, email, err := g.repoCredentials(ctx, q, *ws.Creator, listed, g.allowInsecureHTTP())
 	if err != nil {
 		return err
 	}
-	p.GitCredentials(credentials)
+	for _, cred := range creds {
+		p.GitRepoCredential(cred)
+	}
 	p.GitIdentity(name, email)
 	return nil
 }
@@ -236,7 +274,9 @@ func (g *Git) described(ctx context.Context, q db.DBTX, ids []string) (map[strin
 	out := map[string]Described{}
 	for _, r := range rows {
 		d := out[r.WorkspaceID]
-		d.Repositories = append(d.Repositories, Clone{URL: r.URL, Ref: r.Ref, Dir: r.Dir})
+		d.Repositories = append(d.Repositories, Clone{
+			URL: r.URL, Ref: r.Ref, Dir: r.Dir, Mode: r.Mode, Shallow: r.Shallow,
+		})
 		out[r.WorkspaceID] = d
 	}
 	return out, nil

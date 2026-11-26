@@ -21,6 +21,7 @@ test(
     const provider = `e2e-${name}`
     const before = (await platform.admin.get('/v1/settings')).find((s: Json) => s.name === 'git').value.providers
     await platform.settings('git', {
+      allow_insecure_http: true,
       providers: [
         ...before.filter((p: Json) => p.name !== provider),
         {
@@ -134,11 +135,36 @@ test(
       await drawer.getByText('git-starter').waitFor()
     })
 
+    await test.step('credentials live only in sidecar memory over Unix socket and are scoped per repository', async () => {
+      // No plaintext credentials file may exist on disk.
+      expect(inWorkspace(ws.id, 'test', '!', '-e', '/run/idekube/git/credentials').status).toBe(0)
+      expect(inWorkspace(ws.id, 'test', '-S', '/run/idekube/git.sock').status).toBe(0)
+      // An unattached repository on the same host receives no credentials.
+      const unattached = inWorkspace(
+        ws.id,
+        'su',
+        '-',
+        'idekube',
+        '-c',
+        `printf 'protocol=http\\nhost=${forge.host}\\npath=${forge.username}/unattached.git\\n\\n' | /usr/local/bin/idekube-git-credential get`,
+      )
+      expect(unattached.status).toBe(0)
+      expect(unattached.stdout.trim()).toBe('')
+    })
+
     await test.step('turned off, the workspace loses the credentials at once', async () => {
       await platform.admin.put('/v1/plugins/git', { enabled: false })
       await until(
         'no credentials',
-        () => inWorkspace(ws.id, 'cat', '/run/idekube/git/credentials').stdout.trim() === '',
+        () =>
+          inWorkspace(
+            ws.id,
+            'su',
+            '-',
+            'idekube',
+            '-c',
+            `printf 'protocol=http\\nhost=${forge.host}\\npath=${forge.username}/starter.git\\n\\n' | /usr/local/bin/idekube-git-credential get`,
+          ).stdout.trim() === '',
         30,
       )
       expect((await gia.client.get(`/v1/workspaces/${ws.id}`)).extensions.git).toBeUndefined()

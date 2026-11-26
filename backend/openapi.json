@@ -173,6 +173,29 @@
         ],
         "type": "object"
       },
+      "AccountDeletedOut": {
+        "additionalProperties": false,
+        "properties": {
+          "upstream_note": {
+            "description": "Why the upstream token was not revoked when upstream_revoked is false.",
+            "enum": [
+              "gitea_no_revoke",
+              "personal_token",
+              "provider_removed",
+              "forced_local"
+            ],
+            "type": "string"
+          },
+          "upstream_revoked": {
+            "description": "Whether the upstream Git host revoked the OAuth token.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "upstream_revoked"
+        ],
+        "type": "object"
+      },
       "AccountOut": {
         "additionalProperties": false,
         "properties": {
@@ -201,6 +224,14 @@
           "provider": {
             "description": "The provider it was connected through; empty for a token.",
             "type": "string"
+          },
+          "scope": {
+            "description": "Access scope granted to this account: rw (read & write) or ro (read-only).",
+            "enum": [
+              "rw",
+              "ro"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -208,6 +239,7 @@
           "host",
           "provider",
           "login",
+          "scope",
           "expires_at",
           "created_at"
         ],
@@ -1048,12 +1080,25 @@
             "patternDescription": "a relative path or safe absolute mount path",
             "type": "string"
           },
+          "mode": {
+            "description": "Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).",
+            "enum": [
+              "rw",
+              "ro",
+              "clone_only"
+            ],
+            "type": "string"
+          },
           "ref": {
             "description": "A branch or tag; empty takes the default branch.",
             "maxLength": 255,
             "pattern": "^[^\\s~^:?*\\[\\\\]*$",
             "patternDescription": "a branch or tag",
             "type": "string"
+          },
+          "shallow": {
+            "description": "Clone only the latest commit (--depth 1).",
+            "type": "boolean"
           },
           "url": {
             "maxLength": 512,
@@ -3710,6 +3755,9 @@
           "git": {
             "additionalProperties": false,
             "properties": {
+              "allow_insecure_http": {
+                "type": "boolean"
+              },
               "providers": {
                 "items": {
                   "additionalProperties": false,
@@ -3720,6 +3768,9 @@
                     "name": {
                       "type": "string"
                     },
+                    "supports_read_only": {
+                      "type": "boolean"
+                    },
                     "title": {
                       "type": "string"
                     }
@@ -3727,7 +3778,8 @@
                   "required": [
                     "name",
                     "title",
-                    "kind"
+                    "kind",
+                    "supports_read_only"
                   ],
                   "type": "object"
                 },
@@ -3735,7 +3787,8 @@
               }
             },
             "required": [
-              "providers"
+              "providers",
+              "allow_insecure_http"
             ],
             "type": "object"
           },
@@ -6870,6 +6923,14 @@
       "TokenIn": {
         "additionalProperties": false,
         "properties": {
+          "scope": {
+            "description": "Access scope of this token: rw (default) or ro (read-only).",
+            "enum": [
+              "rw",
+              "ro"
+            ],
+            "type": "string"
+          },
           "token": {
             "maxLength": 4096,
             "minLength": 1,
@@ -8295,12 +8356,25 @@
                       "patternDescription": "a relative path or safe absolute mount path",
                       "type": "string"
                     },
+                    "mode": {
+                      "description": "Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).",
+                      "enum": [
+                        "rw",
+                        "ro",
+                        "clone_only"
+                      ],
+                      "type": "string"
+                    },
                     "ref": {
                       "description": "A branch or tag; empty takes the default branch.",
                       "maxLength": 255,
                       "pattern": "^[^\\s~^:?*\\[\\\\]*$",
                       "patternDescription": "a branch or tag",
                       "type": "string"
+                    },
+                    "shallow": {
+                      "description": "Clone only the latest commit (--depth 1).",
+                      "type": "boolean"
                     },
                     "url": {
                       "maxLength": 512,
@@ -8359,12 +8433,25 @@
                       "patternDescription": "a relative path or safe absolute mount path",
                       "type": "string"
                     },
+                    "mode": {
+                      "description": "Credential access mode: rw (read-write, default), ro (read-only push guard), or clone_only (used once for initial clone, never exposed at runtime).",
+                      "enum": [
+                        "rw",
+                        "ro",
+                        "clone_only"
+                      ],
+                      "type": "string"
+                    },
                     "ref": {
                       "description": "A branch or tag; empty takes the default branch.",
                       "maxLength": 255,
                       "pattern": "^[^\\s~^:?*\\[\\\\]*$",
                       "patternDescription": "a branch or tag",
                       "type": "string"
+                    },
+                    "shallow": {
+                      "description": "Clone only the latest commit (--depth 1).",
+                      "type": "boolean"
                     },
                     "url": {
                       "maxLength": 512,
@@ -12498,6 +12585,7 @@
     },
     "/v1/git/accounts/{account_id}": {
       "delete": {
+        "description": "Revoke an OAuth account upstream when supported, then unlink it locally. Set force=true to remove it locally even if upstream revocation fails.",
         "operationId": "delete_git_account",
         "parameters": [
           {
@@ -12507,11 +12595,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Remove the account locally even if upstream token revocation fails.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Remove the account locally even if upstream token revocation fails.",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletedOut"
+                }
+              }
+            },
+            "description": "OK"
           },
           "4XX": {
             "content": {
@@ -12549,6 +12654,20 @@
             "name": "name",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Access scope to request: rw (default) or ro (read-only, where supported by the provider).",
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "description": "Access scope to request: rw (default) or ro (read-only, where supported by the provider).",
+              "enum": [
+                "rw",
+                "ro"
+              ],
               "type": "string"
             }
           }

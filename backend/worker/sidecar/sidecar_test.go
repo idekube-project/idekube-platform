@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +17,9 @@ import (
 )
 
 // Only the agent configures the sidecar, with the token only they hold; what
-// a newer control plane adds is ignored, an older revision is left, and the
-// revision outlives a restart of the sidecar.
+// a newer control plane adds is ignored, an older revision is left, and a
+// restarted sidecar starts at revision 0 so the agent immediately re-pushes
+// in-memory state (git credentials and task names).
 func TestOnlyTheAgentConfiguresTheSidecar(t *testing.T) {
 	dir, tasks := t.TempDir(), t.TempDir()
 	s := New(Options{Dir: dir, TasksDir: tasks, Token: "access", AgentToken: "agent", Listen: "127.0.0.1:0",
@@ -27,10 +29,8 @@ func TestOnlyTheAgentConfiguresTheSidecar(t *testing.T) {
 	mux.HandleFunc("PUT /config", s.agent(s.configure))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	for _, sub := range []string{"ssh", "git"} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(dir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	push := func(token, body string) (int, string) {
 		t.Helper()
@@ -56,14 +56,22 @@ func TestOnlyTheAgentConfiguresTheSidecar(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(dir, "env.sh")); !strings.Contains(string(raw), "A='1'") {
 		t.Fatalf("an older revision was written: %s", raw)
 	}
-	restarted := New(Options{Dir: dir, TasksDir: tasks, Listen: "127.0.0.1:0", Log: slog.New(slog.DiscardHandler)})
+	// A restarted sidecar keeps revision=0 in memory even though <dir>/revision
+	// still holds "7" from the previous process, prompting the agent to re-push.
+	restarted := New(Options{Dir: dir, TasksDir: tasks, AgentToken: "agent", Listen: "127.0.0.1:0", Log: slog.New(slog.DiscardHandler)})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- restarted.Run(ctx) }()
-	for deadline := time.Now().Add(5 * time.Second); restarted.revision.Load() != 7; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a restarted sidecar forgot its revision")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "git.sock")); err == nil {
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for restarted sidecar git.sock")
+		}
+	}
+	if got := restarted.revision.Load(); got != 0 {
+		t.Fatalf("restarted sidecar revision = %d, want 0 so agent re-pushes in-memory state", got)
 	}
 	cancel()
 	if err := <-done; err != nil {
@@ -87,35 +95,156 @@ func TestATasksLogIsRotated(t *testing.T) {
 	}
 }
 
-func TestGitCredentialsAreForTheUserAlone(t *testing.T) {
-	dir := t.TempDir()
-	for _, sub := range []string{"ssh", "git"} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
+func unixHTTPClient(sockPath string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+		},
 	}
-	s := New(Options{Dir: dir, Mounts: []string{"/home/idekube", "/mnt/data"}, Log: slog.New(slog.DiscardHandler)})
+}
+
+func TestGitCredentialsLiveInMemoryOverUDSAndNeverTouchDisk(t *testing.T) {
+	dir, tasks := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Dir: dir, TasksDir: tasks, Mounts: []string{"/home/idekube", "/mnt/data"}, Log: slog.New(slog.DiscardHandler)})
+	gitSrv, _, sockPath, err := s.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gitSrv.Close(); _ = os.Remove(sockPath) })
+
 	if err := s.apply(&workerv1.SidecarConfig{
-		GitCredentials: "https://alice:t0ken@git.example.org\n",
-		GitIdentity:    &workerv1.GitIdentity{Name: "Alice", Email: "alice@example.org"},
+		Revision: 1,
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "https", Host: "git.example.org", Path: "alice/app", Username: "alice", Password: "t0ken-rw", Mode: "rw", StepId: "git-app"},
+			{Protocol: "https", Host: "git.example.org", Path: "alice/once", Username: "alice", Password: "t0ken-once", Mode: "clone_only", StepId: "git-once"},
+		},
+		GitIdentity: &workerv1.GitIdentity{Name: "Alice", Email: "alice@example.org"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "git", "credentials")
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("got %v, %v", info, err)
+
+	// Zero credentials on disk: neither git/credentials nor any other file holds a token.
+	if _, err := os.Stat(filepath.Join(dir, "git", "credentials")); !os.IsNotExist(err) {
+		t.Fatalf("git/credentials file must not exist on disk, stat err = %v", err)
 	}
-	if raw, _ := os.ReadFile(path); string(raw) != "https://alice:t0ken@git.example.org\n" {
-		t.Errorf("got %q", raw)
+	if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		raw, _ := os.ReadFile(p)
+		if strings.Contains(string(raw), "t0ken-") {
+			t.Errorf("secret git token leaked to disk file %s", p)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
+
+	// Socket exists with 0666 mode (world-connectable across UIDs; SO_PEERCRED enforces UID policy).
+	info, err := os.Stat(sockPath)
+	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0o666 {
+		t.Fatalf("git.sock mode = %v, err = %v", info, err)
+	}
+
+	// Default gitconfig still written cleanly.
 	cfgPath := filepath.Join(dir, "gitconfig")
-	cfgInfo, err := os.Stat(cfgPath)
-	if err != nil || cfgInfo.Mode().Perm() != 0o644 {
-		t.Fatalf("gitconfig mode: %v, %v", cfgInfo, err)
-	}
 	if raw, _ := os.ReadFile(cfgPath); !strings.Contains(string(raw), `name = "Alice"`) || !strings.Contains(string(raw), `email = "alice@example.org"`) {
 		t.Errorf("gitconfig = %q", raw)
+	}
+
+	client := unixHTTPClient(sockPath)
+	ask := func(body, step string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/credential", strings.NewReader(body))
+		if step != "" {
+			req.Header.Set("X-IDEKube-Clone-Step", step)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	// Exact repo match succeeds (with or without .git suffix).
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/app.git\n\n", ""); code != http.StatusOK || out != "username=alice\npassword=t0ken-rw\n" {
+		t.Fatalf("attached rw repo: %d %q", code, out)
+	}
+	// Unattached repo on the SAME host receives no credentials.
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/other.git\n\n", ""); code != http.StatusNoContent || out != "" {
+		t.Fatalf("unattached repo on same host got %d %q, want 204 empty", code, out)
+	}
+	// Host-only query (missing path) receives no credentials.
+	if code, out := ask("protocol=https\nhost=git.example.org\n\n", ""); code != http.StatusNoContent || out != "" {
+		t.Fatalf("host-only query got %d %q, want 204 empty", code, out)
+	}
+	// clone_only repo receives NOTHING on normal runtime queries.
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", ""); code != http.StatusNoContent || out != "" {
+		t.Fatalf("clone_only runtime query got %d %q, want 204 empty", code, out)
+	}
+	// clone_only repo works during its provisioning step, then is purged immediately by /clone-done.
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", "git-once"); code != http.StatusOK || out != "username=alice\npassword=t0ken-once\n" {
+		t.Fatalf("clone_only provision query got %d %q", code, out)
+	}
+	doneReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/clone-done", nil)
+	doneReq.Header.Set("X-IDEKube-Clone-Step", "git-once")
+	doneResp, err := client.Do(doneReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = doneResp.Body.Close()
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", "git-once"); code != http.StatusNoContent || out != "" {
+		t.Fatalf("clone_only after /clone-done got %d %q, want 204 empty", code, out)
+	}
+
+	// SO_PEERCRED rejects nobody (UID 65534).
+	nobodyDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(nobodyDir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nobodySidecar := New(Options{Dir: nobodyDir, TasksDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)})
+	nobodySidecar.peerUIDFn = func(*net.UnixConn) (uint32, error) { return nobodyUID, nil }
+	nobodySrv, _, nobodySock, err := nobodySidecar.startGitIPC(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nobodySrv.Close(); _ = os.Remove(nobodySock) })
+	if err := nobodySidecar.apply(&workerv1.SidecarConfig{
+		Revision: 1,
+		GitRepoCredentials: []*workerv1.GitCredential{
+			{Protocol: "https", Host: "git.example.org", Path: "alice/app", Username: "alice", Password: "t0ken-rw", Mode: "rw", StepId: "git-app"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	freshClient := unixHTTPClient(nobodySock)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/credential", strings.NewReader("protocol=https\nhost=git.example.org\npath=alice/app.git\n\n"))
+	resp, err := freshClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("nobody UID got %d, want 403", resp.StatusCode)
+	}
+
+	// hook.sh must configure credential.useHttpPath and never mirror credentials to disk.
+	if strings.Contains(Hook, "idekube-git-sync") || strings.Contains(Hook, "git/credentials") {
+		t.Error("hook.sh still contains legacy on-disk credential mirroring")
+	}
+	if !strings.Contains(Hook, "credential.useHttpPath true") || !strings.Contains(Hook, "IDEKUBE_GIT_SOCK") {
+		t.Error("hook.sh missing credential.useHttpPath or IDEKUBE_GIT_SOCK")
 	}
 }
 
@@ -129,12 +258,15 @@ func TestSidecarRunInstallsGitHelperAndMountsList(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx) }()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "mounts")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "git.sock")); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for sidecar startup files")
+			t.Fatal("timed out waiting for sidecar startup files and git.sock")
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "git", "credentials")); !os.IsNotExist(err) {
+		t.Fatalf("git/credentials must not be created: %v", err)
 	}
 	cancel()
 	if err := <-done; err != nil {
@@ -152,10 +284,8 @@ func TestSidecarRunInstallsGitHelperAndMountsList(t *testing.T) {
 
 func TestTheSSHClientReachesThePeersWithTheirIdentity(t *testing.T) {
 	dir := t.TempDir()
-	for _, sub := range []string{"ssh", "git"} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(dir, "ssh"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	s := New(Options{Dir: dir, Log: slog.New(slog.DiscardHandler)})
 	if err := s.apply(&workerv1.SidecarConfig{Ssh: &workerv1.SshClient{

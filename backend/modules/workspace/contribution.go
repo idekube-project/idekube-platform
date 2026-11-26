@@ -88,12 +88,38 @@ type Provisioning struct{ cfg *workerv1.SidecarConfig }
 // name wins.
 func (p *Provisioning) Env(name, value string) { p.cfg.Env[name] = value }
 
+// GitCloneOptions shapes how a repository is cloned and how its credentials
+// are exposed inside the workspace.
+type GitCloneOptions struct {
+	Mode    string
+	Shallow bool
+}
+
+// GitCredential is a repository-scoped credential served by the sidecar over
+// IPC without writing it to disk.
+type GitCredential struct {
+	Protocol string
+	Host     string
+	Path     string
+	Username string
+	Password string
+	Mode     string
+	StepID   string
+}
+
 // Clone has a Git repository cloned into dir (relative to the workspace's home,
 // or an absolute path under a mounted volume), once: id names the step among
 // the workspace's.
 func (p *Provisioning) Clone(id, dir, url, ref string) {
+	p.CloneWith(id, dir, url, ref, GitCloneOptions{})
+}
+
+// CloneWith has a Git repository cloned into dir with explicit mode and depth options.
+func (p *Provisioning) CloneWith(id, dir, url, ref string, opts GitCloneOptions) {
 	p.cfg.Provision = append(p.cfg.Provision, &workerv1.Provision{
-		Id: id, Dir: dir, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{Url: url, Ref: ref}},
+		Id: id, Dir: dir, Source: &workerv1.Provision_Git{Git: &workerv1.GitSource{
+			Url: url, Ref: ref, Shallow: opts.Shallow, Mode: opts.Mode,
+		}},
 	})
 }
 
@@ -109,6 +135,20 @@ func (p *Provisioning) Fetch(id, dir, blob string) {
 // GitCredentials are what git signs in to hosts with, as lines of its
 // credential store.
 func (p *Provisioning) GitCredentials(lines string) { p.cfg.GitCredentials = lines }
+
+// GitRepoCredential grants the sidecar an in-memory credential scoped strictly
+// to one repository attached to the workspace.
+func (p *Provisioning) GitRepoCredential(c GitCredential) {
+	p.cfg.GitRepoCredentials = append(p.cfg.GitRepoCredentials, &workerv1.GitCredential{
+		Protocol: c.Protocol,
+		Host:     c.Host,
+		Path:     c.Path,
+		Username: c.Username,
+		Password: c.Password,
+		Mode:     c.Mode,
+		StepId:   c.StepID,
+	})
+}
 
 // GitIdentity sets the default author name and email git uses for commits when
 // the user has not configured their own.

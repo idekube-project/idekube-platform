@@ -88,17 +88,19 @@ type SidecarConfig struct {
 	Tasks          []*Task `protobuf:"bytes,4,rep,name=tasks,proto3" json:"tasks,omitempty"`
 	// Files to put in place, in order, before the tasks run.
 	Provision []*Provision `protobuf:"bytes,5,rep,name=provision,proto3" json:"provision,omitempty"`
-	// Credentials git uses in the workspace, in the format of
-	// git-credential-store: one https://user:password@host per line.
+	// Legacy host-wide credentials kept for rolling-upgrade compatibility;
+	// new control planes populate git_repo_credentials instead.
 	GitCredentials string `protobuf:"bytes,6,opt,name=git_credentials,json=gitCredentials,proto3" json:"git_credentials,omitempty"`
 	// What the workspace's ssh client uses to reach its peers, e.g. the other
 	// members of its gang.
 	Ssh *SshClient `protobuf:"bytes,7,opt,name=ssh,proto3" json:"ssh,omitempty"`
 	// Default git author identity (user.name, user.email) used when the user
 	// has not configured one in their own gitconfig.
-	GitIdentity   *GitIdentity `protobuf:"bytes,8,opt,name=git_identity,json=gitIdentity,proto3" json:"git_identity,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	GitIdentity *GitIdentity `protobuf:"bytes,8,opt,name=git_identity,json=gitIdentity,proto3" json:"git_identity,omitempty"`
+	// Repo-scoped git credentials served strictly from sidecar memory over IPC.
+	GitRepoCredentials []*GitCredential `protobuf:"bytes,9,rep,name=git_repo_credentials,json=gitRepoCredentials,proto3" json:"git_repo_credentials,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SidecarConfig) Reset() {
@@ -187,6 +189,108 @@ func (x *SidecarConfig) GetGitIdentity() *GitIdentity {
 	return nil
 }
 
+func (x *SidecarConfig) GetGitRepoCredentials() []*GitCredential {
+	if x != nil {
+		return x.GitRepoCredentials
+	}
+	return nil
+}
+
+type GitCredential struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Protocol string                 `protobuf:"bytes,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Host     string                 `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
+	// Normalized repository path without leading/trailing slashes or .git suffix.
+	Path     string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	Username string `protobuf:"bytes,4,opt,name=username,proto3" json:"username,omitempty"`
+	Password string `protobuf:"bytes,5,opt,name=password,proto3" json:"password,omitempty"`
+	// Access mode: "rw", "ro", or "clone_only".
+	Mode string `protobuf:"bytes,6,opt,name=mode,proto3" json:"mode,omitempty"`
+	// Provisioning step ID that owns this repository (used to scope clone_only).
+	StepId        string `protobuf:"bytes,7,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GitCredential) Reset() {
+	*x = GitCredential{}
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GitCredential) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GitCredential) ProtoMessage() {}
+
+func (x *GitCredential) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GitCredential.ProtoReflect.Descriptor instead.
+func (*GitCredential) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *GitCredential) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *GitCredential) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *GitCredential) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *GitCredential) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *GitCredential) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *GitCredential) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *GitCredential) GetStepId() string {
+	if x != nil {
+		return x.StepId
+	}
+	return ""
+}
+
 type GitIdentity struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -197,7 +301,7 @@ type GitIdentity struct {
 
 func (x *GitIdentity) Reset() {
 	*x = GitIdentity{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -209,7 +313,7 @@ func (x *GitIdentity) String() string {
 func (*GitIdentity) ProtoMessage() {}
 
 func (x *GitIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[2]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -222,7 +326,7 @@ func (x *GitIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitIdentity.ProtoReflect.Descriptor instead.
 func (*GitIdentity) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{2}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *GitIdentity) GetName() string {
@@ -250,7 +354,7 @@ type SshClient struct {
 
 func (x *SshClient) Reset() {
 	*x = SshClient{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -262,7 +366,7 @@ func (x *SshClient) String() string {
 func (*SshClient) ProtoMessage() {}
 
 func (x *SshClient) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -275,7 +379,7 @@ func (x *SshClient) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshClient.ProtoReflect.Descriptor instead.
 func (*SshClient) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{3}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SshClient) GetIdentity() string {
@@ -303,7 +407,7 @@ type SshHost struct {
 
 func (x *SshHost) Reset() {
 	*x = SshHost{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -315,7 +419,7 @@ func (x *SshHost) String() string {
 func (*SshHost) ProtoMessage() {}
 
 func (x *SshHost) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -328,7 +432,7 @@ func (x *SshHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshHost.ProtoReflect.Descriptor instead.
 func (*SshHost) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{4}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SshHost) GetAlias() string {
@@ -364,7 +468,7 @@ type Provision struct {
 
 func (x *Provision) Reset() {
 	*x = Provision{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -376,7 +480,7 @@ func (x *Provision) String() string {
 func (*Provision) ProtoMessage() {}
 
 func (x *Provision) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[5]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -389,7 +493,7 @@ func (x *Provision) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Provision.ProtoReflect.Descriptor instead.
 func (*Provision) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{5}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Provision) GetId() string {
@@ -458,7 +562,7 @@ type FetchSource struct {
 
 func (x *FetchSource) Reset() {
 	*x = FetchSource{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -470,7 +574,7 @@ func (x *FetchSource) String() string {
 func (*FetchSource) ProtoMessage() {}
 
 func (x *FetchSource) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[6]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -483,7 +587,7 @@ func (x *FetchSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchSource.ProtoReflect.Descriptor instead.
 func (*FetchSource) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{6}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *FetchSource) GetBlob() string {
@@ -505,7 +609,7 @@ type Blob struct {
 
 func (x *Blob) Reset() {
 	*x = Blob{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -517,7 +621,7 @@ func (x *Blob) String() string {
 func (*Blob) ProtoMessage() {}
 
 func (x *Blob) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[7]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -530,7 +634,7 @@ func (x *Blob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Blob.ProtoReflect.Descriptor instead.
 func (*Blob) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{7}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Blob) GetWorkspace() string {
@@ -564,7 +668,7 @@ type BlobURL struct {
 
 func (x *BlobURL) Reset() {
 	*x = BlobURL{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -576,7 +680,7 @@ func (x *BlobURL) String() string {
 func (*BlobURL) ProtoMessage() {}
 
 func (x *BlobURL) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[8]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -589,7 +693,7 @@ func (x *BlobURL) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobURL.ProtoReflect.Descriptor instead.
 func (*BlobURL) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{8}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BlobURL) GetUrl() string {
@@ -603,14 +707,18 @@ type GitSource struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Url   string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
 	// A branch or tag; empty takes the default branch.
-	Ref           string `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
+	Ref string `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
+	// Clone only the latest commit (--depth 1).
+	Shallow bool `protobuf:"varint,3,opt,name=shallow,proto3" json:"shallow,omitempty"`
+	// Access mode: "rw", "ro", or "clone_only". Empty defaults to "rw".
+	Mode          string `protobuf:"bytes,4,opt,name=mode,proto3" json:"mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GitSource) Reset() {
 	*x = GitSource{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -622,7 +730,7 @@ func (x *GitSource) String() string {
 func (*GitSource) ProtoMessage() {}
 
 func (x *GitSource) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[9]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -635,7 +743,7 @@ func (x *GitSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GitSource.ProtoReflect.Descriptor instead.
 func (*GitSource) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{9}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GitSource) GetUrl() string {
@@ -648,6 +756,20 @@ func (x *GitSource) GetUrl() string {
 func (x *GitSource) GetRef() string {
 	if x != nil {
 		return x.Ref
+	}
+	return ""
+}
+
+func (x *GitSource) GetShallow() bool {
+	if x != nil {
+		return x.Shallow
+	}
+	return false
+}
+
+func (x *GitSource) GetMode() string {
+	if x != nil {
+		return x.Mode
 	}
 	return ""
 }
@@ -666,7 +788,7 @@ type Task struct {
 
 func (x *Task) Reset() {
 	*x = Task{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -678,7 +800,7 @@ func (x *Task) String() string {
 func (*Task) ProtoMessage() {}
 
 func (x *Task) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[10]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -691,7 +813,7 @@ func (x *Task) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Task.ProtoReflect.Descriptor instead.
 func (*Task) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{10}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Task) GetName() string {
@@ -724,7 +846,7 @@ type Revisions struct {
 
 func (x *Revisions) Reset() {
 	*x = Revisions{}
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -736,7 +858,7 @@ func (x *Revisions) String() string {
 func (*Revisions) ProtoMessage() {}
 
 func (x *Revisions) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[11]
+	mi := &file_idekube_worker_v1_sidecar_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -749,7 +871,7 @@ func (x *Revisions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revisions.ProtoReflect.Descriptor instead.
 func (*Revisions) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{11}
+	return file_idekube_worker_v1_sidecar_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Revisions) GetWorkspaces() map[string]int64 {
@@ -766,7 +888,7 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\x1fidekube/worker/v1/sidecar.proto\x12\x11idekube.worker.v1\"J\n" +
 	"\aSidecar\x12\x1c\n" +
 	"\tworkspace\x18\x01 \x01(\tR\tworkspace\x12!\n" +
-	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\xd0\x03\n" +
+	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\"\xa4\x04\n" +
 	"\rSidecarConfig\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12;\n" +
 	"\x03env\x18\x02 \x03(\v2).idekube.worker.v1.SidecarConfig.EnvEntryR\x03env\x12'\n" +
@@ -775,10 +897,19 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\tprovision\x18\x05 \x03(\v2\x1c.idekube.worker.v1.ProvisionR\tprovision\x12'\n" +
 	"\x0fgit_credentials\x18\x06 \x01(\tR\x0egitCredentials\x12.\n" +
 	"\x03ssh\x18\a \x01(\v2\x1c.idekube.worker.v1.SshClientR\x03ssh\x12A\n" +
-	"\fgit_identity\x18\b \x01(\v2\x1e.idekube.worker.v1.GitIdentityR\vgitIdentity\x1a6\n" +
+	"\fgit_identity\x18\b \x01(\v2\x1e.idekube.worker.v1.GitIdentityR\vgitIdentity\x12R\n" +
+	"\x14git_repo_credentials\x18\t \x03(\v2 .idekube.worker.v1.GitCredentialR\x12gitRepoCredentials\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"7\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb8\x01\n" +
+	"\rGitCredential\x12\x1a\n" +
+	"\bprotocol\x18\x01 \x01(\tR\bprotocol\x12\x12\n" +
+	"\x04host\x18\x02 \x01(\tR\x04host\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12\x1a\n" +
+	"\busername\x18\x04 \x01(\tR\busername\x12\x1a\n" +
+	"\bpassword\x18\x05 \x01(\tR\bpassword\x12\x12\n" +
+	"\x04mode\x18\x06 \x01(\tR\x04mode\x12\x17\n" +
+	"\astep_id\x18\a \x01(\tR\x06stepId\"7\n" +
 	"\vGitIdentity\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\"Y\n" +
@@ -801,10 +932,12 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\x12\x12\n" +
 	"\x04blob\x18\x03 \x01(\tR\x04blob\"\x1b\n" +
 	"\aBlobURL\x12\x10\n" +
-	"\x03url\x18\x01 \x01(\tR\x03url\"/\n" +
+	"\x03url\x18\x01 \x01(\tR\x03url\"]\n" +
 	"\tGitSource\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x10\n" +
-	"\x03ref\x18\x02 \x01(\tR\x03ref\"H\n" +
+	"\x03ref\x18\x02 \x01(\tR\x03ref\x12\x18\n" +
+	"\ashallow\x18\x03 \x01(\bR\ashallow\x12\x12\n" +
+	"\x04mode\x18\x04 \x01(\tR\x04mode\"H\n" +
 	"\x04Task\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04init\x18\x02 \x01(\tR\x04init\x12\x18\n" +
@@ -829,38 +962,40 @@ func file_idekube_worker_v1_sidecar_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_sidecar_proto_rawDescData
 }
 
-var file_idekube_worker_v1_sidecar_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_idekube_worker_v1_sidecar_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_idekube_worker_v1_sidecar_proto_goTypes = []any{
 	(*Sidecar)(nil),       // 0: idekube.worker.v1.Sidecar
 	(*SidecarConfig)(nil), // 1: idekube.worker.v1.SidecarConfig
-	(*GitIdentity)(nil),   // 2: idekube.worker.v1.GitIdentity
-	(*SshClient)(nil),     // 3: idekube.worker.v1.SshClient
-	(*SshHost)(nil),       // 4: idekube.worker.v1.SshHost
-	(*Provision)(nil),     // 5: idekube.worker.v1.Provision
-	(*FetchSource)(nil),   // 6: idekube.worker.v1.FetchSource
-	(*Blob)(nil),          // 7: idekube.worker.v1.Blob
-	(*BlobURL)(nil),       // 8: idekube.worker.v1.BlobURL
-	(*GitSource)(nil),     // 9: idekube.worker.v1.GitSource
-	(*Task)(nil),          // 10: idekube.worker.v1.Task
-	(*Revisions)(nil),     // 11: idekube.worker.v1.Revisions
-	nil,                   // 12: idekube.worker.v1.SidecarConfig.EnvEntry
-	nil,                   // 13: idekube.worker.v1.Revisions.WorkspacesEntry
+	(*GitCredential)(nil), // 2: idekube.worker.v1.GitCredential
+	(*GitIdentity)(nil),   // 3: idekube.worker.v1.GitIdentity
+	(*SshClient)(nil),     // 4: idekube.worker.v1.SshClient
+	(*SshHost)(nil),       // 5: idekube.worker.v1.SshHost
+	(*Provision)(nil),     // 6: idekube.worker.v1.Provision
+	(*FetchSource)(nil),   // 7: idekube.worker.v1.FetchSource
+	(*Blob)(nil),          // 8: idekube.worker.v1.Blob
+	(*BlobURL)(nil),       // 9: idekube.worker.v1.BlobURL
+	(*GitSource)(nil),     // 10: idekube.worker.v1.GitSource
+	(*Task)(nil),          // 11: idekube.worker.v1.Task
+	(*Revisions)(nil),     // 12: idekube.worker.v1.Revisions
+	nil,                   // 13: idekube.worker.v1.SidecarConfig.EnvEntry
+	nil,                   // 14: idekube.worker.v1.Revisions.WorkspacesEntry
 }
 var file_idekube_worker_v1_sidecar_proto_depIdxs = []int32{
-	12, // 0: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
-	10, // 1: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
-	5,  // 2: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
-	3,  // 3: idekube.worker.v1.SidecarConfig.ssh:type_name -> idekube.worker.v1.SshClient
-	2,  // 4: idekube.worker.v1.SidecarConfig.git_identity:type_name -> idekube.worker.v1.GitIdentity
-	4,  // 5: idekube.worker.v1.SshClient.hosts:type_name -> idekube.worker.v1.SshHost
-	9,  // 6: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
-	6,  // 7: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
-	13, // 8: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
-	9,  // [9:9] is the sub-list for method output_type
-	9,  // [9:9] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	13, // 0: idekube.worker.v1.SidecarConfig.env:type_name -> idekube.worker.v1.SidecarConfig.EnvEntry
+	11, // 1: idekube.worker.v1.SidecarConfig.tasks:type_name -> idekube.worker.v1.Task
+	6,  // 2: idekube.worker.v1.SidecarConfig.provision:type_name -> idekube.worker.v1.Provision
+	4,  // 3: idekube.worker.v1.SidecarConfig.ssh:type_name -> idekube.worker.v1.SshClient
+	3,  // 4: idekube.worker.v1.SidecarConfig.git_identity:type_name -> idekube.worker.v1.GitIdentity
+	2,  // 5: idekube.worker.v1.SidecarConfig.git_repo_credentials:type_name -> idekube.worker.v1.GitCredential
+	5,  // 6: idekube.worker.v1.SshClient.hosts:type_name -> idekube.worker.v1.SshHost
+	10, // 7: idekube.worker.v1.Provision.git:type_name -> idekube.worker.v1.GitSource
+	7,  // 8: idekube.worker.v1.Provision.fetch:type_name -> idekube.worker.v1.FetchSource
+	14, // 9: idekube.worker.v1.Revisions.workspaces:type_name -> idekube.worker.v1.Revisions.WorkspacesEntry
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_sidecar_proto_init() }
@@ -868,7 +1003,7 @@ func file_idekube_worker_v1_sidecar_proto_init() {
 	if File_idekube_worker_v1_sidecar_proto != nil {
 		return
 	}
-	file_idekube_worker_v1_sidecar_proto_msgTypes[5].OneofWrappers = []any{
+	file_idekube_worker_v1_sidecar_proto_msgTypes[6].OneofWrappers = []any{
 		(*Provision_Git)(nil),
 		(*Provision_Fetch)(nil),
 	}
@@ -878,7 +1013,7 @@ func file_idekube_worker_v1_sidecar_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_sidecar_proto_rawDesc), len(file_idekube_worker_v1_sidecar_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
