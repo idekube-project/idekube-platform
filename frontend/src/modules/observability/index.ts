@@ -15,5 +15,5 @@ export default defineModule({
   slots: {
     'workspace.detail': defineAsyncComponent(() => import('./WorkspaceUsage.vue')),
   },
-  settings: { group: 'infrastructure' },
+  settings: { group: 'infrastructure', icon: Activity },
 })

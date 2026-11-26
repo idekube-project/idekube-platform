@@ -30,4 +30,5 @@ export default defineModule({
   profileTabs: [
     { value: 'canvas', component: defineAsyncComponent(() => import('./Connections.vue')) },
   ],
+  settings: { icon: GraduationCap },
 })

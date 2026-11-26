@@ -1,4 +1,4 @@
-import { Megaphone } from 'lucide-vue-next'
+import { Bell, Megaphone } from 'lucide-vue-next'
 import { defineAsyncComponent } from 'vue'
 import { defineModule } from '@/modules/types'
 
@@ -17,5 +17,5 @@ export default defineModule({
   profileTabs: [
     { value: 'notifications', component: defineAsyncComponent(() => import('./Preferences.vue')) },
   ],
-  settings: { group: 'general' },
+  settings: { group: 'general', icon: Bell },
 })

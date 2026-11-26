@@ -14,5 +14,5 @@ export default defineModule({
       },
     },
   ],
-  settings: { group: 'infrastructure' },
+  settings: { group: 'infrastructure', icon: DatabaseBackup },
 })

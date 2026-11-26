@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
 import { Button } from '@/components/ui/button'
 import OptionSelect from './OptionSelect.vue'
 
 interface Item {
   value: string
   label: string
+  icon?: Component
 }
 const model = defineModel<string>({ required: true })
 const props = defineProps<{
@@ -39,6 +40,7 @@ const all = computed(() => sections.value.flatMap(({ items }) => items))
         :aria-current="item.value === model ? 'page' : undefined"
         @click="model = item.value"
       >
+        <component :is="item.icon" v-if="item.icon" aria-hidden="true" />
         {{ item.label }}
       </Button>
     </div>

@@ -11,4 +11,5 @@ export default defineModule({
       meta: { menu: { group: 'operations', icon: ChartLine }, permission: 'analysis:read' },
     },
   ],
+  settings: { icon: ChartLine },
 })

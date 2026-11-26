@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
+import { CircleAlert, Puzzle, TriangleAlert } from 'lucide-vue-next'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
@@ -9,6 +9,7 @@ import Segmented from '@/components/common/Segmented.vue'
 import SideNav from '@/components/common/SideNav.vue'
 import State from '@/components/common/State.vue'
 import SchemaForm from '@/components/settings/SchemaForm.vue'
+import { placeOf, settingsGroups } from '@/components/settings/sections'
 import { ownerOf, useSettingsText } from '@/components/settings/text'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
@@ -16,27 +17,12 @@ import { useMe } from '@/composables/me'
 import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
 import { changes, clone, type JsonSchema } from '@/lib/schemaForm'
-import type { SettingsGroup } from '@/modules/types'
 
 const YamlEditor = defineAsyncComponent(() => import('@/components/common/YamlEditor.vue'))
 
 const { t } = useI18n()
 const { can } = useMe()
 const active = useQueryParam('section')
-
-// Where the platform's sections are listed; a module's say where theirs go.
-const GROUPS: Record<Exclude<SettingsGroup, 'integrations'>, string[]> = {
-  general: ['platform', 'logging', 'audit', 'jobs'],
-  access: ['auth', 'security', 'access', 'mcp'],
-  resources: ['teams', 'billing', 'workspaces', 'archive'],
-  infrastructure: ['worker', 'object_storage'],
-}
-const ORDER: SettingsGroup[] = ['general', 'access', 'resources', 'infrastructure', 'integrations']
-
-const groupOf = (name: string): SettingsGroup =>
-  (Object.entries(GROUPS).find(([, names]) => names.includes(name))?.[0] as SettingsGroup) ??
-  ownerOf(name)?.settings?.group ??
-  'integrations'
 
 // Which plugins are on is changed on the plugins page; a module's own page
 // edits the sections it says.
@@ -55,13 +41,20 @@ const { sectionTitle, fieldText } = useSettingsText(
       string | undefined,
 )
 const text = fieldText(() => section.value!.name)
+// A section of a distribution's own plugin may name no icon.
 const groups = computed(() =>
-  ORDER.map((group) => ({
-    label: t(`settings.groups.${group}`),
-    items: (sections.value ?? [])
-      .filter(({ name }) => groupOf(name) === group)
-      .map((item) => ({ value: item.name, label: sectionTitle(item) })),
-  })).filter(({ items }) => items.length),
+  settingsGroups
+    .map((group) => ({
+      label: t(`settings.groups.${group}`),
+      items: (sections.value ?? [])
+        .filter(({ name }) => placeOf(name).group === group)
+        .map((item) => ({
+          value: item.name,
+          label: sectionTitle(item),
+          icon: placeOf(item.name).icon ?? Puzzle,
+        })),
+    }))
+    .filter(({ items }) => items.length),
 )
 
 const draft = ref<Record<string, unknown>>({})

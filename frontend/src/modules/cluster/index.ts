@@ -28,5 +28,5 @@ export default defineModule({
     'workspace.badge': defineAsyncComponent(() => import('./NodeBadge.vue')),
     'workspace.detail': defineAsyncComponent(() => import('./NodeSection.vue')),
   },
-  settings: { group: 'resources' },
+  settings: { group: 'resources', icon: Boxes },
 })

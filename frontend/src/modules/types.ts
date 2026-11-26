@@ -67,10 +67,11 @@ export interface ModuleDefinition {
   slots?: Partial<Record<SlotName, Component>>
   /**
    * Its settings sections: the group the settings page lists them in
-   * (integrations unless it says), or the route of its own page that edits
-   * them, which leaves them off the settings page.
+   * (integrations unless it says) and the icon it shows them by, or the
+   * route of its own page that edits them, which leaves them off the
+   * settings page.
    */
-  settings?: { group?: SettingsGroup; page?: string }
+  settings?: { group?: SettingsGroup; icon?: Component; page?: string }
   /**
    * How it paints the pages, from what it tells the UI; undefined paints
    * nothing. The platform applies it, and keeps it to paint the next visit
