@@ -77,8 +77,23 @@ func buildPlans(rows []store.TeamPlan) plans {
 	return book
 }
 
+func (c *planCache) read(ctx context.Context, q db.DBTX) (plans, error) {
+	load := c.load
+	if load == nil {
+		load = func(ctx context.Context, q db.DBTX) ([]store.TeamPlan, error) {
+			return store.New(q).AllPlans(ctx)
+		}
+	}
+	rows, err := load(ctx, q)
+	return buildPlans(rows), err
+}
+
 func (t *Teams) plans(ctx context.Context, q db.DBTX) (plans, error) {
 	c := &t.planCache
+	// A transaction uses its own connection and never caches uncommitted plans.
+	if tx, ok := q.(*db.Tx); ok && tx.Active() {
+		return c.read(ctx, tx)
+	}
 	c.mu.RLock()
 	if c.valid && c.clock().Sub(c.at) < planCacheTTL {
 		book := c.book
@@ -108,17 +123,10 @@ func (t *Teams) plans(ctx context.Context, q db.DBTX) (plans, error) {
 			defer cancel()
 		}
 
-		loader := c.load
-		if loader == nil {
-			loader = func(ctx context.Context, src db.DBTX) ([]store.TeamPlan, error) {
-				return store.New(src).AllPlans(ctx)
-			}
-		}
-		rows, err := loader(loadCtx, source)
+		book, err := c.read(loadCtx, source)
 		if err != nil {
 			return nil, err
 		}
-		book := buildPlans(rows)
 
 		c.mu.Lock()
 		if c.gen == startGen {
