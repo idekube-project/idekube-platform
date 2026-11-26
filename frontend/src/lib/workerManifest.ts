@@ -230,6 +230,11 @@ export function renderWorkerManifest(options: WorkerManifestOptions): string {
           verbs: ['get', 'create', 'patch'],
         },
         {
+          apiGroups: [''],
+          resources: ['secrets'],
+          verbs: ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete'],
+        },
+        {
           apiGroups: ['networking.k8s.io'],
           resources: ['networkpolicies'],
           verbs: ['get', 'list', 'watch', 'create', 'patch', 'delete'],

@@ -33,6 +33,7 @@ type views struct {
 	pods        corelisters.PodLister
 	policies    networkinglisters.NetworkPolicyLister
 	claims      corelisters.PersistentVolumeClaimLister
+	secrets     corelisters.SecretLister
 }
 
 // owned selects the objects this agent made: an agent not installed as a
@@ -87,6 +88,10 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	sets, deployments := factory.Apps().V1().StatefulSets(), factory.Apps().V1().Deployments()
 	pods := factory.Core().V1().Pods()
 	policies, claims := factory.Networking().V1().NetworkPolicies(), factory.Core().V1().PersistentVolumeClaims()
+	secrets := factory.Core().V1().Secrets()
+	// Start the managed-secrets informer for cached TLS checks without triggering
+	// reconcile loops on routine Secret writes.
+	_ = secrets.Informer()
 	for _, informer := range []cache.SharedIndexInformer{
 		sets.Informer(), deployments.Informer(), pods.Informer(), claims.Informer(), policies.Informer(),
 	} {
@@ -97,7 +102,8 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	factory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	d.views.Store(&views{
-		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(), policies: policies.Lister(), claims: claims.Lister(),
+		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(),
+		policies: policies.Lister(), claims: claims.Lister(), secrets: secrets.Lister(),
 	})
 	// Whatever is cached by now is routable.
 	changed()
@@ -220,15 +226,35 @@ func (d *Driver) Sidecars() ([]worker.SidecarTarget, error) {
 		}
 		for _, status := range pod.Status.InitContainerStatuses {
 			if status.Name == sidecarDir && status.State.Running != nil {
-				out = append(out, worker.SidecarTarget{
+				mtls := pod.Annotations[SidecarMTLSAnnotation] == "1" || hasMTLSSidecar(pod)
+				target := worker.SidecarTarget{
 					Workspace: id, Address: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarPort)),
 					Token: set.Annotations[SidecarTokenAnnotation], AccessToken: set.Annotations[TokenAnnotation],
 					Container: status.ContainerID,
-				})
+				}
+				if mtls {
+					target.AgentAddress = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarAgentPort))
+					target.MTLS = true
+				}
+				out = append(out, target)
 			}
 		}
 	}
 	return out, nil
+}
+
+func hasMTLSSidecar(pod *corev1.Pod) bool {
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name != sidecarDir {
+			continue
+		}
+		for _, p := range c.Ports {
+			if p.ContainerPort == worker.SidecarAgentPort {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func podReady(pod *corev1.Pod) bool {

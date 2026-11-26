@@ -1,7 +1,14 @@
 package kubernetes
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -313,13 +321,21 @@ func TestARestrictedWorkspaceIsNeverWithoutItsPolicy(t *testing.T) {
 		t.Fatalf("applied %v", applied)
 	}
 
-	// Unrestricted again, it loses the policy and keeps running.
+	// Without workspace network rules, the always-on sidecar isolation policy
+	// stays in place: Ingress-only, restricting ports 7070..7071 to the agent.
 	spec.Network = nil
 	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("the policy stayed: %v", err)
+	defaultPolicy, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("default sidecar isolation policy missing when spec.Network is nil: %v", err)
+	}
+	if !slices.Equal(defaultPolicy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+		t.Fatalf("default policy types = %v, want [Ingress]", defaultPolicy.Spec.PolicyTypes)
+	}
+	if len(defaultPolicy.Spec.Ingress) != 2 || len(defaultPolicy.Spec.Ingress[0].From) != 1 || len(defaultPolicy.Spec.Ingress[1].From) != 0 {
+		t.Fatalf("unexpected default policy ingress rules: %+v", defaultPolicy.Spec.Ingress)
 	}
 
 	// Stopped, it loses the policy once no pod of it is left.
@@ -578,6 +594,467 @@ func TestAWorkspaceIsRoutedToItsLivePod(t *testing.T) {
 	if routes[0].Address != "10.0.0.3" || !routes[0].Ready {
 		t.Fatalf("routed to %s, ready %v", routes[0].Address, routes[0].Ready)
 	}
+}
+
+func TestSidecarMTLSSecretLifecycleAndRotationWithoutRestart(t *testing.T) {
+	client := fake.NewClientset()
+	ag := Agent{Namespace: "idekube", Labels: map[string]string{"app": "agent"}}
+	driver := WithClient(client, "workspaces", "http://agent:8081", ag)
+	ctx := t.Context()
+
+	spec := &workerv1.WorkspaceSpec{
+		Id: "mtls1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "access-tok", SidecarToken: "sidecar-tok",
+		SidecarTls: &workerv1.SidecarTLS{
+			CaCert: "CA-V1", Cert: "CERT-V1", Key: "KEY-V1",
+		},
+	}
+	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Secret exists with expected keys and OwnerReference to the StatefulSet.
+	set, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-mtls1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Annotations[SidecarMTLSAnnotation] != "1" || set.Spec.Template.Annotations[SidecarMTLSAnnotation] != "1" {
+		t.Fatalf("missing sidecar-mtls annotation on set=%v template=%v", set.Annotations, set.Spec.Template.Annotations)
+	}
+	secret, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-mtls1-tls", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(secret.Data["ca.crt"]) != "CA-V1" || string(secret.Data["tls.crt"]) != "CERT-V1" || string(secret.Data["tls.key"]) != "KEY-V1" {
+		t.Fatalf("unexpected secret data: %v", secret.Data)
+	}
+	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].Kind != "StatefulSet" || secret.OwnerReferences[0].Name != "ws-mtls1" {
+		t.Fatalf("secret missing StatefulSet OwnerReference: %+v", secret.OwnerReferences)
+	}
+
+	// TLS volume must be mounted ONLY in the idekube sidecar container, NEVER in workspace.
+	wsContainer := set.Spec.Template.Spec.Containers[0]
+	for _, m := range wsContainer.VolumeMounts {
+		if m.Name == sidecarTLSVol || m.MountPath == SidecarTLSDir {
+			t.Fatalf("workspace container unexpectedly mounts sidecar TLS volume: %+v", m)
+		}
+	}
+	sidecarContainer := set.Spec.Template.Spec.InitContainers[0]
+	foundMount, foundPort := false, false
+	for _, m := range sidecarContainer.VolumeMounts {
+		if m.Name == sidecarTLSVol && m.MountPath == SidecarTLSDir && m.ReadOnly {
+			foundMount = true
+		}
+	}
+	for _, p := range sidecarContainer.Ports {
+		if p.Name == "agent" && p.ContainerPort == worker.SidecarAgentPort {
+			foundPort = true
+		}
+	}
+	if !foundMount || !foundPort {
+		t.Fatalf("sidecar container missing TLS mount (%v) or agent port 7071 (%v)", foundMount, foundPort)
+	}
+
+	// Rotating SidecarTls updates the Secret in-place without patching/restarting the StatefulSet.
+	stsPatches := func() int {
+		n := 0
+		for _, a := range client.Actions() {
+			if a.Matches("patch", "statefulsets") {
+				n++
+			}
+		}
+		return n
+	}
+	beforePatches := stsPatches()
+	rotated := &workerv1.WorkspaceSpec{
+		Id: "mtls1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "access-tok", SidecarToken: "sidecar-tok",
+		SidecarTls: &workerv1.SidecarTLS{
+			CaCert: "CA-V2", Cert: "CERT-V2", Key: "KEY-V2",
+		},
+	}
+	if SpecDigest(spec) != SpecDigest(rotated) {
+		t.Fatal("SpecDigest changed when only SidecarTls rotated")
+	}
+	if _, err := driver.ApplyWorkspace(ctx, rotated, 1); err != nil {
+		t.Fatal(err)
+	}
+	if stsPatches() != beforePatches {
+		t.Fatalf("cert rotation patched StatefulSet (%d -> %d)", beforePatches, stsPatches())
+	}
+	secret, err = client.CoreV1().Secrets("workspaces").Get(ctx, "ws-mtls1-tls", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(secret.Data["ca.crt"]) != "CA-V2" || string(secret.Data["tls.crt"]) != "CERT-V2" || string(secret.Data["tls.key"]) != "KEY-V2" {
+		t.Fatalf("secret not updated on rotation: %v", secret.Data)
+	}
+
+	// Watch + Sidecars() detects mTLS pods on :7071 and keeps legacy pre-upgrade pods on :7070.
+	mtlsPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ws-mtls1-0", Namespace: "workspaces",
+			Labels:      set.Spec.Template.Labels,
+			Annotations: set.Spec.Template.Annotations,
+		},
+		Spec: set.Spec.Template.Spec,
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: "10.0.1.10",
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name: "idekube", ContainerID: "c-mtls",
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, mtlsPod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-upgrade pod created without SidecarTls even after its StatefulSet carries SidecarMTLSAnnotation.
+	legacySpec := &workerv1.WorkspaceSpec{
+		Id: "legacy1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "a-leg", SidecarToken: "s-leg",
+	}
+	if _, err := driver.ApplyWorkspace(ctx, legacySpec, 1); err != nil {
+		t.Fatal(err)
+	}
+	legacySet, _ := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-legacy1", metav1.GetOptions{})
+	legacyPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ws-legacy1-0", Namespace: "workspaces",
+			Labels: legacySet.Spec.Template.Labels,
+		},
+		Spec: legacySet.Spec.Template.Spec,
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: "10.0.1.11",
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name: "idekube", ContainerID: "c-legacy",
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, legacyPod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate StatefulSet later gaining SidecarMTLSAnnotation on a generation bump while the old OnDelete pod stays live.
+	legacySpec.SidecarTls = &workerv1.SidecarTLS{CaCert: "CA", Cert: "CERT", Key: "KEY"}
+	if _, err := driver.ApplyWorkspace(ctx, legacySpec, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	var targets []worker.SidecarTarget
+	eventually(t, "both sidecar targets appear", func() bool {
+		var err error
+		targets, err = driver.Sidecars()
+		return err == nil && len(targets) == 2
+	})
+	byID := map[string]worker.SidecarTarget{}
+	for _, tgt := range targets {
+		byID[tgt.Workspace] = tgt
+	}
+	if got := byID["mtls1"]; !got.MTLS || got.AgentAddress != "10.0.1.10:7071" || got.Address != "10.0.1.10:7070" {
+		t.Fatalf("mTLS target unexpected: %+v", got)
+	}
+	if got := byID["legacy1"]; got.MTLS || got.AgentAddress != "" || got.Address != "10.0.1.11:7070" {
+		t.Fatalf("pre-upgrade OnDelete pod was wrongly switched to mTLS: %+v", got)
+	}
+
+	// Stopping removes the TLS secret once the pod is gone.
+	if err := client.CoreV1().Pods("workspaces").Delete(ctx, "ws-mtls1-0", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	spec.Running = false
+	if _, err := driver.ApplyWorkspace(ctx, spec, 2); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := driver.ApplyWorkspace(ctx, spec, 2); err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
+		t.Fatalf("stop got %v, %v", seen, err)
+	}
+	if _, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-mtls1-tls", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("TLS secret remained after stop: %v", err)
+	}
+}
+
+func testSidecarTLS(t *testing.T, wsID, caCN string, ttl time.Duration) (caPEM string, tlsSpec *workerv1.SidecarTLS) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	caTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: caCN},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, BasicConstraintsValid: true, IsCA: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := worker.SidecarServerName(wsID)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(ttl),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return caPEM, &workerv1.SidecarTLS{
+		CaCert: caPEM,
+		Cert:   string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})),
+		Key:    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafKeyDER})),
+	}
+}
+
+func TestSidecarTLSSecretNoChurnAndStaleDetection(t *testing.T) {
+	client := fake.NewClientset()
+	ag := Agent{Namespace: "idekube", Labels: map[string]string{"app": "agent"}}
+	driver := WithClient(client, "workspaces", "http://agent:8081", ag)
+	ctx := t.Context()
+
+	ca1, tls1 := testSidecarTLS(t, "renew1", "ca-1", 30*24*time.Hour)
+	spec := &workerv1.WorkspaceSpec{
+		Id: "renew1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "a1", SidecarToken: "s1", SidecarTls: tls1,
+	}
+	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Fake clientset does not auto-assign UIDs; stamp a realistic StatefulSet UID
+	// and reconcile once so the Secret carries that OwnerReference.
+	set, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-renew1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.UID = types.UID("sts-uid-1")
+	if _, err := client.AppsV1().StatefulSets("workspaces").Update(ctx, set, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
+		t.Fatal(err)
+	}
+	initialSecret, err := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-renew1-tls", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initialSecret.OwnerReferences) != 1 || initialSecret.OwnerReferences[0].UID != types.UID("sts-uid-1") {
+		t.Fatalf("unexpected OwnerReferences: %+v", initialSecret.OwnerReferences)
+	}
+
+	// Simulate repeated 2s PHASE_PENDING ticks with freshly minted certs under the
+	// same CA: ApplyWorkspace must NOT churn the Secret in etcd.
+	client.ClearActions()
+	_, tlsFresh := testSidecarTLS(t, "renew1", "ca-1", 30*24*time.Hour)
+	tlsFresh.CaCert = ca1
+	specPending := &workerv1.WorkspaceSpec{
+		Id: "renew1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "a1", SidecarToken: "s1", SidecarTls: tlsFresh,
+	}
+	if _, err := driver.ApplyWorkspace(ctx, specPending, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, act := range client.Actions() {
+		if act.Matches("patch", "secrets") || act.Matches("update", "secrets") || act.Matches("create", "secrets") {
+			t.Fatalf("pending reconcile churned valid Secret: %v", act)
+		}
+	}
+	stillSecret, _ := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-renew1-tls", metav1.GetOptions{})
+	if string(stillSecret.Data["tls.crt"]) != string(initialSecret.Data["tls.crt"]) {
+		t.Fatal("valid non-expiring Secret data was needlessly overwritten")
+	}
+
+	// Start informers and create a live pod so StaleSidecarTLS inspects the Secret.
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ws-renew1-0", Namespace: "workspaces",
+			Labels: set.Spec.Template.Labels, Annotations: set.Spec.Template.Annotations,
+		},
+		Spec: set.Spec.Template.Spec,
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning, PodIP: "10.0.2.5",
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name: "idekube", ContainerID: "c-renew1",
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "informers cache renew1 pod and secret", func() bool {
+		v := driver.views.Load()
+		if v == nil || v.secrets == nil {
+			return false
+		}
+		_, err := v.secrets.Secrets("workspaces").Get("ws-renew1-tls")
+		targets, err2 := driver.Sidecars()
+		return err == nil && err2 == nil && len(targets) == 1
+	})
+
+	// Fresh cert + matching CA -> not stale.
+	if stale, err := driver.StaleSidecarTLS(ca1, time.Now(), worker.SidecarCertRenewBefore); err != nil || len(stale) != 0 {
+		t.Fatalf("fresh secret reported stale: %v, %v", stale, err)
+	}
+	// Approaching expiry (24 days later -> 6d left < 7d renew window) -> stale.
+	if stale, err := driver.StaleSidecarTLS(ca1, time.Now().Add(24*24*time.Hour), worker.SidecarCertRenewBefore); err != nil || !slices.Equal(stale, []string{"renew1"}) {
+		t.Fatalf("expiring secret not detected: %v, %v", stale, err)
+	}
+	// CA bundle changed after RotateCA -> stale.
+	ca2, tls2 := testSidecarTLS(t, "renew1", "ca-2", 30*24*time.Hour)
+	dualBundle := ca2 + ca1
+	if stale, err := driver.StaleSidecarTLS(dualBundle, time.Now(), worker.SidecarCertRenewBefore); err != nil || !slices.Equal(stale, []string{"renew1"}) {
+		t.Fatalf("CA bundle drift not detected: %v, %v", stale, err)
+	}
+
+	// Re-applying with rotated dual-CA bundle updates Secret in place with zero StatefulSet restart.
+	tls2.CaCert = dualBundle
+	specRotated := &workerv1.WorkspaceSpec{
+		Id: "renew1", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+		AccessToken: "a1", SidecarToken: "s1", SidecarTls: tls2,
+	}
+	client.ClearActions()
+	if _, err := driver.ApplyWorkspace(ctx, specRotated, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, act := range client.Actions() {
+		if act.Matches("patch", "statefulsets") {
+			t.Fatalf("CA rotation patched StatefulSet: %v", act)
+		}
+	}
+	updatedSecret, _ := client.CoreV1().Secrets("workspaces").Get(ctx, "ws-renew1-tls", metav1.GetOptions{})
+	if string(updatedSecret.Data["ca.crt"]) != dualBundle || string(updatedSecret.Data["tls.crt"]) != tls2.Cert {
+		t.Fatal("Secret was not updated on CA rotation")
+	}
+	if len(updatedSecret.OwnerReferences) != 1 || updatedSecret.OwnerReferences[0].UID != types.UID("sts-uid-1") {
+		t.Fatalf("duplicate or lost OwnerReferences after rotation: %+v", updatedSecret.OwnerReferences)
+	}
+}
+
+func TestBuildNetworkPolicyCarvesSidecarPorts(t *testing.T) {
+	ag := Agent{Namespace: "idekube", Labels: map[string]string{"app.kubernetes.io/component": "agent"}}
+	dns := worker.DefaultConfig().DNS
+
+	// Helper verifying no non-agent ingress rule admits port 7070 or 7071.
+	assertSidecarPortsIsolated := func(t *testing.T, policy *networkingv1.NetworkPolicySpec) {
+		t.Helper()
+		for i, rule := range policy.Ingress {
+			isAgent := len(rule.From) == 1 && rule.From[0].NamespaceSelector != nil &&
+				rule.From[0].NamespaceSelector.MatchLabels[corev1.LabelMetadataName] == "idekube"
+			if isAgent {
+				continue
+			}
+			if len(rule.Ports) == 0 {
+				t.Fatalf("non-agent ingress rule %d has empty Ports (would admit all ports including 7070/7071)", i)
+			}
+			for _, p := range rule.Ports {
+				first := p.Port.IntVal
+				last := first
+				if p.EndPort != nil {
+					last = *p.EndPort
+				}
+				if first <= worker.SidecarAgentPort && last >= worker.SidecarPort {
+					t.Fatalf("non-agent ingress rule %d admits sidecar port in range %d..%d (%s)", i, first, last, *p.Protocol)
+				}
+			}
+		}
+	}
+
+	applyAndGet := func(t *testing.T, spec *workerv1.WorkspaceSpec) *networkingv1.NetworkPolicy {
+		t.Helper()
+		built, err := BuildNetworkPolicy(spec, "workspaces", ag, dns)
+		if err != nil {
+			t.Fatalf("BuildNetworkPolicy failed: %v", err)
+		}
+		if built == nil {
+			t.Fatal("BuildNetworkPolicy returned nil when agent identity is configured")
+		}
+		client := fake.NewClientset()
+		got, err := client.NetworkingV1().NetworkPolicies("workspaces").Apply(t.Context(), built, applyOptions)
+		if err != nil {
+			t.Fatalf("Apply NetworkPolicy failed: %v", err)
+		}
+		return got
+	}
+
+	t.Run("unrestricted workspace still isolates 7070 and 7071 to agent", func(t *testing.T) {
+		got := applyAndGet(t, &workerv1.WorkspaceSpec{Id: "open", Running: true})
+		if !slices.Equal(got.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+			t.Fatalf("policyTypes = %v, want [Ingress]", got.Spec.PolicyTypes)
+		}
+		if len(got.Spec.Ingress) != 2 {
+			t.Fatalf("ingress rules = %d, want 2", len(got.Spec.Ingress))
+		}
+		agentPorts := got.Spec.Ingress[0].Ports
+		if len(agentPorts) != 1 || agentPorts[0].Port.IntVal != worker.SidecarPort || *agentPorts[0].EndPort != worker.SidecarAgentPort {
+			t.Fatalf("agent ingress ports = %+v, want TCP 7070..7071", agentPorts)
+		}
+		assertSidecarPortsIsolated(t, &got.Spec)
+	})
+
+	t.Run("restricted workspace carves 7070 and 7071 from every non-agent ingress rule", func(t *testing.T) {
+		peer := []*workerv1.NetworkPeer{{Peer: &workerv1.NetworkPeer_Workspaces{Workspaces: &workerv1.WorkspacesPeer{Team: "t1"}}}}
+		got := applyAndGet(t, &workerv1.WorkspaceSpec{
+			Id: "net1", Running: true,
+			Network: &workerv1.NetworkPolicy{
+				Ingress: []*workerv1.NetworkRule{
+					// Empty ports = allow all -> must carve out 7070..7071.
+					{Peers: peer},
+					// Spanning range 7000..7100 -> must split into 7000..7069 and 7072..7100.
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 7000, Last: 7100}}},
+					// Boundary range 7069..7072 -> must split into single ports 7069 and 7072.
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 7069, Last: 7072}}},
+					// Exact 7070 only -> rule must be dropped entirely (NEVER emit empty Ports!).
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 7070, Last: 7070}}},
+					// Exact 7071 only -> rule must be dropped entirely.
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 7071, Last: 7071}}},
+					// Exact 7070..7071 -> rule must be dropped entirely.
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 7070, Last: 7071}}},
+					// Regular port 80 -> kept untouched.
+					{Peers: peer, Ports: []*workerv1.PortRange{{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 80, Last: 80}}},
+				},
+			},
+		})
+		// Agent rule (1) + 4 surviving non-agent rules (empty, 7000..7100, 7069..7072, 80) = 5.
+		if len(got.Spec.Ingress) != 5 {
+			t.Fatalf("ingress rules = %d, want 5 (3 sidecar-only rules should be dropped)", len(got.Spec.Ingress))
+		}
+		assertSidecarPortsIsolated(t, &got.Spec)
+
+		// Verify 7000..7100 split into [7000..7069, 7072..7100].
+		split := got.Spec.Ingress[2].Ports
+		if len(split) != 2 || split[0].Port.IntVal != 7000 || *split[0].EndPort != 7069 || split[1].Port.IntVal != 7072 || *split[1].EndPort != 7100 {
+			t.Fatalf("7000..7100 carved as %+v", split)
+		}
+		// Verify 7069..7072 split into single ports [7069, 7072] with nil EndPort.
+		boundary := got.Spec.Ingress[3].Ports
+		if len(boundary) != 2 || boundary[0].Port.IntVal != 7069 || boundary[0].EndPort != nil || boundary[1].Port.IntVal != 7072 || boundary[1].EndPort != nil {
+			t.Fatalf("7069..7072 carved as %+v", boundary)
+		}
+		// Verify port 80 preserved.
+		port80 := got.Spec.Ingress[4].Ports
+		if len(port80) != 1 || port80[0].Port.IntVal != 80 || port80[0].EndPort != nil {
+			t.Fatalf("port 80 carved as %+v", port80)
+		}
+	})
 }
 
 // eventually waits until ok, as the informers catch up.

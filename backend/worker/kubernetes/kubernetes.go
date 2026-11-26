@@ -167,7 +167,7 @@ func (d *Driver) Kinds() []string { return []string{worker.Workspace, worker.Vol
 func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
-		worker.VolumeTransfers, worker.Bandwidth, worker.StrictIdle, worker.MultiAccelerator,
+		worker.VolumeTransfers, worker.Bandwidth, worker.StrictIdle, worker.MultiAccelerator, worker.SidecarMTLS,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)
@@ -237,12 +237,58 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
+	var current *appsv1.StatefulSet
+	var existingSecret *corev1.Secret
+	keepExistingSecret := false
+	if objects.Secret != nil {
+		current, err = d.statefulSet(ctx, spec.Id)
+		if err != nil {
+			return nil, err
+		}
+		existingSecret, err = d.secret(ctx, spec.Id)
+		if err != nil {
+			return nil, err
+		}
+		objects.Secret.WithLabels(stamped)
+		keepExistingSecret = secretCurrent(existingSecret, spec.Id, spec.SidecarTls.CaCert, time.Now(), worker.SidecarCertRenewBefore)
+		if !keepExistingSecret {
+			if current != nil && current.UID != "" {
+				objects.Secret.OwnerReferences = nil
+				objects.Secret.WithOwnerReferences(metav1ac.OwnerReference().
+					WithAPIVersion("apps/v1").WithKind("StatefulSet").WithName(current.Name).WithUID(current.UID))
+			}
+			if _, err := client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions); err != nil {
+				if rejected(err) {
+					return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+				}
+				return nil, err
+			}
+		}
+	}
 	set, err := d.run(ctx, spec.Id, objects.StatefulSet, annotations[GenerationAnnotation])
 	if rejected(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
 	}
 	if err != nil || set == nil {
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, "the previous pod is ending"), err
+	}
+	if objects.Secret != nil {
+		needsOwnerRef := !keepExistingSecret && (current == nil || current.UID != set.UID)
+		if keepExistingSecret && !hasStatefulSetOwnerRef(existingSecret, set) {
+			// Keep the valid certificate data intact and only attach the OwnerReference.
+			objects.Secret.Data = nil
+			objects.Secret.WithData(existingSecret.Data)
+			needsOwnerRef = true
+		}
+		if needsOwnerRef {
+			// Owned by the StatefulSet so Kubernetes garbage-collects it on stop or delete.
+			objects.Secret.OwnerReferences = nil
+			objects.Secret.WithOwnerReferences(metav1ac.OwnerReference().
+				WithAPIVersion("apps/v1").WithKind("StatefulSet").WithName(set.Name).WithUID(set.UID))
+			if _, err := client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if objects.Service != nil {
 		// Owned by the StatefulSet, it goes with it.
@@ -407,6 +453,9 @@ func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (
 		return false, err
 	}
 	if err := ignoreNotFound(sets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+		return false, err
+	}
+	if err := ignoreNotFound(client.CoreV1().Secrets(ns).Delete(ctx, SidecarTLSSecretName(id), metav1.DeleteOptions{})); err != nil {
 		return false, err
 	}
 	// Only once no pod is left that it restricts.

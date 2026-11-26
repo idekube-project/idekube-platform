@@ -37,7 +37,11 @@ type Config struct {
 	Dir      string   `env:"DIR" envDefault:"/run/idekube"`
 	TasksDir string   `env:"TASKS_DIR" envDefault:"/run/idekube-tasks"`
 	// Empty listens on worker.SidecarPort, where the gateway looks.
-	Listen   string `env:"LISTEN"`
+	Listen string `env:"LISTEN"`
+	// Empty listens on worker.SidecarAgentPort when TLSDir is set.
+	AgentListen string `env:"AGENT_LISTEN"`
+	// Directory holding ca.crt, tls.crt and tls.key for the agent mTLS listener.
+	TLSDir   string `env:"TLS_DIR"`
 	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
 	LogJSON  bool   `env:"LOG_JSON"`
 }
@@ -83,7 +87,9 @@ func main() {
 	slog.Info("starting", "version", config.Version, "workspace", cfg.WorkspaceID)
 	s := sidecar.New(sidecar.Options{
 		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, AgentToken: cfg.SidecarToken, Mounts: cfg.Mounts,
-		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cmp.Or(cfg.Listen, fmt.Sprintf(":%d", worker.SidecarPort)), Version: config.Version, Log: logging.For("sidecar"),
+		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cmp.Or(cfg.Listen, fmt.Sprintf(":%d", worker.SidecarPort)),
+		AgentListen: cmp.Or(cfg.AgentListen, fmt.Sprintf(":%d", worker.SidecarAgentPort)), TLSDir: cfg.TLSDir,
+		Version: config.Version, Log: logging.For("sidecar"),
 	})
 	if err := s.Run(ctx); err != nil {
 		slog.Error("failed", "error", err)

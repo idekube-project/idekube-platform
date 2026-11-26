@@ -59,6 +59,12 @@ type session struct {
 	greeted  bool
 	// What the agent was last told of the worker and the installation.
 	sent *workerv1.Configure
+	// Whether this agent advertised sidecar.mtls.v1, and the cached client cert
+	// delivered in Configure until it nears expiry or the worker CA rotates.
+	mtls             bool
+	agentTLS         *workerv1.SidecarAgentTLS
+	agentTLSExpires  time.Time
+	agentTLSCABundle string
 	// When this link was accepted, and when the worker was last resumed as
 	// the agent was told; a resume of before the link is not told again.
 	since, resumed time.Time
@@ -234,12 +240,13 @@ func (s *session) beat(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.workerHeld = row.State == "maintenance"
+	mtls, instance := s.mtls, s.instance
 	s.mu.Unlock()
 	s.hold()
 	if err := s.resume(ctx, row); err != nil {
 		return err
 	}
-	configure, err := s.configure(ctx, row, false)
+	configure, err := s.configure(ctx, row, false, mtls, instance)
 	if err != nil {
 		return err
 	}
@@ -279,8 +286,9 @@ func (s *session) resume(ctx context.Context, row store.Worker) error {
 
 // configure is what the agent is told of its worker and the installation:
 // the worker's settings, where the platform is, the installation's epoch,
-// and whether an administrator put the worker in maintenance.
-func (s *session) configure(ctx context.Context, row store.Worker, fresh bool) (*workerv1.Configure, error) {
+// whether an administrator put the worker in maintenance, and when supported,
+// its mTLS credentials for workspace sidecars.
+func (s *session) configure(ctx context.Context, row store.Worker, fresh, mtls bool, instance string) (*workerv1.Configure, error) {
 	raw, err := s.workers.settingsOf(row)
 	if err != nil {
 		return nil, err
@@ -294,11 +302,54 @@ func (s *session) configure(ctx context.Context, row store.Worker, fresh bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &workerv1.Configure{
+	out := &workerv1.Configure{
 		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: row.ID.String(),
 		Installation: state.InstallationID.String(), Epoch: uint64(state.Epoch), Maintenance: row.State == "maintenance",
 		Version: config.Version, Draining: row.State == "draining",
-	}, nil
+	}
+	if mtls {
+		sidecarTLS, err := s.ensureAgentTLS(ctx, row, instance)
+		if err != nil {
+			return nil, err
+		}
+		out.SidecarTls = sidecarTLS
+	}
+	return out, nil
+}
+
+// ensureAgentTLS returns the session's cached client certificate and CA bundle,
+// minting a fresh one on first use, when nearing expiry, or when the cached
+// certificate is no longer trusted by the worker's CA bundle. During a CA
+// rotation where the previous CA remains in the bundle, only CaCert is updated
+// immediately so running sidecars still on the previous CA keep accepting the
+// agent while their Secrets converge to the dual-CA bundle.
+func (s *session) ensureAgentTLS(ctx context.Context, row store.Worker, instance string) (*workerv1.SidecarAgentTLS, error) {
+	wantBundle := caBundle(row.CaCert, row.PrevCaCert)
+	now := time.Now()
+	s.mu.Lock()
+	cached := s.agentTLS
+	notExpiring := cached != nil && s.agentTLSExpires.Sub(now) > agentCertRenewBefore
+	sameBundle := wantBundle != "" && s.agentTLSCABundle == wantBundle
+	s.mu.Unlock()
+	if notExpiring && sameBundle {
+		return proto.CloneOf(cached), nil
+	}
+	if notExpiring && wantBundle != "" && certVerifiedByBundle(cached.Cert, wantBundle, now) {
+		updated := proto.CloneOf(cached)
+		updated.CaCert = wantBundle
+		s.mu.Lock()
+		s.agentTLS, s.agentTLSCABundle = updated, wantBundle
+		s.mu.Unlock()
+		return proto.CloneOf(updated), nil
+	}
+	minted, expires, bundle, err := s.workers.MintAgentTLS(ctx, s.worker, instance)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.agentTLS, s.agentTLSExpires, s.agentTLSCABundle = minted, expires, bundle
+	s.mu.Unlock()
+	return proto.CloneOf(minted), nil
 }
 
 func (w *Workers) settingsOf(row store.Worker) ([]byte, error) {
@@ -478,7 +529,8 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err != nil {
 		return nil, err
 	}
-	configure, err := s.configure(ctx, row, true)
+	mtls := slices.Contains(features, worker.SidecarMTLS)
+	configure, err := s.configure(ctx, row, true, mtls, hello.Instance)
 	if err != nil {
 		return nil, err
 	}
@@ -498,7 +550,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err := q.PruneAgents(ctx, s.worker); err != nil {
 		return nil, err
 	}
-	s.greeted, s.sent, s.instance, s.since, s.fresh = true, configure, hello.Instance, *since, hello.Fresh
+	s.greeted, s.mtls, s.sent, s.instance, s.since, s.fresh = true, mtls, configure, hello.Instance, *since, hello.Fresh
 	s.workerHeld = row.State == "maintenance"
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)

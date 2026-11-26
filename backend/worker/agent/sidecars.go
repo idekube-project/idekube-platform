@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +24,96 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
+
+type sidecarServerNameKey struct{}
+
+// sidecarTLSState holds the worker CA bundle and short-lived client certificate
+// delivered by Configure for authenticating to workspace sidecars over mTLS.
+type sidecarTLSState struct {
+	mu      sync.RWMutex
+	caRaw   string
+	certRaw string
+	keyRaw  string
+	caPool  *x509.CertPool
+	cert    *tls.Certificate
+}
+
+func (s *sidecarTLSState) update(cfg *workerv1.SidecarAgentTLS) (bool, error) {
+	if cfg == nil || cfg.CaCert == "" || cfg.Cert == "" || cfg.Key == "" {
+		return false, nil
+	}
+	s.mu.RLock()
+	same := cfg.CaCert == s.caRaw && cfg.Cert == s.certRaw && cfg.Key == s.keyRaw
+	s.mu.RUnlock()
+	if same {
+		return false, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(cfg.CaCert)) {
+		return false, errors.New("parsing worker CA bundle for sidecar mTLS")
+	}
+	cert, err := tls.X509KeyPair([]byte(cfg.Cert), []byte(cfg.Key))
+	if err != nil {
+		return false, fmt.Errorf("parsing agent client certificate for sidecar mTLS: %w", err)
+	}
+	s.mu.Lock()
+	s.caRaw, s.certRaw, s.keyRaw = cfg.CaCert, cfg.Cert, cfg.Key
+	s.caPool, s.cert = pool, &cert
+	s.mu.Unlock()
+	return true, nil
+}
+
+func (s *sidecarTLSState) caBundle() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.caRaw
+}
+
+func (s *sidecarTLSState) config(serverName string) (*tls.Config, error) {
+	s.mu.RLock()
+	pool, cert := s.caPool, s.cert
+	s.mu.RUnlock()
+	if pool == nil || cert == nil {
+		return nil, errors.New("agent has no mTLS credentials for sidecars")
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		RootCAs:      pool,
+		Certificates: []tls.Certificate{*cert},
+		ServerName:   serverName,
+	}, nil
+}
+
+func newSidecarMTLSClient(state *sidecarTLSState) *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			serverName, _ := ctx.Value(sidecarServerNameKey{}).(string)
+			if serverName == "" {
+				return nil, errors.New("missing sidecar TLS server name")
+			}
+			tlsCfg, err := state.config(serverName)
+			if err != nil {
+				return nil, err
+			}
+			conn, err := dialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(conn, tlsCfg)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		},
+		// Do not reuse connections across requests: pod IPs can be recycled across
+		// workspaces and each request must verify ServerName against the target.
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
+}
 
 const (
 	// How many sidecars are configured at once, and how often every one is
@@ -151,6 +243,53 @@ type configured struct {
 	revision  int64
 }
 
+// checkSidecarTLS periodically (and whenever Configure delivers a new worker
+// CA bundle) inspects running mTLS sidecar Secrets on the leading agent and
+// reports any with mismatched CA bundles or approaching expiry as Changed so
+// the control plane renews them in place without restarting pods.
+func (a *Agent) checkSidecarTLS(ctx context.Context) {
+	tick := time.NewTicker(sidecarTLSEach)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.recheckTLS:
+		case <-tick.C:
+		}
+		if !a.leading.Load() || a.Held() != "" || a.draining.Load() {
+			continue
+		}
+		a.syncSidecarTLS(time.Now())
+	}
+}
+
+func (a *Agent) syncSidecarTLS(now time.Time) {
+	caBundle := a.sidecarTLS.caBundle()
+	if caBundle == "" {
+		return
+	}
+	checker, ok := a.Cluster.(interface {
+		StaleSidecarTLS(wantCABundle string, now time.Time, renewBefore time.Duration) ([]string, error)
+	})
+	if !ok {
+		return
+	}
+	stale, err := checker.StaleSidecarTLS(caBundle, now, worker.SidecarCertRenewBefore)
+	if err != nil {
+		a.Log.Warn("checking sidecar TLS certificates failed", "error", err)
+		return
+	}
+	if len(stale) == 0 {
+		return
+	}
+	objs := make([]*workerv1.Object, len(stale))
+	for i, id := range stale {
+		objs[i] = worker.Ref(worker.Workspace, id)
+	}
+	a.note(objs...)
+}
+
 // pushToSidecars configures the sidecars of running workspaces as the
 // control plane says, whenever one starts or what it serves changes, and
 // every minute besides. A sidecar is asked what it holds before it is sent
@@ -239,14 +378,23 @@ func (a *Agent) remember(target worker.SidecarTarget, revision int64) {
 }
 
 // sidecarCall makes a request of a sidecar's agent API, answered with the
-// revision it holds.
+// revision it holds. Targets with MTLS connect over mTLS on AgentAddress with
+// ServerName verification; only pre-upgrade targets fall back to plain HTTP.
 func (a *Agent) sidecarCall(ctx context.Context, target worker.SidecarTarget, method, path string, body []byte) (int64, error) {
-	request, err := http.NewRequestWithContext(ctx, method, "http://"+target.Address+"/agent/v1"+path, bytes.NewReader(body))
+	scheme, addr, client := "http", target.Address, a.sidecarHTTP
+	if target.MTLS {
+		if target.AgentAddress == "" {
+			return 0, errors.New("mTLS sidecar target has no agent address")
+		}
+		scheme, addr, client = "https", target.AgentAddress, a.sidecarMTLSHTTP
+		ctx = context.WithValue(ctx, sidecarServerNameKey{}, worker.SidecarServerName(target.Workspace))
+	}
+	request, err := http.NewRequestWithContext(ctx, method, scheme+"://"+addr+"/agent/v1"+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	request.Header.Set("Authorization", "Bearer "+target.Token)
-	response, err := a.sidecarHTTP.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, err
 	}

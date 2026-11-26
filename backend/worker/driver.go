@@ -266,16 +266,33 @@ func (r *Registry) Held(kind string) []uuid.UUID {
 	return held
 }
 
+// HasFeature reports whether any active agent of worker connected to this
+// replica applies kind and lists feature.
+func (r *Registry) HasFeature(worker uuid.UUID, kind string, feature Feature) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range r.drivers {
+		if a.worker == worker && !a.held && slices.Contains(a.kinds, kind) && slices.Contains(a.features, feature) {
+			return true
+		}
+	}
+	return false
+}
+
 // SidecarTarget is the sidecar of a running workspace, once it runs, as its
-// agent configures it: at Address with Token. AccessToken proves to the
-// control plane which workspace it is. Container changes when the sidecar
-// restarts, and has to be configured again only if it lost what it had.
+// agent configures it: over mTLS at AgentAddress when MTLS is true, or over
+// plain HTTP at Address for pre-upgrade pods, always with Token. AccessToken
+// proves to the control plane which workspace it is. Container changes when
+// the sidecar restarts, and has to be configured again only if it lost what
+// it had.
 type SidecarTarget struct {
-	Workspace   string
-	Address     string
-	Token       string
-	AccessToken string
-	Container   string
+	Workspace    string
+	Address      string
+	AgentAddress string
+	MTLS         bool
+	Token        string
+	AccessToken  string
+	Container    string
 }
 
 // ErrNoSelfUpgrade is returned by an agent its chart did not allow to

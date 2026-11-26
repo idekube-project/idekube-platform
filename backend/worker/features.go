@@ -94,6 +94,9 @@ var (
 	StrictIdle = Feature{"strict_idle", 1}
 	// MultiAccelerator runs a workspace with devices of more than one class.
 	MultiAccelerator = Feature{"multi_accelerator", 1}
+	// SidecarMTLS authenticates the agent and workspace sidecar mutually over
+	// TLS on SidecarAgentPort, moving /agent/v1 off the plain HTTP listener.
+	SidecarMTLS = Feature{"sidecar.mtls", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -116,6 +119,7 @@ var asks = []struct {
 	{VolumeClones, func(a *workerv1.Apply) bool { return a.GetVolume().GetCloneOf() != "" }},
 	{Bandwidth, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetBandwidthMbps() > 0 }},
 	{MultiAccelerator, func(a *workerv1.Apply) bool { return len(a.GetWorkspace().GetAccelerators()) > 0 }},
+	{SidecarMTLS, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetSidecarTls() != nil }},
 }
 
 // Needs are the features an agent must have to apply a resource.

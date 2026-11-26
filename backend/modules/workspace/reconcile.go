@@ -84,6 +84,13 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	for _, m := range mounts {
 		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: m.VolumeID, Path: m.MountPath, ReadOnly: m.ReadOnly})
 	}
+	if out.Running && s.workers.Registry.HasFeature(w.WorkerID, worker.Workspace, worker.SidecarMTLS) {
+		sidecarTLS, err := s.workers.MintSidecarTLS(ctx, w.WorkerID, w.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.SidecarTls = sidecarTLS
+	}
 	return out, s.contributed(ctx, s.d.Pool, ws, out)
 }
 

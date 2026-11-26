@@ -189,7 +189,11 @@ type WorkspaceSpec struct {
 	SidecarToken string `protobuf:"bytes,24,opt,name=sidecar_token,json=sidecarToken,proto3" json:"sidecar_token,omitempty"`
 	// Absent unless the workspace is one of a group that is scheduled all at
 	// once or not at all. Feature gang.
-	Gang          *Gang `protobuf:"bytes,25,opt,name=gang,proto3" json:"gang,omitempty"`
+	Gang *Gang `protobuf:"bytes,25,opt,name=gang,proto3" json:"gang,omitempty"`
+	// Per-workspace mTLS server certificate and CA bundle for the sidecar's
+	// agent listener. Excluded from SpecDigest so rotation updates the Secret
+	// without restarting pods. Feature sidecar.mtls.v1.
+	SidecarTls    *SidecarTLS `protobuf:"bytes,28,opt,name=sidecar_tls,json=sidecarTls,proto3" json:"sidecar_tls,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -399,6 +403,79 @@ func (x *WorkspaceSpec) GetGang() *Gang {
 	return nil
 }
 
+func (x *WorkspaceSpec) GetSidecarTls() *SidecarTLS {
+	if x != nil {
+		return x.SidecarTls
+	}
+	return nil
+}
+
+// Per-workspace mTLS material mounted exclusively into the idekube sidecar
+// container.
+type SidecarTLS struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// PEM-encoded worker CA bundle trusted to verify agent client certificates.
+	CaCert string `protobuf:"bytes,1,opt,name=ca_cert,json=caCert,proto3" json:"ca_cert,omitempty"`
+	// PEM-encoded server certificate (ExtKeyUsageServerAuth, DNS SAN
+	// ws-<workspace_id>.idekube.internal).
+	Cert string `protobuf:"bytes,2,opt,name=cert,proto3" json:"cert,omitempty"`
+	// PEM-encoded private key matching cert.
+	Key           string `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SidecarTLS) Reset() {
+	*x = SidecarTLS{}
+	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SidecarTLS) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SidecarTLS) ProtoMessage() {}
+
+func (x *SidecarTLS) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SidecarTLS.ProtoReflect.Descriptor instead.
+func (*SidecarTLS) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_workspace_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SidecarTLS) GetCaCert() string {
+	if x != nil {
+		return x.CaCert
+	}
+	return ""
+}
+
+func (x *SidecarTLS) GetCert() string {
+	if x != nil {
+		return x.Cert
+	}
+	return ""
+}
+
+func (x *SidecarTLS) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
 // A group of workspaces of one worker. Each member is held back from
 // scheduling until every member's pod exists, and is reachable from the
 // others by a stable DNS name.
@@ -414,7 +491,7 @@ type Gang struct {
 
 func (x *Gang) Reset() {
 	*x = Gang{}
-	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -426,7 +503,7 @@ func (x *Gang) String() string {
 func (*Gang) ProtoMessage() {}
 
 func (x *Gang) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[3]
+	mi := &file_idekube_worker_v1_workspace_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -439,7 +516,7 @@ func (x *Gang) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Gang.ProtoReflect.Descriptor instead.
 func (*Gang) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_workspace_proto_rawDescGZIP(), []int{3}
+	return file_idekube_worker_v1_workspace_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Gang) GetName() string {
@@ -474,7 +551,7 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\tread_only\x18\x03 \x01(\bR\breadOnly\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\x9f\b\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\xdf\b\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -502,13 +579,20 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\rsidecar_image\x18\x16 \x01(\tR\fsidecarImage\x12:\n" +
 	"\anetwork\x18\x17 \x01(\v2 .idekube.worker.v1.NetworkPolicyR\anetwork\x12#\n" +
 	"\rsidecar_token\x18\x18 \x01(\tR\fsidecarToken\x12+\n" +
-	"\x04gang\x18\x19 \x01(\v2\x17.idekube.worker.v1.GangR\x04gang\x1a6\n" +
+	"\x04gang\x18\x19 \x01(\v2\x17.idekube.worker.v1.GangR\x04gang\x12>\n" +
+	"\vsidecar_tls\x18\x1c \x01(\v2\x1d.idekube.worker.v1.SidecarTLSR\n" +
+	"sidecarTls\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tJ\x04\b\x12\x10\x13\"B\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\b\x10\tJ\x04\b\x12\x10\x13\"K\n" +
+	"\n" +
+	"SidecarTLS\x12\x17\n" +
+	"\aca_cert\x18\x01 \x01(\tR\x06caCert\x12\x12\n" +
+	"\x04cert\x18\x02 \x01(\tR\x04cert\x12\x10\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\"B\n" +
 	"\x04Gang\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\rR\x04size\x12\x12\n" +
@@ -526,29 +610,31 @@ func file_idekube_worker_v1_workspace_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_workspace_proto_rawDescData
 }
 
-var file_idekube_worker_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_idekube_worker_v1_workspace_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_idekube_worker_v1_workspace_proto_goTypes = []any{
 	(*Mount)(nil),         // 0: idekube.worker.v1.Mount
 	(*Accelerator)(nil),   // 1: idekube.worker.v1.Accelerator
 	(*WorkspaceSpec)(nil), // 2: idekube.worker.v1.WorkspaceSpec
-	(*Gang)(nil),          // 3: idekube.worker.v1.Gang
-	nil,                   // 4: idekube.worker.v1.WorkspaceSpec.EnvEntry
-	nil,                   // 5: idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	(*NetworkPolicy)(nil), // 6: idekube.worker.v1.NetworkPolicy
+	(*SidecarTLS)(nil),    // 3: idekube.worker.v1.SidecarTLS
+	(*Gang)(nil),          // 4: idekube.worker.v1.Gang
+	nil,                   // 5: idekube.worker.v1.WorkspaceSpec.EnvEntry
+	nil,                   // 6: idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	(*NetworkPolicy)(nil), // 7: idekube.worker.v1.NetworkPolicy
 }
 var file_idekube_worker_v1_workspace_proto_depIdxs = []int32{
-	4, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
+	5, // 0: idekube.worker.v1.WorkspaceSpec.env:type_name -> idekube.worker.v1.WorkspaceSpec.EnvEntry
 	1, // 1: idekube.worker.v1.WorkspaceSpec.accelerator:type_name -> idekube.worker.v1.Accelerator
 	1, // 2: idekube.worker.v1.WorkspaceSpec.accelerators:type_name -> idekube.worker.v1.Accelerator
 	0, // 3: idekube.worker.v1.WorkspaceSpec.mounts:type_name -> idekube.worker.v1.Mount
-	5, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
-	6, // 5: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
-	3, // 6: idekube.worker.v1.WorkspaceSpec.gang:type_name -> idekube.worker.v1.Gang
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	6, // 4: idekube.worker.v1.WorkspaceSpec.labels:type_name -> idekube.worker.v1.WorkspaceSpec.LabelsEntry
+	7, // 5: idekube.worker.v1.WorkspaceSpec.network:type_name -> idekube.worker.v1.NetworkPolicy
+	4, // 6: idekube.worker.v1.WorkspaceSpec.gang:type_name -> idekube.worker.v1.Gang
+	3, // 7: idekube.worker.v1.WorkspaceSpec.sidecar_tls:type_name -> idekube.worker.v1.SidecarTLS
+	8, // [8:8] is the sub-list for method output_type
+	8, // [8:8] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_workspace_proto_init() }
@@ -563,7 +649,7 @@ func file_idekube_worker_v1_workspace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_workspace_proto_rawDesc), len(file_idekube_worker_v1_workspace_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

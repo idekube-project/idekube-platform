@@ -318,10 +318,11 @@ func TestCluster_GoesWhereAgentsHoldNodesBack(t *testing.T) {
 }
 
 // deployed is what of a node's spec its pod is made from: what changes
-// while it runs, its rules and its gang's size, left out.
+// while it runs — its network rules, sidecar TLS cert and gang size — left out,
+// matching kubernetes.SpecDigest.
 func deployed(spec *workerv1.WorkspaceSpec) *workerv1.WorkspaceSpec {
 	spec = proto.CloneOf(spec)
-	spec.Network, spec.Gang.Size = nil, 0
+	spec.Network, spec.SidecarTls, spec.Gang.Size = nil, nil, 0
 	return spec
 }
 

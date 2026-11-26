@@ -431,6 +431,9 @@ type Worker struct {
 	OfflineToldAt       *time.Time
 	Shortfall           string
 	DrainStatus         json.RawMessage
+	CaCert              string
+	CaKey               []byte
+	PrevCaCert          string
 }
 
 type WorkerAgent struct {

@@ -27,6 +27,12 @@ UPDATE workers SET title = @title, state = @state, weight = @weight, overrides =
 WHERE id = @id
 RETURNING *;
 
+-- name: SetWorkerCA :one
+UPDATE workers
+SET ca_cert = @ca_cert, ca_key = @ca_key, prev_ca_cert = @prev_ca_cert
+WHERE id = @id
+RETURNING *;
+
 -- name: SetWorkerToken :exec
 -- The token it replaces keeps working until previous_until, if given.
 UPDATE workers SET previous_token_digest = CASE WHEN @previous_until::timestamptz IS NULL THEN NULL ELSE token_digest END,

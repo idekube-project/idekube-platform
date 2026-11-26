@@ -181,7 +181,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -916,5 +916,79 @@ func TestWorkers_AgentThatLeavesSentNoCommand(t *testing.T) {
 		if other.workspace(ws["id"].(string)) == nil || remote.workspace(ws["id"].(string)) != nil {
 			t.Fatal("a command went to the agent that leaves")
 		}
+	}
+}
+
+// Control-plane-managed per-worker mTLS PKI lazily bootstraps a CA for a worker,
+// mints per-workspace sidecar server certs for agents advertising sidecar.mtls.v1,
+// omits SidecarTls for pre-upgrade agents lacking the feature, and keeps prior
+// certificates trusted across CA rotation.
+func TestWorkers_SidecarMTLSProvisioningAndRollingUpgrade(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	template := e.template()
+
+	// Enrolled worker with current agent (includes sidecar.mtls.v1).
+	remote := e.enroll("mtls-worker", "ws.mtls.example.org")
+	var caCert string
+	var caKey []byte
+	e.scan(&caCert, "SELECT ca_cert FROM workers WHERE id = $1", remote.id)
+	e.scan(&caKey, "SELECT ca_key FROM workers WHERE id = $1", remote.id)
+	if caCert == "" || len(caKey) == 0 {
+		t.Fatalf("worker CA was not lazily bootstrapped on agent hello: cert=%d key=%d", len(caCert), len(caKey))
+	}
+
+	// Reconciled workspace receives per-workspace SidecarTls signed by the worker's CA.
+	ws := e.workspace(alice, template, map[string]any{"worker_id": remote.id})
+	wsID := ws["id"].(string)
+	e.reconcile()
+	spec := remote.workspace(wsID)
+	if spec == nil || spec.SidecarTls == nil || spec.SidecarTls.CaCert == "" || spec.SidecarTls.Cert == "" || spec.SidecarTls.Key == "" {
+		t.Fatalf("workspace spec missing SidecarTls: %+v", spec)
+	}
+	if spec.SidecarTls.CaCert != caCert {
+		t.Fatal("workspace SidecarTls CA bundle does not match worker CA")
+	}
+
+	// Rotating the worker CA populates prev_ca_cert, nudges running workspaces
+	// automatically, and delivers a dual-CA bundle without restarting them.
+	if err := e.fleet.RotateCA(e.ctx, uuid.MustParse(remote.id)); err != nil {
+		t.Fatalf("RotateCA failed: %v", err)
+	}
+	var newCACert, prevCACert string
+	e.scan(&newCACert, "SELECT ca_cert FROM workers WHERE id = $1", remote.id)
+	e.scan(&prevCACert, "SELECT prev_ca_cert FROM workers WHERE id = $1", remote.id)
+	if newCACert == "" || newCACert == caCert || prevCACert != caCert {
+		t.Fatalf("RotateCA state unexpected: changed=%v prevMatches=%v", newCACert != caCert, prevCACert == caCert)
+	}
+	// Reconciling runs without any user action because RotateCA nudged the worker's workspaces.
+	e.reconcile()
+	rotatedSpec := remote.workspace(wsID)
+	if rotatedSpec == nil || rotatedSpec.SidecarTls == nil {
+		t.Fatalf("workspace missing SidecarTls after RotateCA reconcile")
+	}
+	if !strings.Contains(rotatedSpec.SidecarTls.CaCert, newCACert) || !strings.Contains(rotatedSpec.SidecarTls.CaCert, caCert) {
+		t.Fatal("nudged workspace did not receive dual-CA bundle after RotateCA")
+	}
+	if rotatedSpec.SidecarTls.Cert == spec.SidecarTls.Cert {
+		t.Fatal("nudged workspace did not receive a newly signed certificate after RotateCA")
+	}
+
+	// Pre-upgrade agent without sidecar.mtls.v1 still reconciles workspaces without SidecarTls.
+	legacyCreated := e.POST("/v1/workers", e.admin(), map[string]any{"name": "legacy-worker"})
+	expect(t, legacyCreated.status, http.StatusCreated, legacyCreated.body)
+	legacyID := legacyCreated.get("worker", "id").(string)
+	legacyCluster := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
+	_, stopLegacy := e.runAgent(legacyCreated.get("token").(string), "legacy-worker", "ws.legacy.example.org", legacyCluster)
+	defer stopLegacy()
+
+	legacyWS := e.workspace(alice, template, map[string]any{"worker_id": legacyID})
+	e.reconcile()
+	legacySpec := legacyCluster.workspace(legacyWS["id"].(string))
+	if legacySpec == nil {
+		t.Fatal("pre-upgrade worker failed to reconcile workspace")
+	}
+	if legacySpec.SidecarTls != nil {
+		t.Fatal("pre-upgrade agent without sidecar.mtls.v1 unexpectedly received SidecarTls")
 	}
 }

@@ -89,7 +89,7 @@ Restarting the agent checks again at once.
 
 ## Without isolation
 
-**Keep workspaces apart**, on the Network page, is the `isolation` field of the `network` settings section, on unless turned off. Off, workspaces lose their policies within a minute and exchange anything; all rules are kept for when it is turned on again.
+**Keep workspaces apart**, on the Network page, is the `isolation` field of the `network` settings section, on unless turned off. Off, workspaces drop their egress and cross-workspace restrictions within a minute and exchange all other traffic freely, while the default sidecar NetworkPolicy remains in place to restrict sidecar ports `7070` and `7071` exclusively to the worker's agent pods; all configured rules are kept for when isolation is turned on again.
 
 An installation upgraded from a release where this was the network plugin keeps what it had: isolation stays off where the plugin was off and workspaces existed. Where the plugin was turned on in the deployment's settings file rather than on the Plugins page, the upgrade cannot tell: clear the override on the Network page.
 

@@ -61,6 +61,21 @@ describe('renderWorkerManifest', () => {
 
     const gateway = deployment.spec.template.spec.containers.find((c) => c.name === 'gateway')!
     expect(gateway.image).toContain('envoyproxy/envoy')
+
+    const workspaceRole = objects.find(
+      (o) =>
+        o.kind === 'Role' &&
+        (o.metadata as { namespace?: string }).namespace === 'gpu-lab-workspaces',
+    ) as {
+      rules: { apiGroups: string[]; resources: string[]; verbs: string[] }[]
+    }
+    expect(workspaceRole).toBeDefined()
+    const secretsRule = workspaceRole.rules.find((r) => r.resources.includes('secrets'))
+    expect(secretsRule).toEqual({
+      apiGroups: [''],
+      resources: ['secrets'],
+      verbs: ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete'],
+    })
   })
 
   test('sets IDEKUBE_INSECURE and http scheme for plain HTTP control plane URL', () => {

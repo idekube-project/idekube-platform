@@ -106,9 +106,21 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 	if got := Needs(multi); len(got) != 1 || got[0] != MultiAccelerator {
 		t.Fatalf("multi accelerator needs %v, want [%s]", got, MultiAccelerator)
 	}
+	mtls := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		SidecarTls: &workerv1.SidecarTLS{CaCert: "ca", Cert: "cert", Key: "key"},
+	}}}
+	if got := Needs(mtls); len(got) != 1 || got[0] != SidecarMTLS {
+		t.Fatalf("sidecar tls needs %v, want [%s]", got, SidecarMTLS)
+	}
+	if r.HasFeature(one, Workspace, SidecarMTLS) {
+		t.Fatal("HasFeature reported true when no agent lists SidecarMTLS")
+	}
 
 	next := Feature{Gang.Name, Gang.Version + 1}
-	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next})
+	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next, SidecarMTLS})
+	if !r.HasFeature(one, Workspace, SidecarMTLS) {
+		t.Fatal("HasFeature reported false when active agent lists SidecarMTLS")
+	}
 	for range 4 {
 		if by(t, d, nil, gang) != "newer" {
 			t.Fatal("a gang went to an agent that has none")

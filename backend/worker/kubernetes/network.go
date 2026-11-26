@@ -124,15 +124,75 @@ func dnsPeers(dns worker.DNSConfig) []*networkingv1ac.NetworkPolicyPeerApplyConf
 	return out
 }
 
-// BuildNetworkPolicy is what a workspace may exchange, as the cluster
-// enforces it; nil when the spec restricts nothing.
+// nonSidecarPorts allows all TCP and UDP ports outside the sidecar ports
+// (SidecarPort and SidecarAgentPort).
+func nonSidecarPorts() []*workerv1.PortRange {
+	return []*workerv1.PortRange{
+		{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 1, Last: worker.SidecarPort - 1},
+		{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: worker.SidecarAgentPort + 1, Last: 65535},
+		{Protocol: workerv1.Protocol_PROTOCOL_UDP, First: 1, Last: worker.SidecarPort - 1},
+		{Protocol: workerv1.Protocol_PROTOCOL_UDP, First: worker.SidecarAgentPort + 1, Last: 65535},
+	}
+}
+
+// carveSidecarPorts removes SidecarPort..SidecarAgentPort from an ingress
+// rule's port list so non-agent peers can never reach sidecar listeners. Empty
+// input means all ports and expands to nonSidecarPorts(); a non-empty input
+// whose ranges all fall within the sidecar ports returns nil so the caller
+// drops the rule rather than emitting an empty ports list (which allows all).
+func carveSidecarPorts(ranges []*workerv1.PortRange) []*workerv1.PortRange {
+	if len(ranges) == 0 {
+		return nonSidecarPorts()
+	}
+	const lo, hi = uint32(worker.SidecarPort), uint32(worker.SidecarAgentPort)
+	out := make([]*workerv1.PortRange, 0, len(ranges))
+	for _, r := range ranges {
+		first, last := r.First, r.Last
+		if last == 0 {
+			last = first
+		}
+		if last < lo || first > hi {
+			out = append(out, &workerv1.PortRange{Protocol: r.Protocol, First: first, Last: last})
+			continue
+		}
+		if first < lo {
+			out = append(out, &workerv1.PortRange{Protocol: r.Protocol, First: first, Last: lo - 1})
+		}
+		if last > hi {
+			out = append(out, &workerv1.PortRange{Protocol: r.Protocol, First: hi + 1, Last: last})
+		}
+	}
+	return out
+}
+
+// BuildNetworkPolicy is what a workspace may exchange, as the cluster enforces
+// it. Whenever the agent knows its own namespace and pod labels, a policy is
+// always generated so the sidecar ports (7070 and 7071) are reachable only
+// from worker agent pods, even when workspace network isolation is disabled.
 func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Agent, dns worker.DNSConfig) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	given := spec.Network
-	if given == nil {
+	if agent.Namespace == "" || len(agent.Labels) == 0 {
+		if given != nil {
+			return nil, Unoffered{What: "a network policy (the agent was not told the labels of its pods)"}
+		}
 		return nil, nil
 	}
-	if agent.Namespace == "" || len(agent.Labels) == 0 {
-		return nil, Unoffered{What: "a network policy (the agent was not told the labels of its pods)"}
+	objectLabels := agent.Owned()
+	objectLabels[WorkspaceLabel] = spec.Id
+	if given == nil {
+		policy := networkingv1ac.NetworkPolicySpec().
+			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{WorkspaceLabel: spec.Id})).
+			WithPolicyTypes(networkingv1.PolicyTypeIngress).
+			WithIngress(
+				networkingv1ac.NetworkPolicyIngressRule().
+					WithFrom(agent.peer()).
+					WithPorts(ports([]*workerv1.PortRange{
+						{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: worker.SidecarPort, Last: worker.SidecarAgentPort},
+					})...),
+				networkingv1ac.NetworkPolicyIngressRule().
+					WithPorts(ports(nonSidecarPorts())...),
+			)
+		return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
 	}
 	policy := networkingv1ac.NetworkPolicySpec().
 		WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{WorkspaceLabel: spec.Id})).
@@ -146,13 +206,15 @@ func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Ag
 			})...),
 		)
 	for _, rule := range given.Ingress {
-		policy.WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
+		carved := carveSidecarPorts(rule.Ports)
+		if len(carved) == 0 {
+			continue
+		}
+		policy.WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(peers(rule.Peers)...).WithPorts(ports(carved)...))
 	}
 	for _, rule := range given.Egress {
 		policy.WithEgress(networkingv1ac.NetworkPolicyEgressRule().WithTo(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
 	}
-	objectLabels := agent.Owned()
-	objectLabels[WorkspaceLabel] = spec.Id
 	return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
 }
 

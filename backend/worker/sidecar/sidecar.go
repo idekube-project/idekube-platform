@@ -1,12 +1,16 @@
 package sidecar
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +23,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 const (
@@ -48,8 +53,13 @@ type Options struct {
 	// Where the workspace's tasks leave their output.
 	TasksDir string
 	// Mount paths of the workspace's volumes, which the sidecar serves.
-	Mounts  []string
-	Listen  string
+	Mounts []string
+	Listen string
+	// Where the sidecar serves /agent/v1 over mTLS when TLSDir is set.
+	AgentListen string
+	// Directory holding ca.crt, tls.crt and tls.key for the agent mTLS listener.
+	// When set, /agent/v1 is served exclusively over mTLS on AgentListen.
+	TLSDir  string
 	Version string
 	Log     *slog.Logger
 }
@@ -61,12 +71,30 @@ type Sidecar struct {
 	started time.Time
 	mu      sync.Mutex
 	// The revision of what was written, 0 before anything was.
-	revision atomic.Int64
-	tasks    atomic.Pointer[[]string]
+	revision  atomic.Int64
+	tasks     atomic.Pointer[[]string]
+	httpAddr  atomic.Pointer[string]
+	agentAddr atomic.Pointer[string]
 }
 
 func New(o Options) *Sidecar {
 	return &Sidecar{Options: o, started: time.Now()}
+}
+
+// HTTPAddr returns the bound address of the plain HTTP listener once started.
+func (s *Sidecar) HTTPAddr() string {
+	if addr := s.httpAddr.Load(); addr != nil {
+		return *addr
+	}
+	return ""
+}
+
+// AgentAddr returns the bound address of the mTLS agent listener once started.
+func (s *Sidecar) AgentAddr() string {
+	if addr := s.agentAddr.Load(); addr != nil {
+		return *addr
+	}
+	return ""
 }
 
 // Run installs the startup hook and serves the agent, the probes and the
@@ -97,33 +125,93 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET "+agentPrefix+"/revision", s.agent(s.current))
-	mux.HandleFunc("PUT "+agentPrefix+"/config", s.agent(s.configure))
+	if s.TLSDir == "" {
+		mux.HandleFunc("GET "+agentPrefix+"/revision", s.agent(s.current))
+		mux.HandleFunc("PUT "+agentPrefix+"/config", s.agent(s.configure))
+	}
 	files := &Files{Mounts: s.Mounts, Token: s.Token, TasksDir: s.TasksDir, Tasks: s.taskNames}
 	served := http.NewServeMux()
 	files.Routes(API(served, s.Version), served)
 	mux.Handle(Prefix+"/", files.Guard(served))
+
+	var lc net.ListenConfig
+	httpLn, err := lc.Listen(ctx, "tcp", s.Listen)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", s.Listen, err)
+	}
+	boundHTTP := httpLn.Addr().String()
+	s.httpAddr.Store(&boundHTTP)
+
 	server := &http.Server{
-		Addr:              s.Listen,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}
-	listening := make(chan error, 1)
-	go func() { listening <- server.ListenAndServe() }()
+
+	var agentServer *http.Server
+	var agentLn net.Listener
+	if s.TLSDir != "" {
+		loader, err := newTLSLoader(s.TLSDir, s.Log)
+		if err != nil {
+			_ = httpLn.Close()
+			return fmt.Errorf("initializing sidecar mTLS: %w", err)
+		}
+		agentListen := cmp.Or(s.AgentListen, fmt.Sprintf(":%d", worker.SidecarAgentPort))
+		tcpLn, err := lc.Listen(ctx, "tcp", agentListen)
+		if err != nil {
+			_ = httpLn.Close()
+			return fmt.Errorf("listening on %s: %w", agentListen, err)
+		}
+		boundAgent := tcpLn.Addr().String()
+		s.agentAddr.Store(&boundAgent)
+		agentLn = tls.NewListener(tcpLn, loader.serverTLSConfig())
+		agentMux := http.NewServeMux()
+		agentMux.HandleFunc("GET "+agentPrefix+"/revision", s.agent(s.current))
+		agentMux.HandleFunc("PUT "+agentPrefix+"/config", s.agent(s.configure))
+		agentServer = &http.Server{
+			Handler:           agentMux,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    64 << 10,
+		}
+	}
+
+	listening := make(chan error, 2)
+	go func() {
+		if err := server.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			listening <- err
+		}
+	}()
+	if agentServer != nil {
+		go func() {
+			if err := agentServer.Serve(agentLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				listening <- err
+			}
+		}()
+	}
+
+	shutdownAll := func() error {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err := server.Shutdown(shutdown)
+		if agentServer != nil {
+			err = errors.Join(err, agentServer.Shutdown(shutdown))
+		}
+		return err
+	}
+
 	rotate := time.NewTicker(30 * time.Second)
 	defer rotate.Stop()
 	for {
 		select {
 		case err := <-listening:
+			_ = shutdownAll()
 			return fmt.Errorf("serving: %w", err)
 		case <-rotate.C:
 			s.rotate()
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			return server.Shutdown(shutdown)
+			return shutdownAll()
 		}
 	}
 }

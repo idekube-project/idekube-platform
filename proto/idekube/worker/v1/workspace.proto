@@ -74,6 +74,22 @@ message WorkspaceSpec {
   // Absent unless the workspace is one of a group that is scheduled all at
   // once or not at all. Feature gang.
   Gang gang = 25;
+  // Per-workspace mTLS server certificate and CA bundle for the sidecar's
+  // agent listener. Excluded from SpecDigest so rotation updates the Secret
+  // without restarting pods. Feature sidecar.mtls.v1.
+  SidecarTLS sidecar_tls = 28;
+}
+
+// Per-workspace mTLS material mounted exclusively into the idekube sidecar
+// container.
+message SidecarTLS {
+  // PEM-encoded worker CA bundle trusted to verify agent client certificates.
+  string ca_cert = 1;
+  // PEM-encoded server certificate (ExtKeyUsageServerAuth, DNS SAN
+  // ws-<workspace_id>.idekube.internal).
+  string cert = 2;
+  // PEM-encoded private key matching cert.
+  string key = 3;
 }
 
 // A group of workspaces of one worker. Each member is held back from

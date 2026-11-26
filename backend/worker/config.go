@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 )
 
 const (
@@ -17,9 +18,19 @@ const (
 	ProbePort = 8080
 	// Where a workspace's sidecar serves, for the gateway to reach it.
 	SidecarPort = 7070
+	// Where a workspace's sidecar serves the agent over mTLS.
+	SidecarAgentPort = 7071
+	// Renew a running workspace's sidecar TLS certificate when less than this
+	// much validity remains so long-running workspaces never expire silently.
+	SidecarCertRenewBefore = 7 * 24 * time.Hour
 	// Reason recorded when an administrator puts a worker in maintenance by hand.
 	ManualMaintenance = "an administrator put the worker in maintenance"
 )
+
+// SidecarServerName is the DNS SAN on a workspace sidecar's mTLS server certificate.
+func SidecarServerName(workspace string) string {
+	return "ws-" + workspace + ".idekube.internal"
+}
 
 // What a check of whether the cluster enforces network policies finds.
 const (

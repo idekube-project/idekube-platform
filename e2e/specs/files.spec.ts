@@ -71,16 +71,22 @@ test('a person handles a workspace’s files and follows its tasks', { tag: ['@w
     await drawer.locator('details', { hasText: 'broken' }).getByText('失败 · 3').waitFor()
   })
 
-  await test.step('the sidecar answers nothing that skipped the gateway', async () => {
-    const out = fromPod(
-      'curl',
-      '-s',
-      '-o',
-      '/dev/null',
-      '-w',
-      '%{http_code}',
-      `http://${podIP(ws.id)}:7070/.idekube/api/files?path=/home/idekube`,
+  await test.step('the sidecar is isolated from other pods and refuses unauthenticated local calls', async () => {
+    const ip = podIP(ws.id)
+    const external = fromPod(
+      'sh',
+      '-c',
+      `curl -s -o /dev/null -m 3 -w '%{http_code} ' 'http://${ip}:7070/.idekube/api/files?path=/home/idekube'; ` +
+        `curl -s -o /dev/null -m 3 -k -w '%{http_code}' 'https://${ip}:7071/agent/v1/revision'`,
     )
-    expect(out.stdout.trim(), out.stderr).toBe('403')
+    expect(external.stdout.trim(), external.stderr).toBe('000 000')
+    const local = inWorkspace(
+      ws.id,
+      'sh',
+      '-c',
+      `curl -s -o /dev/null -w '%{http_code} ' 'http://127.0.0.1:7070/.idekube/api/files?path=/home/idekube'; ` +
+        `curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:7070/agent/v1/revision'`,
+    )
+    expect(local.stdout.trim(), local.stderr).toBe('403 404')
   })
 })

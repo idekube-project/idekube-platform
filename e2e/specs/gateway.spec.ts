@@ -22,7 +22,7 @@ test('a workspace is served through its worker’s gateway alone', { tag: ['@wor
     await platform.running(erin.client, ws.id)
   })
 
-  await test.step('only a StatefulSet stands for it in the cluster', async () => {
+  await test.step('only a StatefulSet and sidecar TLS Secret stand for it in the cluster', async () => {
     const objects = kubectlWorkspaces(
       'get',
       'statefulset,deployment,service,ingress,secret',
@@ -31,7 +31,7 @@ test('a workspace is served through its worker’s gateway alone', { tag: ['@wor
       '-o',
       'name',
     )
-    expect(objects.trim().split('\n').sort()).toEqual([`statefulset.apps/ws-${ws.id}`])
+    expect(objects.trim().split('\n').sort()).toEqual([`secret/ws-${ws.id}-tls`, `statefulset.apps/ws-${ws.id}`])
   })
 
   await test.step('a visitor without a session is sent to sign in', async () => {

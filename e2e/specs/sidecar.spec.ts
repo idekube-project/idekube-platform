@@ -33,6 +33,16 @@ tasks:
     const pod = JSON.parse(kubectlWorkspaces('get', 'pod', '-l', `idekube.io/workspace=${ws.id}`, '-o', 'json'))
       .items[0]
     expect(pod.spec.initContainers[0]).toMatchObject({ name: 'idekube', restartPolicy: 'Always' })
+    const sidecarMounts = (pod.spec.initContainers[0].volumeMounts ?? []) as {
+      name: string
+      mountPath: string
+      readOnly?: boolean
+    }[]
+    expect(sidecarMounts).toContainEqual(
+      expect.objectContaining({ name: 'idekube-tls', mountPath: '/etc/idekube/tls', readOnly: true }),
+    )
+    const workspaceMounts = (pod.spec.containers[0].volumeMounts ?? []) as { name: string; mountPath: string }[]
+    expect(workspaceMounts.some((m) => m.name === 'idekube-tls' || m.mountPath === '/etc/idekube/tls')).toBe(false)
     const objects = kubectlWorkspaces(
       'get',
       'statefulset,deployment,service,ingress,secret',
@@ -41,7 +51,7 @@ tasks:
       '-o',
       'name',
     )
-    expect(objects.trim()).toBe(`statefulset.apps/ws-${ws.id}`)
+    expect(objects.trim().split('\n').sort()).toEqual([`secret/ws-${ws.id}-tls`, `statefulset.apps/ws-${ws.id}`])
   })
 
   await test.step('a shell sees the variables verbatim', async () => {

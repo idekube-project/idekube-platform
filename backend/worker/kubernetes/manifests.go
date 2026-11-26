@@ -39,6 +39,8 @@ const (
 	TokenAnnotation       = "idekube.io/access-token"
 	// What the agent configures the sidecar with.
 	SidecarTokenAnnotation = "idekube.io/sidecar-token"
+	// Marks a workspace whose sidecar serves /agent/v1 over mTLS on SidecarAgentPort.
+	SidecarMTLSAnnotation = "idekube.io/sidecar-mtls"
 	// The digest of the spec a StatefulSet was applied from; see the driver.
 	SpecAnnotation = "idekube.io/spec"
 	// The generation of the resource's row the objects were applied from.
@@ -58,12 +60,14 @@ const (
 var managedBy = map[string]string{"app.kubernetes.io/managed-by": "idekube"}
 
 // SpecDigest identifies what a workspace's StatefulSet is built from in its
-// spec. Its network policy is an object of its own, left out.
+// spec. Its network policy and sidecar TLS secret are objects of their own,
+// left out so updates and cert rotations never restart a running workspace.
 func SpecDigest(spec *workerv1.WorkspaceSpec) string {
 	deployed := proto.CloneOf(spec)
-	// Both change while it runs: its rules are applied as they are, and a
-	// gang that grows or shrinks leaves its members be.
+	// These change while it runs without restarting its pod: network rules and
+	// TLS certificates are separate objects, and gang resizes leave members be.
 	deployed.Network = nil
+	deployed.SidecarTls = nil
 	if deployed.Gang != nil {
 		deployed.Gang.Size = 0
 	}
@@ -75,8 +79,9 @@ func SpecDigest(spec *workerv1.WorkspaceSpec) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func WorkspaceName(id string) string { return "ws-" + id }
-func VolumeName(id string) string    { return "vol-" + id }
+func WorkspaceName(id string) string        { return "ws-" + id }
+func SidecarTLSSecretName(id string) string { return WorkspaceName(id) + "-tls" }
+func VolumeName(id string) string           { return "vol-" + id }
 
 // Mirrored rewrites an image reference to the mirror configured for its registry.
 func Mirrored(image string, mirrors map[string]string) string {
@@ -96,9 +101,12 @@ func Mirrored(image string, mirrors map[string]string) string {
 
 // WorkspaceObjects are what a workspace consists of, in the order they are applied.
 type WorkspaceObjects struct {
-	// Nil when the workspace's network is not restricted.
+	// Nil when the agent does not know its own pod labels and the workspace has no policy.
 	NetworkPolicy *networkingv1ac.NetworkPolicyApplyConfiguration
-	StatefulSet   *appsv1ac.StatefulSetApplyConfiguration
+	// Per-workspace mTLS certificate, key and worker CA bundle mounted ONLY
+	// into the idekube sidecar container; nil when SidecarTls is unset.
+	Secret      *corev1ac.SecretApplyConfiguration
+	StatefulSet *appsv1ac.StatefulSetApplyConfiguration
 	// The headless Service that names a gang member's pod in DNS, as
 	// ws-<id>-0.ws-<id>; nil for a workspace of no gang.
 	Service *corev1ac.ServiceApplyConfiguration
@@ -117,9 +125,12 @@ const (
 	// Where the sidecar writes and the workspace reads.
 	SidecarDir = "/run/idekube"
 	// Where the workspace's tasks leave their output for the sidecar.
-	TasksDir   = "/run/idekube-tasks"
-	sidecarDir = "idekube"
-	tasksDir   = "idekube-tasks"
+	TasksDir = "/run/idekube-tasks"
+	// Where the sidecar's mTLS certificate, key and worker CA bundle are mounted.
+	SidecarTLSDir = "/etc/idekube/tls"
+	sidecarDir    = "idekube"
+	tasksDir      = "idekube-tasks"
+	sidecarTLSVol = "idekube-tls"
 	// The image's startup.sh runs every script here as root before its services.
 	hookPath = "/etc/idekube/startup.bash/50-idekube.sh"
 )
@@ -139,20 +150,30 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 		mounts = append(mounts, volumeMount(mount))
 		paths = append(paths, mount.Path)
 	}
+	env := []*corev1ac.EnvVarApplyConfiguration{
+		corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
+		corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
+		corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
+		corev1ac.EnvVar().WithName("IDEKUBE_SIDECAR_TOKEN").WithValue(spec.SidecarToken),
+		corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
+		corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
+	}
+	containerPorts := []*corev1ac.ContainerPortApplyConfiguration{
+		corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(worker.SidecarPort),
+	}
+	if spec.SidecarTls != nil {
+		// Mounted ONLY in the sidecar container, never in the workspace container.
+		mounts = append(mounts, corev1ac.VolumeMount().WithName(sidecarTLSVol).WithMountPath(SidecarTLSDir).WithReadOnly(true))
+		env = append(env, corev1ac.EnvVar().WithName("IDEKUBE_TLS_DIR").WithValue(SidecarTLSDir))
+		containerPorts = append(containerPorts, corev1ac.ContainerPort().WithName("agent").WithContainerPort(worker.SidecarAgentPort))
+	}
 	return corev1ac.Container().
 		WithName("idekube").
 		WithImage(Mirrored(spec.SidecarImage, cfg.RegistryMirrors)).
 		WithImagePullPolicy(corev1.PullPolicy(cfg.ImagePullPolicy)).
 		WithRestartPolicy(always).
-		WithEnv(
-			corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
-			corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
-			corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
-			corev1ac.EnvVar().WithName("IDEKUBE_SIDECAR_TOKEN").WithValue(spec.SidecarToken),
-			corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
-			corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
-		).
-		WithPorts(corev1ac.ContainerPort().WithName("sidecar").WithContainerPort(worker.SidecarPort)).
+		WithEnv(env...).
+		WithPorts(containerPorts...).
 		WithStartupProbe(corev1ac.Probe().
 			WithHTTPGet(corev1ac.HTTPGetAction().WithPath("/healthz").WithPort(intstr.FromString("sidecar"))).
 			WithPeriodSeconds(1).WithFailureThreshold(60)).
@@ -298,7 +319,24 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 			corev1ac.Volume().WithName(tasksDir).WithEmptyDir(corev1ac.EmptyDirVolumeSource().
 				WithSizeLimit(quantity("%dMi", 256))),
 		)
+	var secret *corev1ac.SecretApplyConfiguration
+	if spec.SidecarTls != nil {
+		secretName := SidecarTLSSecretName(spec.Id)
+		pod.WithVolumes(corev1ac.Volume().WithName(sidecarTLSVol).
+			WithSecret(corev1ac.SecretVolumeSource().WithSecretName(secretName)))
+		secret = corev1ac.Secret(secretName, namespace).
+			WithLabels(labels).
+			WithType(corev1.SecretTypeOpaque).
+			WithData(map[string][]byte{
+				"ca.crt":  []byte(spec.SidecarTls.CaCert),
+				"tls.crt": []byte(spec.SidecarTls.Cert),
+				"tls.key": []byte(spec.SidecarTls.Key),
+			})
+	}
 	podTemplate := corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)
+	if spec.SidecarTls != nil {
+		podTemplate.WithAnnotations(map[string]string{SidecarMTLSAnnotation: "1"})
+	}
 	if len(spec.Networks) > 0 {
 		podTemplate.WithAnnotations(map[string]string{multusNetworks: strings.Join(spec.Networks, ",")})
 	}
@@ -325,17 +363,22 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	// the old one exists, and is never replaced on its own: the driver
 	// scales to zero first, as most volumes are ReadWriteOnce.
 	replicas := int32(1)
+	setAnnotations := map[string]string{
+		HostAnnotation:         spec.Host,
+		PortAnnotation:         strconv.FormatUint(uint64(spec.Port), 10),
+		PublicPathsAnnotation:  strings.Join(spec.PublicPaths, ","),
+		TokenAnnotation:        spec.AccessToken,
+		SidecarTokenAnnotation: spec.SidecarToken,
+		SpecAnnotation:         SpecDigest(spec),
+	}
+	if spec.SidecarTls != nil {
+		setAnnotations[SidecarMTLSAnnotation] = "1"
+	}
 	return WorkspaceObjects{
+		Secret: secret,
 		StatefulSet: appsv1ac.StatefulSet(name, namespace).
 			WithLabels(labels).
-			WithAnnotations(map[string]string{
-				HostAnnotation:         spec.Host,
-				PortAnnotation:         strconv.FormatUint(uint64(spec.Port), 10),
-				PublicPathsAnnotation:  strings.Join(spec.PublicPaths, ","),
-				TokenAnnotation:        spec.AccessToken,
-				SidecarTokenAnnotation: spec.SidecarToken,
-				SpecAnnotation:         SpecDigest(spec),
-			}).
+			WithAnnotations(setAnnotations).
 			WithSpec(appsv1ac.StatefulSetSpec().
 				WithReplicas(replicas).
 				WithServiceName(name).

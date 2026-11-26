@@ -19,26 +19,27 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
   const outsider = await running(platform, bob, template, 'outsider')
   const target = egressTarget()
   const policies = () =>
-    kubectlWorkspaces('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'name')
-      .trim()
-      .split('\n')
-      .filter(Boolean)
+    JSON.parse(kubectlWorkspaces('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'json'))
+      .items as { spec?: { policyTypes?: string[] } }[]
+  const isolatedPolicies = () => policies().filter((p) => p.spec?.policyTypes?.includes('Egress'))
   const operator = await platform.page(administrator.username, administrator.password)
   const page = await platform.page(alice.username, alice.password)
   const drawer = () => page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
 
-  await test.step('without isolation, workspaces reach each other', async () => {
+  await test.step('without isolation, workspaces reach each other except on sidecar ports', async () => {
     expect([
       reach(outsider, podIP(web), 80),
       reach(client, podIP(web), 80),
       reach(web, target.ip, target.port),
-    ]).toEqual(['open', 'open', 'open'])
+      reach(outsider, podIP(web), 7070),
+      reach(outsider, podIP(web), 7071),
+    ]).toEqual(['open', 'open', 'open', 'blocked', 'blocked'])
   })
 
   await test.step('isolated, a workspace is reached by its worker alone', async () => {
     await operator.goto('/network')
     await operator.getByRole('switch', { name: 'Keep workspaces apart' }).click()
-    await until('the policies', () => policies().length >= 3 || policies().length, 60)
+    await until('the isolation policies', () => isolatedPolicies().length >= 3 || isolatedPolicies().length, 60)
     await becomes('the outsider kept out', outsider, podIP(web), 80, 'blocked')
     await becomes('the team kept out', client, podIP(web), 80, 'blocked')
     // The worker still serves it, and it still resolves names and reaches out.
@@ -97,10 +98,15 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
     await page.getByText('It reaches anything but as these say:').waitFor()
   })
 
-  await test.step('without isolation, workspaces are unrestricted again', async () => {
+  await test.step('without isolation, workspaces are unrestricted again except on sidecar ports', async () => {
     await admin.patch('/v1/settings/network', { isolation: false })
-    await until('the policies gone', () => policies().length === 0 || policies().length, 90)
+    await until('the isolation policies lifted', () => isolatedPolicies().length === 0 || isolatedPolicies().length, 90)
+    expect(policies().length).toBeGreaterThanOrEqual(3)
     await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
-    expect(reach(web, target.ip, target.port)).toBe('open')
+    expect([
+      reach(web, target.ip, target.port),
+      reach(outsider, podIP(web), 7070),
+      reach(outsider, podIP(web), 7071),
+    ]).toEqual(['open', 'blocked', 'blocked'])
   })
 })

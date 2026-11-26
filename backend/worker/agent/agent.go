@@ -38,6 +38,9 @@ const (
 	// and sooner again when a check could not tell.
 	networkCheckEach = time.Hour
 	networkRetryEach = 5 * time.Minute
+	// How often the leading agent checks running mTLS sidecar Secrets for
+	// approaching expiry or CA bundle drift.
+	sidecarTLSEach = time.Hour
 	// How often the leading agent tells what workspaces use, how long a
 	// single scrape may take, and how many of each it tells in a frame.
 	usageEach    = time.Minute
@@ -143,12 +146,15 @@ type Agent struct {
 	configure  sync.Once
 	// Signalled when the gateway's routes may have changed, when sidecars
 	// may have to be configured, and each routine when it may have work.
-	reroute   chan struct{}
-	residecar chan struct{}
-	routines  []routine
+	reroute    chan struct{}
+	residecar  chan struct{}
+	recheckTLS chan struct{}
+	routines   []routine
 	// What each workspace's sidecar was configured with; under mu.
-	pushed      map[string]configured
-	sidecarHTTP *http.Client
+	pushed          map[string]configured
+	sidecarHTTP     *http.Client
+	sidecarTLS      *sidecarTLSState
+	sidecarMTLSHTTP *http.Client
 	// Drawn when the agent starts, told with each hello.
 	boot        string
 	revisions   *revisions
@@ -193,9 +199,11 @@ type Agent struct {
 }
 
 func New(o Options) *Agent {
+	tlsState := &sidecarTLSState{}
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
-		residecar: make(chan struct{}, 1), pushed: map[string]configured{}, sidecarHTTP: &http.Client{Timeout: 30 * time.Second}}
+		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), pushed: map[string]configured{},
+		sidecarHTTP: &http.Client{Timeout: 30 * time.Second}, sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
 	for _, r := range o.Cluster.Routines() {
 		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
 	}
@@ -315,6 +323,7 @@ func (a *Agent) Run(stop context.Context) {
 	go a.watch(ctx)
 	go a.checkNetwork(ctx)
 	go a.pushToSidecars(ctx)
+	go a.checkSidecarTLS(ctx)
 	for _, r := range a.routines {
 		go a.repeat(ctx, r)
 	}
@@ -533,6 +542,17 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	cfg := worker.DefaultConfig()
 	if err := json.Unmarshal(configure.Config, &cfg); err != nil {
 		return fmt.Errorf("settings: %w", err)
+	}
+	if changed, err := a.sidecarTLS.update(configure.SidecarTls); err != nil {
+		return fmt.Errorf("sidecar tls: %w", err)
+	} else if changed {
+		if tr, ok := a.sidecarMTLSHTTP.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+		select {
+		case a.recheckTLS <- struct{}{}:
+		default:
+		}
 	}
 	a.Cluster.Configure(cfg)
 	a.Cluster.Identify(configure.WorkerId)

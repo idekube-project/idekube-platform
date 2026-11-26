@@ -44,6 +44,10 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "create", "patch"]
+  # Per-workspace mTLS certificates mounted exclusively into sidecar containers.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]

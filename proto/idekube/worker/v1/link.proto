@@ -184,6 +184,20 @@ message Configure {
   // An administrator is draining the worker: stop and archive commands run
   // while safety holds stay in place.
   bool draining = 9;
+  // Client certificate and CA bundle for authenticating to workspace sidecars
+  // over mTLS (feature sidecar.mtls.v1).
+  SidecarAgentTLS sidecar_tls = 10;
+}
+
+// Client credentials and worker CA bundle the agent uses for mTLS to workspace
+// sidecars on SidecarAgentPort.
+message SidecarAgentTLS {
+  // PEM-encoded worker CA bundle (current CA, plus previous CA during rotation).
+  string ca_cert = 1;
+  // PEM-encoded short-lived client certificate (ExtKeyUsageClientAuth).
+  string cert = 2;
+  // PEM-encoded private key matching cert.
+  string key = 3;
 }
 
 // Why the agent holds its cluster as it is, applying and removing nothing

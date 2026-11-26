@@ -122,6 +122,9 @@ func TestObjectsMatchTheGoldenFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := []any{generic(t, objects.StatefulSet)}
+			if objects.Secret != nil {
+				got = append([]any{generic(t, objects.Secret)}, got...)
+			}
 			if objects.Service != nil {
 				got = append(got, generic(t, objects.Service))
 			}
@@ -221,8 +224,9 @@ func TestTheDigestOfASpecLeavesOutWhatChangesWhileItRuns(t *testing.T) {
 	grown := proto.CloneOf(spec)
 	grown.Gang.Size = 3
 	grown.Network = &workerv1.NetworkPolicy{}
+	grown.SidecarTls = &workerv1.SidecarTLS{CaCert: "ca", Cert: "cert", Key: "key"}
 	if SpecDigest(spec) != SpecDigest(grown) {
-		t.Error("a gang that grew restarts its members")
+		t.Error("a gang resize, network policy or sidecar TLS rotation restarts its members")
 	}
 	moved := proto.CloneOf(spec)
 	moved.Gang.Rank = 0

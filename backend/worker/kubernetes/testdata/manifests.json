@@ -92,6 +92,77 @@
       },
       "objects": [
         {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7071,
+                    "port": 7070,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -413,6 +484,77 @@
       },
       "objects": [
         {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7071,
+                    "port": 7070,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -684,6 +826,77 @@
         ]
       },
       "objects": [
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7071,
+                    "port": 7070,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
@@ -1238,6 +1451,28 @@
                       ]
                     }
                   }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
                 ]
               }
             ],
@@ -1567,6 +1802,77 @@
       },
       "objects": [
         {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7071,
+                    "port": 7070,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -1836,6 +2142,77 @@
         ]
       },
       "objects": [
+        {
+          "apiVersion": "networking.k8s.io/v1",
+          "kind": "NetworkPolicy",
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "idekube",
+              "idekube.io/workspace": "abc123"
+            },
+            "name": "ws-abc123",
+            "namespace": "ns"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "namespaceSelector": {
+                      "matchLabels": {
+                        "kubernetes.io/metadata.name": "idekube"
+                      }
+                    },
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/component": "agent"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "endPort": 7071,
+                    "port": 7070,
+                    "protocol": "TCP"
+                  }
+                ]
+              },
+              {
+                "ports": [
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "endPort": 7069,
+                    "port": 1,
+                    "protocol": "UDP"
+                  },
+                  {
+                    "endPort": 65535,
+                    "port": 7072,
+                    "protocol": "UDP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "idekube.io/workspace": "abc123"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
         {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
