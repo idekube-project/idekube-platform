@@ -87,7 +87,7 @@ const formats: Record<NodeMetric, (v: number) => string> = {
     </p>
     <MetricsChart
       v-else-if="history.data.value?.length"
-      :lines="history.data.value.map((s) => ({ name: s.worker, points: s.points }))"
+      :lines="history.data.value.map((s) => ({ name: s.node || s.worker, points: s.points }))"
       :label="`${node} — ${t(`modules.observability.of.${metric}`)}`"
       :format="formats[metric]"
       :max="metric === 'gpu' ? 100 : undefined"
