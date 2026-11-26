@@ -40,8 +40,8 @@ test('an operator edits settings as a form', { tag: ['@core'] }, async ({ platfo
   await test.step('Turnstile’s keys show once it asks for a challenge', async () => {
     await page.goto('/settings?section=security')
     await expect(page.getByLabel('站点密钥')).toBeHidden()
-    await page.getByRole('combobox', { name: '何时验证' }).click()
-    await page.getByRole('option', { name: '失败之后' }).click()
+    await page.getByRole('combobox', { name: '验证服务商' }).click()
+    await page.getByRole('option', { name: 'Cloudflare Turnstile' }).click()
     await expect(page.getByLabel('站点密钥')).toBeVisible()
     await page.getByRole('button', { name: '放弃更改' }).click()
   })

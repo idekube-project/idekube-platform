@@ -96,7 +96,11 @@ test(
     // Cloudflare's testing keys: the first secret always passes, the second never.
     const challenged = async (secret: string) => {
       await admin.patch('/v1/settings/security', {
-        turnstile: { mode: 'always', site_key: '1x00000000000000000000AA', secret_key: secret },
+        captcha: {
+          provider: 'turnstile',
+          mode: 'always',
+          turnstile: { site_key: '1x00000000000000000000AA', secret_key: secret },
+        },
       })
       const page = platform.watch(await (await platform.context(zh)).newPage())
       await page.goto('/login')
@@ -106,7 +110,7 @@ test(
       await page.getByRole('button', { name: '登录', exact: true }).click()
       return page
     }
-    await platform.settings('security', { turnstile: null })
+    await platform.settings('security', { captcha: null })
 
     await test.step('Turnstile challenges sign-in', async () => {
       const page = await challenged('1x0000000000000000000000000000000AA')
@@ -116,7 +120,7 @@ test(
     await test.step('a challenge Cloudflare refuses is not passed', async () => {
       const page = await challenged('2x0000000000000000000000000000000AA')
       await page.getByText('人机验证未通过').waitFor()
-      await admin.patch('/v1/settings/security', { turnstile: null })
+      await admin.patch('/v1/settings/security', { captcha: null })
     })
   },
 )
