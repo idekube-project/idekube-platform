@@ -174,12 +174,11 @@ platform_url() {
 	printf '%s\n' "${url%/}"
 }
 
-register() {
-	local platform seed_file work password
+register() (
 	platform=$(platform_url "${1:-}")
 	seed_file=${2:-}
 	work=$(mktemp)
-	trap 'rm -f "$work"' RETURN
+	trap 'rm -f "$work"' EXIT
 	if [ "$seed_file" = "-" ]; then
 		cat >"$work"
 	elif [ -n "$seed_file" ]; then
@@ -308,7 +307,7 @@ if not advertised:
 
 print(f"registered OIDC provider 'zitadel' on {platform} (issuer: {seed['issuer']})", file=sys.stderr)
 EOF
-}
+)
 
 seed() {
 	local platform host pat out
