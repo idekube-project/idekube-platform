@@ -73,11 +73,42 @@ find something on, a form they fill in. It never replaces the words.
   elsewhere every picture would be rewritten.
 - Look at every picture you retake before committing it.
 
+## Languages
+
+The site speaks the languages of the UI: English, Chinese and French
+(`i18n` in `docusaurus.config.ts`). English is the source: a page is written
+in English under `docs/docs` first. Its translation is the same file at the
+same path under `i18n/<locale>/docusaurus-plugin-content-docs/current/`; a
+page not translated shows in English. The words of the navbar, the footer and
+the sidebar's groups are in the JSON files under `i18n/<locale>/`;
+`pnpm docusaurus write-translations --locale <locale>` adds those of new ones.
+
+- **A translation says what its English page says**, no more and no less,
+  and keeps every heading, each with the English page's anchor so that links
+  to it still lead there: `## 主目录卷 {#home-volumes}`. The build fails on
+  an anchor a translation dropped.
+- **It changes with its English page**, in the same change. A translation
+  that cannot be brought up to it is removed, so that the English page shows
+  instead of a wrong one.
+- **Name things as that language's UI does**: a control in bold as
+  `frontend/src/i18n/<locale>.ts` or a module's `messages/<locale>.ts` labels
+  it. Permissions, settings, fields, error codes, API paths and commands stay
+  as they are.
+- **Links and pictures are written as on the English page**,
+  `../administration/settings.md` and `img/volumes.png`; the build points
+  them at what the language has (`src/remark/translations.ts`). A translated
+  page shows the pictures of its language, in the UI's words, and the English
+  ones until they are taken: `make docs.shots LOCALE=<locale>` takes those of
+  the pages translated.
+- A new language is one of the UI first: add it to `i18n` in
+  `docusaurus.config.ts` and write the words of its navbar, footer and
+  sidebar; the shots take its pictures from then on.
+
 ## Keeping it current
 
 A change people see, in the UI, the API, a setting, a permission or the
-chart, updates the page that describes it and its pictures in the same
-change. Find the page by what the change is named in it: the settings
+chart, updates the page that describes it, its translations and their
+pictures in the same change. Find the page by what the change is named in it: the settings
 section, the permission, the API path, the UI label before and after. A
 feature no page describes gets a section, or a page placed in `sidebars.ts`.
 

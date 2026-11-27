@@ -53,7 +53,8 @@ One of:
    touches: the settings section and fields, the permission, the API path,
    the error code, the UI label before and after (`frontend/src/i18n/en.ts`,
    `frontend/src/**/messages/en.ts`). A page that names the old behaviour is
-   wrong now, even far from the change. A feature no page tells of gets a
+   wrong now, even far from the change; so is its translation under
+   `docs/i18n/<locale>/`, at the same path. A feature no page tells of gets a
    section in the page its readers already open, or its own page placed in
    `docs/sidebars.ts`.
 3. **See it work.** What you can try, try on the local installation
@@ -69,6 +70,10 @@ One of:
      range; say so in the report.
    - What is shipped but never works, a command that always fails, is left
      out of the pages and reported as a bug. You do not change product code.
+   - A page you change that is translated, you change in its translations
+     alike, as `docs/AGENTS.md` says under Languages: in the words of that
+     language's UI, keeping the English anchors. What you cannot translate
+     faithfully, you remove from the translation, and report.
 5. **Retake what looks different.** List the pictures of the pages whose UI
    changed (`grep -rn "img/" docs/docs/<section>`), and the shots that take
    them (`grep -rn "<image path>" e2e/shots`). Before taking any, make sure
@@ -77,7 +82,8 @@ One of:
    `git diff --quiet <commit> HEAD -- frontend backend deploy` must hold. A
    version without a commit, a `-dirty` one, or an unreachable installation:
    retake nothing until `make minikube.up` has run, and say so. Then:
-   - `make docs.shots SHOTS=<image path> UPDATE=all` retakes those pictures;
+   - `make docs.shots SHOTS=<image path> UPDATE=all` retakes those pictures,
+     in every language a page that shows them is translated to;
    - a picture a page now needs is a new `shot(...)` in `e2e/shots`, built
      as `docs/AGENTS.md` says, shown on the page as `![...](img/...)`;
    - **look at every picture you retook or added**, and at the sentence
@@ -117,8 +123,8 @@ Changed
   (older than the range: <why it was wrong>)
 
 Pictures
-- <image>: retaken | added | unchanged | out of date (taken by hand) |
-  not retaken: <why>
+- <image> (<languages>): retaken | added | unchanged |
+  out of date (taken by hand) | not retaken: <why>
 
 Not done
 - Bugs: <what is shipped and does not work, how it fails>
