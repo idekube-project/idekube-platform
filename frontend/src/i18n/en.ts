@@ -469,7 +469,7 @@ export default {
       'Workspaces cannot be opened yet: an administrator needs to set the workspace domain in Settings.',
     shm: 'Shared memory',
     sshHint:
-      'SSH and VS Code Remote-SSH: install websocat, add this to ~/.ssh/config, then connect to the host by name.',
+      'SSH and VS Code Remote-SSH: install the idk command line, add this to ~/.ssh/config, then connect to the host by name.',
     emptyTitle: 'No workspaces yet',
     emptyBody: 'A workspace is your own development environment in the browser.',
     tier: 'Device tier',

@@ -71,15 +71,15 @@ The workspace page lists the template's **endpoints**, such as VS Code at `/code
 
 When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md); one you add or remove counts within seconds, without a restart. The platform's sign-in does not apply here: your key is what lets you in.
 
-Install [websocat](https://github.com/vi/websocat) and add to `~/.ssh/config` (the workspace page shows this block with your workspace's address):
+Install the [`idk` command line](cli.md#install) and add to `~/.ssh/config` (the workspace page shows this block with your workspace's address):
 
 ```ssh-config
 Host idekube-abc123
   User idekube
-  ProxyCommand websocat --binary wss://abc123.ws.example.org/ssh/
+  ProxyCommand idk ssh --stdio wss://abc123.ws.example.org/ssh/
 ```
 
-Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH. The [`idk` command line](cli.md#ssh) connects without websocat, and writes such hosts for all your workspaces with `idk config-ssh`.
+Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH. `idk` carries the connection through the tunnel and needs no sign-in for it. Signed in, `idk ssh` connects in one command, `idk config-ssh` writes such hosts for all your workspaces, and both start a stopped workspace first; see [SSH](cli.md#ssh).
 
 ## Files and tasks
 

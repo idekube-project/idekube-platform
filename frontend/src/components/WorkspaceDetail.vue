@@ -249,11 +249,8 @@ const sshConfig = computed(() => {
   const url = new URL(tunnel.url)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.pathname = url.pathname.replace(/\/?$/, '/')
-  return [
-    `Host idekube-${ws.id}`,
-    '  User idekube',
-    `  ProxyCommand websocat --binary ${url}`,
-  ].join('\n')
+  const proxy = `idk ssh --stdio ${url}`
+  return [`Host idekube-${ws.id}`, '  User idekube', `  ProxyCommand ${proxy}`].join('\n')
 })
 
 const managed = computed(() => (workspace.value ? managedNote(workspace.value) : undefined))
