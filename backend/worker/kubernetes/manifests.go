@@ -117,9 +117,17 @@ func quantity(format string, n any) resource.Quantity {
 }
 
 // Unoffered is a spec asking for what the worker does not offer.
-type Unoffered struct{ What string }
+type Unoffered struct {
+	What   string
+	Reason string
+}
 
-func (u Unoffered) Error() string { return u.What + " is not offered by this worker" }
+func (u Unoffered) Error() string {
+	if u.Reason != "" {
+		return u.Reason
+	}
+	return u.What + " is not available in this environment"
+}
 
 const (
 	// Where the sidecar writes and the workspace reads.
@@ -229,6 +237,9 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	}
 	plan, problem := cfg.ResolveAccelerators(spec.Runtime, classNames)
 	if problem != "" {
+		if problem == worker.AcceleratorConflict {
+			return WorkspaceObjects{}, Unoffered{Reason: problem}
+		}
 		return WorkspaceObjects{}, Unoffered{What: problem}
 	}
 	resourceCounts := map[string]uint64{}

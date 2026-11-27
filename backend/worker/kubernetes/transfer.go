@@ -19,6 +19,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -167,7 +168,7 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	}
 	cfg := d.settings()
 	if cfg.Sidecar.Image == "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the worker's settings"), nil
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
 	}
 	annotate := func(key, value string) error {
 		patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, key, value)
@@ -198,7 +199,8 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	case slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
 		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
 	}):
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, moving+" failed; see the logs of the job "+job.Name), nil
+		logging.For("kubernetes").WarnContext(ctx, "volume transfer job failed", "volume", spec.Id, "job", job.Name, "direction", moving)
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, moving+" failed; try again or contact an administrator"), nil
 	}
 	return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
 }

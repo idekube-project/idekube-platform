@@ -184,7 +184,7 @@ func (e *Errors) Classify(err error) Failure {
 		switch class := pgErr.Code[:2]; {
 		case class == "40", class == "08", class == "53", strings.HasPrefix(pgErr.Code, "57P0"):
 			// Serialization, connections, resources, shutdown: they pass.
-			return Failure{Error: New(http.StatusServiceUnavailable, "unavailable", "the database is busy; try again"), Permanent: marked}
+			return Failure{Error: New(http.StatusServiceUnavailable, "unavailable", "the service is temporarily busy; try again"), Permanent: marked}
 		case class == "22", class == "23":
 			// Input is validated before it reaches the database, and the
 			// constraints clients can break are declared: this is a bug.

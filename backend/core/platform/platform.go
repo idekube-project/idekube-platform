@@ -69,7 +69,7 @@ func ExternalURL(store *settings.Store) string {
 func RequireExternalURL(store *settings.Store) (string, error) {
 	u := ExternalURL(store)
 	if u == "" {
-		return "", apierr.BadRequest("external_url_unset", "platform.external_url is not configured")
+		return "", apierr.BadRequest("external_url_unset", "platform external URL is not configured")
 	}
 	return u, nil
 }

@@ -161,7 +161,7 @@ func (f *Files) Routes(api huma.API, mux *http.ServeMux) {
 func (f *Files) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get(AccessHeader)), []byte(f.Token)) != 1 {
-			http.Error(w, "not through the gateway", http.StatusForbidden)
+			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -178,7 +178,7 @@ func (f *Files) resolve(p string) (*os.Root, string, error) {
 		}
 		root, err := os.OpenRoot(mount)
 		if err != nil {
-			return nil, "", err
+			return nil, "", refused(err)
 		}
 		rel := strings.TrimPrefix(strings.TrimPrefix(clean, mount), "/")
 		if rel == "" {
@@ -191,19 +191,33 @@ func (f *Files) resolve(p string) (*os.Root, string, error) {
 
 // refused turns what the file system says into what the client is told.
 func refused(err error) error {
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.Is(err, fs.ErrNotExist):
+	}
+	if _, ok := errors.AsType[huma.StatusError](err); ok {
+		return err
+	}
+	switch {
+	case errors.Is(err, syscall.ENOTEMPTY):
+		return huma.Error409Conflict("folder is not empty")
+	case errors.Is(err, os.ErrNotExist):
 		return huma.Error404NotFound("no such file or folder")
-	case errors.Is(err, fs.ErrExist):
+	case errors.Is(err, os.ErrExist):
 		return huma.Error409Conflict("it exists already")
-	case errors.Is(err, fs.ErrPermission):
-		return huma.Error403Forbidden("not allowed")
+	case errors.Is(err, os.ErrPermission):
+		return huma.Error403Forbidden("permission denied")
 	case errors.Is(err, syscall.EROFS):
 		return huma.Error403Forbidden("the volume is mounted read-only")
+	case errors.Is(err, syscall.EISDIR):
+		return huma.Error400BadRequest("target is a folder")
+	case errors.Is(err, syscall.ENOTDIR):
+		return huma.Error400BadRequest("target is not a folder")
+	case errors.Is(err, syscall.ENOSPC):
+		return huma.NewError(http.StatusInsufficientStorage, "not enough disk space")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return huma.NewError(http.StatusRequestTimeout, "request timed out")
 	}
-	return huma.Error400BadRequest(err.Error())
+	return huma.Error400BadRequest("file operation failed")
 }
 
 func (f *Files) list(p string) (Listing, error) {
@@ -212,7 +226,7 @@ func (f *Files) list(p string) (Listing, error) {
 		for _, mount := range f.Mounts {
 			info, err := os.Stat(mount)
 			if err != nil {
-				return out, err
+				return out, refused(err)
 			}
 			out.Entries = append(out.Entries, Entry{
 				Name: mount, Path: mount, Dir: true, Modified: info.ModTime(),
@@ -263,7 +277,7 @@ func (f *Files) list(p string) (Listing, error) {
 func fail(w http.ResponseWriter, err error) {
 	var status huma.StatusError
 	if !errors.As(refused(err), &status) {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "file operation failed", http.StatusInternalServerError)
 		return
 	}
 	http.Error(w, status.Error(), status.GetStatus())
@@ -295,7 +309,7 @@ func (f *Files) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !f.acquireZip(r.Context()) {
-		http.Error(w, r.Context().Err().Error(), http.StatusRequestTimeout)
+		http.Error(w, "request timed out", http.StatusRequestTimeout)
 		return
 	}
 	defer func() { <-f.zipSem }()

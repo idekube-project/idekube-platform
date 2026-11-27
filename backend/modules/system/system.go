@@ -176,7 +176,7 @@ func New(d *module.Deps) *module.Module {
 		}),
 		Settings: []settings.Entry{platform.Section},
 		Permissions: []authz.Permission{
-			{Name: "settings:read", Description: "See the runtime settings and the state of the replicas."},
+			{Name: "settings:read", Description: "See runtime settings and system status."},
 			{Name: "settings:write", Description: "Change the runtime settings; also allows signing in with a password when it is turned off."},
 		},
 		Grants: map[string][]string{"admin": {"settings:read"}, "operator": {"settings:read"}, "monitor": {"settings:read"}},

@@ -15,6 +15,7 @@ import (
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -90,7 +91,7 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	client, ns := d.client, d.namespace
 	cfg := d.settings()
 	if cfg.Sidecar.Image == "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the worker's settings"), nil
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
 	}
 	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, VolumeName(spec.CloneOf), metav1.GetOptions{}); apierrors.IsNotFound(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
@@ -106,7 +107,7 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 		if err != nil {
 			return nil, err
 		}
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying from volume "+spec.CloneOf), nil
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying data from source volume"), nil
 	}
 	if err != nil {
 		return nil, err
@@ -123,7 +124,8 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	case slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
 		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
 	}):
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "copying from volume "+spec.CloneOf+" failed; delete the clone and try again"), nil
+		logging.For("kubernetes").WarnContext(ctx, "volume clone job failed", "volume", spec.Id, "source", spec.CloneOf, "job", job.Name)
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, "copying data from source volume failed; delete the clone and try again"), nil
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying from volume "+spec.CloneOf), nil
+	return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying data from source volume"), nil
 }

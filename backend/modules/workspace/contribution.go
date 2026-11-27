@@ -270,7 +270,7 @@ func (s *Workspaces) admitted(ctx context.Context, tx *db.Tx, a *Admission, aske
 	active := s.active()
 	for key := range asked {
 		if !slices.ContainsFunc(active, func(c Contribution) bool { return c.extension != nil && c.extension.key == key }) {
-			return apierr.Invalid("extensions.%s: no plugin that is on takes it", key)
+			return apierr.Invalid("feature %q is not enabled", key)
 		}
 	}
 	for _, c := range active {

@@ -102,9 +102,9 @@ var notices = []notice.Kind{
 			return told(ctx, q, e, "worker")
 		},
 		Texts: map[string]notice.Text{
-			"en": {Subject: "Your workspace {name} cannot be reached", Body: "Your workspace {name} cannot be reached: its worker {worker} has not been heard from for a few minutes. It is not charged meanwhile, and is found again on its own once the worker is back."},
-			"zh": {Subject: "工作空间 {name} 无法访问", Body: "你的工作空间 {name} 无法访问：它所在的工作节点 {worker} 已有几分钟没有响应。在此期间不会计费，工作节点恢复后它会自动恢复。"},
-			"fr": {Subject: "Votre espace de travail {name} est injoignable", Body: "Votre espace de travail {name} est injoignable : son worker {worker} ne donne plus de nouvelles depuis quelques minutes. Il n'est pas facturé entre-temps, et revient de lui-même quand le worker est de retour."},
+			"en": {Subject: "Your workspace {name} cannot be reached", Body: "Your workspace {name} cannot be reached because its compute environment is temporarily unresponsive. It is not charged meanwhile, and will recover automatically once service returns."},
+			"zh": {Subject: "工作空间 {name} 无法访问", Body: "你的工作空间 {name} 暂时无法访问：其所在的计算环境已失去响应。在此期间不会计费，恢复后它会自动重新连接。"},
+			"fr": {Subject: "Votre espace de travail {name} est injoignable", Body: "Votre espace de travail {name} est temporairement injoignable car son environnement de calcul ne répond plus. Il n'est pas facturé entre-temps et reviendra automatiquement."},
 		}},
 	{Name: "workspace.unschedulable", Email: true, On: "workspace.stop",
 		Tell: func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
@@ -114,9 +114,9 @@ var notices = []notice.Kind{
 			return told(ctx, q, e, "message")
 		},
 		Texts: map[string]notice.Text{
-			"en": {Subject: "Your workspace {name} was stopped: it did not start", Body: "Your workspace {name} was stopped because it did not start in time, and no longer holds its team's quota. Its worker said: {message}. Start it again later, or ask for less."},
-			"zh": {Subject: "工作空间 {name} 已停止：未能启动", Body: "你的工作空间 {name} 未能在规定时间内启动，已被停止，不再占用团队配额。工作节点给出的原因：{message}。请稍后重新启动，或者申请更少的资源。"},
-			"fr": {Subject: "Votre espace de travail {name} a été arrêté : il n'a pas démarré", Body: "Votre espace de travail {name} a été arrêté car il n'a pas démarré à temps, et ne retient plus le quota de son équipe. Son worker a dit : {message}. Redémarrez-le plus tard, ou demandez moins."},
+			"en": {Subject: "Your workspace {name} was stopped: it did not start", Body: "Your workspace {name} was stopped because it did not start in time, and no longer holds its team's quota. Reason: {message}. Start it again later, or ask for less."},
+			"zh": {Subject: "工作空间 {name} 已停止：未能启动", Body: "你的工作空间 {name} 未能在规定时间内启动，已被停止，不再占用团队配额。原因：{message}。请稍后重新启动，或者申请更少的资源。"},
+			"fr": {Subject: "Votre espace de travail {name} a été arrêté : il n'a pas démarré", Body: "Votre espace de travail {name} a été arrêté car il n'a pas démarré à temps, et ne retient plus le quota de son équipe. Raison : {message}. Redémarrez-le plus tard, ou demandez moins."},
 		}},
 	{Name: "workspace.revision_required", On: "workspace.require_revision",
 		Tell: func(ctx context.Context, q db.DBTX, e events.Event) (*notice.Notice, error) {
@@ -133,8 +133,8 @@ var notices = []notice.Kind{
 		"fr": {Subject: "Votre espace de travail {name} n'a pas démarré", Body: "Votre espace de travail {name} n'a pas démarré : {message}"},
 	}},
 	{Name: "workspace.worker_drain", Email: true, On: "workspace.stop", Tell: stopped(ReasonWorkerDrain), Texts: map[string]notice.Text{
-		"en": {Subject: "Your workspace {name} was stopped for worker maintenance", Body: "Your workspace {name} was stopped because its worker is being drained for maintenance. Its volumes are being archived."},
-		"zh": {Subject: "工作空间 {name} 因工作节点维护已停止", Body: "你的工作空间 {name} 因所在工作节点正在排空维护而被停止，其存储卷正在归档。"},
-		"fr": {Subject: "Votre espace de travail {name} a été arrêté pour maintenance", Body: "Votre espace de travail {name} a été arrêté car son worker est en cours de vidange pour maintenance. Ses volumes sont en cours d'archivage."},
+		"en": {Subject: "Your workspace {name} was stopped for maintenance", Body: "Your workspace {name} was stopped for system maintenance. Its volumes are being archived."},
+		"zh": {Subject: "工作空间 {name} 因系统维护已停止", Body: "你的工作空间 {name} 因系统维护而被停止，其存储卷正在自动归档。"},
+		"fr": {Subject: "Votre espace de travail {name} a été arrêté pour maintenance", Body: "Votre espace de travail {name} a été arrêté pour maintenance système. Ses volumes sont en cours d'archivage."},
 	}},
 }

@@ -235,7 +235,8 @@ func (c *Canvas) refreshToken(ctx context.Context, user uuid.UUID, p store.Canva
 		if latest, latestAccess, readErr := c.readToken(ctx, user, p); readErr == nil && tokenFresh(latest) {
 			return latestAccess, nil
 		}
-		return "", apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s again: %v", p.Title, err)
+		logging.For("canvas").WarnContext(ctx, "refreshing LMS token failed", "user", user, "platform", p.ID, "error", err)
+		return "", apierr.Conflict("lms_unauthorized", "allow the platform to read your files on %s again", p.Title)
 	}
 
 	var savedAccess string

@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +28,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
@@ -232,7 +235,10 @@ var (
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-var shared = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	shared       = netip.MustParsePrefix("100.64.0.0/10")
+	errNotPublic = errors.New("the webhook host is not a public address")
+)
 
 // publicOnly refuses to connect anywhere but a public address, checked once
 // the name is resolved, so that a name that resolves inside is refused too.
@@ -247,9 +253,45 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 	}
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || shared.Contains(ip) {
-		return fmt.Errorf("%s is not a public address", ip)
+		return errNotPublic
 	}
 	return nil
+}
+
+// sanitizeWebhookTransport maps raw dial, DNS and TLS errors to clean messages
+// without echoing internal IP addresses or DNS server addresses.
+func sanitizeWebhookTransport(err error) error {
+	if errors.Is(err, errNotPublic) {
+		return errNotPublic
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("the webhook timed out")
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return errors.New("the webhook timed out")
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return errors.New("could not resolve the webhook host")
+	}
+	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
+		return errors.New("webhook TLS verification failed")
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return errors.New("webhook TLS verification failed")
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return errors.New("webhook TLS verification failed")
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return errors.New("webhook TLS verification failed")
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return errors.New("webhook TLS verification failed")
+	}
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return errors.New("could not connect to the webhook host")
+	}
+	return errors.New("could not reach the webhook host")
 }
 
 // post calls a webhook.
@@ -264,7 +306,10 @@ func post(ctx context.Context, client *http.Client, target, format, secret strin
 			// Its message repeats the URL, which may hold a token.
 			err = u.Err
 		}
-		return err
+		if !errors.Is(err, errNotPublic) {
+			logging.For("notification").WarnContext(ctx, "webhook delivery failed", "error", err)
+		}
+		return sanitizeWebhookTransport(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	return answered(format, response)

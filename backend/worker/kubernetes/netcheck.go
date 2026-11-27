@@ -1,7 +1,6 @@
 package kubernetes
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +20,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -61,11 +61,12 @@ func (d *Driver) CheckNetwork(ctx context.Context) *workerv1.NetworkPolicyCheck 
 func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 	cfg := d.settings()
 	if cfg.Sidecar.Image == "" {
-		return "", errors.New("the worker's settings have not arrived")
+		return "", errors.New("worker configuration is not ready yet")
 	}
 	client, ns, name := d.client, d.namespace, checker()
 	if err := d.abandoned(ctx); err != nil {
-		return "", err
+		logging.For("kubernetes").WarnContext(ctx, "cleaning up stale network isolation probes failed", "namespace", ns, "error", err)
+		return "", errors.New("network isolation probe could not be started")
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -74,7 +75,8 @@ func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 		_ = client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})
 	}()
 	if _, err := client.AppsV1().Deployments(ns).Apply(ctx, checkDeployment(name, ns, cfg, d.checkLabels(name)), applyOptions); err != nil {
-		return "", err
+		logging.For("kubernetes").WarnContext(ctx, "applying network isolation probe failed", "namespace", ns, "name", name, "error", err)
+		return "", errors.New("network isolation probe could not be started")
 	}
 	address, err := d.checkPod(ctx, name)
 	if err != nil {
@@ -82,19 +84,24 @@ func (d *Driver) checkNetwork(ctx context.Context) (string, error) {
 	}
 	answers := func() bool { return d.dial(ctx, address) == nil }
 	if !d.within(ctx, checkWaits.answer, answers) {
-		return "", cmp.Or(ctx.Err(), fmt.Errorf("the agent does not reach pods of the namespace %s", ns))
+		if ctx.Err() != nil {
+			return "", errors.New("network isolation check was interrupted")
+		}
+		logging.For("kubernetes").WarnContext(ctx, "network isolation probe could not be reached", "namespace", ns, "address", address)
+		return "", errors.New("network isolation probe could not be reached")
 	}
 	isolated := networkingv1ac.NetworkPolicy(name, ns).WithLabels(d.checkLabels(name)).
 		WithSpec(networkingv1ac.NetworkPolicySpec().
 			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{checkLabel: name})).
 			WithPolicyTypes(networkingv1.PolicyTypeIngress))
 	if _, err := client.NetworkingV1().NetworkPolicies(ns).Apply(ctx, isolated, applyOptions); err != nil {
-		return "", err
+		logging.For("kubernetes").WarnContext(ctx, "applying network isolation test policy failed", "namespace", ns, "name", name, "error", err)
+		return "", errors.New("network isolation policy could not be applied")
 	}
 	cut := d.within(ctx, checkWaits.cut, func() bool { return !answers() })
 	switch {
 	case ctx.Err() != nil:
-		return "", ctx.Err()
+		return "", errors.New("network isolation check was interrupted")
 	case cut:
 		return worker.NetworkEnforced, nil
 	}
@@ -177,7 +184,8 @@ func (d *Driver) checkPod(ctx context.Context, name string) (string, error) {
 	for {
 		pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: checkLabel + "=" + name})
 		if err != nil {
-			return "", err
+			logging.For("kubernetes").WarnContext(ctx, "listing network isolation probe pods failed", "namespace", d.namespace, "error", err)
+			return "", errors.New("network isolation probe failed")
 		}
 		for i := range pods.Items {
 			pod := &pods.Items[i]
@@ -185,15 +193,19 @@ func (d *Driver) checkPod(ctx context.Context, name string) (string, error) {
 				return net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.ProbePort)), nil
 			}
 			if seen := PodState(pod); seen != nil && seen.Phase == workerv1.Phase_PHASE_FAILED {
-				return "", fmt.Errorf("the check's pod fails: %s", seen.Message)
+				container, reason, detail, _ := podFailureDetail(pod)
+				logging.For("kubernetes").WarnContext(ctx, "network isolation probe pod failed",
+					"namespace", d.namespace, "pod", pod.Name, "container", container, "reason", reason, "detail", detail)
+				return "", fmt.Errorf("network isolation probe failed: %s", seen.Message)
 			}
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("the check's pod was not ready within %s", checkWaits.pod)
+			logging.For("kubernetes").WarnContext(ctx, "network isolation probe timed out", "namespace", d.namespace, "name", name, "timeout", checkWaits.pod)
+			return "", errors.New("network isolation probe timed out")
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", errors.New("network isolation check was interrupted")
 		case <-time.After(checkWaits.each):
 		}
 	}

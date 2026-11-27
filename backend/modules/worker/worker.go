@@ -473,7 +473,10 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 		return cfg, err
 	}
 	if unmet := need.unmet(cfg); unmet != "" {
-		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not offered by the worker", unmet)
+		if unmet == worker.AcceleratorConflict {
+			return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
+		}
+		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not available in this environment", unmet)
 	}
 	if len(need.Features) > 0 {
 		agentFeatures, err := store.New(q).WorkerAgentFeatures(ctx, id)
@@ -484,7 +487,7 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 			for _, f := range need.Features {
 				if !slices.Contains(agentFeatures.Features, f.String()) {
 					return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_outdated",
-						"the worker's agents do not have %s; upgrade them", f.String())
+						"this compute environment needs an update to support the requested feature")
 				}
 			}
 		}
@@ -544,7 +547,7 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			continue
 		}
 		if lacks := need.lacks(features, row.Worker.ID); lacks != "" {
-			unmet = cmp.Or(unmet, "agents that have "+lacks)
+			unmet = cmp.Or(unmet, "the required capability")
 			continue
 		}
 		inv, err := InventoryOf(row.Worker.Inventory)
@@ -581,10 +584,13 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 	}
 	if len(candidates) == 0 {
 		if unmet == "" {
-			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no worker takes new workspaces")
+			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no compute environment is available for new workspaces")
+		}
+		if unmet == worker.AcceleratorConflict {
+			return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
 		}
 		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
-			"no worker offers %s", unmet)
+			"no available environment offers %s", unmet)
 	}
 	best := slices.MinFunc(candidates, func(a, b candidate) int {
 		if a.online != b.online {

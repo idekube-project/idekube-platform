@@ -76,15 +76,15 @@ func (e RemoteError) Permanent() bool {
 func (e RemoteError) Public() (code, message string) {
 	switch e.Code {
 	case workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED:
-		return "worker_outdated", "the worker's agent is of a release that does not know this"
+		return "worker_outdated", "this compute environment needs an update to support this feature; contact an administrator"
 	case workerv1.ErrorCode_ERROR_CODE_TIMEOUT, workerv1.ErrorCode_ERROR_CODE_BUSY:
 		return slow{}.Public()
 	case workerv1.ErrorCode_ERROR_CODE_MAINTENANCE:
-		return "worker_maintenance", "the worker is in maintenance; it is tried again once it is resumed"
+		return "worker_maintenance", "the compute environment is undergoing maintenance; it will be retried automatically once resumed"
 	case workerv1.ErrorCode_ERROR_CODE_TOO_LARGE:
-		return "worker_message_too_large", "what was to go to or from the worker is too large to send"
+		return "worker_message_too_large", "this configuration is too large to apply; contact an administrator"
 	}
-	return "worker_error", "the worker could not do it"
+	return "worker_error", "the operation could not be completed; it will be retried automatically"
 }
 
 // Invalid marks the error of a request that cannot be served as it stands.
@@ -118,7 +118,7 @@ type closed struct{}
 
 func (closed) Error() string { return "the link is closed" }
 func (closed) Public() (code, message string) {
-	return "worker_unreachable", "the link to the worker closed; it is tried again"
+	return "worker_unreachable", "the compute service is temporarily unreachable; it will be retried automatically"
 }
 
 // slow is a call the peer did not answer in time while the link stayed up:
@@ -128,7 +128,7 @@ type slow struct{ cause error }
 func (s slow) Error() string { return "the agent did not answer in time" }
 func (s slow) Unwrap() error { return s.cause }
 func (slow) Public() (code, message string) {
-	return "worker_slow", "the worker did not answer in time; it is tried again"
+	return "worker_slow", "the system is responding slowly; it will be retried automatically"
 }
 
 type Conn struct {

@@ -12,6 +12,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -173,7 +174,8 @@ func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Ag
 	given := spec.Network
 	if agent.Namespace == "" || len(agent.Labels) == 0 {
 		if given != nil {
-			return nil, Unoffered{What: "a network policy (the agent was not told the labels of its pods)"}
+			logging.For("kubernetes").Warn("cannot build network policy: agent namespace or pod labels not configured", "workspace", spec.Id)
+			return nil, Unoffered{What: "network isolation"}
 		}
 		return nil, nil
 	}

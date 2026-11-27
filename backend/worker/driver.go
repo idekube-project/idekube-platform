@@ -64,7 +64,7 @@ type unreachable struct{}
 
 func (unreachable) Error() string { return "the worker is not connected to this replica" }
 func (unreachable) Public() (code, message string) {
-	return "worker_unreachable", "the worker is not connected; it is tried again once it is"
+	return "worker_unreachable", "the compute service is temporarily unreachable; it will be retried automatically"
 }
 
 // ErrOutdated is returned for a kind of resource no agent of the worker
@@ -84,7 +84,7 @@ func (o outdated) Error() string {
 func (outdated) Permanent() bool      { return true }
 func (outdated) Is(target error) bool { _, ok := target.(outdated); return ok }
 func (outdated) Public() (code, message string) {
-	return "worker_outdated", "the worker's agent is of a release that does not know this"
+	return "worker_outdated", "this compute environment needs an update to support this feature; contact an administrator"
 }
 
 type attached struct {
@@ -107,7 +107,7 @@ type maintenance struct{}
 
 func (maintenance) Error() string { return "the worker is in maintenance" }
 func (maintenance) Public() (code, message string) {
-	return "worker_maintenance", "the worker is in maintenance; it is tried again once it is resumed"
+	return "worker_maintenance", "the compute environment is undergoing maintenance; it will be retried automatically once resumed"
 }
 
 // Registry holds the drivers of the workers this replica reaches, one per

@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -252,8 +253,9 @@ func (o *Store) finish(ctx context.Context, s Settings, probe bool, err error) e
 		return err
 	}
 	if isUnreachable(err) {
+		logging.For("objectstore").WarnContext(ctx, "object storage unreachable", "bucket", s.Bucket, "error", err)
 		open := o.recordFailure(s, probe)
-		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "bucket %s: %v", s.Bucket, err)
+		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "object storage is temporarily unreachable")
 		if open {
 			apiErr.RetryAfter = max(1, int(o.cooldown/time.Second))
 		}
@@ -420,8 +422,9 @@ func (o *Store) Check(ctx context.Context) error {
 		if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
 			return err
 		}
+		logging.For("objectstore").WarnContext(ctx, "object storage check failed", "bucket", s.Bucket, "error", err)
 		open := o.recordFailure(s, false)
-		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "bucket %s: %v", s.Bucket, err)
+		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "object storage is temporarily unreachable")
 		if open {
 			apiErr.RetryAfter = max(1, int(o.cooldown/time.Second))
 		}

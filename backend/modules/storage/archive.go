@@ -18,6 +18,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -128,7 +129,7 @@ func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconci
 			v.requested(tx)
 			return nil
 		})
-		return reconcile.Outcome{Phase: archiving, Message: "removing its claim", Requeue: reconcile.Retry}, err
+		return reconcile.Outcome{Phase: archiving, Message: "releasing active storage", Requeue: reconcile.Retry}, err
 	default:
 		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
 			if err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID}); err != nil {
@@ -222,7 +223,7 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	case volume.WorkerID != nil:
 		target = *volume.WorkerID
 	default:
-		return volume, apierr.Invalid("worker_id is required to restore an archived volume that has no worker")
+		return volume, apierr.Invalid("select a location to restore this archived volume")
 	}
 	needs := workers.Need{VolumeClass: volume.Class, Volume: true, Features: []worker.Feature{worker.VolumeTransfers}}
 	var (
@@ -240,11 +241,11 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	class, ok := cfg.VolumeClass(volume.Class)
 	if !ok {
 		return volume, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
-			"volume class %q is not offered by the worker", volume.Class)
+			"volume class %q is not available in this environment", volume.Class)
 	}
 	if class.Shared != volume.Shared {
 		return volume, apierr.New(http.StatusUnprocessableEntity, "volume_class_incompatible",
-			"volume class %q on the target worker has a different sharing mode than the volume", volume.Class)
+			"volume class %q on the target location has a different sharing mode than the volume", volume.Class)
 	}
 	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
 	if err != nil {
@@ -454,10 +455,12 @@ func (v *Volumes) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (wor
 				if conflict, ok := errors.AsType[*apierr.Error](err); ok && conflict.Status == http.StatusConflict {
 					continue
 				}
-				if v.d.Errors.Classify(err).Permanent {
+				classified := v.d.Errors.Classify(err)
+				if classified.Permanent {
+					logging.For("storage").WarnContext(ctx, "volume archive blocked during worker drain", "worker", workerID, "volume", id, "error", err)
 					return workers.DrainResult{
 						Remaining: int64(len(ids)),
-						Blocked:   err.Error(),
+						Blocked:   classified.Message,
 					}, nil
 				}
 				return workers.DrainResult{}, err

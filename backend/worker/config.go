@@ -137,6 +137,10 @@ type AcceleratorPlan struct {
 	Tolerations  []Toleration
 }
 
+// AcceleratorConflict is reported when two requested accelerator classes cannot
+// be scheduled together on a single workspace.
+const AcceleratorConflict = "selected accelerator classes cannot be combined on one workspace"
+
 // ResolveAccelerators checks that every named class is offered and that their
 // node selectors and runtime classes do not conflict. It returns an empty
 // problem string when the combination is valid.
@@ -151,15 +155,14 @@ func (c Config) ResolveAccelerators(runtime string, classes []string) (Accelerat
 		}
 		if runtime == "" && class.RuntimeClass != "" {
 			if chosenRuntime != "" && chosenRuntime != class.RuntimeClass {
-				return AcceleratorPlan{}, fmt.Sprintf("compatible runtime for accelerator classes (%q vs %q)",
-					chosenRuntime, class.RuntimeClass)
+				return AcceleratorPlan{}, AcceleratorConflict
 			}
 			chosenRuntime = class.RuntimeClass
 		}
 		for _, k := range slices.Sorted(maps.Keys(class.NodeSelector)) {
 			v := class.NodeSelector[k]
 			if prev, exists := classSelector[k]; exists && prev != v {
-				return AcceleratorPlan{}, fmt.Sprintf("compatible node selector for key %q (%q vs %q)", k, prev, v)
+				return AcceleratorPlan{}, AcceleratorConflict
 			}
 			classSelector[k] = v
 		}

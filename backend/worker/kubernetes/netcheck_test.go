@@ -75,13 +75,13 @@ func TestACheckThatCannotTellSaysWhy(t *testing.T) {
 		pod  *corev1.Pod
 		want string
 	}{
-		"unreachable": {readyPod(ready), "does not reach pods"},
-		"never ready": {readyPod(), "not ready within"},
+		"unreachable": {readyPod(ready), "network isolation probe could not be reached"},
+		"never ready": {readyPod(), "network isolation probe timed out"},
 		"failing": {func() *corev1.Pod {
 			p := readyPod()
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "denied"}}}}
 			return p
-		}(), "ImagePullBackOff: denied"},
+		}(), "network isolation probe failed: failed to pull container image"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := checking(t, c.pod, func(bool) bool { return false })

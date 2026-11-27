@@ -42,9 +42,9 @@ func told(reason string) func(context.Context, db.DBTX, events.Event) (*notice.N
 
 var notices = []notice.Kind{
 	{Name: "cluster.unschedulable", Email: true, On: "cluster.unschedulable", Tell: told(""), Texts: map[string]notice.Text{
-		"en": {Subject: "Your cluster {name} was stopped: no room for it", Body: "Your cluster {name} was stopped because its worker had no room for every node in time. Start it again later, or make it smaller."},
-		"zh": {Subject: "集群 {name} 已停止：资源不足", Body: "你的集群 {name} 已被停止，因为工作节点未能及时容纳它的全部节点。请稍后重新启动，或者减少节点数。"},
-		"fr": {Subject: "Votre grappe {name} a été arrêtée : pas de place", Body: "Votre grappe {name} a été arrêtée car son worker n'a pas eu la place pour tous ses nœuds à temps. Redémarrez-la plus tard, ou réduisez-la."},
+		"en": {Subject: "Your cluster {name} was stopped: no room for it", Body: "Your cluster {name} was stopped because not enough capacity was available for all nodes in time. Start it again later, or make it smaller."},
+		"zh": {Subject: "集群 {name} 已停止：资源不足", Body: "你的集群 {name} 已被停止，因为当前未能及时获得足够资源容纳全部节点。请稍后重新启动，或者减少节点数。"},
+		"fr": {Subject: "Votre grappe {name} a été arrêtée : pas de place", Body: "Votre grappe {name} a été arrêtée faute de capacité disponible pour tous ses nœuds à temps. Redémarrez-la plus tard, ou réduisez-la."},
 	}},
 	{Name: "cluster.idle", On: "cluster.stop", Tell: told(reasonIdle), Texts: map[string]notice.Text{
 		"en": {Subject: "Your cluster {name} was stopped", Body: "Your cluster {name} was stopped because nobody used any of its nodes for a while. Start it again whenever you need it."},

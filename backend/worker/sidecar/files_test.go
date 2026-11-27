@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -85,9 +86,34 @@ func TestOnlyWhatComesThroughTheGatewayIsServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("got %d", response.StatusCode)
+	}
+	if strings.Contains(string(raw), "gateway") || !strings.Contains(string(raw), "access denied") {
+		t.Fatalf("unexpected forbidden body: %q", string(raw))
+	}
+}
+
+func TestRefusedSanitizesFilesystemErrors(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{os.ErrNotExist, "no such file or folder"},
+		{os.ErrPermission, "permission denied"},
+		{syscall.EROFS, "the volume is mounted read-only"},
+		{syscall.EISDIR, "target is a folder"},
+		{syscall.ENOTEMPTY, "folder is not empty"},
+		{syscall.ENOSPC, "not enough disk space"},
+		{errors.New("openat2 /var/lib/kubelet/secret: invalid argument"), "file operation failed"},
+	}
+	for _, tc := range cases {
+		got := refused(tc.err).Error()
+		if got != tc.want {
+			t.Errorf("refused(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
 

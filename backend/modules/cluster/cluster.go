@@ -69,7 +69,7 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 				if asked == nil {
 					return nil
 				}
-				return apierr.Invalid("extensions.%s: clusters are created as such, at /v1/clusters", Name)
+				return apierr.Invalid("clusters must be created from the Clusters page")
 			},
 			Output: c.nodesOf,
 		}))

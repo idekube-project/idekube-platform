@@ -766,8 +766,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 				return volume, err
 			}
 			if !grows {
-				return volume, apierr.Conflict("volume_fixed_size",
-					"the storage class %s of the worker's cluster does not let volumes of class '%s' grow", class.StorageClass, volume.Class)
+				return volume, apierr.Conflict("volume_fixed_size", "volumes of class '%s' cannot grow", volume.Class)
 			}
 		}
 		locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
@@ -879,7 +878,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 			return reconcile.Outcome{}, err
 		}
 		if seen.Phase != workerv1.Phase_PHASE_ABSENT {
-			return reconcile.Outcome{Phase: archiving, Message: "removing its claim", Requeue: reconcile.Retry}, nil
+			return reconcile.Outcome{Phase: archiving, Message: "releasing active storage", Requeue: reconcile.Retry}, nil
 		}
 		return reconcile.Outcome{Phase: archived}, nil
 	}

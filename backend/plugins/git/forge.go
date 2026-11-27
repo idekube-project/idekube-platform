@@ -60,7 +60,7 @@ func (g *Git) provider(name string) (Provider, bool) {
 
 var (
 	errURLUserinfo   = errors.New("URL must not contain credentials (user:password@)")
-	errInsecureURL   = errors.New("plain http:// URLs are disabled; use https:// or enable git.allow_insecure_http")
+	errInsecureURL   = errors.New("plain http:// URLs are not allowed; use https://")
 	errInvalidURL    = errors.New("not a valid https:// Git URL")
 	errEmptyRepoPath = errors.New("repository URL must include a repository path")
 )

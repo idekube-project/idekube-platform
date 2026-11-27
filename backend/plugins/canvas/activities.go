@@ -633,11 +633,24 @@ func (c *Canvas) snapshot(ctx context.Context, job *jobs.Job) error {
 	}
 	err = c.take(ctx, a)
 	if err != nil {
-		if recorded := q.BundleFailed(ctx, store.BundleFailedParams{ID: a.ID, StatusMessage: err.Error()}); recorded != nil {
+		logging.For("canvas").WarnContext(ctx, "packaging activity files failed", "activity", a.ID, "error", err)
+		if recorded := q.BundleFailed(ctx, store.BundleFailedParams{ID: a.ID, StatusMessage: c.activityErrorMessage(err)}); recorded != nil {
 			return recorded
 		}
 	}
 	return err
+}
+
+func (c *Canvas) activityErrorMessage(err error) string {
+	errs := c.d.Errors
+	if errs == nil {
+		errs = apierr.NewErrors()
+	}
+	failure := errs.Classify(err)
+	if failure.Fault || failure.Code == "object_storage_unset" || failure.Code == "object_storage_unreachable" {
+		return "failed to package course files; contact an administrator"
+	}
+	return failure.Message
 }
 
 func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
@@ -662,12 +675,12 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		total += f.Size
 	}
 	if total > limit {
-		return apierr.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", total>>20, limit>>20))
+		return apierr.Invalid("the selected course files exceed the %d MiB limit", limit>>20)
 	}
 	token := ""
 	if len(chosen) > 0 {
 		if a.CreatedBy == nil {
-			return apierr.Permanent(fmt.Errorf("the teacher who placed it is gone; place it again"))
+			return apierr.Invalid("the instructor who created this activity is no longer available; recreate the activity")
 		}
 		if token, err = c.token(ctx, *a.CreatedBy, p); err != nil {
 			return err
@@ -717,7 +730,7 @@ func pack(ctx context.Context, p store.CanvasPlatform, token string, chosen []Fi
 		actualTotal += size
 		if actualTotal > maxBytes {
 			_ = body.Close()
-			return apierr.Permanent(fmt.Errorf("the files add up to %d MiB, more than %d MiB", actualTotal>>20, maxBytes>>20))
+			return apierr.Invalid("the selected course files exceed the %d MiB limit", maxBytes>>20)
 		}
 		err = archive.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: size, ModTime: time.Now()})
 		if err == nil {

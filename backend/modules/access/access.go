@@ -482,7 +482,7 @@ func (a *Access) routes(r *api.API) {
 			}
 			base := workspace.URL(ws.Workspace.ID, ws.Worker)
 			if base == nil {
-				return nil, apierr.BadRequest("workspace_domain_unset", "the workspace's worker serves no domain")
+				return nil, apierr.BadRequest("workspace_domain_unset", "no workspace domain is configured")
 			}
 			expires := time.Now().Add(tokenTTL)
 			return api.Reply(WorkspaceToken{
@@ -498,7 +498,7 @@ func (a *Access) openURL(actor *authz.Principal, ws workspace.Workspace, path st
 	w := ws.Workspace
 	base := workspace.URL(w.ID, ws.Worker)
 	if base == nil {
-		return "", apierr.BadRequest("workspace_domain_unset", "the workspace's worker serves no domain")
+		return "", apierr.BadRequest("workspace_domain_unset", "no workspace domain is configured")
 	}
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		path = "/"

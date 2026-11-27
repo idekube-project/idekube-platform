@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
@@ -232,7 +233,8 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		_, err = client.NetworkingV1().NetworkPolicies(ns).Apply(ctx, objects.NetworkPolicy, applyOptions)
 	}
 	if rejected(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace network policy", "workspace", spec.Id, "error", err)
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, "network isolation rules could not be applied; contact an administrator"), nil
 	}
 	if err != nil {
 		return nil, err
@@ -259,7 +261,8 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 			}
 			if _, err := client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions); err != nil {
 				if rejected(err) {
-					return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+					logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace secret", "workspace", spec.Id, "error", err)
+					return worker.Seen(workerv1.Phase_PHASE_FAILED, "workspace configuration was rejected; contact an administrator"), nil
 				}
 				return nil, err
 			}
@@ -267,10 +270,11 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	set, err := d.run(ctx, spec.Id, objects.StatefulSet, annotations[GenerationAnnotation])
 	if rejected(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace", "workspace", spec.Id, "error", err)
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, "workspace configuration was rejected; contact an administrator"), nil
 	}
 	if err != nil || set == nil {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "the previous pod is ending"), err
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the previous instance to stop"), err
 	}
 	if objects.Secret != nil {
 		needsOwnerRef := !keepExistingSecret && (current == nil || current.UID != set.UID)
@@ -302,7 +306,17 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	return workspaceState(set, pods), nil
+	obs := workspaceState(set, pods)
+	if obs.Phase == workerv1.Phase_PHASE_FAILED {
+		for _, pod := range pods {
+			if container, reason, detail, ok := podFailureDetail(pod); ok {
+				logging.For("kubernetes").WarnContext(ctx, "workspace pod failed to start",
+					"workspace", spec.Id, "pod", pod.Name, "container", container, "reason", reason, "detail", detail)
+				break
+			}
+		}
+	}
+	return obs, nil
 }
 
 // run brings a workspace's StatefulSet to desired, never with two pods at
@@ -400,25 +414,50 @@ func (d *Driver) pods(ctx context.Context, id string) ([]*corev1.Pod, error) {
 	return pods, nil
 }
 
+// podFailureDetail returns the raw container name, reason, and message for the
+// first fatally waiting container in pod, for agent-side diagnostic logging.
+func podFailureDetail(pod *corev1.Pod) (container, reason, detail string, ok bool) {
+	for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if waiting := c.State.Waiting; waiting != nil && fatal[waiting.Reason] {
+			return c.Name, waiting.Reason, waiting.Message, true
+		}
+	}
+	return "", "", "", false
+}
+
 // PodState explains why a pod is not running, when the reason is worth
 // reporting. Its init containers count, the sidecar among them: one that
 // cannot start keeps the workspace from starting.
 func PodState(pod *corev1.Pod) *workerv1.Observation {
-	for _, container := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-		if waiting := container.State.Waiting; waiting != nil && fatal[waiting.Reason] {
-			return worker.Seen(workerv1.Phase_PHASE_FAILED, waiting.Reason+": "+waiting.Message)
-		}
+	if container, reason, _, ok := podFailureDetail(pod); ok {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, containerFailureMessage(container, reason))
 	}
 	for _, condition := range pod.Status.Conditions {
 		switch {
 		case condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse:
 		case condition.Reason == corev1.PodReasonSchedulingGated:
 			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the other members of its group")
+		case condition.Reason == corev1.PodReasonUnschedulable:
+			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for compute capacity")
 		default:
-			return worker.Seen(workerv1.Phase_PHASE_PENDING, condition.Reason+": "+condition.Message)
+			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting to be scheduled")
 		}
 	}
 	return nil
+}
+
+func containerFailureMessage(container, reason string) string {
+	if container == sidecarDir {
+		return "workspace service failed to start; contact an administrator"
+	}
+	switch reason {
+	case "ImagePullBackOff", "ErrImagePull", "InvalidImageName":
+		return "failed to pull container image"
+	case "CrashLoopBackOff":
+		return "workspace exited unexpectedly and is restarting"
+	default:
+		return "workspace failed to start; contact an administrator"
+	}
 }
 
 func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Observation, error) {
@@ -473,7 +512,7 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	if !found && spec.Existing {
 		// Made again, it would hold nothing, and the data would be lost
 		// without a word.
-		return worker.Seen(workerv1.Phase_PHASE_ABSENT, "the volume's claim is gone from the cluster, and its data with it"), nil
+		return worker.Seen(workerv1.Phase_PHASE_ABSENT, "the volume is missing from underlying storage, and its data was lost"), nil
 	}
 	desired, err := BuildVolume(spec, d.settings(), ns, d.agent.Owned())
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
@@ -486,8 +525,13 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	}
 	claim, err := claims.Apply(ctx, desired, applyOptions)
 	if rejected(err) {
+		logging.For("kubernetes").WarnContext(ctx, "cluster rejected volume", "volume", spec.Id, "error", err)
 		// What it holds stays as it was, e.g. a grow its storage refuses.
-		failed := worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error())
+		msg := "volume configuration was rejected; contact an administrator"
+		if isExpansionRejection(found, live, spec.SizeMb, err) {
+			msg = "volume storage does not allow expansion"
+		}
+		failed := worker.Seen(workerv1.Phase_PHASE_FAILED, msg)
 		if found {
 			failed.CapacityMb = capacityOf(live)
 		}
@@ -527,6 +571,22 @@ func (d *Driver) liveClaim(ctx context.Context, id string, existing bool) (*core
 		return nil, nil
 	}
 	return claim, err
+}
+
+// isExpansionRejection reports whether a rejected PVC apply was attempting to
+// expand an existing claim.
+func isExpansionRejection(found bool, live *corev1.PersistentVolumeClaim, sizeMB uint64, err error) bool {
+	if !found {
+		return false
+	}
+	if sizeMB > requestedOf(live) {
+		return true
+	}
+	if held := capacityOf(live); held > 0 && sizeMB > held {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "expansion") || strings.Contains(lower, "resize")
 }
 
 // requestedOf is what a claim asks to hold, in MiB.

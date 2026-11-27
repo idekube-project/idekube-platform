@@ -308,7 +308,7 @@ func allowed[P set[P]](decisions []decision[P]) ([]cell[P], error) {
 				for _, c := range fresh {
 					left = append(left, c.minus(taken)...)
 					if len(out)+len(left) > maxCompiledCells {
-						return nil, apierr.Invalid("network rules exceed maximum compiled complexity (%d cells)", maxCompiledCells)
+						return nil, apierr.Invalid("too many overlapping network rules; simplify them and try again")
 					}
 				}
 				fresh = left
@@ -317,7 +317,7 @@ func allowed[P set[P]](decisions []decision[P]) ([]cell[P], error) {
 				}
 			}
 			if len(out)+len(fresh) > maxCompiledCells {
-				return nil, apierr.Invalid("network rules exceed maximum compiled complexity (%d cells)", maxCompiledCells)
+				return nil, apierr.Invalid("too many overlapping network rules; simplify them and try again")
 			}
 			out = append(out, fresh...)
 		}

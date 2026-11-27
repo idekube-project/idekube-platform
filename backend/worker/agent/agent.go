@@ -223,17 +223,17 @@ func (a *Agent) Ready() error {
 	// control plane refuses: a rollout then waits for it rather than
 	// replacing the agents that work.
 	if a.stranded() {
-		return errors.New("the agent has no link to the control plane, which another agent of the worker has")
+		return errors.New("standby (another agent holds the active connection)")
 	}
 	if w, ok := a.Cluster.(interface{ Watched() bool }); ok {
 		if !w.Watched() {
-			return errors.New("the cluster is not watched yet")
+			return errors.New("cluster state is still syncing")
 		}
 	} else if _, err := a.Cluster.Routes(); err != nil {
-		return err
+		return errors.New("cluster state is still syncing")
 	}
 	if a.Gateway != nil && !a.Gateway.Serving() {
-		return errors.New("the gateway is not served")
+		return errors.New("workspace routing is not ready yet")
 	}
 	return nil
 }

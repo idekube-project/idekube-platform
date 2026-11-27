@@ -21,9 +21,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -31,15 +33,47 @@ import (
 )
 
 func TestARejectedObjectIsNotRetried(t *testing.T) {
-	resource := schema.GroupResource{Group: "apps", Resource: "deployments"}
-	if rejected(apierrors.NewNotFound(resource, "ws-1")) {
+	gr := schema.GroupResource{Group: "apps", Resource: "deployments"}
+	if rejected(apierrors.NewNotFound(gr, "ws-1")) {
 		t.Error("a missing object is not a rejection")
 	}
 	if !rejected(apierrors.NewInvalid(schema.GroupKind{Kind: "Deployment"}, "ws-1", nil)) {
 		t.Error("an invalid object is a rejection")
 	}
-	if !rejected(apierrors.NewForbidden(resource, "ws-1", nil)) {
+	if !rejected(apierrors.NewForbidden(gr, "ws-1", nil)) {
 		t.Error("a forbidden object is a rejection")
+	}
+
+	// Rejected K8s applies sanitize resource/StorageClass names out of status_message.
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	ctx := t.Context()
+	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	claim, _ := client.CoreV1().PersistentVolumeClaims("workspaces").Get(ctx, "vol-v1", metav1.GetOptions{})
+	claim.Status.Phase = corev1.ClaimBound
+	claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(1024<<20, resource.BinarySI)}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").UpdateStatus(ctx, claim, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	client.PrependReactor("patch", "persistentvolumeclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(
+			schema.GroupResource{Resource: "persistentvolumeclaims"}, "vol-v1",
+			fmt.Errorf("only dynamically provisioned pvc can be resized and StorageClass \"local-path\" must allow expansion"),
+		)
+	})
+	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 2048, Class: "standard"}, 2)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "volume storage does not allow expansion" || seen.CapacityMb != 1024 {
+		t.Fatalf("volume expansion rejection got %v, %v", seen, err)
+	}
+
+	client.PrependReactor("patch", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "StatefulSet"}, "ws-bad", nil)
+	})
+	wsSeen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "bad", Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024}, 1)
+	if err != nil || wsSeen.Phase != workerv1.Phase_PHASE_FAILED || wsSeen.Message != "workspace configuration was rejected; contact an administrator" {
+		t.Fatalf("workspace rejection got %v, %v", wsSeen, err)
 	}
 }
 
@@ -48,22 +82,28 @@ func TestPodStateTellsWaitingFromStuck(t *testing.T) {
 		t.Error("a pending pod without a reason is just waiting")
 	}
 	unschedulable := &corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
-		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes",
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available: 3 Insufficient nvidia.com/gpu",
 	}}}}
-	if seen := PodState(unschedulable); seen.Phase != workerv1.Phase_PHASE_PENDING || seen.Message != "Unschedulable: 0/3 nodes" {
+	if seen := PodState(unschedulable); seen.Phase != workerv1.Phase_PHASE_PENDING || seen.Message != "waiting for compute capacity" {
 		t.Errorf("got %v", seen)
 	}
 	pulling := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "denied"}},
+		Name: "workspace", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "denied"}},
 	}}}}
-	if seen := PodState(pulling); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "ImagePullBackOff: denied" {
+	if seen := PodState(pulling); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "failed to pull container image" {
+		t.Errorf("got %v", seen)
+	}
+	crashing := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+		Name: "workspace", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 5m0s restarting failed container=workspace pod=ws-1"}},
+	}}}}
+	if seen := PodState(crashing); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "workspace exited unexpectedly and is restarting" {
 		t.Errorf("got %v", seen)
 	}
 	sidecar := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
 		Name: "idekube", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "not found"}},
 	}}}}
-	if seen := PodState(sidecar); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "ErrImagePull: not found" {
-		t.Errorf("a sidecar that cannot start was not reported: %v", seen)
+	if seen := PodState(sidecar); seen.Phase != workerv1.Phase_PHASE_FAILED || seen.Message != "workspace service failed to start; contact an administrator" {
+		t.Errorf("a sidecar that cannot start was not reported cleanly: %v", seen)
 	}
 }
 

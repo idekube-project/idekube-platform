@@ -203,16 +203,17 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(p.Issuer), jwt.WithAudience(p.ClientID),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(time.Minute),
 	); err != nil {
-		return "", apierr.Forbidden("lti_token", "the LMS's token is not valid: %v", err)
+		logging.For("canvas").WarnContext(ctx, "LTI launch verification failed", "platform", p.ID, "error", err)
+		return "", apierr.Forbidden("lti_token", "could not verify the launch from your LMS; try launching again")
 	}
 	if said.Nonce != started.Nonce {
-		return "", apierr.Forbidden("lti_token", "the LMS's token is not of this launch")
+		return "", apierr.Forbidden("lti_token", "could not verify the launch from your LMS; try launching again")
 	}
 	if len(said.Audience) > 1 && said.AZP != p.ClientID {
-		return "", apierr.Forbidden("lti_token", "the LMS's token is for another tool")
+		return "", apierr.Forbidden("lti_token", "this LMS launch is not configured for this platform")
 	}
 	if said.Version != "1.3.0" || said.Subject == "" || said.Context.ID == "" {
-		return "", apierr.Forbidden("lti_token", "the launch is not one of a course in LTI 1.3")
+		return "", apierr.Forbidden("lti_token", "this activity must be launched from a course in your LMS")
 	}
 	l := Launch{
 		Platform: p.ID, Subject: said.Subject, Name: said.Name, Email: said.Email, Teaches: instructs(said.Roles),
@@ -247,7 +248,8 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		}
 		l.Activity = &id
 	default:
-		return "", apierr.BadRequest("lti_message", "the platform does not handle %s", said.MessageType)
+		logging.For("canvas").WarnContext(ctx, "unsupported LTI launch message type", "platform", p.ID, "message_type", said.MessageType)
+		return "", apierr.BadRequest("lti_message", "this LMS launch type is not supported")
 	}
 	// Someone connected records their course participation; instructors also
 	// join the course's bound team as admins, while learners choose their team

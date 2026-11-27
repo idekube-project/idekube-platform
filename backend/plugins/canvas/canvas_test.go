@@ -96,6 +96,15 @@ func TestTakeFailsPermanentlyWhenObjectStoreUnset(t *testing.T) {
 	if classified.Code != "object_storage_unset" {
 		t.Errorf("code = %q, want object_storage_unset", classified.Code)
 	}
+	if msg := c.activityErrorMessage(err); msg != "failed to package course files; contact an administrator" {
+		t.Errorf("activityErrorMessage(objectstore.Unset) = %q", msg)
+	}
+	if msg := c.activityErrorMessage(errors.New("s3://internal-bucket: dial tcp 10.0.0.5:9000")); msg != "failed to package course files; contact an administrator" {
+		t.Errorf("activityErrorMessage(raw) = %q", msg)
+	}
+	if msg := c.activityErrorMessage(apierr.Invalid("the selected course files exceed the 100 MiB limit")); msg != "the selected course files exceed the 100 MiB limit" {
+		t.Errorf("activityErrorMessage(invalid) = %q", msg)
+	}
 }
 
 func TestTokenFreshAndNewerExpiry(t *testing.T) {

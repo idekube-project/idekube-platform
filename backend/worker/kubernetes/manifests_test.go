@@ -330,8 +330,8 @@ func TestMultiAcceleratorRejectsConflicts(t *testing.T) {
 		Id: "sel", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
 		Accelerators: []*workerv1.Accelerator{{Class: "a", Count: 1}, {Class: "c", Count: 1}},
 	}, cfg, "ns", "", Agent{}.Owned())
-	if _, ok := errors.AsType[Unoffered](err); !ok {
-		t.Errorf("nodeSelector conflict: got %v, want Unoffered", err)
+	if _, ok := errors.AsType[Unoffered](err); !ok || err.Error() != worker.AcceleratorConflict {
+		t.Errorf("nodeSelector conflict: got %v, want Unoffered(%q)", err, worker.AcceleratorConflict)
 	}
 
 	// Conflicting RuntimeClass values when template leaves runtime empty.
@@ -339,8 +339,8 @@ func TestMultiAcceleratorRejectsConflicts(t *testing.T) {
 		Id: "rt", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
 		Accelerators: []*workerv1.Accelerator{{Class: "a", Count: 1}, {Class: "b", Count: 1}},
 	}, cfg, "ns", "", Agent{}.Owned())
-	if _, ok := errors.AsType[Unoffered](err); !ok {
-		t.Errorf("runtime conflict: got %v, want Unoffered", err)
+	if _, ok := errors.AsType[Unoffered](err); !ok || err.Error() != worker.AcceleratorConflict {
+		t.Errorf("runtime conflict: got %v, want Unoffered(%q)", err, worker.AcceleratorConflict)
 	}
 
 	// Explicit spec.Runtime resolves runtime conflict between accelerator classes.

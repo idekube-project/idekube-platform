@@ -23,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -258,7 +259,7 @@ func New(d *module.Deps) *module.Module {
 		Migrations:  module.Migrations(migrations),
 		Actions:     []string{"backup.take"},
 		Settings:    []settings.Entry{Section},
-		Permissions: []authz.Permission{{Name: Manage, Description: "Take backups of the database and download them."}},
+		Permissions: []authz.Permission{{Name: Manage, Description: "Create and download platform backups."}},
 		Grants:      map[string][]string{"admin": {Manage}},
 		Routes:      b.routes,
 		Jobs: []jobs.Kind{
@@ -347,7 +348,12 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	}
 	finish := store.FinishRunParams{ID: run.ID, Status: "done", Name: name, Bytes: counted.n, Tables: int32(len(manifest.Tables))}
 	if err != nil {
-		finish.Status, finish.Name, finish.Error = "failed", "", err.Error()
+		logging.For("backup").WarnContext(ctx, "backup failed", "run", run.ID, "error", err)
+		errs := b.d.Errors
+		if errs == nil {
+			errs = apierr.NewErrors()
+		}
+		finish.Status, finish.Name, finish.Error = "failed", "", errs.Classify(err).Message
 	}
 	// Detach from ctx so a job timeout or cancellation still transitions
 	// backup_runs out of 'running' instead of blocking backups for 6 hours.
