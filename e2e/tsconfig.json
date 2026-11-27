@@ -8,6 +8,7 @@
     "skipLibCheck": true,
     "types": ["node"],
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "noEmit": true
   },
   "include": ["playwright.config.ts", "shots.config.ts", "lib", "specs", "shots"]

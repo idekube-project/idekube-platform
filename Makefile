@@ -227,7 +227,9 @@ e2e: ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=st
 		GROUP=$(GROUP) TIER=$(TIER) pnpm exec playwright test $(SPECS)
 
 # SHOTS narrows to the pictures whose path under docs/docs matches, e.g.
-# SHOTS=using/; UPDATE=all retakes them even where they still match.
-docs.shots: ## Retake the documentation's screenshots from minikube (SHOTS=<path>, UPDATE=all)
+# SHOTS=using/, and LOCALE to those of one language, e.g. LOCALE=zh; UPDATE=all
+# retakes them even where they still match.
+docs.shots: ## Retake the documentation's screenshots from minikube (SHOTS=<path>, LOCALE=<lang>, UPDATE=all)
 	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \
-		pnpm exec playwright test -c shots.config.ts $(if $(SHOTS),--grep '$(SHOTS)') $(if $(UPDATE),--update-snapshots=$(UPDATE))
+		pnpm exec playwright test -c shots.config.ts $(if $(SHOTS),--grep '$(SHOTS)') $(if $(LOCALE),--project $(LOCALE)) \
+		$(if $(UPDATE),--update-snapshots=$(UPDATE))

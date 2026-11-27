@@ -1,7 +1,8 @@
 // What the documentation's screenshots are taken with. A shot is a test named
 // by the image's path under docs/docs, which the page showing it links to; it
 // passes when the image shows what the installation shows, and rewrites it
-// when it no longer does.
+// when it no longer does. It is taken in every language a page that shows it
+// is translated to, at the same path in that language's tree.
 //
 // The pictures show the accounts of accounts.yaml and what the scene makes,
 // under the same names every run, so that a page that did not change is the
@@ -9,6 +10,7 @@
 // hosts, the version it was built as and every time shown, is written as one
 // value instead: a time that ticks reflows a table and would change it all.
 import type { Locator, Page, PageAssertionsToHaveScreenshotOptions } from '@playwright/test'
+import { shown } from '../../docs/scripts/pictures.mjs'
 import { account } from './accounts.ts'
 import { baseURL } from './environment'
 import { Client, expect, test as base, type Json, Platform, until } from './fixtures'
@@ -99,7 +101,8 @@ export class Scene {
 }
 
 type Fixtures = {
-  // as is a page signed in as username, working in team when one is named.
+  // as is a page signed in as username, working in team when one is named,
+  // in the language of the project.
   as: (username: string, team?: string) => Promise<Page>
 }
 
@@ -112,7 +115,7 @@ export const test = base.extend<Fixtures, { scene: Scene }>({
     },
     { scope: 'worker' },
   ],
-  as: async ({ platform, scene }, use) => {
+  as: async ({ platform, scene }, use, info) => {
     await use(async (username, team) => {
       // What was unread when the picture was last taken is not what is now.
       await (await scene.client(username)).post('/v1/notifications/read', { all: true })
@@ -120,7 +123,15 @@ export const test = base.extend<Fixtures, { scene: Scene }>({
       return platform.page(username, account(username).password, {
         storageState: {
           cookies: [],
-          origins: [{ origin: baseURL(), localStorage: [{ name: 'idekube.team', value: chosen }] }],
+          origins: [
+            {
+              origin: baseURL(),
+              localStorage: [
+                { name: 'idekube.team', value: chosen },
+                { name: 'idekube.locale', value: info.project.name },
+              ],
+            },
+          ],
         },
       })
     })
@@ -134,13 +145,15 @@ export function shot(
   take: (fixtures: Fixtures & { scene: Scene }) => Promise<Page | Locator>,
   options: PageAssertionsToHaveScreenshotOptions = {},
 ) {
-  test(path, async ({ as, scene, admin }) => {
+  test(path, async ({ as, scene, admin }, info) => {
+    const locale = info.project.name
+    test.skip(locale !== 'en' && !shown(locale).has(path), `no page in ${locale} shows it`)
     const target = await take({ as, scene })
     const page = 'goto' in target ? target : target.page()
     // A page that renders again renders the same times, and keeps what
     // generic wrote instead of them.
     await page.clock.setFixedTime(new Date())
-    await generic(page, await variable(admin))
+    await generic(page, [...(await variable(admin)), ...(await times(page))])
     await expect(target).toHaveScreenshot(path.split('/'), options)
   })
 }
@@ -149,8 +162,7 @@ type Swap = { pattern: string; flags: string; to: string }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-// variable is what differs between runs and installations, and what it is
-// written as, in the English the pages are taken in (en-US, UTC).
+// variable is what differs between installations, and what it is written as.
 async function variable(admin: Client): Promise<Swap[]> {
   const workers: Json[] = await admin.get('/v1/workers')
   const hosts = [
@@ -162,14 +174,54 @@ async function variable(admin: Client): Promise<Swap[]> {
   return [
     ...hosts.map(({ from, to }) => ({ pattern: escape(from), flags: 'g', to })),
     { pattern: '\\bdev-\\d+(-[0-9a-f]+(-dirty)?)?\\b', flags: 'g', to: 'dev' },
-    { pattern: '\\b\\d+ (sec\\.|min\\.|hr\\.|days?) ago\\b', flags: 'g', to: '5 min. ago' },
-    { pattern: '\\bin \\d+ (sec\\.|min\\.|hr\\.|days?)', flags: 'g', to: 'in 5 min.' },
-    {
-      pattern: '\\b[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2}:\\d{2}[\\s\\u202f][AP]M\\b',
-      flags: 'g',
-      to: 'Jan 15, 2026, 9:00:00 AM',
-    },
   ]
+}
+
+// times is every time the page shows, as the UI writes them in its language
+// (frontend/src/lib/format.ts) in UTC, and what it is written as: 5 minutes
+// ago or from now, and 9 AM of January 15, 2026.
+function times(page: Page): Promise<Swap[]> {
+  return page.evaluate(() => {
+    const lang = document.documentElement.lang
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s/g, '\\s')
+    const either = (patterns: string[]) => `(${[...new Set(patterns)].join('|')})`
+    const relative = new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' })
+    const units = ['day', 'hour', 'minute', 'second'] as const
+    const ago = (sign: number) =>
+      either(
+        units.flatMap((unit) =>
+          [2, 5, 11, 21].map((n) =>
+            relative
+              .formatToParts(sign * n, unit)
+              .map((part) => (part.type === 'integer' ? '\\d+' : escape(part.value)))
+              .join(''),
+          ),
+        ),
+      )
+    const date = new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'medium' })
+    const sample = new Date(Date.UTC(2026, 0, 15, 9))
+    // A part named by words, a month or AM and PM, is any of its words; one
+    // of digits is any number.
+    const words: Record<string, Date[]> = {
+      month: [...Array(12).keys()].map((month) => new Date(Date.UTC(2026, month, 15, 9))),
+      dayPeriod: [sample, new Date(Date.UTC(2026, 0, 15, 21))],
+    }
+    const when = date
+      .formatToParts(sample)
+      .map(({ type, value }) =>
+        type === 'literal'
+          ? escape(value)
+          : words[type]
+            ? either(words[type].map((d) => escape(date.formatToParts(d).find((p) => p.type === type)!.value)))
+            : '\\d+',
+      )
+      .join('')
+    return [
+      { pattern: ago(-1), flags: 'g', to: relative.format(-5, 'minute') },
+      { pattern: ago(1), flags: 'g', to: relative.format(5, 'minute') },
+      { pattern: when, flags: 'g', to: date.format(sample) },
+    ]
+  })
 }
 
 // generic writes what names the installation in the page's text and fields
