@@ -166,6 +166,8 @@ func (r *remembering) Routines() []worker.Routine { return nil }
 
 func (r *remembering) Strangers(context.Context) (map[string]uint32, error) { return nil, nil }
 
+func (r *remembering) Recall(context.Context) (worker.Memory, error) { return r.kept, nil }
+
 func (r *remembering) Remember(_ context.Context, m worker.Memory) error { r.kept = m; return nil }
 
 // What the agent keeps decides whether it trusts the control plane: an
@@ -352,8 +354,18 @@ func TestReadyAndSidecarLookupAvoidFullRouteScans(t *testing.T) {
 		t.Fatal("Ready succeeded before informers synced")
 	}
 	cluster.watched = true
+	if err := a.Ready(); err == nil {
+		t.Fatal("Ready succeeded before first control-plane handshake")
+	}
+	a.standing.link(true)
 	if err := a.Ready(); err != nil {
-		t.Fatalf("Ready failed after informers synced: %v", err)
+		t.Fatalf("Ready failed after informers synced and initial handshake: %v", err)
+	}
+	// A transient control-plane disconnect after the initial handshake keeps
+	// the pod ready so workspaces remain reachable through the gateway.
+	a.standing.link(false)
+	if err := a.Ready(); err != nil {
+		t.Fatalf("Ready failed on transient control-plane disconnect after handshake: %v", err)
 	}
 	if !a.isSidecarOf("ws1", "secret", "10.0.0.4:54321") {
 		t.Fatal("matching sidecar request was rejected")
@@ -395,5 +407,51 @@ func TestNoteSignalsOnlyOnWorkspaceOrInitialSync(t *testing.T) {
 	case <-a.reroute:
 	default:
 		t.Fatal("initial sync did not wake reroute")
+	}
+}
+
+type conflictingMemoryCluster struct {
+	rolling
+	conflictsLeft int
+	rememberCalls int
+}
+
+func (c *conflictingMemoryCluster) Remember(ctx context.Context, m worker.Memory) error {
+	c.rememberCalls++
+	if c.conflictsLeft > 0 {
+		c.conflictsLeft--
+		return worker.ErrMemoryConflict
+	}
+	return c.rolling.Remember(ctx, m)
+}
+
+func TestStandbyBecomingLeaderRecallsUpgradeFromAndRetriesCASConflict(t *testing.T) {
+	// Leader A started an upgrade from v1 -> v2 and persisted UpgradeFrom in shared ConfigMap.
+	shared := &conflictingMemoryCluster{
+		rolling: rolling{
+			remembering: remembering{kept: worker.Memory{
+				Installation: "i1", Worker: "w1", Epoch: 3, UpgradeFrom: "ghcr.io/x/agent:v1", Version: "10",
+			}},
+			rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+		},
+		conflictsLeft: 2,
+	}
+	// Standby B starts with empty in-memory a.memory and takes over leadership.
+	b := New(Options{Cluster: shared, Log: slog.New(slog.DiscardHandler)})
+	b.leading.Store(true)
+	b.release = "v2"
+	b.settings.Agent.AutoUpgrade = true
+
+	if err := b.upgrade(t.Context()); err != nil {
+		t.Fatalf("standby B upgrade rollback failed: %v", err)
+	}
+	if !slices.Equal(shared.rolled, []string{"ghcr.io/x/agent:v1"}) {
+		t.Fatalf("standby B did not roll back to UpgradeFrom: rolled=%v", shared.rolled)
+	}
+	if shared.kept.FailedImage != "ghcr.io/x/agent:v2" || shared.kept.UpgradeFrom != "" {
+		t.Fatalf("kept memory = %+v, want FailedImage=v2 and empty UpgradeFrom", shared.kept)
+	}
+	if shared.rememberCalls != 3 {
+		t.Fatalf("Remember calls = %d, want 3 (2 CAS conflicts + 1 success)", shared.rememberCalls)
 	}
 }

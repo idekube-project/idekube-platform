@@ -160,8 +160,8 @@ func corsPolicy(origin string) (*anypb.Any, error) {
 	})
 }
 
-func cluster(name, address string, port uint32) (*clusterv3.Cluster, error) {
-	options, err := anypb.New(&upstreamhttpv3.HttpProtocolOptions{
+var upstreamHTTPOptions = func() *anypb.Any {
+	raw, err := anypb.New(&upstreamhttpv3.HttpProtocolOptions{
 		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(upstreamIdle)},
 		UpstreamProtocolOptions: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig_{
 			ExplicitHttpConfig: &upstreamhttpv3.HttpProtocolOptions_ExplicitHttpConfig{
@@ -170,14 +170,18 @@ func cluster(name, address string, port uint32) (*clusterv3.Cluster, error) {
 		},
 	})
 	if err != nil {
-		return nil, err
+		panic(err)
 	}
+	return raw
+}()
+
+func cluster(name, address string, port uint32) (*clusterv3.Cluster, error) {
 	return &clusterv3.Cluster{
 		Name:                 name,
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
 		ConnectTimeout:       durationpb.New(5 * time.Second),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
-			"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": options,
+			"envoy.extensions.upstreams.http.v3.HttpProtocolOptions": upstreamHTTPOptions,
 		},
 		LoadAssignment: &endpointv3.ClusterLoadAssignment{
 			ClusterName: name,

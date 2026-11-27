@@ -33,9 +33,10 @@ type standing struct {
 	mu sync.Mutex
 	// When the link was lost; zero while it is up. An agent that never had
 	// one lost it when it started.
-	lost    time.Time
-	up      bool
-	leaving bool
+	lost       time.Time
+	up         bool
+	everLinked bool
+	leaving    bool
 	// What the peers said, and when it was asked.
 	peerLinked bool
 	asked      time.Time
@@ -48,10 +49,20 @@ func (s *standing) linked() bool {
 	return s.up || time.Since(s.lost) < linkGrace
 }
 
+// hasLinked tells whether the agent has completed at least one successful
+// control-plane handshake since it started.
+func (s *standing) hasLinked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.everLinked
+}
+
 func (s *standing) link(up bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.up && !up {
+	if up {
+		s.everLinked = true
+	} else if s.up {
 		s.lost = time.Now()
 	}
 	s.up = up
@@ -87,6 +98,37 @@ func (a *Agent) StandingHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.Standing())
 	})
+}
+
+// HTTPHandlers builds the agent's HTTP handlers. When separateMetrics is true,
+// /metrics and /standing are isolated onto the returned metricsHandler so
+// workspace pods reaching the main listener for transfers/blobs cannot scrape them.
+func (a *Agent) HTTPHandlers(metrics http.Handler, separateMetrics bool) (mainHandler, metricsHandler http.Handler) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if err := a.Ready(); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.Handle("/v1/sidecar/", a.Sidecars())
+	mux.Handle("/v1/transfers/", a.Sidecars())
+
+	if separateMetrics {
+		mMux := http.NewServeMux()
+		mMux.Handle("GET /standing", a.StandingHandler())
+		if metrics != nil {
+			mMux.Handle("GET /metrics", metrics)
+		}
+		return mux, mMux
+	}
+	mux.Handle("GET /standing", a.StandingHandler())
+	if metrics != nil {
+		mux.Handle("GET /metrics", metrics)
+	}
+	return mux, nil
 }
 
 // stranded tells whether the agent has had no link for linkGrace while

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -254,5 +255,98 @@ func TestAgentSyncSidecarTLSReportsStaleWorkspaces(t *testing.T) {
 	changed := a.drain()
 	if len(changed) != 2 {
 		t.Fatalf("expected 2 changed workspaces queued for TLS renewal, got %v", changed)
+	}
+}
+
+type poolCluster struct {
+	noopCluster
+	mu      sync.Mutex
+	targets []worker.SidecarTarget
+}
+
+func (c *poolCluster) Sidecars() ([]worker.SidecarTarget, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]worker.SidecarTarget, len(c.targets))
+	copy(out, c.targets)
+	return out, nil
+}
+
+func TestSidecarWorkerPoolIsNotBlockedByOneHangingPod(t *testing.T) {
+	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hanging.Close)
+
+	configured := make(chan string, 32)
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		configured <- r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"revision":1}`))
+	}))
+	t.Cleanup(fast.Close)
+
+	targets := []worker.SidecarTarget{
+		{Workspace: "ws-hang", Container: "c-hang", Address: strings.TrimPrefix(hanging.URL, "http://"), Token: "hang-tok"},
+	}
+	const fastCount = 8
+	for i := range fastCount {
+		targets = append(targets, worker.SidecarTarget{
+			Workspace: "ws-fast-" + string(rune('a'+i)),
+			Container: "c-fast-" + string(rune('a'+i)),
+			Address:   strings.TrimPrefix(fast.URL, "http://"),
+			Token:     "tok-" + string(rune('a'+i)),
+		})
+	}
+
+	cluster := &poolCluster{targets: targets}
+	a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+	a.leading.Store(true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.pushToSidecars(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	a.residecar <- struct{}{}
+	deadline := time.After(2 * time.Second)
+	seen := 0
+	for seen < fastCount {
+		select {
+		case <-configured:
+			seen++
+		case <-deadline:
+			t.Fatalf("only %d/%d fast sidecars pushed while 1 pod hung (worker pool blocked!)", seen, fastCount)
+		}
+	}
+
+	// Enqueue 4 newly arriving sidecars while ws-hang is STILL blocked:
+	// without a wg.Wait() batch barrier, all 4 must be pushed immediately.
+	cluster.mu.Lock()
+	for i := range 4 {
+		cluster.targets = append(cluster.targets, worker.SidecarTarget{
+			Workspace: "ws-wave2-" + string(rune('a'+i)),
+			Container: "c-wave2-" + string(rune('a'+i)),
+			Address:   strings.TrimPrefix(fast.URL, "http://"),
+			Token:     "tok-w2-" + string(rune('a'+i)),
+		})
+	}
+	cluster.mu.Unlock()
+	a.residecar <- struct{}{}
+
+	deadline2 := time.After(2 * time.Second)
+	wave2 := 0
+	for wave2 < 4 {
+		select {
+		case <-configured:
+			wave2++
+		case <-deadline2:
+			t.Fatalf("only %d/4 wave-2 sidecars pushed while hanging pod still active", wave2)
+		}
 	}
 }

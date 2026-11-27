@@ -2,6 +2,8 @@ package agent
 
 import (
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -54,5 +56,47 @@ func TestAnAgentThatLeavesStandsDown(t *testing.T) {
 	a.Leave()
 	if a.eligible() || a.Ready() == nil || a.Standing().Linked {
 		t.Fatal("a leaving agent still stands")
+	}
+}
+
+func TestHTTPHandlersIsolateMetricsAndStandingWhenSeparate(t *testing.T) {
+	a := standingAgent(false)
+	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("metrics")) })
+
+	mainH, metricsH := a.HTTPHandlers(metrics, true)
+	if metricsH == nil {
+		t.Fatal("metricsHandler is nil when separateMetrics is true")
+	}
+	for _, tc := range []struct {
+		handler http.Handler
+		path    string
+		want    int
+	}{
+		{mainH, "/healthz", http.StatusOK},
+		{mainH, "/metrics", http.StatusNotFound},
+		{mainH, "/standing", http.StatusNotFound},
+		{metricsH, "/metrics", http.StatusOK},
+		{metricsH, "/standing", http.StatusOK},
+		{metricsH, "/healthz", http.StatusNotFound},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		tc.handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s got status %d, want %d", tc.path, rec.Code, tc.want)
+		}
+	}
+
+	mainOnly, nilMetrics := a.HTTPHandlers(metrics, false)
+	if nilMetrics != nil {
+		t.Fatal("metricsHandler non-nil when separateMetrics is false")
+	}
+	for _, path := range []string{"/healthz", "/metrics", "/standing"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		mainOnly.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("single-listener %s got %d, want 200", path, rec.Code)
+		}
 	}
 }

@@ -23,6 +23,22 @@ if [ -s "$run/tasks.sh" ]; then
     IDEKUBE_SKIP_PROVISION=1 IDEKUBE_TASKS_DIR="$state" /bin/bash "$run/tasks.sh" &
     tasks_pid=$!
 fi
+reap_tasks() {
+    [ -n "$tasks_pid" ] || return 0
+    if [ ! -r "/proc/$tasks_pid/stat" ]; then
+        wait "$tasks_pid" 2>/dev/null || true
+        tasks_pid=""
+        return 0
+    fi
+    local stat_line=""
+    IFS= read -r stat_line < "/proc/$tasks_pid/stat" 2>/dev/null || true
+    case "${stat_line##*) }" in
+        Z*|X*|"")
+            wait "$tasks_pid" 2>/dev/null || true
+            tasks_pid=""
+            ;;
+    esac
+}
 cleanup() {
     if [ -n "$tasks_pid" ]; then
         kill "$tasks_pid" 2>/dev/null || true
@@ -34,6 +50,7 @@ trap cleanup TERM INT
 while true; do
     sleep "$poll" &
     wait $! 2>/dev/null || true
+    reap_tasks
     cur=$(cat "$run/revision" 2>/dev/null || true)
     if [ -n "$cur" ] && [ "$cur" != "$rev" ]; then
         rev=$cur

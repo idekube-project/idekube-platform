@@ -2,8 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,13 +37,33 @@ const (
 	// allowed decision stands this long still: what was let in a moment ago
 	// is not cut off, and nothing new is let in.
 	staleFor = 15 * time.Minute
-	// Each decision the control plane makes costs it a query; an address
-	// that keeps presenting credentials nobody has seen is held back.
-	missesPerSecond = 10
-	missBurst       = 30
-	maxMissEntries  = 10000
-	askTimeout      = 10 * time.Second
+	// Each decision the control plane makes costs it a query; a client
+	// repeatedly presenting unseen credentials for one workspace is held back.
+	// Bucketed by (clientIP, workspaceID) so many users behind one NAT opening
+	// distinct workspaces do not interfere with one another.
+	missesPerSecond   = 20
+	missBurst         = 60
+	maxMissEntries    = 20000
+	maxDecidedEntries = 50000
+	askTimeout        = 10 * time.Second
 )
+
+// decisionKey is a fixed-size SHA-256 digest of (workspace, ticket, session, token)
+// so oversized credentials cannot bloat the authz cache.
+type decisionKey [sha256.Size]byte
+
+func decisionHash(in *workerv1.Authorize) decisionKey {
+	h := sha256.New()
+	var n [8]byte
+	for _, s := range []string{in.Workspace, in.Ticket, in.Session, in.Token} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(s)))
+		h.Write(n[:])
+		h.Write([]byte(s))
+	}
+	var sum decisionKey
+	h.Sum(sum[:0])
+	return sum
+}
 
 // Asker asks the control plane whether a request may pass. It fails when the
 // control plane cannot be reached.
@@ -57,18 +81,19 @@ type Authorizer struct {
 	authv3.UnimplementedAuthorizationServer
 	ask Asker
 	// Proxies between the client and Envoy that set X-Forwarded-For.
-	trustedHops   int
-	mu            sync.RWMutex
-	domain        string
-	externalURL   string
-	externalHost  string
-	running       map[string]bool
-	decided       map[string]decision
-	misses        map[string]*rate.Limiter
-	lastMissPrune time.Time
-	flight        singleflight.Group
-	outcomes      *prometheus.CounterVec
-	now           func() time.Time
+	trustedHops    int
+	mu             sync.RWMutex
+	domain         string
+	externalURL    string
+	externalScheme string
+	externalHost   string
+	running        map[string]bool
+	decided        map[decisionKey]decision
+	misses         map[string]*rate.Limiter
+	lastMissPrune  time.Time
+	flight         singleflight.Group
+	outcomes       *prometheus.CounterVec
+	now            func() time.Time
 }
 
 func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *Authorizer {
@@ -79,7 +104,7 @@ func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *
 	registry.MustRegister(outcomes)
 	return &Authorizer{
 		ask: ask, trustedHops: trustedHops, running: map[string]bool{},
-		decided: map[string]decision{}, misses: map[string]*rate.Limiter{}, outcomes: outcomes,
+		decided: map[decisionKey]decision{}, misses: map[string]*rate.Limiter{}, outcomes: outcomes,
 		now: time.Now,
 	}
 }
@@ -94,13 +119,13 @@ func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
 		}
 	}
 	external := strings.TrimRight(externalURL, "/")
-	var externalHost string
+	var externalScheme, externalHost string
 	if u, err := url.Parse(external); err == nil {
-		externalHost = u.Host
+		externalScheme, externalHost = strings.ToLower(u.Scheme), u.Host
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.domain, a.externalURL, a.externalHost, a.running = domain, external, externalHost, running
+	a.domain, a.externalURL, a.externalScheme, a.externalHost, a.running = domain, external, externalScheme, externalHost, running
 }
 
 // Forget drops expired decisions and idle limiters; call it now and then.
@@ -130,9 +155,10 @@ func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*auth
 func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*authv3.CheckResponse, string, bool) {
 	request := req.GetAttributes().GetRequest().GetHttp()
 	headers := request.GetHeaders()
-	host, _, _ := strings.Cut(strings.ToLower(request.GetHost()), ":")
+	rawHost := strings.ToLower(request.GetHost())
+	host, _, _ := strings.Cut(rawHost, ":")
 	a.mu.RLock()
-	domain, external, externalHost := a.domain, a.externalURL, a.externalHost
+	domain, external, externalScheme, externalHost := a.domain, a.externalURL, a.externalScheme, a.externalHost
 	id, ok := strings.CutSuffix(host, "."+domain)
 	running := a.running[id]
 	a.mu.RUnlock()
@@ -144,30 +170,35 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		// The platform shows why, and offers to start it.
 		return deny(http.StatusFound, location(signin)), "not_running", false
 	}
-	if foreign(headers, request.GetPath(), host, externalHost) {
+	method := request.GetMethod()
+	if method == "" {
+		method = headers[":method"]
+	}
+	if foreign(method, request.GetScheme(), headers, request.GetPath(), rawHost, externalScheme, externalHost) {
 		return deny(http.StatusForbidden, nil), "foreign_origin", false
 	}
+	rawCookie := headers["cookie"]
 	in := &workerv1.Authorize{
-		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(headers["cookie"], worker.SessionCookie),
+		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(rawCookie, worker.SessionCookie),
 		Token: headers[TokenHeader],
 	}
 	if in.Ticket == "" && in.Session == "" && in.Token == "" {
 		return refuse(headers, signin), "no_credential", false
 	}
-	key := strings.Join([]string{in.Workspace, in.Ticket, in.Session, in.Token}, "\x00")
+	key := decisionHash(in)
 	now := a.now()
 	a.mu.RLock()
 	known, ok := a.decided[key]
 	a.mu.RUnlock()
 	cached := ok && !now.After(known.until)
 	if !cached {
-		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), now) {
+		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, now) {
 			return deny(http.StatusTooManyRequests, nil), "limited", false
 		}
-		authorized, answered := a.decide(ctx, key, in)
+		authorized, answered := a.decide(ctx, string(key[:]), in)
 		switch {
 		case !answered && ok && known.authorized.Allowed && now.Before(known.stale):
-			return a.allow(in, known), "stale", true
+			return a.allow(in, known, rawCookie), "stale", true
 		case !answered:
 			// Unanswered, which is not remembered: the next request asks again.
 			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
@@ -181,19 +212,66 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 				known.until, known.stale = earliest(known.until, expires), earliest(known.stale, expires)
 			}
 		}
-		a.mu.Lock()
-		a.decided[key] = known
-		a.mu.Unlock()
+		a.storeDecision(key, known, now)
 	}
 	if !known.authorized.Allowed {
 		return refuse(headers, signin), "denied", cached
 	}
-	return a.allow(in, known), "allowed", cached
+	return a.allow(in, known, rawCookie), "allowed", cached
 }
 
-// allow lets a request through, setting the session cookie a ticket traded for.
-func (a *Authorizer) allow(in *workerv1.Authorize, known decision) *authv3.CheckResponse {
-	ok200 := &authv3.OkHttpResponse{HeadersToRemove: []string{TokenHeader}}
+func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.decided[key]; !exists && len(a.decided) >= maxDecidedEntries {
+		for k, d := range a.decided {
+			if now.After(d.until) && now.After(d.stale) {
+				delete(a.decided, k)
+			}
+		}
+		target := maxDecidedEntries - maxDecidedEntries/10
+		if len(a.decided) >= maxDecidedEntries {
+			for k, d := range a.decided {
+				if !d.authorized.GetAllowed() {
+					delete(a.decided, k)
+					if len(a.decided) <= target {
+						break
+					}
+				}
+			}
+		}
+		if len(a.decided) >= maxDecidedEntries {
+			for k := range a.decided {
+				delete(a.decided, k)
+				if len(a.decided) <= target {
+					break
+				}
+			}
+		}
+	}
+	a.decided[key] = known
+}
+
+// allow lets a request through, setting the session cookie a ticket traded for
+// and stripping IDEKube session cookies from the upstream Cookie header so
+// malicious code inside the workspace cannot steal a visitor's session JWT.
+func (a *Authorizer) allow(in *workerv1.Authorize, known decision, rawCookie string) *authv3.CheckResponse {
+	remove := []string{TokenHeader}
+	var setHeaders []*corev3.HeaderValueOption
+	if cleaned, stripped := stripCookies(rawCookie, worker.SessionCookie, "idekube_session"); stripped {
+		if cleaned == "" {
+			remove = append(remove, "cookie")
+		} else {
+			setHeaders = append(setHeaders, &corev3.HeaderValueOption{
+				Header:       &corev3.HeaderValue{Key: "cookie", Value: cleaned},
+				AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+			})
+		}
+	}
+	ok200 := &authv3.OkHttpResponse{
+		HeadersToRemove: remove,
+		Headers:         setHeaders,
+	}
 	if c := known.authorized.SetCookie; c != "" && in.Ticket != "" {
 		ok200.ResponseHeadersToAdd = []*corev3.HeaderValueOption{{
 			Header:       &corev3.HeaderValue{Key: "set-cookie", Value: c},
@@ -206,22 +284,90 @@ func (a *Authorizer) allow(in *workerv1.Authorize, known decision) *authv3.Check
 	}
 }
 
+func stripCookies(header string, drop ...string) (string, bool) {
+	if header == "" {
+		return "", false
+	}
+	var kept []string
+	stripped := false
+	for part := range strings.SplitSeq(header, ";") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		k, _, ok := strings.Cut(trimmed, "=")
+		if ok && slices.Contains(drop, strings.TrimSpace(k)) {
+			stripped = true
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	if !stripped {
+		return header, false
+	}
+	return strings.Join(kept, "; "), true
+}
+
+func isStateChanging(method string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
 // foreign tells a request a page of another site made in a user's browser,
 // which carries the user's cookie for the workspace: every workspace is a
-// host of one domain, and so of one site to the browser. What the sidecar
-// serves and WebSocket upgrades, which no browser keeps from crossing
-// sites, answer only the workspace's own pages and the platform's; a
-// request without an Origin is not a browser's.
-func foreign(headers map[string]string, path, host, externalHost string) bool {
+// host of one domain, and so of one site to the browser. Sidecar routes,
+// WebSocket upgrades, and state-changing HTTP methods on any workspace route
+// require a matching scheme+host Origin (the workspace itself or the platform);
+// a request without an Origin is not a cross-origin browser request.
+func foreign(method, reqScheme string, headers map[string]string, path, rawHost, externalScheme, externalHost string) bool {
 	origin := headers["origin"]
-	if origin == "" || !strings.HasPrefix(path, sidecarPrefix) && headers["upgrade"] == "" {
+	if origin == "" {
+		return false
+	}
+	if !strings.HasPrefix(path, sidecarPrefix) && headers["upgrade"] == "" && !isStateChanging(method) {
 		return false
 	}
 	from, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || from.Host == "" {
 		return true
 	}
-	return !strings.EqualFold(from.Hostname(), host) && (externalHost == "" || !strings.EqualFold(from.Host, externalHost))
+	fromScheme := strings.ToLower(from.Scheme)
+	if fromScheme != "http" && fromScheme != "https" {
+		return true
+	}
+	expectedScheme := firstScheme(headers["x-forwarded-proto"], reqScheme, headers[":scheme"], externalScheme)
+	sameWorkspace := (expectedScheme == "" || fromScheme == expectedScheme) &&
+		canonicalHostPort(fromScheme, from.Host) == canonicalHostPort(expectedScheme, rawHost)
+	samePlatform := externalHost != "" &&
+		(externalScheme == "" || fromScheme == externalScheme) &&
+		canonicalHostPort(fromScheme, from.Host) == canonicalHostPort(externalScheme, externalHost)
+	return !sameWorkspace && !samePlatform
+}
+
+func firstScheme(candidates ...string) string {
+	for _, c := range candidates {
+		c, _, _ = strings.Cut(c, ",")
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c == "http" || c == "https" {
+			return c
+		}
+	}
+	return ""
+}
+
+func canonicalHostPort(scheme, rawHost string) string {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	host, port, err := net.SplitHostPort(h)
+	if err != nil {
+		return h
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") || port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // decide asks the control plane, once for every request waiting on the same
@@ -236,16 +382,21 @@ func (a *Authorizer) decide(ctx context.Context, key string, in *workerv1.Author
 	return authorized, err == nil && authorized != nil
 }
 
-func (a *Authorizer) allowMiss(address string, now time.Time) bool {
+func missKey(address, workspace string) string {
+	return address + "\x00" + workspace
+}
+
+func (a *Authorizer) allowMiss(address, workspace string, now time.Time) bool {
+	bucket := missKey(address, workspace)
 	a.mu.RLock()
-	limiter, ok := a.misses[address]
+	limiter, ok := a.misses[bucket]
 	a.mu.RUnlock()
 	if ok {
 		return limiter.AllowN(now, 1)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if limiter, ok := a.misses[address]; ok {
+	if limiter, ok := a.misses[bucket]; ok {
 		return limiter.AllowN(now, 1)
 	}
 	if len(a.misses) >= maxMissEntries {
@@ -262,7 +413,7 @@ func (a *Authorizer) allowMiss(address string, now time.Time) bool {
 		}
 	}
 	limiter = rate.NewLimiter(missesPerSecond, missBurst)
-	a.misses[address] = limiter
+	a.misses[bucket] = limiter
 	return limiter.AllowN(now, 1)
 }
 

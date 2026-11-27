@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -14,6 +16,8 @@ const (
 	TicketParam   = "idekube_ticket"
 	// The label of a workspace's objects that names its team.
 	TeamLabel = "idekube.io/team"
+	// Where the worker's agent serves sidecar blob/transfer APIs.
+	AgentPort = 8081
 	// Where a sidecar run as `probe` accepts connections.
 	ProbePort = 8080
 	// Where a workspace's sidecar serves, for the gateway to reach it.
@@ -26,6 +30,43 @@ const (
 	// Reason recorded when an administrator puts a worker in maintenance by hand.
 	ManualMaintenance = "an administrator put the worker in maintenance"
 )
+
+// SidecarMount maps a workspace volume's virtual mount path to where the
+// sidecar container mounts it on disk under /volumes/<index>.
+type SidecarMount struct {
+	Path string `json:"path"`
+	Disk string `json:"disk"`
+}
+
+var reservedMountPrefixes = []string{
+	"/bin", "/sbin", "/usr", "/lib", "/lib64", "/etc",
+	"/proc", "/sys", "/dev", "/run", "/var/run", "/boot", "/root",
+}
+
+// ValidateMountPath ensures a volume mount path is canonical, free of
+// traversal or delimiter injection, and outside reserved system directories.
+func ValidateMountPath(p string) error {
+	if p == "" || p[0] != '/' {
+		return fmt.Errorf("mount path %q must be an absolute path", p)
+	}
+	for _, r := range p {
+		if r <= 0x20 || r == 0x7f || r == ',' {
+			return fmt.Errorf("mount path %q contains invalid characters", p)
+		}
+	}
+	if strings.Contains(p, "..") || path.Clean(p) != p {
+		return fmt.Errorf("mount path %q must be canonical without '..'", p)
+	}
+	if p == "/" {
+		return fmt.Errorf("mount path %q is reserved", p)
+	}
+	for _, prefix := range reservedMountPrefixes {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return fmt.Errorf("mount path %q is under reserved path %s", p, prefix)
+		}
+	}
+	return nil
+}
 
 // SidecarServerName is the DNS SAN on a workspace sidecar's mTLS server certificate.
 func SidecarServerName(workspace string) string {

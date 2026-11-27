@@ -355,3 +355,109 @@ func TestMultiAcceleratorRejectsConflicts(t *testing.T) {
 		t.Errorf("runtimeClassName = %v, want custom", got)
 	}
 }
+
+func TestMountPathValidationAndSidecarIsolation(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	rejectedPaths := []string{
+		"/",
+		"/bin",
+		"/bin/sh",
+		"/sbin",
+		"/usr",
+		"/usr/local/bin",
+		"/lib",
+		"/lib64",
+		"/etc",
+		"/etc/idekube/startup.bash",
+		"/proc",
+		"/proc/self",
+		"/sys",
+		"/dev",
+		"/run",
+		"/run/idekube",
+		"/var/run",
+		"/var/run/docker.sock",
+		"/boot",
+		"/root",
+		"/root/.ssh",
+		"relative/path",
+		"/home/../etc",
+		"/home/idekube/",
+		"/mnt/x,/etc/idekube/tls",
+	}
+	for _, p := range rejectedPaths {
+		spec := &workerv1.WorkspaceSpec{
+			Id: "bad", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
+			Mounts: []*workerv1.Mount{{VolumeId: "v1", Path: p}},
+		}
+		_, err := BuildWorkspace(spec, cfg, "ns", "http://agent:8081", Agent{}.Owned())
+		if err == nil {
+			t.Errorf("BuildWorkspace accepted dangerous mount path %q", p)
+			continue
+		}
+		if _, ok := errors.AsType[Unoffered](err); !ok {
+			t.Errorf("BuildWorkspace(%q) returned %T, want Unoffered", p, err)
+		}
+	}
+
+	spec := &workerv1.WorkspaceSpec{
+		Id: "iso", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512,
+		Mounts: []*workerv1.Mount{
+			{VolumeId: "v1", Path: "/home/idekube"},
+			{VolumeId: "v2", Path: "/mnt/data"},
+		},
+	}
+	objs, err := BuildWorkspace(spec, cfg, "ns", "http://agent:8081", Agent{}.Owned())
+	if err != nil {
+		t.Fatalf("BuildWorkspace valid mounts failed: %v", err)
+	}
+	podSpec := objs.StatefulSet.Spec.Template.Spec
+	if podSpec.SecurityContext == nil || podSpec.SecurityContext.SeccompProfile == nil ||
+		podSpec.SecurityContext.SeccompProfile.Type == nil || *podSpec.SecurityContext.SeccompProfile.Type != "RuntimeDefault" {
+		t.Fatalf("pod seccompProfile = %+v, want RuntimeDefault", podSpec.SecurityContext)
+	}
+	wsContainer := podSpec.Containers[0]
+	if wsContainer.SecurityContext == nil || wsContainer.SecurityContext.Capabilities == nil {
+		t.Fatal("workspace container missing securityContext capabilities")
+	}
+	gotDrop := wsContainer.SecurityContext.Capabilities.Drop
+	wantDrop := map[string]bool{"NET_RAW": true, "MKNOD": true, "AUDIT_WRITE": true}
+	for _, capName := range gotDrop {
+		delete(wantDrop, string(capName))
+	}
+	if len(wantDrop) != 0 {
+		t.Fatalf("workspace container missing dropped capabilities: %v (got %v)", wantDrop, gotDrop)
+	}
+
+	sc := podSpec.InitContainers[0]
+	if sc.StartupProbe == nil || sc.StartupProbe.FailureThreshold == nil || *sc.StartupProbe.FailureThreshold != 90 {
+		t.Fatalf("sidecar startupProbe.FailureThreshold = %+v, want 90", sc.StartupProbe)
+	}
+	var gotJSON string
+	for _, e := range sc.Env {
+		if e.Name != nil && *e.Name == "IDEKUBE_MOUNTS" {
+			t.Fatal("sidecar emitted legacy IDEKUBE_MOUNTS instead of IDEKUBE_MOUNTS_JSON")
+		}
+		if e.Name != nil && *e.Name == "IDEKUBE_MOUNTS_JSON" && e.Value != nil {
+			gotJSON = *e.Value
+		}
+	}
+	var mapped []worker.SidecarMount
+	if err := json.Unmarshal([]byte(gotJSON), &mapped); err != nil {
+		t.Fatalf("IDEKUBE_MOUNTS_JSON invalid (%q): %v", gotJSON, err)
+	}
+	wantMapped := []worker.SidecarMount{
+		{Path: "/home/idekube", Disk: "/volumes/0"},
+		{Path: "/mnt/data", Disk: "/volumes/1"},
+	}
+	if !reflect.DeepEqual(mapped, wantMapped) {
+		t.Fatalf("IDEKUBE_MOUNTS_JSON = %+v, want %+v", mapped, wantMapped)
+	}
+	for _, vm := range sc.VolumeMounts {
+		if vm.Name != nil && (*vm.Name == "vol-v1" || *vm.Name == "vol-v2") {
+			if vm.MountPath == nil || (*vm.MountPath != "/volumes/0" && *vm.MountPath != "/volumes/1") {
+				t.Fatalf("sidecar user volume %s mounted at %v, want /volumes/<index>", *vm.Name, vm.MountPath)
+			}
+		}
+	}
+}

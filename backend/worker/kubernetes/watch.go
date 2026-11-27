@@ -58,12 +58,22 @@ func requirement(key string, op selection.Operator) labels.Requirement {
 	return *r
 }
 
+// stripManagedFields drops verbose server-side-apply ManagedFields from cached
+// objects across all informers to keep agent watch-cache RAM low at high density.
+func stripManagedFields(obj any) (any, error) {
+	if accessor, err := meta.Accessor(obj); err == nil {
+		accessor.SetManagedFields(nil)
+	}
+	return obj, nil
+}
+
 // Watch reports the workspaces and volumes whose objects change, until ctx ends.
 // Every object managed by idekube in the workspace namespace is watched so that
 // resources left behind by an earlier worker can be discovered and pruned.
 func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
 		informers.WithNamespace(d.namespace),
+		informers.WithTransform(stripManagedFields),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = labels.SelectorFromSet(managedBy).String() }))
 	report := func(obj any) {
 		if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -265,14 +275,39 @@ func podReady(pod *corev1.Pod) bool {
 
 // Strangers count the workspaces and volumes of the namespace that this
 // release's agents did not make, by the worker whose agent did: another
-// worker's, or this worker's under another release of its chart. The
-// informers see neither, so they are listed; this runs once a snapshot.
+// worker's, or this worker's under another release of its chart. Backed by
+// the already-synced managed-by=idekube informers (zero live API List calls).
 func (d *Driver) Strangers(ctx context.Context) (map[string]uint32, error) {
 	w := d.worker.Load()
 	if w == nil {
 		return nil, nil
 	}
 	mine := d.owned()
+	out := map[string]uint32{}
+	count := func(o metav1.Object) {
+		made := o.GetLabels()[WorkerLabel]
+		if made != "" && (made != *w || !mine.Matches(labels.Set(o.GetLabels()))) {
+			out[made]++
+		}
+	}
+	if v := d.views.Load(); v != nil {
+		selector := labels.SelectorFromSet(managedBy)
+		sets, err := v.sets.StatefulSets(d.namespace).List(selector)
+		if err != nil {
+			return nil, err
+		}
+		claims, err := v.claims.PersistentVolumeClaims(d.namespace).List(selector)
+		if err != nil {
+			return nil, err
+		}
+		for _, set := range sets {
+			count(set)
+		}
+		for _, claim := range claims {
+			count(claim)
+		}
+		return out, nil
+	}
 	list := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(managedBy).String()}
 	sets, err := d.client.AppsV1().StatefulSets(d.namespace).List(ctx, list)
 	if err != nil {
@@ -281,13 +316,6 @@ func (d *Driver) Strangers(ctx context.Context) (map[string]uint32, error) {
 	claims, err := d.client.CoreV1().PersistentVolumeClaims(d.namespace).List(ctx, list)
 	if err != nil {
 		return nil, err
-	}
-	out := map[string]uint32{}
-	count := func(o metav1.Object) {
-		made := o.GetLabels()[WorkerLabel]
-		if made != "" && (made != *w || !mine.Matches(labels.Set(o.GetLabels()))) {
-			out[made]++
-		}
 	}
 	for i := range sets.Items {
 		count(&sets.Items[i])
@@ -330,6 +358,10 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	secrets, err := v.secrets.Secrets(d.namespace).List(selector)
+	if err != nil {
+		return nil, err
+	}
 	podsOf := map[string][]*corev1.Pod{}
 	for _, pod := range pods {
 		if id := pod.Labels[WorkspaceLabel]; id != "" {
@@ -362,6 +394,9 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	}
 	for _, policy := range policies {
 		leftover(policy.Labels[WorkspaceLabel])
+	}
+	for _, secret := range secrets {
+		leftover(secret.Labels[WorkspaceLabel])
 	}
 	for id := range podsOf {
 		leftover(id)

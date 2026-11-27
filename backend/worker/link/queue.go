@@ -3,6 +3,7 @@ package link
 import (
 	"context"
 	"maps"
+	"slices"
 	"sync"
 
 	"google.golang.org/protobuf/proto"
@@ -89,15 +90,23 @@ type entry struct {
 }
 
 type lane struct {
-	entries []entry
-	bytes   int
+	entries  []entry
+	bytes    int
+	maxFrame int
+}
+
+func (l *lane) frameLimit() int {
+	if l.maxFrame > 0 {
+		return l.maxFrame
+	}
+	return MaxFrame
 }
 
 func (l *lane) add(frame *workerv1.Frame, max int) error {
 	size := proto.Size(frame)
 	if notice(frame) {
-		for i := range l.entries {
-			if l.mergeAt(i, frame, size) {
+		for i := range slices.Backward(l.entries) {
+			if l.mergeAt(i, frame, size, max) {
 				return nil
 			}
 		}
@@ -128,16 +137,34 @@ func notice(frame *workerv1.Frame) bool {
 	return frame.Id == 0 && frame.ReplyTo == 0 && frame.Cancel == 0
 }
 
+// frameOverhead reserves bytes for protobuf outer varint length growth when
+// folding messages so merged frames never exceed MaxFrame.
+const frameOverhead = 64
+
 // mergeAt folds next into the waiting notice at index i when what it tells
-// is a state, of which the latest is all that matters, or adds up.
-func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
+// is a state, of which the latest is all that matters, or adds up, while
+// staying within both the single-frame limit and the queue byte budget.
+func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 	e := &l.entries[i]
 	if !notice(e.frame) {
 		return false
 	}
+	limit := l.frameLimit()
+	fits := func(mergedSize int) bool {
+		if mergedSize > limit {
+			return false
+		}
+		if max > 0 && l.bytes+(mergedSize-e.size) > max {
+			return false
+		}
+		return true
+	}
 	switch body := next.Body.(type) {
 	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions, *workerv1.Frame_Health:
 		if kind(e.frame) == kind(next) {
+			if max > 0 && nextSize > e.size && l.bytes+(nextSize-e.size) > max {
+				return false
+			}
 			l.bytes += nextSize - e.size
 			*e = entry{frame: next, size: nextSize}
 			return true
@@ -145,6 +172,10 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 	case *workerv1.Frame_Activity:
 		earlier := e.frame.GetActivity()
 		if earlier == nil {
+			return false
+		}
+		// Spill to a new frame before mutating if combining could exceed MaxFrame or max.
+		if !fits(e.size + nextSize + frameOverhead) {
 			return false
 		}
 		var dst, wsDst map[string]uint64
@@ -195,6 +226,10 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 		if earlier == nil {
 			return false
 		}
+		delta := proto.Size(&workerv1.Logs{Lines: body.Logs.Lines})
+		if !fits(e.size + delta + frameOverhead) {
+			return false
+		}
 		if !e.owned {
 			lines := make([]*workerv1.LogLine, len(earlier.Lines), len(earlier.Lines)+len(body.Logs.Lines))
 			copy(lines, earlier.Lines)
@@ -210,7 +245,6 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 		}
 		earlier.Lines = append(earlier.Lines, body.Logs.Lines...)
 		earlier.Dropped += body.Logs.Dropped
-		delta := proto.Size(&workerv1.Logs{Lines: body.Logs.Lines})
 		e.size += delta
 		l.bytes += delta
 		return true
@@ -219,19 +253,41 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 		if earlier == nil {
 			return false
 		}
-		if !e.owned {
-			objects := make([]*workerv1.Object, len(earlier.Objects), len(earlier.Objects)+len(body.Changed.Objects))
-			copy(objects, earlier.Objects)
-			seen := make(map[[2]string]struct{}, len(objects)+len(body.Changed.Objects))
-			for _, o := range objects {
+		var seen map[[2]string]struct{}
+		if e.owned {
+			seen = e.seen
+		} else {
+			seen = make(map[[2]string]struct{}, len(earlier.Objects)+len(body.Changed.Objects))
+			for _, o := range earlier.Objects {
 				seen[[2]string{o.Kind, o.Id}] = struct{}{}
 			}
-			for _, o := range body.Changed.Objects {
-				key := [2]string{o.Kind, o.Id}
-				if _, ok := seen[key]; !ok {
-					seen[key] = struct{}{}
-					objects = append(objects, o)
-				}
+		}
+		var added []*workerv1.Object
+		addedSeen := make(map[[2]string]struct{}, len(body.Changed.Objects))
+		for _, o := range body.Changed.Objects {
+			key := [2]string{o.Kind, o.Id}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			if _, ok := addedSeen[key]; ok {
+				continue
+			}
+			addedSeen[key] = struct{}{}
+			added = append(added, o)
+		}
+		if len(added) == 0 {
+			return true
+		}
+		delta := proto.Size(&workerv1.Changed{Objects: added})
+		if !fits(e.size + delta + frameOverhead) {
+			return false
+		}
+		if !e.owned {
+			objects := make([]*workerv1.Object, len(earlier.Objects), len(earlier.Objects)+len(added))
+			copy(objects, earlier.Objects)
+			objects = append(objects, added...)
+			for k := range addedSeen {
+				seen[k] = struct{}{}
 			}
 			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}
 			e.owned = true
@@ -241,19 +297,12 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize int) bool {
 			e.size = size
 			return true
 		}
-		before := len(earlier.Objects)
-		for _, o := range body.Changed.Objects {
-			key := [2]string{o.Kind, o.Id}
-			if _, ok := e.seen[key]; !ok {
-				e.seen[key] = struct{}{}
-				earlier.Objects = append(earlier.Objects, o)
-			}
+		for k := range addedSeen {
+			e.seen[k] = struct{}{}
 		}
-		if added := earlier.Objects[before:]; len(added) > 0 {
-			delta := proto.Size(&workerv1.Changed{Objects: added})
-			e.size += delta
-			l.bytes += delta
-		}
+		earlier.Objects = append(earlier.Objects, added...)
+		e.size += delta
+		l.bytes += delta
 		return true
 	}
 	return false

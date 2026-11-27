@@ -58,6 +58,16 @@ type Config struct {
 	AgentNamespace string `env:"AGENT_NAMESPACE"`
 	AgentLabels    string `env:"AGENT_LABELS"`
 	Listen         string `env:"LISTEN" envDefault:":8081"`
+	// Optional separate listen address for /metrics and /standing (e.g. ":9091").
+	// When set, /metrics and /standing are served only there so workspace pods
+	// reaching Listen for transfers/blobs cannot scrape them.
+	MetricsListen string `env:"METRICS_LISTEN"`
+	// Kubernetes API client rate limits.
+	KubeQPS   float32 `env:"KUBE_QPS" envDefault:"200"`
+	KubeBurst int     `env:"KUBE_BURST" envDefault:"400"`
+	// Skip TLS verification when scraping kubelet :10250 directly (e.g. for
+	// clusters whose kubelets serve self-signed certificates).
+	KubeletInsecureTLS bool `env:"KUBELET_INSECURE_TLS"`
 	// Which agent this is among the worker's; the chart gives the pod's UID,
 	// and without it the host's name serves.
 	Instance string `env:"INSTANCE"`
@@ -113,7 +123,9 @@ func run() error {
 		return fmt.Errorf("IDEKUBE_AGENT_LABELS: %w", err)
 	}
 	self.Memory, self.Lease, self.Deployment = cfg.Memory, cfg.Lease, cfg.Deployment
-	cluster, err := kubernetes.Connect(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self)
+	cluster, err := kubernetes.ConnectWithOptions(kubernetes.Namespace(cfg.Namespace), cfg.SidecarURL, self, kubernetes.ConnectOptions{
+		QPS: cfg.KubeQPS, Burst: cfg.KubeBurst, KubeletInsecureTLS: cfg.KubeletInsecureTLS,
+	})
 	if err != nil {
 		return err
 	}
@@ -154,31 +166,33 @@ func run() error {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "idekube_agent_orphan_claims", Help: "Claims of volumes the control plane no longer has, which are kept",
 		}, func() float64 { return float64(a.OrphanClaims()) }))
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if err := a.Ready(); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte("ok"))
-	})
-	mux.Handle("GET /standing", a.StandingHandler())
-	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	mux.Handle("/v1/sidecar/", a.Sidecars())
-	mux.Handle("/v1/transfers/", a.Sidecars())
-	server := &http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	mainHandler, metricsHandler := a.HTTPHandlers(promhttp.HandlerFor(registry, promhttp.HandlerOpts{}), cfg.MetricsListen != "")
+	server := &http.Server{Addr: cfg.Listen, Handler: mainHandler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("serving probes failed", "error", err)
 			stop()
 		}
 	}()
+	var metricsServer *http.Server
+	if metricsHandler != nil {
+		metricsServer = &http.Server{Addr: cfg.MetricsListen, Handler: metricsHandler, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := metricsServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("serving metrics failed", "error", err)
+				stop()
+			}
+		}()
+	}
 	slog.Info("starting", "version", config.Version, "control_plane", cfg.ControlPlaneURL, "domain", cfg.Domain)
 	a.Run(ctx)
 	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return server.Shutdown(shutdown)
+	err = server.Shutdown(shutdown)
+	if metricsServer != nil {
+		err = errors.Join(err, metricsServer.Shutdown(shutdown))
+	}
+	return err
 }
 
 func httpClient(caFile string) (*http.Client, error) {

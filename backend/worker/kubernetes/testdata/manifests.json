@@ -92,77 +92,6 @@
       },
       "objects": [
         {
-          "apiVersion": "networking.k8s.io/v1",
-          "kind": "NetworkPolicy",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "spec": {
-            "ingress": [
-              {
-                "from": [
-                  {
-                    "namespaceSelector": {
-                      "matchLabels": {
-                        "kubernetes.io/metadata.name": "idekube"
-                      }
-                    },
-                    "podSelector": {
-                      "matchLabels": {
-                        "app.kubernetes.io/component": "agent"
-                      }
-                    }
-                  }
-                ],
-                "ports": [
-                  {
-                    "endPort": 7071,
-                    "port": 7070,
-                    "protocol": "TCP"
-                  }
-                ]
-              },
-              {
-                "ports": [
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "UDP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "UDP"
-                  }
-                ]
-              }
-            ],
-            "podSelector": {
-              "matchLabels": {
-                "idekube.io/workspace": "abc123"
-              }
-            },
-            "policyTypes": [
-              "Ingress"
-            ]
-          }
-        },
-        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -253,6 +182,15 @@
                         "memory": "1639Mi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -310,8 +248,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": "/data,/home/idekube"
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[{\"path\":\"/data\",\"disk\":\"/volumes/0\"},{\"path\":\"/home/idekube\",\"disk\":\"/volumes/1\"}]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -350,7 +288,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -367,11 +305,11 @@
                         "name": "idekube-tasks"
                       },
                       {
-                        "mountPath": "/data",
+                        "mountPath": "/volumes/0",
                         "name": "vol-v2"
                       },
                       {
-                        "mountPath": "/home/idekube",
+                        "mountPath": "/volumes/1",
                         "name": "vol-v1"
                       }
                     ]
@@ -382,6 +320,11 @@
                   "pool": "workspaces"
                 },
                 "runtimeClassName": "nvidia",
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "tolerations": [
                   {
                     "effect": "NoSchedule",
@@ -484,77 +427,6 @@
       },
       "objects": [
         {
-          "apiVersion": "networking.k8s.io/v1",
-          "kind": "NetworkPolicy",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "spec": {
-            "ingress": [
-              {
-                "from": [
-                  {
-                    "namespaceSelector": {
-                      "matchLabels": {
-                        "kubernetes.io/metadata.name": "idekube"
-                      }
-                    },
-                    "podSelector": {
-                      "matchLabels": {
-                        "app.kubernetes.io/component": "agent"
-                      }
-                    }
-                  }
-                ],
-                "ports": [
-                  {
-                    "endPort": 7071,
-                    "port": 7070,
-                    "protocol": "TCP"
-                  }
-                ]
-              },
-              {
-                "ports": [
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "UDP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "UDP"
-                  }
-                ]
-              }
-            ],
-            "podSelector": {
-              "matchLabels": {
-                "idekube.io/workspace": "abc123"
-              }
-            },
-            "policyTypes": [
-              "Ingress"
-            ]
-          }
-        },
-        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -641,6 +513,15 @@
                         "memory": "1Gi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -689,8 +570,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": "/data,/home/idekube"
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[{\"path\":\"/data\",\"disk\":\"/volumes/0\"},{\"path\":\"/home/idekube\",\"disk\":\"/volumes/1\"}]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -729,7 +610,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -746,17 +627,22 @@
                         "name": "idekube-tasks"
                       },
                       {
-                        "mountPath": "/data",
+                        "mountPath": "/volumes/0",
                         "name": "vol-v2"
                       },
                       {
-                        "mountPath": "/home/idekube",
+                        "mountPath": "/volumes/1",
                         "name": "vol-v1"
                       }
                     ]
                   }
                 ],
                 "runtimeClassName": "nvidia",
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "volumes": [
                   {
                     "name": "vol-v2",
@@ -826,77 +712,6 @@
         ]
       },
       "objects": [
-        {
-          "apiVersion": "networking.k8s.io/v1",
-          "kind": "NetworkPolicy",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "spec": {
-            "ingress": [
-              {
-                "from": [
-                  {
-                    "namespaceSelector": {
-                      "matchLabels": {
-                        "kubernetes.io/metadata.name": "idekube"
-                      }
-                    },
-                    "podSelector": {
-                      "matchLabels": {
-                        "app.kubernetes.io/component": "agent"
-                      }
-                    }
-                  }
-                ],
-                "ports": [
-                  {
-                    "endPort": 7071,
-                    "port": 7070,
-                    "protocol": "TCP"
-                  }
-                ]
-              },
-              {
-                "ports": [
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "UDP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "UDP"
-                  }
-                ]
-              }
-            ],
-            "podSelector": {
-              "matchLabels": {
-                "idekube.io/workspace": "abc123"
-              }
-            },
-            "policyTypes": [
-              "Ingress"
-            ]
-          }
-        },
         {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
@@ -975,6 +790,15 @@
                         "memory": "1Mi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -1015,8 +839,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": ""
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -1055,7 +879,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -1075,6 +899,11 @@
                   }
                 ],
                 "runtimeClassName": "nvidia",
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "volumes": [
                   {
                     "emptyDir": {
@@ -1271,6 +1100,9 @@
           "apiVersion": "networking.k8s.io/v1",
           "kind": "NetworkPolicy",
           "metadata": {
+            "annotations": {
+              "idekube.io/network-spec": "abf27ef26b59e646f59008e5263e9715"
+            },
             "labels": {
               "app.kubernetes.io/managed-by": "idekube",
               "idekube.io/workspace": "net"
@@ -1281,6 +1113,12 @@
           "spec": {
             "egress": [
               {
+                "ports": [
+                  {
+                    "port": 8081,
+                    "protocol": "TCP"
+                  }
+                ],
                 "to": [
                   {
                     "namespaceSelector": {
@@ -1578,6 +1416,15 @@
                         "memory": "1639Mi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -1635,8 +1482,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": "/data,/home/idekube"
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[{\"path\":\"/data\",\"disk\":\"/volumes/0\"},{\"path\":\"/home/idekube\",\"disk\":\"/volumes/1\"}]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -1675,7 +1522,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -1692,11 +1539,11 @@
                         "name": "idekube-tasks"
                       },
                       {
-                        "mountPath": "/data",
+                        "mountPath": "/volumes/0",
                         "name": "vol-v2"
                       },
                       {
-                        "mountPath": "/home/idekube",
+                        "mountPath": "/volumes/1",
                         "name": "vol-v1"
                       }
                     ]
@@ -1707,6 +1554,11 @@
                   "pool": "workspaces"
                 },
                 "runtimeClassName": "nvidia",
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "tolerations": [
                   {
                     "effect": "NoSchedule",
@@ -1802,77 +1654,6 @@
       },
       "objects": [
         {
-          "apiVersion": "networking.k8s.io/v1",
-          "kind": "NetworkPolicy",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "spec": {
-            "ingress": [
-              {
-                "from": [
-                  {
-                    "namespaceSelector": {
-                      "matchLabels": {
-                        "kubernetes.io/metadata.name": "idekube"
-                      }
-                    },
-                    "podSelector": {
-                      "matchLabels": {
-                        "app.kubernetes.io/component": "agent"
-                      }
-                    }
-                  }
-                ],
-                "ports": [
-                  {
-                    "endPort": 7071,
-                    "port": 7070,
-                    "protocol": "TCP"
-                  }
-                ]
-              },
-              {
-                "ports": [
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "UDP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "UDP"
-                  }
-                ]
-              }
-            ],
-            "podSelector": {
-              "matchLabels": {
-                "idekube.io/workspace": "abc123"
-              }
-            },
-            "policyTypes": [
-              "Ingress"
-            ]
-          }
-        },
-        {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
           "metadata": {
@@ -1950,6 +1731,15 @@
                         "memory": "1Mi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -1999,8 +1789,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": "/home/ubuntu,/data"
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[{\"path\":\"/home/ubuntu\",\"disk\":\"/volumes/0\"},{\"path\":\"/data\",\"disk\":\"/volumes/1\"}]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -2039,7 +1829,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -2056,11 +1846,11 @@
                         "name": "idekube-tasks"
                       },
                       {
-                        "mountPath": "/home/ubuntu",
+                        "mountPath": "/volumes/0",
                         "name": "vol-home"
                       },
                       {
-                        "mountPath": "/data",
+                        "mountPath": "/volumes/1",
                         "name": "vol-data",
                         "readOnly": true
                       }
@@ -2068,6 +1858,11 @@
                   }
                 ],
                 "runtimeClassName": "nvidia",
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "volumes": [
                   {
                     "name": "vol-home",
@@ -2142,77 +1937,6 @@
         ]
       },
       "objects": [
-        {
-          "apiVersion": "networking.k8s.io/v1",
-          "kind": "NetworkPolicy",
-          "metadata": {
-            "labels": {
-              "app.kubernetes.io/managed-by": "idekube",
-              "idekube.io/workspace": "abc123"
-            },
-            "name": "ws-abc123",
-            "namespace": "ns"
-          },
-          "spec": {
-            "ingress": [
-              {
-                "from": [
-                  {
-                    "namespaceSelector": {
-                      "matchLabels": {
-                        "kubernetes.io/metadata.name": "idekube"
-                      }
-                    },
-                    "podSelector": {
-                      "matchLabels": {
-                        "app.kubernetes.io/component": "agent"
-                      }
-                    }
-                  }
-                ],
-                "ports": [
-                  {
-                    "endPort": 7071,
-                    "port": 7070,
-                    "protocol": "TCP"
-                  }
-                ]
-              },
-              {
-                "ports": [
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "TCP"
-                  },
-                  {
-                    "endPort": 7069,
-                    "port": 1,
-                    "protocol": "UDP"
-                  },
-                  {
-                    "endPort": 65535,
-                    "port": 7072,
-                    "protocol": "UDP"
-                  }
-                ]
-              }
-            ],
-            "podSelector": {
-              "matchLabels": {
-                "idekube.io/workspace": "abc123"
-              }
-            },
-            "policyTypes": [
-              "Ingress"
-            ]
-          }
-        },
         {
           "apiVersion": "apps/v1",
           "kind": "StatefulSet",
@@ -2295,6 +2019,15 @@
                         "memory": "1Mi"
                       }
                     },
+                    "securityContext": {
+                      "capabilities": {
+                        "drop": [
+                          "NET_RAW",
+                          "MKNOD",
+                          "AUDIT_WRITE"
+                        ]
+                      }
+                    },
                     "volumeMounts": [
                       {
                         "mountPath": "/run/idekube",
@@ -2335,8 +2068,8 @@
                         "value": ""
                       },
                       {
-                        "name": "IDEKUBE_MOUNTS",
-                        "value": ""
+                        "name": "IDEKUBE_MOUNTS_JSON",
+                        "value": "[]"
                       },
                       {
                         "name": "IDEKUBE_LOG_JSON",
@@ -2375,7 +2108,7 @@
                       "runAsUser": 1000
                     },
                     "startupProbe": {
-                      "failureThreshold": 60,
+                      "failureThreshold": 90,
                       "httpGet": {
                         "path": "/healthz",
                         "port": "sidecar"
@@ -2400,6 +2133,11 @@
                     "name": "idekube.io/gang"
                   }
                 ],
+                "securityContext": {
+                  "seccompProfile": {
+                    "type": "RuntimeDefault"
+                  }
+                },
                 "volumes": [
                   {
                     "emptyDir": {

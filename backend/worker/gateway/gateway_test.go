@@ -418,11 +418,11 @@ func TestMissLimiterCapsMemoryUnderSpoofedIPs(t *testing.T) {
 	for i := range maxMissEntries {
 		l := rate.NewLimiter(missesPerSecond, missBurst)
 		l.AllowN(now, 1)
-		authz.misses[fmt.Sprintf("10.0.%d.%d", i/256, i%256)] = l
+		authz.misses[missKey(fmt.Sprintf("10.0.%d.%d", i/256, i%256), "w1")] = l
 	}
 	authz.mu.Unlock()
 
-	if authz.allowMiss("203.0.113.1", now) {
+	if authz.allowMiss("203.0.113.1", "w1", now) {
 		t.Fatal("new address was admitted while miss map was full of active entries")
 	}
 	if len(authz.misses) > maxMissEntries {
@@ -430,7 +430,149 @@ func TestMissLimiterCapsMemoryUnderSpoofedIPs(t *testing.T) {
 	}
 	// Once existing entries refill to idle, new addresses reclaim space cleanly.
 	later := now.Add(10 * time.Second)
-	if !authz.allowMiss("203.0.113.2", later) {
+	if !authz.allowMiss("203.0.113.2", "w1", later) {
 		t.Fatal("new address was not admitted after idle entries could be evicted")
+	}
+}
+
+func TestAllowStripsSessionCookiesAndPreservesWorkspaceCookies(t *testing.T) {
+	a := &answer{allowed: true}
+	authz := authorizer(a)
+
+	// Mixed cookies: strip idekube_ws and idekube_session, keep workspace app cookies.
+	req := check("abc.ws.example.org", "/app", map[string]string{
+		"cookie": "app=1; idekube_ws=good; idekube_session=secret; theme=dark",
+	})
+	resp, err := authz.Check(t.Context(), req)
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Fatalf("got %v, %v", resp, err)
+	}
+	okResp := resp.GetOkResponse()
+	var gotCookie string
+	for _, h := range okResp.GetHeaders() {
+		if h.GetHeader().GetKey() == "cookie" {
+			gotCookie = h.GetHeader().GetValue()
+		}
+	}
+	if gotCookie != "app=1; theme=dark" {
+		t.Fatalf("rewritten cookie = %q, want %q", gotCookie, "app=1; theme=dark")
+	}
+	for _, rem := range okResp.GetHeadersToRemove() {
+		if rem == "cookie" {
+			t.Fatal("cookie header removed despite non-idekube cookies remaining")
+		}
+	}
+
+	// Only idekube_ws cookie: remove Cookie header completely so upstream sees nothing.
+	onlySession := check("abc.ws.example.org", "/app", map[string]string{
+		"cookie": "idekube_ws=good",
+	})
+	resp, err = authz.Check(t.Context(), onlySession)
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Fatalf("onlySession got %v, %v", resp, err)
+	}
+	removedCookie := false
+	for _, rem := range resp.GetOkResponse().GetHeadersToRemove() {
+		if rem == "cookie" {
+			removedCookie = true
+		}
+	}
+	if !removedCookie {
+		t.Fatalf("cookie header not in HeadersToRemove: %+v", resp.GetOkResponse())
+	}
+}
+
+func TestForeignBlocksCrossWorkspaceStateChangingMethodsAndSchemeDowngrades(t *testing.T) {
+	a := &answer{allowed: true}
+	authz := authorizer(a)
+	reqWith := func(method, path, origin string) *authv3.CheckRequest {
+		r := check("abc.ws.example.org", path, map[string]string{
+			"cookie": "idekube_ws=good",
+			"origin": origin,
+		})
+		r.Attributes.Request.Http.Method = method
+		return r
+	}
+
+	// Cross-workspace state-changing methods on ANY workspace route must be blocked (403).
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		resp, err := authz.Check(t.Context(), reqWith(method, "/api/run", "https://evil.ws.example.org"))
+		if err != nil || resp.Status.Code != int32(codes.PermissionDenied) {
+			t.Errorf("%s cross-workspace origin got status %v, err %v; want PermissionDenied", method, resp.Status.Code, err)
+		}
+	}
+	// Scheme downgrade on same host must be blocked.
+	resp, err := authz.Check(t.Context(), reqWith("POST", "/api/run", "http://abc.ws.example.org"))
+	if err != nil || resp.Status.Code != int32(codes.PermissionDenied) {
+		t.Errorf("scheme-downgraded origin got %v, %v; want PermissionDenied", resp.Status.Code, err)
+	}
+	// Same scheme + host POST is allowed.
+	resp, err = authz.Check(t.Context(), reqWith("POST", "/api/run", "https://abc.ws.example.org"))
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Errorf("same-origin POST got %v, %v; want OK", resp.Status.Code, err)
+	}
+	// Cross-origin GET on non-sidecar workspace route remains allowed.
+	resp, err = authz.Check(t.Context(), reqWith("GET", "/index.html", "https://other.ws.example.org"))
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Errorf("cross-origin GET got %v, %v; want OK", resp.Status.Code, err)
+	}
+}
+
+func TestDecidedCacheCapAndCampusNATPerWorkspaceMissLimiter(t *testing.T) {
+	authz := authorizer(&answer{})
+	now := time.Now()
+
+	// Decided cache stores hashed keys and never exceeds maxDecidedEntries.
+	for i := range maxDecidedEntries + 500 {
+		rawSecret := fmt.Sprintf("raw-session-token-%d", i)
+		key := decisionHash(&workerv1.Authorize{Workspace: "w1", Session: rawSecret})
+		authz.storeDecision(key, decision{authorized: &workerv1.Authorized{Allowed: true}, until: now.Add(time.Minute)}, now)
+	}
+	authz.mu.Lock()
+	gotLen := len(authz.decided)
+	authz.mu.Unlock()
+	if gotLen > maxDecidedEntries {
+		t.Fatalf("decided cache exceeded cap: %d > %d", gotLen, maxDecidedEntries)
+	}
+
+	// 300 users behind one campus NAT IP opening 300 distinct workspaces never hit 429.
+	for i := range 300 {
+		ws := fmt.Sprintf("ws-%d", i)
+		if !authz.allowMiss("198.51.100.10", ws, now) {
+			t.Fatalf("campus NAT user %d for workspace %s hit 429", i, ws)
+		}
+	}
+}
+
+func TestCoalesceDebouncesBurstWithinMaxWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	trigger := make(chan struct{}, 1)
+	var flushes atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Coalesce(ctx, trigger, nil, 40*time.Millisecond, 120*time.Millisecond, func() {
+			flushes.Add(1)
+		})
+	}()
+
+	// Send continuous triggers faster than quiet (every 10ms for ~160ms):
+	// maxWait must force a flush without flushing on every trigger.
+	for range 16 {
+		select {
+		case trigger <- struct{}{}:
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Let quiet window expire for final tail flush.
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	<-done
+
+	got := flushes.Load()
+	if got < 1 || got > 4 {
+		t.Fatalf("coalesced flushes = %d for 16 rapid triggers, want between 1 and 4", got)
 	}
 }

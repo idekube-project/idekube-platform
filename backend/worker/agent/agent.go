@@ -203,21 +203,24 @@ func New(o Options) *Agent {
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
 		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), pushed: map[string]configured{},
-		sidecarHTTP: &http.Client{Timeout: 30 * time.Second}, sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
+		sidecarHTTP: newSidecarHTTPClient(), sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
 	for _, r := range o.Cluster.Routines() {
 		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
 	}
 	return a
 }
 
-// Ready tells whether the agent serves workspaces: it is not leaving, it
-// knows the cluster's objects and the gateway is served. Its link to the
-// control plane counts only when another agent has one: when the control
-// plane restarts every agent loses its link at once, and requests already
-// allowed are still served meanwhile.
+// Ready tells whether the agent serves workspaces: it is not leaving, it has
+// completed at least one control-plane handshake, it knows the cluster's
+// objects and the gateway is served. After the initial handshake, losing the
+// link only fails Ready when another agent holds one, so a control-plane
+// restart keeps existing workspaces serving cached sessions.
 func (a *Agent) Ready() error {
 	if a.standing.left() {
 		return errors.New("the agent is leaving")
+	}
+	if !a.standing.hasLinked() {
+		return errors.New("waiting for initial control plane connection")
 	}
 	// Unless another agent has a link, e.g. a new one whose release the
 	// control plane refuses: a rollout then waits for it rather than
@@ -314,6 +317,11 @@ func (a *Agent) Run(stop context.Context) {
 	led.Go(func() {
 		a.Cluster.Lead(ctx, a.Instance, a.eligible, func(leading bool) {
 			if a.leading.Swap(leading) != leading {
+				if leading {
+					if _, err := a.refreshMemory(ctx); err != nil && ctx.Err() == nil {
+						a.Log.Warn("reloading shared agent memory on leadership failed", "error", err)
+					}
+				}
 				a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
 				a.signal()
 				a.tell()
@@ -528,6 +536,9 @@ func (a *Agent) session(ctx context.Context) error {
 		case <-a.health:
 			a.report(ctx, conn)
 		case <-snapshot.C:
+			if !a.leading.Load() {
+				continue
+			}
 			if err := a.snapshot(ctx, conn, true); err != nil {
 				a.Log.Warn("telling what the cluster holds failed", "error", err)
 			}
@@ -859,64 +870,68 @@ func (a *Agent) Held() string {
 	return a.memory.Maintenance
 }
 
-// assess compares what the control plane says of its state with what the
-// agent saw before. An epoch lower than one it saw means the control
-// plane's database went back, e.g. was restored: the agent then holds its
-// cluster as it is until an administrator resumes the worker, as the rows
-// it would act on may be stale. Another installation or worker starts
-// afresh. While an administrator drains a worker from manual maintenance,
-// stop and archive commands are allowed while safety holds stay intact.
-func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
+const memoryCASRetries = 5
+
+func sameMemory(a, b worker.Memory) bool {
+	a.Version, b.Version = "", ""
+	return a == b
+}
+
+func (a *Agent) refreshMemory(ctx context.Context) (worker.Memory, error) {
+	m, err := a.Cluster.Recall(ctx)
+	if err != nil {
+		return worker.Memory{}, err
+	}
+	stored := m
+	stored.Version = ""
 	a.mu.Lock()
-	before := a.memory
-	next := before
-	switch {
-	case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
-		next = worker.Memory{Installation: configure.Installation, Worker: configure.WorkerId, Epoch: configure.Epoch}
-	case configure.Epoch < before.Epoch:
-		if next.Maintenance == "" {
-			next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
-				"its database may have been restored", configure.Epoch, before.Epoch)
+	a.memory = stored
+	a.mu.Unlock()
+	return m, nil
+}
+
+// updateMemory recalls the latest shared memory, computes the next state via
+// mutate, and writes it with optimistic resourceVersion CAS, retrying on
+// concurrent updates from peer agents.
+func (a *Agent) updateMemory(ctx context.Context, mutate func(worker.Memory) worker.Memory) error {
+	for range memoryCASRetries {
+		before, err := a.Cluster.Recall(ctx)
+		if err != nil {
+			return fmt.Errorf("reading what the agent kept: %w", err)
 		}
-	case configure.Draining && !configure.Maintenance && (before.Maintenance == "" || before.Maintenance == worker.ManualMaintenance):
-		next.Maintenance = ""
-		next.Epoch = configure.Epoch
-	case before.Maintenance != "":
-	default:
-		next.Epoch = configure.Epoch
+		next := mutate(before)
+		next.Version = before.Version
+		if sameMemory(before, next) {
+			stored := before
+			stored.Version = ""
+			a.mu.Lock()
+			prevMaint := a.memory.Maintenance
+			a.memory = stored
+			conn := a.conn
+			a.mu.Unlock()
+			return a.notifyMaintenanceChange(conn, prevMaint, stored)
+		}
+		err = a.Cluster.Remember(ctx, next)
+		if errors.Is(err, worker.ErrMemoryConflict) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("keeping what the agent saw: %w", err)
+		}
+		stored := next
+		stored.Version = ""
+		a.mu.Lock()
+		prevMaint := a.memory.Maintenance
+		a.memory = stored
+		conn := a.conn
+		a.mu.Unlock()
+		return a.notifyMaintenanceChange(conn, prevMaint, stored)
 	}
-	if configure.Maintenance && next.Maintenance == "" {
-		next.Maintenance = worker.ManualMaintenance
-	}
-	a.draining.Store(configure.Draining && next.Maintenance == "")
-	a.mu.Unlock()
-	return a.keep(ctx, before, next)
+	return fmt.Errorf("keeping what the agent saw: %w", worker.ErrMemoryConflict)
 }
 
-// resume leaves maintenance, as an administrator asked, and takes epoch as
-// the control plane's state from now on.
-func (a *Agent) resume(ctx context.Context, epoch uint64) error {
-	a.mu.Lock()
-	before := a.memory
-	next := before
-	next.Maintenance, next.Epoch = "", epoch
-	a.mu.Unlock()
-	return a.keep(ctx, before, next)
-}
-
-// keep stores next, and tells the control plane when maintenance changed.
-func (a *Agent) keep(ctx context.Context, before, next worker.Memory) error {
-	if next == before {
-		return nil
-	}
-	if err := a.Cluster.Remember(ctx, next); err != nil {
-		return fmt.Errorf("keeping what the agent saw: %w", err)
-	}
-	a.mu.Lock()
-	a.memory = next
-	conn := a.conn
-	a.mu.Unlock()
-	if next.Maintenance == before.Maintenance {
+func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next worker.Memory) error {
+	if next.Maintenance == prevMaint {
 		return nil
 	}
 	if next.Maintenance != "" {
@@ -928,6 +943,55 @@ func (a *Agent) keep(ctx context.Context, before, next worker.Memory) error {
 		return nil
 	}
 	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance}}})
+}
+
+// assess compares what the control plane says of its state with what the
+// agent saw before. An epoch lower than one it saw means the control
+// plane's database went back, e.g. was restored: the agent then holds its
+// cluster as it is until an administrator resumes the worker, as the rows
+// it would act on may be stale. Another installation or worker starts
+// afresh. While an administrator drains a worker from manual maintenance,
+// stop and archive commands are allowed while safety holds stay intact.
+func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
+	var draining bool
+	err := a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
+		next := before
+		switch {
+		case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
+			next = worker.Memory{Installation: configure.Installation, Worker: configure.WorkerId, Epoch: configure.Epoch}
+		case configure.Epoch < before.Epoch:
+			if next.Maintenance == "" {
+				next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
+					"its database may have been restored", configure.Epoch, before.Epoch)
+			}
+		case configure.Draining && !configure.Maintenance && (before.Maintenance == "" || before.Maintenance == worker.ManualMaintenance):
+			next.Maintenance = ""
+			next.Epoch = configure.Epoch
+		case before.Maintenance != "":
+		default:
+			next.Epoch = configure.Epoch
+		}
+		if configure.Maintenance && next.Maintenance == "" {
+			next.Maintenance = worker.ManualMaintenance
+		}
+		draining = configure.Draining && next.Maintenance == ""
+		return next
+	})
+	if err != nil {
+		return err
+	}
+	a.draining.Store(draining)
+	return nil
+}
+
+// resume leaves maintenance, as an administrator asked, and takes epoch as
+// the control plane's state from now on.
+func (a *Agent) resume(ctx context.Context, epoch uint64) error {
+	return a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
+		next := before
+		next.Maintenance, next.Epoch = "", epoch
+		return next
+	})
 }
 
 // handle answers what the control plane asks over a link, its commands
@@ -1035,16 +1099,10 @@ func (a *Agent) serve(ctx context.Context) {
 	go a.Gateway.Count(ctx, a.active)
 	resync := time.NewTicker(inventoryEach)
 	defer resync.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.reroute:
-		case <-resync.C:
-		}
+	gateway.Coalesce(ctx, a.reroute, resync.C, gateway.CoalesceQuiet, gateway.CoalesceMax, func() {
 		routes, err := a.Cluster.Routes()
 		if err != nil {
-			continue
+			return
 		}
 		a.mu.Lock()
 		external := a.externalURL
@@ -1052,12 +1110,7 @@ func (a *Agent) serve(ctx context.Context) {
 		if err := a.Gateway.Serve(ctx, a.Domain, external, routes); err != nil {
 			a.Log.Error("configuring the gateway failed", "error", err)
 		}
-		// Changes come in bursts, e.g. the objects of one workspace starting.
-		select {
-		case <-ctx.Done():
-		case <-time.After(flushEach):
-		}
-	}
+	})
 }
 
 // Authorize asks the control plane whether a request to a workspace may pass.

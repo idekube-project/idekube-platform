@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -857,4 +859,61 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	if _, ok := noMountSidecar.gitStore().lookup("http", host, "starter", "git-starter"); ok {
 		t.Fatal("provision.sh failed to purge clone_only credential when skipping an existing directory")
 	}
+}
+
+func TestRunTasksReapsCompletedInitOnlyTasksChild(t *testing.T) {
+	runDir, tasksDir := t.TempDir(), t.TempDir()
+	// Write a tiny init-only tasks.sh that exits immediately.
+	if err := os.WriteFile(filepath.Join(runDir, "tasks.sh"), []byte("#!/bin/bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "run-tasks.sh"), []byte(RunTasks), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/bash", filepath.Join(runDir, "run-tasks.sh"))
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"IDEKUBE_RUN_DIR=" + runDir,
+		"IDEKUBE_TASKS_DIR=" + tasksDir,
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+	})
+
+	parentPID := strconv.Itoa(cmd.Process.Pid)
+	// Wait past one 2-second poll tick so run-tasks.sh reaps the exited tasks.sh child.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		zombies := 0
+		entries, _ := os.ReadDir("/proc")
+		for _, e := range entries {
+			if !e.IsDir() || e.Name()[0] < '0' || e.Name()[0] > '9' {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+			if err != nil {
+				continue
+			}
+			s := string(raw)
+			idx := strings.LastIndex(s, ") ")
+			if idx < 0 {
+				continue
+			}
+			fields := strings.Fields(s[idx+2:])
+			if len(fields) >= 2 && fields[1] == parentPID && fields[0] == "Z" {
+				zombies++
+			}
+		}
+		if zombies == 0 && time.Since(deadline.Add(-5*time.Second)) > 2500*time.Millisecond {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("run-tasks.sh left a <defunct> zombie child after init-only tasks.sh exited")
 }

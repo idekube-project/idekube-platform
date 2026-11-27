@@ -86,7 +86,12 @@ func kind(frame *workerv1.Frame) string {
 				name += "." + string(of.Name())
 			}
 		case command.GetDelete() != nil:
-			name += "." + command.GetDelete().GetKind()
+			switch k := strings.ToLower(command.GetDelete().GetKind()); k {
+			case "workspace", "volume":
+				name += "." + k
+			default:
+				name += ".other"
+			}
 		}
 	}
 	return strings.ToLower(name)

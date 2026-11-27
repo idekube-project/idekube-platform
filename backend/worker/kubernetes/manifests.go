@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -152,18 +153,24 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 		// Read-write: the sidecar rotates the tasks' logs.
 		corev1ac.VolumeMount().WithName(tasksDir).WithMountPath(TasksDir),
 	}
-	// The workspace's volumes, at the same paths, to serve their files.
-	paths := make([]string, 0, len(spec.Mounts))
-	for _, mount := range spec.Mounts {
-		mounts = append(mounts, volumeMount(mount))
-		paths = append(paths, mount.Path)
+	// Mount user PVCs inside the sidecar under an isolated fixed prefix so
+	// user-chosen mount paths can never shadow sidecar binaries or config.
+	mapped := make([]worker.SidecarMount, 0, len(spec.Mounts))
+	for i, mount := range spec.Mounts {
+		disk := fmt.Sprintf("/volumes/%d", i)
+		mounts = append(mounts, sidecarVolumeMount(mount, disk))
+		mapped = append(mapped, worker.SidecarMount{Path: mount.Path, Disk: disk})
+	}
+	mountsJSON, err := json.Marshal(mapped)
+	if err != nil {
+		panic(err)
 	}
 	env := []*corev1ac.EnvVarApplyConfiguration{
 		corev1ac.EnvVar().WithName("IDEKUBE_AGENT_URL").WithValue(agentURL),
 		corev1ac.EnvVar().WithName("IDEKUBE_WORKSPACE_ID").WithValue(spec.Id),
 		corev1ac.EnvVar().WithName("IDEKUBE_ACCESS_TOKEN").WithValue(spec.AccessToken),
 		corev1ac.EnvVar().WithName("IDEKUBE_SIDECAR_TOKEN").WithValue(spec.SidecarToken),
-		corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS").WithValue(strings.Join(paths, ",")),
+		corev1ac.EnvVar().WithName("IDEKUBE_MOUNTS_JSON").WithValue(string(mountsJSON)),
 		corev1ac.EnvVar().WithName("IDEKUBE_LOG_JSON").WithValue("true"),
 	}
 	containerPorts := []*corev1ac.ContainerPortApplyConfiguration{
@@ -184,7 +191,7 @@ func sidecar(spec *workerv1.WorkspaceSpec, cfg worker.Config, agentURL string) *
 		WithPorts(containerPorts...).
 		WithStartupProbe(corev1ac.Probe().
 			WithHTTPGet(corev1ac.HTTPGetAction().WithPath("/healthz").WithPort(intstr.FromString("sidecar"))).
-			WithPeriodSeconds(1).WithFailureThreshold(60)).
+			WithPeriodSeconds(1).WithFailureThreshold(90)).
 		WithResources(corev1ac.ResourceRequirements().
 			WithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("%dm", 10), corev1.ResourceMemory: quantity("%dMi", 16)}).
 			WithLimits(corev1.ResourceList{corev1.ResourceCPU: quantity("%dm", 200), corev1.ResourceMemory: quantity("%dMi", 64)})).
@@ -217,6 +224,11 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	}
 	if !cfg.Offers(spec.Runtime) {
 		return WorkspaceObjects{}, Unoffered{What: fmt.Sprintf("runtime %q", spec.Runtime)}
+	}
+	for _, mount := range spec.Mounts {
+		if err := worker.ValidateMountPath(mount.Path); err != nil {
+			return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
+		}
 	}
 	for _, network := range spec.Networks {
 		if !slices.Contains(cfg.Networks, network) {
@@ -269,6 +281,8 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		WithImagePullPolicy(corev1.PullPolicy(cfg.ImagePullPolicy)).
 		WithPorts(corev1ac.ContainerPort().WithName("http").WithContainerPort(int32(spec.Port))).
 		WithResources(corev1ac.ResourceRequirements().WithLimits(limits).WithRequests(requests)).
+		WithSecurityContext(corev1ac.SecurityContext().
+			WithCapabilities(corev1ac.Capabilities().WithDrop("NET_RAW", "MKNOD", "AUDIT_WRITE"))).
 		WithReadinessProbe(probe).
 		WithVolumeMounts(
 			// What the sidecar writes; read-only, so that nothing in the
@@ -294,6 +308,8 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	pod := corev1ac.PodSpec().
 		WithEnableServiceLinks(false).
 		WithAutomountServiceAccountToken(false).
+		WithSecurityContext(corev1ac.PodSecurityContext().
+			WithSeccompProfile(corev1ac.SeccompProfile().WithType(corev1.SeccompProfileTypeRuntimeDefault))).
 		WithNodeSelector(nodeSelector)
 	for _, t := range tolerations {
 		toleration := corev1ac.Toleration().WithKey(t.Key).WithOperator(corev1.TolerationOperator(t.Operator))
@@ -400,10 +416,19 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	}, nil
 }
 
-// volumeMount mounts a volume where the workspace has it, in each container
-// that sees it alike: a read-only mount is one for the sidecar too.
+// volumeMount mounts a volume where the workspace expects it.
 func volumeMount(mount *workerv1.Mount) *corev1ac.VolumeMountApplyConfiguration {
 	m := corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(mount.Path)
+	if mount.ReadOnly {
+		m.WithReadOnly(true)
+	}
+	return m
+}
+
+// sidecarVolumeMount mounts a volume at an isolated fixed path in the sidecar,
+// preserving read-only semantics.
+func sidecarVolumeMount(mount *workerv1.Mount, diskPath string) *corev1ac.VolumeMountApplyConfiguration {
+	m := corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(diskPath)
 	if mount.ReadOnly {
 		m.WithReadOnly(true)
 	}

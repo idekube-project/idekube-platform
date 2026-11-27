@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
@@ -185,5 +188,56 @@ func TestLaneTakeResetsBackingSliceAfterSpike(t *testing.T) {
 	}
 	if q.rest.bytes != 0 || len(q.rest.entries) != 0 || cap(q.rest.entries) != 0 {
 		t.Fatalf("lane retained spike backing array: bytes=%d len=%d cap=%d", q.rest.bytes, len(q.rest.entries), cap(q.rest.entries))
+	}
+}
+
+func TestMergeAtBoundsMergedFramesToMaxFrame(t *testing.T) {
+	q := newFIFO(MaxQueued)
+	// Push 5 x 1 MiB Logs frames (5 MiB total > MaxFrame=4 MiB): must spill into >= 2 frames, each <= MaxFrame.
+	chunk := strings.Repeat("x", 1<<20)
+	for range 5 {
+		if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+			Lines: []*workerv1.LogLine{{Message: chunk}},
+		}}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames := drain(q)
+	if len(frames) < 2 {
+		t.Fatalf("expected logs to spill into >= 2 frames, got %d", len(frames))
+	}
+	totalLines := 0
+	for i, f := range frames {
+		if size := proto.Size(f); size > MaxFrame {
+			t.Fatalf("frame %d exceeded MaxFrame: %d > %d", i, size, MaxFrame)
+		}
+		totalLines += len(f.GetLogs().GetLines())
+	}
+	if totalLines != 5 {
+		t.Fatalf("total log lines = %d, want 5", totalLines)
+	}
+
+	// Same check for Changed objects spilling cleanly across frames.
+	bigID := strings.Repeat("a", 512<<10)
+	for i := range 10 {
+		if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+			Objects: []*workerv1.Object{{Kind: "workspace", Id: bigID + strconv.Itoa(i)}},
+		}}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changedFrames := drain(q)
+	if len(changedFrames) < 2 {
+		t.Fatalf("expected changed to spill into >= 2 frames, got %d", len(changedFrames))
+	}
+	totalObjs := 0
+	for i, f := range changedFrames {
+		if size := proto.Size(f); size > MaxFrame {
+			t.Fatalf("changed frame %d exceeded MaxFrame: %d > %d", i, size, MaxFrame)
+		}
+		totalObjs += len(f.GetChanged().GetObjects())
+	}
+	if totalObjs != 10 {
+		t.Fatalf("total changed objects = %d, want 10", totalObjs)
 	}
 }

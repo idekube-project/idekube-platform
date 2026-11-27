@@ -37,9 +37,16 @@ func (a *Agent) followRelease(ctx context.Context) {
 // to do is kept first, so that whichever agent leads next finishes it.
 func (a *Agent) upgrade(ctx context.Context) error {
 	a.mu.Lock()
-	cfg, release, memory := a.settings, a.release, a.memory
+	cfg, release := a.settings, a.release
 	a.mu.Unlock()
-	if !a.leading.Load() || memory.Maintenance != "" || a.draining.Load() || !cfg.Agent.AutoUpgrade || release == "" {
+	if !a.leading.Load() || a.draining.Load() || !cfg.Agent.AutoUpgrade || release == "" {
+		return nil
+	}
+	memory, err := a.refreshMemory(ctx)
+	if err != nil {
+		return err
+	}
+	if memory.Maintenance != "" {
 		return nil
 	}
 	rollout, err := a.Cluster.Rollout(ctx)
@@ -47,7 +54,7 @@ func (a *Agent) upgrade(ctx context.Context) error {
 		return err
 	}
 	if memory.UpgradeFrom != "" {
-		next := memory
+		var failedImage string
 		switch {
 		case rollout.Failed:
 			a.Log.Error("the agents did not roll out to a new release: back to the one before",
@@ -55,14 +62,19 @@ func (a *Agent) upgrade(ctx context.Context) error {
 			if err := a.Cluster.RollOut(ctx, memory.UpgradeFrom); err != nil {
 				return err
 			}
-			next.FailedImage, next.UpgradeFrom = rollout.Image, ""
+			failedImage = rollout.Image
 		case rollout.Done:
 			a.Log.Info("the agents rolled out to a new release", "image", rollout.Image)
-			next.UpgradeFrom = ""
 		default:
 			return nil
 		}
-		return a.keep(ctx, memory, next)
+		return a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+			cur.UpgradeFrom = ""
+			if failedImage != "" {
+				cur.FailedImage = failedImage
+			}
+			return cur
+		})
 	}
 	desired := cfg.Agent.Image
 	if desired == "" {
@@ -71,9 +83,10 @@ func (a *Agent) upgrade(ctx context.Context) error {
 	if desired == "" || desired == rollout.Image || desired == memory.FailedImage || !rollout.Done {
 		return nil
 	}
-	next := memory
-	next.UpgradeFrom = rollout.Image
-	if err := a.keep(ctx, memory, next); err != nil {
+	if err := a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+		cur.UpgradeFrom = rollout.Image
+		return cur
+	}); err != nil {
 		return err
 	}
 	a.Log.Info("rolling the agents out to the control plane's release", "image", desired, "from", rollout.Image)

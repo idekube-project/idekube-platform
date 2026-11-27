@@ -90,7 +90,7 @@ func TestATasksLogIsRotated(t *testing.T) {
 	if info, _ := os.Stat(log); info.Size() != 0 {
 		t.Fatalf("still %d bytes", info.Size())
 	}
-	if info, err := os.Stat(log + ".1"); err != nil || info.Size() != maxLog+1 {
+	if info, err := os.Stat(log + ".1"); err != nil || info.Size() != maxLog {
 		t.Fatalf("got %v, %v", info, err)
 	}
 }
@@ -416,5 +416,62 @@ func TestTheSSHClientReachesThePeersWithTheirIdentity(t *testing.T) {
 	}
 	if hosts, _ := os.ReadFile(filepath.Join(dir, "ssh", "hosts")); string(hosts) != "node-1\nnode-2\n" {
 		t.Errorf("the hostfile holds %q", hosts)
+	}
+}
+
+func TestRotateRejectsSymlinksAndTruncatesToMaxLog(t *testing.T) {
+	tasks, outside := t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: .log.1 is a symlink to outside victim; .log exceeds maxLog.
+	if err := os.WriteFile(filepath.Join(tasks, "a.log"), make([]byte, maxLog+100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(tasks, "a.log.1")); err != nil {
+		t.Fatal(err)
+	}
+	// Case 2: .log itself is a symlink to outside victim.
+	if err := os.Symlink(victim, filepath.Join(tasks, "b.log")); err != nil {
+		t.Fatal(err)
+	}
+	// Case 3: regular oversized log (2*maxLog + 64) retains only trailing maxLog bytes.
+	tail := strings.Repeat("Z", 64)
+	payload := strings.Repeat("A", 2*maxLog) + tail
+	if err := os.WriteFile(filepath.Join(tasks, "c.log"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(Options{TasksDir: tasks, Log: slog.New(slog.DiscardHandler)})
+	if s.patience() != defaultPatience || defaultPatience != 60*time.Second {
+		t.Fatalf("default patience = %v, want 60s", s.patience())
+	}
+	s.rotate()
+
+	gotVictim, err := os.ReadFile(victim)
+	if err != nil || string(gotVictim) != "precious" {
+		t.Fatalf("symlink target was modified by rotate: %q, %v", gotVictim, err)
+	}
+	if info, err := os.Stat(filepath.Join(tasks, "c.log")); err != nil || info.Size() != 0 {
+		t.Fatalf("c.log after rotate: %v, %v", info, err)
+	}
+	rotated, err := os.ReadFile(filepath.Join(tasks, "c.log.1"))
+	if err != nil || len(rotated) != maxLog || !strings.HasSuffix(string(rotated), tail) {
+		t.Fatalf("c.log.1 len=%d err=%v (want %d ending with tail)", len(rotated), err, maxLog)
+	}
+
+	// Verify isTargetDirExisting resolves isolated VolumeMounts cleanly.
+	diskHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(diskHome, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mounts := []Mount{{Path: "/home/idekube", Disk: diskHome}}
+	if !isTargetDirExisting("/home/idekube/repo", mounts) || !isTargetDirExisting("repo", mounts) {
+		t.Fatal("isTargetDirExisting failed to find existing repo inside isolated VolumeMount")
+	}
+	if isTargetDirExisting("/home/idekube/missing", mounts) {
+		t.Fatal("isTargetDirExisting falsely reported missing repo as existing")
 	}
 }

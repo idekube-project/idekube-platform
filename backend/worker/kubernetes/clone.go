@@ -29,6 +29,9 @@ const (
 	ClonedAnnotation = "idekube.io/cloned"
 	// How long a job that is done stays to be looked at.
 	cloneJobTTL = 600
+	// Hard execution deadline for clone and transfer jobs (6h) so stuck jobs
+	// never pin PVCs indefinitely.
+	jobActiveDeadline int64 = 21600
 )
 
 func cloneJobName(id string) string { return "clone-" + id }
@@ -78,6 +81,7 @@ func cloneJob(id, from, namespace string, cfg worker.Config, labels map[string]s
 			WithName(owner.Name).WithUID(owner.UID).WithBlockOwnerDeletion(true)).
 		WithSpec(batchv1ac.JobSpec().
 			WithBackoffLimit(3).
+			WithActiveDeadlineSeconds(jobActiveDeadline).
 			WithTTLSecondsAfterFinished(cloneJobTTL).
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }

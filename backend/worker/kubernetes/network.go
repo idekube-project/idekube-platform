@@ -2,6 +2,9 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"maps"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,11 +20,22 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
+const (
+	// Deterministic SHA-256 hash of a NetworkPolicy's spec so unchanged
+	// policies skip Server-Side Apply completely.
+	NetworkSpecAnnotation = "idekube.io/network-spec"
+	// Shared namespace-wide policy guarding sidecar ports 7070..7071 for all
+	// workspace pods when workspace network isolation is disabled.
+	SharedSidecarGuardPolicy = "idekube-sidecar-guard"
+)
+
 // Agent is the worker's own pods: they always reach workspaces, which always
-// reach them.
+// reach them on the agent's sidecar/transfer port.
 type Agent struct {
 	Namespace string
 	Labels    map[string]string
+	// TCP port workspaces may reach on agent pods (defaults to worker.AgentPort = 8081).
+	Port uint32
 	// The ConfigMap, in Namespace, where the agent keeps what it saw of the
 	// control plane; none keeps it in memory only.
 	Memory string
@@ -31,6 +45,13 @@ type Agent struct {
 	// The agents' own Deployment, in Namespace, when their chart lets them
 	// roll it out to another release.
 	Deployment string
+}
+
+func (a Agent) port() uint32 {
+	if a.Port > 0 {
+		return a.Port
+	}
+	return worker.AgentPort
 }
 
 // AgentLabel names, on every object an agent makes, the installation of
@@ -166,42 +187,71 @@ func carveSidecarPorts(ranges []*workerv1.PortRange) []*workerv1.PortRange {
 	return out
 }
 
-// BuildNetworkPolicy is what a workspace may exchange, as the cluster enforces
-// it. Whenever the agent knows its own namespace and pod labels, a policy is
-// always generated so the sidecar ports (7070 and 7071) are reachable only
-// from worker agent pods, even when workspace network isolation is disabled.
+func policySpecDigest(spec *networkingv1ac.NetworkPolicySpecApplyConfiguration) string {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+// BuildSharedSidecarGuardPolicy builds one shared namespace-wide NetworkPolicy
+// selecting all workspace pods (never netcheck probe pods) so sidecar ports
+// 7070..7071 remain restricted to agent pods when network isolation is off,
+// without creating N per-workspace NetworkPolicy objects.
+func BuildSharedSidecarGuardPolicy(namespace string, agent Agent) *networkingv1ac.NetworkPolicyApplyConfiguration {
+	if agent.Namespace == "" || len(agent.Labels) == 0 {
+		return nil
+	}
+	policy := networkingv1ac.NetworkPolicySpec().
+		WithPodSelector(metav1ac.LabelSelector().
+			WithMatchLabels(managedBy).
+			WithMatchExpressions(metav1ac.LabelSelectorRequirement().
+				WithKey(WorkspaceLabel).
+				WithOperator(metav1.LabelSelectorOpExists))).
+		WithPolicyTypes(networkingv1.PolicyTypeIngress).
+		WithIngress(
+			networkingv1ac.NetworkPolicyIngressRule().
+				WithFrom(agent.peer()).
+				WithPorts(ports([]*workerv1.PortRange{
+					{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: worker.SidecarPort, Last: worker.SidecarAgentPort},
+				})...),
+			networkingv1ac.NetworkPolicyIngressRule().
+				WithPorts(ports(nonSidecarPorts())...),
+		)
+	return networkingv1ac.NetworkPolicy(SharedSidecarGuardPolicy, namespace).
+		WithLabels(agent.Owned()).
+		WithAnnotations(map[string]string{NetworkSpecAnnotation: policySpecDigest(policy)}).
+		WithSpec(policy)
+}
+
+// BuildNetworkPolicy builds a per-workspace NetworkPolicy when network
+// isolation is enabled (spec.Network != nil). When spec.Network == nil, it
+// returns nil so the driver relies on the single shared idekube-sidecar-guard
+// policy instead of N per-workspace policies.
 func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Agent, dns worker.DNSConfig) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	given := spec.Network
-	if agent.Namespace == "" || len(agent.Labels) == 0 {
-		if given != nil {
-			logging.For("kubernetes").Warn("cannot build network policy: agent namespace or pod labels not configured", "workspace", spec.Id)
-			return nil, Unoffered{What: "network isolation"}
-		}
+	if given == nil {
 		return nil, nil
+	}
+	if agent.Namespace == "" || len(agent.Labels) == 0 {
+		logging.For("kubernetes").Warn("cannot build network policy: agent namespace or pod labels not configured", "workspace", spec.Id)
+		return nil, Unoffered{What: "network isolation"}
 	}
 	objectLabels := agent.Owned()
 	objectLabels[WorkspaceLabel] = spec.Id
-	if given == nil {
-		policy := networkingv1ac.NetworkPolicySpec().
-			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{WorkspaceLabel: spec.Id})).
-			WithPolicyTypes(networkingv1.PolicyTypeIngress).
-			WithIngress(
-				networkingv1ac.NetworkPolicyIngressRule().
-					WithFrom(agent.peer()).
-					WithPorts(ports([]*workerv1.PortRange{
-						{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: worker.SidecarPort, Last: worker.SidecarAgentPort},
-					})...),
-				networkingv1ac.NetworkPolicyIngressRule().
-					WithPorts(ports(nonSidecarPorts())...),
-			)
-		return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
-	}
+	agentPort := agent.port()
 	policy := networkingv1ac.NetworkPolicySpec().
 		WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{WorkspaceLabel: spec.Id})).
 		WithPolicyTypes(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress).
 		WithIngress(networkingv1ac.NetworkPolicyIngressRule().WithFrom(agent.peer())).
 		WithEgress(
-			networkingv1ac.NetworkPolicyEgressRule().WithTo(agent.peer()),
+			// Restrict workspace egress to agent pods to the agent HTTP port only
+			// (never Envoy :8080/:8443 or separate metrics ports).
+			networkingv1ac.NetworkPolicyEgressRule().WithTo(agent.peer()).WithPorts(ports([]*workerv1.PortRange{
+				{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: agentPort, Last: agentPort},
+			})...),
 			networkingv1ac.NetworkPolicyEgressRule().WithTo(dnsPeers(dns)...).WithPorts(ports([]*workerv1.PortRange{
 				{Protocol: workerv1.Protocol_PROTOCOL_UDP, First: 53, Last: 53},
 				{Protocol: workerv1.Protocol_PROTOCOL_TCP, First: 53, Last: 53},
@@ -217,10 +267,61 @@ func BuildNetworkPolicy(spec *workerv1.WorkspaceSpec, namespace string, agent Ag
 	for _, rule := range given.Egress {
 		policy.WithEgress(networkingv1ac.NetworkPolicyEgressRule().WithTo(peers(rule.Peers)...).WithPorts(ports(rule.Ports)...))
 	}
-	return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).WithLabels(objectLabels).WithSpec(policy), nil
+	return networkingv1ac.NetworkPolicy(WorkspaceName(spec.Id), namespace).
+		WithLabels(objectLabels).
+		WithAnnotations(map[string]string{NetworkSpecAnnotation: policySpecDigest(policy)}).
+		WithSpec(policy), nil
 }
 
-// unrestrict removes the network policy of a workspace, if it has one.
+// applyNetworkPolicy skips Server-Side Apply when the synced informer already
+// holds the policy with the exact NetworkSpecAnnotation digest and worker label.
+func (d *Driver) applyNetworkPolicy(ctx context.Context, policy *networkingv1ac.NetworkPolicyApplyConfiguration) error {
+	if policy == nil || policy.Name == nil {
+		return nil
+	}
+	wantHash := policy.Annotations[NetworkSpecAnnotation]
+	if wantHash != "" {
+		if v := d.views.Load(); v != nil {
+			if existing, err := v.policies.NetworkPolicies(d.namespace).Get(*policy.Name); err == nil {
+				if existing.Annotations[NetworkSpecAnnotation] == wantHash && existing.Labels[WorkerLabel] == policy.Labels[WorkerLabel] {
+					return nil
+				}
+			}
+		}
+	}
+	_, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).Apply(ctx, policy, applyOptions)
+	return err
+}
+
+func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
+	guard := BuildSharedSidecarGuardPolicy(d.namespace, d.agent)
+	if guard == nil {
+		return nil
+	}
+	if err := d.applyNetworkPolicy(ctx, guard); err != nil {
+		return err
+	}
+	d.hasSharedGuard.Store(true)
+	return nil
+}
+
+func (d *Driver) removeSharedSidecarGuard(ctx context.Context) error {
+	if v := d.views.Load(); v != nil {
+		if _, err := v.policies.NetworkPolicies(d.namespace).Get(SharedSidecarGuardPolicy); err != nil {
+			d.hasSharedGuard.Store(false)
+			return ignoreNotFound(err)
+		}
+	} else if !d.hasSharedGuard.Load() {
+		return nil
+	}
+	if err := ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, SharedSidecarGuardPolicy, metav1.DeleteOptions{})); err != nil {
+		return err
+	}
+	d.hasSharedGuard.Store(false)
+	return nil
+}
+
+// unrestrict removes the per-workspace network policy of a workspace, if it has one.
 func (d *Driver) unrestrict(ctx context.Context, id string) error {
 	if v := d.views.Load(); v != nil {
 		if _, err := v.policies.NetworkPolicies(d.namespace).Get(WorkspaceName(id)); err != nil {

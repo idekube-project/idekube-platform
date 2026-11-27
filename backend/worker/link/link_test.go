@@ -453,6 +453,88 @@ func TestAMalformedFrameIsRefusedWithoutEndingTheLink(t *testing.T) {
 	}
 }
 
+func TestSlowUsageNoticeDoesNotStallChangedAndMetricsNormalizeDeleteKind(t *testing.T) {
+	// Verify Delete.Kind metric label is bounded to known kinds.
+	for in, want := range map[string]string{
+		"workspace":          "command.delete.workspace",
+		"volume":             "command.delete.volume",
+		"arbitrary-attacker": "command.delete.other",
+		"":                   "command.delete.other",
+	} {
+		got := kind(&workerv1.Frame{Body: &workerv1.Frame_Command{Command: &workerv1.Command{
+			Body: &workerv1.Command_Delete{Delete: &workerv1.Object{Kind: in, Id: "1"}},
+		}}})
+		if got != want {
+			t.Errorf("kindOf(delete %q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// Slow Usage notice must NOT block Changed notices on the serial lane,
+	// and a Last=true Usage page must wait for earlier in-flight Usage pages.
+	usageStarted := make(chan struct{})
+	releaseUsage := make(chan struct{})
+	changedDone := make(chan struct{})
+	lastDone := make(chan struct{})
+	var mu sync.Mutex
+	var usageOrder []string
+
+	handler := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		switch b := in.GetBody().(type) {
+		case *workerv1.Frame_Usage:
+			if !b.Usage.Last {
+				close(usageStarted)
+				select {
+				case <-releaseUsage:
+				case <-ctx.Done():
+				}
+				mu.Lock()
+				usageOrder = append(usageOrder, "page")
+				mu.Unlock()
+			} else {
+				mu.Lock()
+				usageOrder = append(usageOrder, "last")
+				mu.Unlock()
+				close(lastDone)
+			}
+		case *workerv1.Frame_Changed:
+			close(changedDone)
+		}
+		return nil, nil
+	}
+	server, _ := pair(t, handler, handler)
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_Usage{Usage: &workerv1.Usage{Last: false}}}); err != nil {
+		t.Fatal(err)
+	}
+	<-usageStarted
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_Usage{Usage: &workerv1.Usage{Last: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "w1"}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changedDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Changed notice stalled behind blocked Usage notice")
+	}
+	select {
+	case <-lastDone:
+		t.Fatal("Usage(Last=true) ran before earlier Usage page completed")
+	default:
+	}
+	close(releaseUsage)
+	select {
+	case <-lastDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Usage(Last=true) never completed after release")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	expectEqual(t, usageOrder, []string{"page", "last"})
+}
+
 func expectEqual(t *testing.T, got, want []string) {
 	t.Helper()
 	if strings.Join(got, ",") != strings.Join(want, ",") {

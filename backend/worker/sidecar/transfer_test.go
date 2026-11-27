@@ -131,3 +131,37 @@ func TestAnArchiveWritesNothingOutsideItsVolume(t *testing.T) {
 		t.Fatal("wrote /tmp/owned")
 	}
 }
+
+func TestUnpackEnforcesByteAndEntryLimits(t *testing.T) {
+	makeArchive := func(files int, size int) *bytes.Buffer {
+		var raw bytes.Buffer
+		z, _ := zstd.NewWriter(&raw)
+		w := tar.NewWriter(z)
+		body := bytes.Repeat([]byte("A"), size)
+		for i := range files {
+			_ = w.WriteHeader(&tar.Header{
+				Name:     filepath.Join("dir", string(rune('a'+i%26))+string(rune('0'+i/26))+".bin"),
+				Typeflag: tar.TypeReg,
+				Size:     int64(len(body)),
+				Mode:     0o644,
+			})
+			_, _ = w.Write(body)
+		}
+		_ = w.Close()
+		_ = z.Close()
+		return &raw
+	}
+
+	// Byte cap exceeded (archive bomb protection).
+	if err := unpackLimited(makeArchive(2, 1024), t.TempDir(), 1500, 100); err == nil {
+		t.Fatal("unpackLimited accepted archive exceeding byte limit")
+	}
+	// Entry count cap exceeded.
+	if err := unpackLimited(makeArchive(5, 16), t.TempDir(), 10<<20, 3); err == nil {
+		t.Fatal("unpackLimited accepted archive exceeding entry limit")
+	}
+	// Within both limits succeeds.
+	if err := unpackLimited(makeArchive(2, 512), t.TempDir(), 2048, 10); err != nil {
+		t.Fatalf("unpackLimited rejected valid archive: %v", err)
+	}
+}

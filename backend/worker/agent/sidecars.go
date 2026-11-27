@@ -25,7 +25,12 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
-type sidecarServerNameKey struct{}
+type sidecarDialKey struct{}
+
+type sidecarDialTarget struct {
+	addr       string
+	serverName string
+}
 
 // sidecarTLSState holds the worker CA bundle and short-lived client certificate
 // delivered by Configure for authenticating to workspace sidecars over mTLS.
@@ -84,19 +89,33 @@ func (s *sidecarTLSState) config(serverName string) (*tls.Config, error) {
 	}, nil
 }
 
+func newSidecarHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext:           dialer.DialContext,
+			MaxIdleConns:          128,
+			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       30 * time.Second,
+			ResponseHeaderTimeout: sidecarCallTimeout,
+		},
+	}
+}
+
 func newSidecarMTLSClient(state *sidecarTLSState) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			serverName, _ := ctx.Value(sidecarServerNameKey{}).(string)
-			if serverName == "" {
-				return nil, errors.New("missing sidecar TLS server name")
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			target, _ := ctx.Value(sidecarDialKey{}).(sidecarDialTarget)
+			if target.addr == "" || target.serverName == "" {
+				return nil, errors.New("missing sidecar TLS dial target")
 			}
-			tlsCfg, err := state.config(serverName)
+			tlsCfg, err := state.config(target.serverName)
 			if err != nil {
 				return nil, err
 			}
-			conn, err := dialer.DialContext(ctx, network, addr)
+			conn, err := dialer.DialContext(ctx, network, target.addr)
 			if err != nil {
 				return nil, err
 			}
@@ -107,19 +126,33 @@ func newSidecarMTLSClient(state *sidecarTLSState) *http.Client {
 			}
 			return tlsConn, nil
 		},
-		// Do not reuse connections across requests: pod IPs can be recycled across
-		// workspaces and each request must verify ServerName against the target.
-		DisableKeepAlives:   true,
-		TLSHandshakeTimeout: 10 * time.Second,
+		// Connections are pooled by synthetic (podIP, workspace ServerName) URL
+		// host so keep-alive reuses mTLS sessions for GET /revision + PUT /config
+		// while recycled pod IPs or different workspaces never share a socket.
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ResponseHeaderTimeout: sidecarCallTimeout,
 	}
-	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	return &http.Client{Timeout: pushTimeout, Transport: transport}
+}
+
+// sidecarPoolHost constructs a synthetic URL hostname incorporating both the
+// target IP and workspace ServerName so http.Transport pools connections strictly
+// per (workspace, podIP) pair.
+func sidecarPoolHost(workspace, ip string) string {
+	return "ip-" + hex.EncodeToString([]byte(ip)) + "." + worker.SidecarServerName(workspace)
 }
 
 const (
-	// How many sidecars are configured at once, and how often every one is
-	// looked at besides when something changed.
-	pushers  = 16
-	pushEach = time.Minute
+	// Concurrent workers configuring sidecars without a batch barrier.
+	pushers            = 48
+	pushEach           = time.Minute
+	sidecarCallTimeout = 5 * time.Second
+	pushTimeout        = 10 * time.Second
+	pushRetryMin       = 2 * time.Second
+	pushRetryMax       = 15 * time.Second
 )
 
 // revisions are the current revisions of what sidecars serve, as the
@@ -290,11 +323,176 @@ func (a *Agent) syncSidecarTLS(now time.Time) {
 	a.note(objs...)
 }
 
+type pushBackoff struct {
+	attempts int
+	next     time.Time
+}
+
+// sidecarQueue schedules per-workspace sidecar pushes across a fixed pool of
+// concurrent workers without a batch barrier, so one slow or unreachable pod
+// never delays newly starting workspaces.
+type sidecarQueue struct {
+	mu       sync.Mutex
+	active   map[string]worker.SidecarTarget
+	pending  map[string]worker.SidecarTarget
+	inFlight map[string]bool
+	retry    map[string]pushBackoff
+	wake     chan struct{}
+}
+
+func newSidecarQueue() *sidecarQueue {
+	return &sidecarQueue{
+		active:   map[string]worker.SidecarTarget{},
+		pending:  map[string]worker.SidecarTarget{},
+		inFlight: map[string]bool{},
+		retry:    map[string]pushBackoff{},
+		wake:     make(chan struct{}, pushers),
+	}
+}
+
+func (q *sidecarQueue) notify(n int) {
+	for range min(n, pushers) {
+		select {
+		case q.wake <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
+
+func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(worker.SidecarTarget) bool) {
+	q.mu.Lock()
+	running := make(map[string]worker.SidecarTarget, len(targets))
+	added := 0
+	for _, target := range targets {
+		running[target.Workspace] = target
+		if !needsPush(target) {
+			delete(q.pending, target.Workspace)
+			delete(q.retry, target.Workspace)
+			continue
+		}
+		if prev, ok := q.pending[target.Workspace]; !ok || prev.Container != target.Container || prev.Address != target.Address || prev.AgentAddress != target.AgentAddress {
+			// A fresh container or address resets any prior failure backoff.
+			if prev.Container != "" && prev.Container != target.Container {
+				delete(q.retry, target.Workspace)
+			}
+			q.pending[target.Workspace] = target
+			added++
+		}
+	}
+	for id := range q.pending {
+		if _, ok := running[id]; !ok {
+			delete(q.pending, id)
+		}
+	}
+	for id := range q.retry {
+		if _, ok := running[id]; !ok {
+			delete(q.retry, id)
+		}
+	}
+	q.active = running
+	ready := len(q.pending)
+	q.mu.Unlock()
+	if added > 0 || ready > 0 {
+		q.notify(max(added, ready))
+	}
+}
+
+func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for id, candidate := range q.pending {
+		if q.inFlight[id] {
+			continue
+		}
+		if b, backed := q.retry[id]; backed && now.Before(b.next) {
+			rem := b.next.Sub(now)
+			if wait == 0 || rem < wait {
+				wait = rem
+			}
+			continue
+		}
+		delete(q.pending, id)
+		q.inFlight[id] = true
+		return candidate, 0, true
+	}
+	return worker.SidecarTarget{}, wait, false
+}
+
+func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Time) {
+	q.mu.Lock()
+	delete(q.inFlight, target.Workspace)
+	wake := 0
+	if err == nil {
+		delete(q.retry, target.Workspace)
+		if _, again := q.pending[target.Workspace]; again {
+			wake = 1
+		}
+	} else if cur, stillRunning := q.active[target.Workspace]; stillRunning {
+		b := q.retry[target.Workspace]
+		b.attempts++
+		delay := min(pushRetryMin<<min(b.attempts-1, 4), pushRetryMax)
+		b.next = now.Add(delay)
+		q.retry[target.Workspace] = b
+		if _, already := q.pending[target.Workspace]; !already {
+			q.pending[target.Workspace] = cur
+		}
+		wake = 1
+	}
+	q.mu.Unlock()
+	if wake > 0 {
+		q.notify(wake)
+	}
+}
+
 // pushToSidecars configures the sidecars of running workspaces as the
 // control plane says, whenever one starts or what it serves changes, and
 // every minute besides. A sidecar is asked what it holds before it is sent
 // anything, so that a restarted agent sends only what changed.
 func (a *Agent) pushToSidecars(ctx context.Context) {
+	q := newSidecarQueue()
+	var workers sync.WaitGroup
+	for range pushers {
+		workers.Go(func() {
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				target, wait, ok := q.pop(time.Now())
+				if ok {
+					if !a.leading.Load() {
+						q.done(target, nil, time.Now())
+						continue
+					}
+					err := a.pushTo(ctx, target)
+					if err != nil && ctx.Err() == nil {
+						a.Log.Warn("configuring a sidecar failed", "workspace", target.Workspace, "error", err)
+					}
+					q.done(target, err, time.Now())
+					continue
+				}
+				if wait > 0 {
+					timer := time.NewTimer(wait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-q.wake:
+						timer.Stop()
+					case <-timer.C:
+					}
+					continue
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-q.wake:
+				}
+			}
+		})
+	}
+	defer workers.Wait()
+
 	tick := time.NewTicker(pushEach)
 	defer tick.Stop()
 	for {
@@ -312,25 +510,15 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 			continue
 		}
 		running := make(map[string]bool, len(targets))
-		slots := make(chan struct{}, pushers)
-		var wg sync.WaitGroup
 		for _, target := range targets {
 			running[target.Workspace] = true
+		}
+		q.enqueue(targets, func(target worker.SidecarTarget) bool {
 			a.mu.Lock()
 			done, ok := a.pushed[target.Workspace]
 			a.mu.Unlock()
-			if ok && done.container == target.Container && done.revision >= max(a.revisions.of(target.Workspace), 1) {
-				continue
-			}
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				if err := a.pushTo(ctx, target); err != nil && ctx.Err() == nil {
-					a.Log.Warn("configuring a sidecar failed", "workspace", target.Workspace, "error", err)
-				}
-			})
-		}
-		wg.Wait()
+			return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
+		})
 		a.mu.Lock()
 		for id := range a.pushed {
 			if !running[id] {
@@ -345,7 +533,7 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 // says already. In maintenance, a sidecar that holds anything keeps it: the
 // state the control plane would send may be a restored database's.
 func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
 	held, err := a.sidecarCall(ctx, target, http.MethodGet, "/revision", nil)
 	if err != nil {
@@ -379,19 +567,30 @@ func (a *Agent) remember(target worker.SidecarTarget, revision int64) {
 
 // sidecarCall makes a request of a sidecar's agent API, answered with the
 // revision it holds. Targets with MTLS connect over mTLS on AgentAddress with
-// ServerName verification; only pre-upgrade targets fall back to plain HTTP.
+// ServerName verification and keep-alive pooling keyed per (workspace, podIP);
+// only pre-upgrade targets fall back to plain HTTP.
 func (a *Agent) sidecarCall(ctx context.Context, target worker.SidecarTarget, method, path string, body []byte) (int64, error) {
-	scheme, addr, client := "http", target.Address, a.sidecarHTTP
+	callCtx, cancel := context.WithTimeout(ctx, sidecarCallTimeout)
+	defer cancel()
+	scheme, urlHost, reqHost, client := "http", target.Address, "", a.sidecarHTTP
 	if target.MTLS {
 		if target.AgentAddress == "" {
 			return 0, errors.New("mTLS sidecar target has no agent address")
 		}
-		scheme, addr, client = "https", target.AgentAddress, a.sidecarMTLSHTTP
-		ctx = context.WithValue(ctx, sidecarServerNameKey{}, worker.SidecarServerName(target.Workspace))
+		ip, port, err := net.SplitHostPort(target.AgentAddress)
+		if err != nil {
+			return 0, fmt.Errorf("invalid mTLS sidecar agent address %q: %w", target.AgentAddress, err)
+		}
+		serverName := worker.SidecarServerName(target.Workspace)
+		scheme, urlHost, reqHost, client = "https", net.JoinHostPort(sidecarPoolHost(target.Workspace, ip), port), serverName, a.sidecarMTLSHTTP
+		callCtx = context.WithValue(callCtx, sidecarDialKey{}, sidecarDialTarget{addr: target.AgentAddress, serverName: serverName})
 	}
-	request, err := http.NewRequestWithContext(ctx, method, scheme+"://"+addr+"/agent/v1"+path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(callCtx, method, scheme+"://"+urlHost+"/agent/v1"+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
+	}
+	if reqHost != "" {
+		request.Host = reqHost
 	}
 	request.Header.Set("Authorization", "Bearer "+target.Token)
 	response, err := client.Do(request)

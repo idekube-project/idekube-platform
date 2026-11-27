@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -361,21 +364,24 @@ func TestARestrictedWorkspaceIsNeverWithoutItsPolicy(t *testing.T) {
 		t.Fatalf("applied %v", applied)
 	}
 
-	// Without workspace network rules, the always-on sidecar isolation policy
-	// stays in place: Ingress-only, restricting ports 7070..7071 to the agent.
+	// Without workspace network rules, a single shared namespace-wide sidecar
+	// guard NetworkPolicy replaces the per-workspace policy.
 	spec.Network = nil
 	if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
 		t.Fatal(err)
 	}
-	defaultPolicy, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{})
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-abc", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("per-workspace policy remained when spec.Network is nil: %v", err)
+	}
+	defaultPolicy, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("default sidecar isolation policy missing when spec.Network is nil: %v", err)
+		t.Fatalf("shared sidecar guard policy missing when spec.Network is nil: %v", err)
 	}
 	if !slices.Equal(defaultPolicy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
-		t.Fatalf("default policy types = %v, want [Ingress]", defaultPolicy.Spec.PolicyTypes)
+		t.Fatalf("shared guard policy types = %v, want [Ingress]", defaultPolicy.Spec.PolicyTypes)
 	}
 	if len(defaultPolicy.Spec.Ingress) != 2 || len(defaultPolicy.Spec.Ingress[0].From) != 1 || len(defaultPolicy.Spec.Ingress[1].From) != 0 {
-		t.Fatalf("unexpected default policy ingress rules: %+v", defaultPolicy.Spec.Ingress)
+		t.Fatalf("unexpected shared guard policy ingress rules: %+v", defaultPolicy.Spec.Ingress)
 	}
 
 	// Stopped, it loses the policy once no pod of it is left.
@@ -1035,10 +1041,28 @@ func TestBuildNetworkPolicyCarvesSidecarPorts(t *testing.T) {
 		return got
 	}
 
-	t.Run("unrestricted workspace still isolates 7070 and 7071 to agent", func(t *testing.T) {
-		got := applyAndGet(t, &workerv1.WorkspaceSpec{Id: "open", Running: true})
+	t.Run("unrestricted workspace delegates sidecar isolation to shared guard policy", func(t *testing.T) {
+		built, err := BuildNetworkPolicy(&workerv1.WorkspaceSpec{Id: "open", Running: true}, "workspaces", ag, dns)
+		if err != nil {
+			t.Fatalf("BuildNetworkPolicy failed: %v", err)
+		}
+		if built != nil {
+			t.Fatalf("expected nil per-workspace policy when spec.Network is nil, got %+v", built)
+		}
+		guard := BuildSharedSidecarGuardPolicy("workspaces", ag)
+		if guard == nil {
+			t.Fatal("BuildSharedSidecarGuardPolicy returned nil when agent identity is configured")
+		}
+		client := fake.NewClientset()
+		got, err := client.NetworkingV1().NetworkPolicies("workspaces").Apply(t.Context(), guard, applyOptions)
+		if err != nil {
+			t.Fatalf("Apply shared guard NetworkPolicy failed: %v", err)
+		}
 		if !slices.Equal(got.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 			t.Fatalf("policyTypes = %v, want [Ingress]", got.Spec.PolicyTypes)
+		}
+		if len(got.Spec.PodSelector.MatchExpressions) != 1 || got.Spec.PodSelector.MatchExpressions[0].Key != WorkspaceLabel {
+			t.Fatalf("shared guard podSelector must scope to workspace pods only: %+v", got.Spec.PodSelector)
 		}
 		if len(got.Spec.Ingress) != 2 {
 			t.Fatalf("ingress rules = %d, want 2", len(got.Spec.Ingress))
@@ -1322,5 +1346,307 @@ func TestWatchedAndSingleRouteLookup(t *testing.T) {
 	})
 	if _, found, err := driver.Route("missing"); err != nil || found {
 		t.Fatalf("missing workspace got found=%v, err=%v", found, err)
+	}
+}
+
+func TestNetworkPolicyAgentPortHashCachingAndSharedGuard(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	ag := Agent{Namespace: "idekube", Labels: map[string]string{"app.kubernetes.io/component": "agent"}}
+	driver := WithClient(client, "workspaces", "http://agent:8081", ag)
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "informers synced", driver.Watched)
+
+	// Unrestricted workspace creates ONLY the shared sidecar guard policy once.
+	open1 := &workerv1.WorkspaceSpec{Id: "open1", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512}
+	if _, err := driver.ApplyWorkspace(ctx, open1, 1); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "shared guard in informer", func() bool {
+		v := driver.views.Load()
+		if v == nil {
+			return false
+		}
+		_, err := v.policies.NetworkPolicies("workspaces").Get(SharedSidecarGuardPolicy)
+		return err == nil
+	})
+	client.ClearActions()
+	open2 := &workerv1.WorkspaceSpec{Id: "open2", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512}
+	if _, err := driver.ApplyWorkspace(ctx, open2, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource == "networkpolicies" && a.GetVerb() == "patch" {
+			t.Fatalf("redundant NetworkPolicy Apply issued despite matching shared guard hash: %v", a)
+		}
+	}
+
+	// Restricted workspace applies per-workspace policy with agent egress locked
+	// to TCP 8081 only, removes shared guard, and skips redundant Apply on same hash.
+	restricted := &workerv1.WorkspaceSpec{
+		Id: "net1", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512,
+		Network: &workerv1.NetworkPolicy{},
+	}
+	if _, err := driver.ApplyWorkspace(ctx, restricted, 1); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-net1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("restricted policy missing: %v", err)
+	}
+	if pol.Annotations[NetworkSpecAnnotation] == "" {
+		t.Fatal("restricted policy missing idekube.io/network-spec hash annotation")
+	}
+	if len(pol.Spec.Egress) == 0 || len(pol.Spec.Egress[0].Ports) != 1 || pol.Spec.Egress[0].Ports[0].Port.IntVal != worker.AgentPort {
+		t.Fatalf("agent egress ports = %+v, want only TCP %d", pol.Spec.Egress[0].Ports, worker.AgentPort)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("shared sidecar guard remained after enabling isolation: %v", err)
+	}
+	eventually(t, "ws-net1 policy in informer", func() bool {
+		v := driver.views.Load()
+		if v == nil {
+			return false
+		}
+		_, err := v.policies.NetworkPolicies("workspaces").Get("ws-net1")
+		return err == nil
+	})
+	client.ClearActions()
+	if _, err := driver.ApplyWorkspace(ctx, restricted, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource == "networkpolicies" && a.GetVerb() == "patch" {
+			t.Fatalf("redundant per-workspace NetworkPolicy Apply issued despite matching hash: %v", a)
+		}
+	}
+}
+
+func TestInformersStripManagedFieldsTrackOrphanSecretsAndAvoidLiveLists(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	driver.Identify("w-1")
+
+	// Pre-create objects with ManagedFields and an orphan TLS secret + stranger StatefulSet.
+	strangerSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ws-stranger", Namespace: "workspaces",
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "idekube",
+				WorkspaceLabel:                 "stranger",
+				WorkerLabel:                    "other-worker",
+			},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
+		},
+	}
+	if _, err := client.AppsV1().StatefulSets("workspaces").Create(ctx, strangerSet, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	orphanSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: SidecarTLSSecretName("orphan-ws"), Namespace: "workspaces",
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "idekube",
+				WorkspaceLabel:                 "orphan-ws",
+				WorkerLabel:                    "w-1",
+			},
+			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "idekube-agent"}},
+		},
+	}
+	if _, err := client.CoreV1().Secrets("workspaces").Create(ctx, orphanSecret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "informers synced with stranger and orphan secret", func() bool {
+		v := driver.views.Load()
+		if v == nil {
+			return false
+		}
+		_, err1 := v.sets.StatefulSets("workspaces").Get("ws-stranger")
+		_, err2 := v.secrets.Secrets("workspaces").Get(SidecarTLSSecretName("orphan-ws"))
+		return err1 == nil && err2 == nil
+	})
+
+	// Verify ManagedFields were stripped by informer transform.
+	v := driver.views.Load()
+	cachedSet, _ := v.sets.StatefulSets("workspaces").Get("ws-stranger")
+	cachedSec, _ := v.secrets.Secrets("workspaces").Get(SidecarTLSSecretName("orphan-ws"))
+	if len(cachedSet.ManagedFields) != 0 || len(cachedSec.ManagedFields) != 0 {
+		t.Fatalf("ManagedFields not stripped: set=%d secret=%d", len(cachedSet.ManagedFields), len(cachedSec.ManagedFields))
+	}
+
+	// Strangers() must read from synced informers with ZERO live API calls.
+	client.ClearActions()
+	strangers, err := driver.Strangers(ctx)
+	if err != nil || strangers["other-worker"] != 1 {
+		t.Fatalf("Strangers = %v, %v; want map[other-worker:1]", strangers, err)
+	}
+	if len(client.Actions()) != 0 {
+		t.Fatalf("Strangers issued live API calls: %v", client.Actions())
+	}
+
+	// Statuses() must report the orphan ws-orphan-ws-tls Secret so GC cleans it up.
+	statuses, err := driver.Statuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOrphan := false
+	for _, st := range statuses {
+		if st.Object.Kind == worker.Workspace && st.Object.Id == "orphan-ws" {
+			foundOrphan = true
+		}
+	}
+	if !foundOrphan {
+		t.Fatalf("orphan TLS secret workspace not reported in Statuses: %+v", statuses)
+	}
+	if _, err := driver.DeleteWorkspace(ctx, "orphan-ws"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().Secrets("workspaces").Get(ctx, SidecarTLSSecretName("orphan-ws"), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("orphan TLS secret was not deleted: %v", err)
+	}
+
+	// Brand-new workspace start with synced informers must skip legacy
+	// Deployments.Delete and live Pods.List.
+	client.ClearActions()
+	fresh := &workerv1.WorkspaceSpec{Id: "fresh", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512}
+	if _, err := driver.ApplyWorkspace(ctx, fresh, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range client.Actions() {
+		if a.GetResource().Resource == "deployments" && a.GetVerb() == "delete" {
+			t.Fatalf("brand-new start issued unnecessary Deployments.Delete: %v", a)
+		}
+		if a.GetResource().Resource == "pods" && a.GetVerb() == "list" {
+			t.Fatalf("brand-new start issued unnecessary live Pods.List: %v", a)
+		}
+	}
+}
+
+func TestVolumeJobsHaveDeadlineAndDeleteVolumeCleansThemUp(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Sidecar.Image = "sidecar:test"
+	driver.Configure(cfg)
+
+	// Clone job sets ActiveDeadlineSeconds.
+	srcClaim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vol-src", Namespace: "workspaces"},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, srcClaim, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cloneSpec := &workerv1.VolumeSpec{Id: "vclone", SizeMb: 1024, Class: "standard", CloneOf: "src"}
+	if _, err := driver.ApplyVolume(ctx, cloneSpec, 1); err != nil {
+		t.Fatal(err)
+	}
+	dstClaim, _ := client.CoreV1().PersistentVolumeClaims("workspaces").Get(ctx, "vol-vclone", metav1.GetOptions{})
+	dstClaim.Status.Phase = corev1.ClaimBound
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").UpdateStatus(ctx, dstClaim, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.ApplyVolume(ctx, cloneSpec, 1); err != nil {
+		t.Fatal(err)
+	}
+	cJob, err := client.BatchV1().Jobs("workspaces").Get(ctx, "clone-vclone", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("clone job missing: %v", err)
+	}
+	if cJob.Spec.ActiveDeadlineSeconds == nil || *cJob.Spec.ActiveDeadlineSeconds != jobActiveDeadline {
+		t.Fatalf("clone job ActiveDeadlineSeconds = %v, want %d", cJob.Spec.ActiveDeadlineSeconds, jobActiveDeadline)
+	}
+
+	// Transfer-in job sets ActiveDeadlineSeconds and IDEKUBE_VOLUME_MAX_BYTES.
+	tClaim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vol-vtx", Namespace: "workspaces"},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, tClaim, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	txSpec := &workerv1.VolumeSpec{
+		Id: "vtx", SizeMb: 512, Class: "standard",
+		Transfer: &workerv1.Transfer{Id: "t1", Direction: workerv1.TransferDirection_TRANSFER_DIRECTION_IN},
+	}
+	if _, err := driver.ApplyVolume(ctx, txSpec, 1); err != nil {
+		t.Fatal(err)
+	}
+	tJob, err := client.BatchV1().Jobs("workspaces").Get(ctx, "transfer-vtx", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("transfer job missing: %v", err)
+	}
+	if tJob.Spec.ActiveDeadlineSeconds == nil || *tJob.Spec.ActiveDeadlineSeconds != jobActiveDeadline {
+		t.Fatalf("transfer job ActiveDeadlineSeconds = %v, want %d", tJob.Spec.ActiveDeadlineSeconds, jobActiveDeadline)
+	}
+	var gotMaxBytes string
+	for _, e := range tJob.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "IDEKUBE_VOLUME_MAX_BYTES" {
+			gotMaxBytes = e.Value
+		}
+	}
+	if gotMaxBytes != fmt.Sprintf("%d", int64(512)<<20) {
+		t.Fatalf("IDEKUBE_VOLUME_MAX_BYTES = %q, want %d", gotMaxBytes, int64(512)<<20)
+	}
+
+	// DeleteVolume explicitly deletes both clone-<id> and transfer-<id> Jobs.
+	extra := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "clone-vtx", Namespace: "workspaces"}}
+	if _, err := client.BatchV1().Jobs("workspaces").Create(ctx, extra, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.DeleteVolume(ctx, "vtx"); err != nil {
+		t.Fatal(err)
+	}
+	for _, jobName := range []string{"transfer-vtx", "clone-vtx"} {
+		if _, err := client.BatchV1().Jobs("workspaces").Get(ctx, jobName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("DeleteVolume left job %s behind: %v", jobName, err)
+		}
+	}
+}
+
+func TestMemoryRecallAndRememberUseOptimisticCAS(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent-memory", Namespace: "idekube", ResourceVersion: "42"},
+		Data:       map[string]string{memoryKey: `{"installation":"i1","worker":"w1","epoch":5}`},
+	})
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{Namespace: "idekube", Memory: "agent-memory"})
+
+	got, err := driver.Recall(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Epoch != 5 || got.Version != "42" {
+		t.Fatalf("Recall = %+v, want Epoch=5 Version=42", got)
+	}
+
+	var patchBody []byte
+	client.PrependReactor("patch", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa := action.(k8stesting.PatchAction)
+		patchBody = pa.GetPatch()
+		return false, nil, nil
+	})
+	got.Epoch = 6
+	if err := driver.Remember(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(patchBody, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := parsed["metadata"].(map[string]any)
+	if meta["resourceVersion"] != "42" {
+		t.Fatalf("Remember patch missing resourceVersion CAS: %s", patchBody)
+	}
+
+	// HTTP 409 Conflict maps to worker.ErrMemoryConflict.
+	client.PrependReactor("patch", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "agent-memory", errors.New("stale"))
+	})
+	if err := driver.Remember(ctx, got); !errors.Is(err, worker.ErrMemoryConflict) {
+		t.Fatalf("409 Conflict mapped to %v, want worker.ErrMemoryConflict", err)
 	}
 }

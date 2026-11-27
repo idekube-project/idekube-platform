@@ -59,7 +59,7 @@ type gitCredStore struct {
 	mu             sync.RWMutex
 	dir            string
 	tasksDir       string
-	mounts         []string
+	mounts         []Mount
 	runtime        map[gitCredKey]gitCredPair
 	cloneOnly      map[string]cloneOnlyCred
 	knownCloneOnly map[string]bool
@@ -69,7 +69,7 @@ type gitCredStore struct {
 	legacy map[gitHostKey]gitCredPair
 }
 
-func newGitCredStore(dir, tasksDir string, mounts []string) *gitCredStore {
+func newGitCredStore(dir, tasksDir string, mounts []Mount) *gitCredStore {
 	g := &gitCredStore{
 		dir:            dir,
 		tasksDir:       tasksDir,
@@ -158,8 +158,13 @@ func isStepDone(tasksDir, stepID string) bool {
 	if tasksDir == "" || stepID == "" {
 		return false
 	}
-	raw, err := os.ReadFile(filepath.Join(tasksDir, stepID+".exit"))
-	return err == nil && strings.TrimSpace(string(raw)) == "0"
+	root, err := os.OpenRoot(tasksDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	code, ok, err := readExitInRoot(root, stepID)
+	return err == nil && ok && code == 0
 }
 
 func isHomeMount(m string) bool {
@@ -169,22 +174,48 @@ func isHomeMount(m string) bool {
 
 // isTargetDirExisting checks whether a provisioning step's target directory
 // already exists on disk, covering both absolute mount paths and relative paths
-// under a mounted home directory.
-func isTargetDirExisting(dir string, mounts []string) bool {
+// under a mounted home directory, mapped through isolated sidecar disk roots.
+func isTargetDirExisting(dir string, mounts []Mount) bool {
 	if dir == "" {
 		return false
 	}
 	if filepath.IsAbs(dir) {
-		_, err := os.Stat(dir)
-		return err == nil
+		cleanAbs := filepath.Clean(dir)
+		var best Mount
+		for _, m := range mounts {
+			if cleanAbs != m.Path && !strings.HasPrefix(cleanAbs, m.Path+"/") {
+				continue
+			}
+			if len(m.Path) > len(best.Path) {
+				best = m
+			}
+		}
+		if best.Path != "" {
+			root, err := os.OpenRoot(best.Disk)
+			if err != nil {
+				return false
+			}
+			defer func() { _ = root.Close() }()
+			rel := strings.TrimPrefix(strings.TrimPrefix(cleanAbs, best.Path), "/")
+			if rel == "" {
+				rel = "."
+			}
+			_, err = root.Stat(rel)
+			return err == nil
+		}
+		if len(mounts) == 0 {
+			_, err := os.Stat(cleanAbs)
+			return err == nil
+		}
+		return false
 	}
 	clean := filepath.Clean(dir)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return false
 	}
-	var homeMounts []string
+	var homeMounts []Mount
 	for _, m := range mounts {
-		if m != "" && isHomeMount(m) {
+		if m.Path != "" && m.Disk != "" && isHomeMount(m.Path) {
 			homeMounts = append(homeMounts, m)
 		}
 	}
@@ -193,10 +224,16 @@ func isTargetDirExisting(dir string, mounts []string) bool {
 		candidates = mounts[:1]
 	}
 	for _, base := range candidates {
-		if base == "" {
+		if base.Disk == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(base, clean)); err == nil {
+		root, err := os.OpenRoot(base.Disk)
+		if err != nil {
+			continue
+		}
+		_, err = root.Stat(clean)
+		_ = root.Close()
+		if err == nil {
 			return true
 		}
 	}
@@ -464,7 +501,7 @@ func (s *Sidecar) gitIPCHandler() http.Handler {
 
 func (s *Sidecar) gitStore() *gitCredStore {
 	if s.git == nil {
-		s.git = newGitCredStore(s.Dir, s.TasksDir, s.Mounts)
+		s.git = newGitCredStore(s.Dir, s.TasksDir, normalizeMounts(s.VolumeMounts, s.Mounts))
 	}
 	return s.git
 }

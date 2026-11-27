@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -317,5 +318,119 @@ func TestFailedUploadCleansUpPartialFile(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".upload-") || e.Name() == "broken.bin" {
 			t.Errorf("leftover file after failed upload: %s", e.Name())
 		}
+	}
+}
+
+func TestIsolatedVolumeMountsAndSymlinkTaskLogRejection(t *testing.T) {
+	diskHome, diskData, outside, tasks := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	secretPath := filepath.Join(outside, "passwd")
+	if err := os.WriteFile(secretPath, []byte("root:x:0:0:secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(diskHome, "hello.txt"), []byte("isolated-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(diskHome, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	files := &Files{
+		VolumeMounts: []Mount{
+			{Path: "/home/idekube", Disk: diskHome},
+			{Path: "/mnt/data", Disk: diskData},
+		},
+		Token:    "t0ken",
+		TasksDir: tasks,
+		Tasks:    func() []string { return []string{"sym1", "sym2", "big"} },
+	}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	server := httptest.NewServer(files.Guard(mux))
+	t.Cleanup(server.Close)
+	s := served{T: t, server: server, home: "/home/idekube", tasks: tasks}
+
+	// Listing root shows virtual mount paths and NEVER leaks disk paths.
+	resp, raw := s.do(http.MethodGet, "/api/files", nil, nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), diskHome) {
+		t.Fatalf("root listing leaked disk path or failed: %d %s", resp.StatusCode, raw)
+	}
+	var top Listing
+	_ = json.Unmarshal(raw, &top)
+	if len(top.Entries) != 2 || top.Entries[0].Path != "/home/idekube" || top.Entries[1].Path != "/mnt/data" {
+		t.Fatalf("unexpected virtual roots: %+v", top.Entries)
+	}
+	// Reading a file via virtual path resolves to isolated disk root.
+	resp, raw = s.do(http.MethodGet, "/api/files/content", at("/home/idekube/hello.txt"), nil)
+	if resp.StatusCode != http.StatusOK || string(raw) != "isolated-ok" {
+		t.Fatalf("virtual file read: %d %q", resp.StatusCode, raw)
+	}
+	// Direct disk path and symlink escape are rejected.
+	for _, bad := range []string{diskHome + "/hello.txt", "/home/idekube/escape/passwd"} {
+		if r, _ := s.do(http.MethodGet, "/api/files/content", at(bad), nil); r.StatusCode == http.StatusOK {
+			t.Fatalf("forbidden path %q was read", bad)
+		}
+	}
+
+	// Symlinked .log.1 and .log inside TasksDir must be rejected without leaking secrets.
+	if err := os.WriteFile(filepath.Join(tasks, "sym1.log"), []byte("normal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(tasks, "sym1.log.1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(tasks, "sym2.log")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sym1", "sym2"} {
+		r, body := s.do(http.MethodGet, "/api/tasks/"+name+"/log", nil, nil)
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("symlink taskLog %s status = %d, want 403 (body=%q)", name, r.StatusCode, body)
+		}
+		if strings.Contains(string(body), "secret") {
+			t.Fatalf("symlink taskLog %s leaked secret content!", name)
+		}
+	}
+	_, tasksRaw := s.do(http.MethodGet, "/api/tasks", nil, nil)
+	if strings.Contains(string(tasksRaw), "secret") {
+		t.Fatalf("/api/tasks leaked symlinked secret: %s", tasksRaw)
+	}
+
+	// Oversized regular log only reads tail_bytes cleanly without full-file OOM.
+	bigData := strings.Repeat("a", maxLog+1024) + "END-MARKER\n"
+	if err := os.WriteFile(filepath.Join(tasks, "big.log"), []byte(bigData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, body := s.do(http.MethodGet, "/api/tasks/big/log", url.Values{"tail_bytes": {"11"}}, nil)
+	var tl TaskLog
+	if err := json.Unmarshal(body, &tl); err != nil {
+		t.Fatal(err)
+	}
+	if r.StatusCode != http.StatusOK || tl.Log != "END-MARKER\n" || !tl.Truncated {
+		t.Fatalf("bounded tail taskLog = (%d, %+v)", r.StatusCode, tl)
+	}
+}
+
+func TestParseMountsPrefersJSONAndFallsBackToLegacy(t *testing.T) {
+	want := []Mount{
+		{Path: "/home/idekube", Disk: "/volumes/0"},
+		{Path: "/mnt/data", Disk: "/volumes/1"},
+	}
+	got, err := ParseMounts(`[{"path":"/home/idekube","disk":"/volumes/0"},{"path":"/mnt/data","disk":"/volumes/1"}]`, []string{"/ignored"})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("array form = (%+v, %v), want %+v", got, err, want)
+	}
+	got, err = ParseMounts(`{"/mnt/data":"/volumes/1","/home/idekube":"/volumes/0"}`, nil)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("object form = (%+v, %v), want %+v", got, err, want)
+	}
+	got, err = ParseMounts("", []string{"/home/idekube", "", "/mnt/data"})
+	wantLegacy := []Mount{
+		{Path: "/home/idekube", Disk: "/home/idekube"},
+		{Path: "/mnt/data", Disk: "/mnt/data"},
+	}
+	if err != nil || !reflect.DeepEqual(got, wantLegacy) {
+		t.Fatalf("legacy fallback = (%+v, %v), want %+v", got, err, wantLegacy)
+	}
+	if _, err := ParseMounts("{not-json", nil); err == nil {
+		t.Fatal("malformed JSON was accepted")
 	}
 }

@@ -28,7 +28,55 @@ const (
 	Listen    = "127.0.0.1:18000"
 	AdminURL  = "http://127.0.0.1:9901"
 	statsEach = 30 * time.Second
+	// Adaptive xDS debounce windows: flush quickly after quiet single changes,
+	// and coalesce continuous startup churn up to CoalesceMax.
+	CoalesceQuiet = 250 * time.Millisecond
+	CoalesceMax   = time.Second
 )
+
+// Coalesce calls flush on resync and after debounced bursts on trigger, waiting
+// up to quiet after the latest trigger and never longer than maxWait under
+// continuous churn.
+func Coalesce(ctx context.Context, trigger <-chan struct{}, resync <-chan time.Time, quiet, maxWait time.Duration, flush func()) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-resync:
+			flush()
+			continue
+		case <-trigger:
+		}
+		quietTimer := time.NewTimer(quiet)
+		maxTimer := time.NewTimer(maxWait)
+		coalescing := true
+		for coalescing {
+			select {
+			case <-ctx.Done():
+				quietTimer.Stop()
+				maxTimer.Stop()
+				return
+			case <-trigger:
+				if !quietTimer.Stop() {
+					select {
+					case <-quietTimer.C:
+					default:
+					}
+				}
+				quietTimer.Reset(quiet)
+			case <-quietTimer.C:
+				coalescing = false
+			case <-maxTimer.C:
+				coalescing = false
+			case <-resync:
+				coalescing = false
+			}
+		}
+		quietTimer.Stop()
+		maxTimer.Stop()
+		flush()
+	}
+}
 
 var adminClient = &http.Client{Timeout: 5 * time.Second}
 

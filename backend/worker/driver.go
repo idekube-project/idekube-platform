@@ -307,6 +307,10 @@ type Rollout struct {
 	Done, Failed bool
 }
 
+// ErrMemoryConflict is returned by Remember when another agent updated the
+// shared memory ConfigMap since Recall.
+var ErrMemoryConflict = errors.New("agent memory changed concurrently")
+
 // Memory is what an agent keeps of the control plane across its restarts:
 // the installation and worker it serves, the highest epoch it saw of the
 // installation, and why it holds its cluster as it is, if it does.
@@ -319,6 +323,9 @@ type Memory struct {
 	FailedImage string `json:"failed_image,omitempty"`
 	// What they ran before the rollout under way, to roll back to.
 	UpgradeFrom string `json:"upgrade_from,omitempty"`
+	// Cluster optimistic-concurrency token (e.g. ConfigMap resourceVersion),
+	// excluded from the stored JSON payload.
+	Version string `json:"-"`
 }
 
 // Seen is an observation; the message is capped to what a row can hold.

@@ -39,6 +39,8 @@ const (
 	pingTimeout = 10 * time.Second
 	// Requests served at once; beyond that, they are answered busy.
 	inFlight = 64
+	// Slow background notices (e.g. Usage) dispatched off the serial notice lane.
+	bgNoticeSlots = 4
 )
 
 // Handler answers a request with the body of its reply, or handles a notice
@@ -144,6 +146,10 @@ type Conn struct {
 	out *fifo
 	// Notices, served one at a time in the order they came.
 	notices *fifo
+	// Slow background notices (e.g. Usage) dispatched off the serial notice
+	// lane with bounded concurrency so DB writes never stall Changed or Health.
+	bgNotices *fifo
+	bgSlots   chan struct{}
 	// Requests served at once; one more is answered busy.
 	slots chan struct{}
 	mu    sync.Mutex
@@ -164,7 +170,8 @@ func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observ
 	}
 	return &Conn{
 		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
-		out: newFIFO(MaxQueued), notices: newFIFO(MaxQueued), slots: make(chan struct{}, inFlight),
+		out: newFIFO(MaxQueued), notices: newFIFO(MaxQueued), bgNotices: newFIFO(MaxQueued),
+		bgSlots: make(chan struct{}, bgNoticeSlots), slots: make(chan struct{}, inFlight),
 		pending: map[uint64]chan *workerv1.Frame{}, serving: map[uint64]context.CancelFunc{},
 	}
 }
@@ -189,6 +196,7 @@ func (c *Conn) Run() error {
 	c.running.Go(c.ping)
 	c.running.Go(func() { c.out.each(c.ctx, c.write) })
 	c.running.Go(func() { c.notices.each(c.ctx, c.notice) })
+	c.running.Go(c.serveBackgroundNotices)
 	for {
 		_, data, err := c.ws.Read(c.ctx)
 		if err != nil {
@@ -212,7 +220,11 @@ func (c *Conn) Run() error {
 			}
 			c.mu.Unlock()
 		case frame.Id == 0:
-			if err := c.notices.push(frame, false); err != nil {
+			target := c.notices
+			if isBackgroundNotice(frame) {
+				target = c.bgNotices
+			}
+			if err := target.push(frame, false); err != nil {
 				c.Close(websocket.StatusPolicyViolation, "notices arrive faster than they are served")
 				return err
 			}
@@ -220,6 +232,40 @@ func (c *Conn) Run() error {
 			c.request(frame)
 		}
 	}
+}
+
+func isBackgroundNotice(frame *workerv1.Frame) bool {
+	_, ok := frame.Body.(*workerv1.Frame_Usage)
+	return ok
+}
+
+func (c *Conn) serveBackgroundNotices() {
+	var inFlightWG sync.WaitGroup
+	defer inFlightWG.Wait()
+	c.bgNotices.each(c.ctx, func(in *workerv1.Frame) {
+		if u := in.GetUsage(); u != nil && u.Last {
+			// Ensure earlier pages of the same usage sample finish before the
+			// final page triggers stale-row pruning.
+			inFlightWG.Wait()
+			select {
+			case c.bgSlots <- struct{}{}:
+			case <-c.ctx.Done():
+				return
+			}
+			defer func() { <-c.bgSlots }()
+			c.notice(in)
+			return
+		}
+		select {
+		case c.bgSlots <- struct{}{}:
+		case <-c.ctx.Done():
+			return
+		}
+		inFlightWG.Go(func() {
+			defer func() { <-c.bgSlots }()
+			c.notice(in)
+		})
+	})
 }
 
 // request serves a request, or answers busy at once when as many are served
@@ -231,9 +277,12 @@ func (c *Conn) request(in *workerv1.Frame) {
 		_ = c.out.push(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY}, true)
 		return
 	}
-	ctx, stop := context.WithCancel(c.ctx)
+	var ctx context.Context
+	var stop context.CancelFunc
 	if in.TimeoutMs > 0 {
 		ctx, stop = context.WithTimeout(c.ctx, time.Duration(in.TimeoutMs)*time.Millisecond)
+	} else {
+		ctx, stop = context.WithCancel(c.ctx)
 	}
 	c.mu.Lock()
 	c.serving[in.Id] = stop

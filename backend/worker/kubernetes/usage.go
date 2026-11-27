@@ -2,8 +2,16 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -12,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 )
 
@@ -95,32 +104,125 @@ type sampler struct {
 
 const (
 	// How many nodes are asked at once, and how long each has to answer.
-	usageParallel    = 8
-	nodeUsageTimeout = 10 * time.Second
+	usageParallel      = 8
+	nodeUsageTimeout   = 10 * time.Second
+	defaultKubeletPort = 10250
+	maxSummaryBytes    = 32 << 20
 )
 
+// workspaceNodes returns the set of node names currently hosting live workspace
+// pods from the synced Pod informer cache.
+func (d *Driver) workspaceNodes() (map[string]bool, bool) {
+	v := d.views.Load()
+	if v == nil {
+		return nil, false
+	}
+	pods, err := v.pods.Pods(d.namespace).List(labels.SelectorFromSet(managedBy))
+	if err != nil {
+		return nil, false
+	}
+	out := map[string]bool{}
+	for _, pod := range pods {
+		if pod.Labels[WorkspaceLabel] != "" && pod.Spec.NodeName != "" && livePod(pod) {
+			out[pod.Spec.NodeName] = true
+		}
+	}
+	return out, true
+}
+
+// kubeletEndpoint builds the direct kubelet Summary API URL for node, which
+// authorizes via least-privilege nodes/stats RBAC instead of nodes/proxy.
+func kubeletEndpoint(node *corev1.Node) string {
+	var ip string
+	for _, addr := range node.Status.Addresses {
+		if addr.Type == corev1.NodeInternalIP && addr.Address != "" {
+			ip = addr.Address
+			break
+		}
+	}
+	if ip == "" {
+		for _, addr := range node.Status.Addresses {
+			if addr.Type == corev1.NodeExternalIP && addr.Address != "" {
+				ip = addr.Address
+				break
+			}
+		}
+	}
+	if ip == "" {
+		ip = node.Name
+	}
+	port := int(node.Status.DaemonEndpoints.KubeletEndpoint.Port)
+	if port <= 0 {
+		port = defaultKubeletPort
+	}
+	return "https://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/stats/summary"
+}
+
+func (d *Driver) scrapeKubelet(ctx context.Context, node *corev1.Node) ([]byte, error) {
+	if d.kubeletClient == nil {
+		return nil, errors.New("kubelet HTTP client is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, kubeletEndpoint(node), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := d.kubeletClient.Do(req)
+	if err != nil {
+		var unknownAuth x509.UnknownAuthorityError
+		var hostErr x509.HostnameError
+		if (errors.As(err, &unknownAuth) || errors.As(err, &hostErr)) && d.kubeletTLSErrLogged.CompareAndSwap(false, true) {
+			logging.For("kubernetes").WarnContext(ctx,
+				"direct kubelet TLS verification failed; configure kubelet serving certificates signed by the cluster CA or set IDEKUBE_KUBELET_INSECURE_TLS=true",
+				"node", node.Name, "error", err)
+		}
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("kubelet %s answered %s", node.Name, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxSummaryBytes))
+}
+
 // Usage samples what the worker's workspaces, the volumes they mount and the
-// nodes they run on use now, from each node's kubelet through the API
-// server. Traffic is what moved since the previous sample, none for the
-// first a leader takes.
+// nodes hosting them use now, directly from each active node's kubelet Summary
+// API using least-privilege nodes/stats RBAC. Partial results are returned when
+// individual nodes time out so one slow node never discards the whole window.
 func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
+	activeNodes, synced := d.workspaceNodes()
+	if !synced || len(activeNodes) == 0 {
+		return d.buildUsage(nil, nil, time.Now()), nil
+	}
 	nodes, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	summaries := make([]*summary, len(nodes.Items))
-	var g errgroup.Group
-	g.SetLimit(usageParallel)
+	targetNodes := make([]corev1.Node, 0, len(activeNodes))
 	for i := range nodes.Items {
 		node := &nodes.Items[i]
-		if !schedulable(node) {
-			continue
+		if activeNodes[node.Name] {
+			targetNodes = append(targetNodes, *node)
 		}
+	}
+	if len(targetNodes) == 0 {
+		return d.buildUsage(nil, nil, time.Now()), nil
+	}
+	scrape := d.scrapeNode
+	if scrape == nil {
+		scrape = d.scrapeKubelet
+	}
+	summaries := make([]*summary, len(targetNodes))
+	var collected atomic.Int64
+	var g errgroup.Group
+	g.SetLimit(usageParallel)
+	for i := range targetNodes {
+		node := &targetNodes[i]
 		g.Go(func() error {
 			nodeCtx, cancel := context.WithTimeout(ctx, nodeUsageTimeout)
 			defer cancel()
-			raw, err := d.client.CoreV1().RESTClient().Get().
-				AbsPath("/api/v1/nodes", node.Name, "proxy", "stats", "summary").DoRaw(nodeCtx)
+			raw, err := scrape(nodeCtx, node)
 			if err != nil {
 				// A node that does not answer is left out of this window.
 				return nil //nolint:nilerr
@@ -128,16 +230,17 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 			s := &summary{}
 			if err := json.Unmarshal(raw, s); err == nil {
 				summaries[i] = s
+				collected.Add(1)
 			}
 			return nil
 		})
 	}
 	_ = g.Wait()
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && collected.Load() == 0 {
 		return nil, err
 	}
 
-	return d.buildUsage(nodes.Items, summaries, time.Now()), nil
+	return d.buildUsage(targetNodes, summaries, time.Now()), nil
 }
 
 // gpuResources returns the deduplicated set of Kubernetes extended resource

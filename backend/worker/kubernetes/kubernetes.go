@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -35,9 +36,16 @@ const (
 	fieldManager  = "idekube"
 	namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 	// Reconciliations run in batches alongside usage scrapes and watches.
-	clientQPS   = 50
-	clientBurst = 100
+	clientQPS   = 200
+	clientBurst = 400
 )
+
+// ConnectOptions configures Kubernetes API rate limits and kubelet scraping.
+type ConnectOptions struct {
+	QPS                float32
+	Burst              int
+	KubeletInsecureTLS bool
+}
 
 // Waiting reasons that do not resolve by waiting.
 var fatal = map[string]bool{
@@ -54,7 +62,11 @@ type Driver struct {
 	// Dedicated client for leader election so lease renewals cannot be starved
 	// by reconciliation bursts or usage scrapes.
 	leadClient kubernetes.Interface
-	namespace  string
+	// Direct kubelet HTTP client (bearer SA token + cluster CA, decoupled from
+	// kube-apiserver reconcile QPS) for least-privilege nodes/stats scraping.
+	kubeletClient *http.Client
+	scrapeNode    func(ctx context.Context, node *corev1.Node) ([]byte, error)
+	namespace     string
 	// Where the sidecars of workspaces reach the agent.
 	agentURL string
 	agent    Agent
@@ -63,7 +75,9 @@ type Driver struct {
 	config atomic.Pointer[worker.Config]
 	views  atomic.Pointer[views]
 	// The worker served, once the control plane said.
-	worker atomic.Pointer[string]
+	worker              atomic.Pointer[string]
+	hasSharedGuard      atomic.Bool
+	kubeletTLSErrLogged atomic.Bool
 	// Whether it reads what workspaces use, which its chart may not let it.
 	usage  bool
 	sample sampler
@@ -74,6 +88,12 @@ func (d *Driver) SampleUsage() { d.usage = true }
 
 // Connect uses the in-cluster service account, or else the kubeconfig.
 func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
+	return ConnectWithOptions(namespace, agentURL, agent, ConnectOptions{})
+}
+
+// ConnectWithOptions connects to the cluster with explicit API rate-limit and
+// kubelet TLS options; zero values use defaults (QPS=200, Burst=400).
+func ConnectWithOptions(namespace, agentURL string, agent Agent, opts ConnectOptions) (*Driver, error) {
 	cfg, err := rest.InClusterConfig()
 	if errors.Is(err, rest.ErrNotInCluster) {
 		cfg, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
@@ -82,8 +102,15 @@ func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.QPS = clientQPS
-	cfg.Burst = clientBurst
+	qps, burst := opts.QPS, opts.Burst
+	if qps <= 0 {
+		qps = clientQPS
+	}
+	if burst <= 0 {
+		burst = clientBurst
+	}
+	cfg.QPS = qps
+	cfg.Burst = burst
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -92,14 +119,28 @@ func Connect(namespace, agentURL string, agent Agent) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	kubeletCfg := rest.CopyConfig(cfg)
+	kubeletCfg.QPS = -1
+	if opts.KubeletInsecureTLS {
+		kubeletCfg.Insecure = true
+		kubeletCfg.CAFile = ""
+		kubeletCfg.CAData = nil
+	}
+	kubeletTransport, err := rest.TransportFor(kubeletCfg)
+	if err != nil {
+		return nil, fmt.Errorf("configuring kubelet HTTP transport: %w", err)
+	}
 	d := WithClient(client, namespace, agentURL, agent)
 	d.leadClient = leadClient
+	d.kubeletClient = &http.Client{Transport: kubeletTransport}
 	return d, nil
 }
 
 // WithClient uses a given client, e.g. a fake one, in namespace.
 func WithClient(client kubernetes.Interface, namespace, agentURL string, agent Agent) *Driver {
-	return &Driver{client: client, namespace: namespace, agentURL: agentURL, agent: agent, dial: dial}
+	d := &Driver{client: client, namespace: namespace, agentURL: agentURL, agent: agent, dial: dial}
+	d.scrapeNode = d.scrapeKubelet
+	return d
 }
 
 // Namespace is the given one, or else the namespace the agent runs in.
@@ -208,7 +249,7 @@ func (d *Driver) stamp(generation uint64) (labels, annotations map[string]string
 func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec, generation uint64) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
 	if !spec.Running {
-		gone, err := teardown(ctx, client, ns, spec.Id)
+		gone, err := d.teardown(ctx, spec.Id)
 		if err != nil || !gone {
 			return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), err
 		}
@@ -221,6 +262,9 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if unoffered, ok := errors.AsType[Unoffered](err); ok {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	stamped, annotations := d.stamp(generation)
 	objects.StatefulSet.WithLabels(stamped).WithAnnotations(annotations)
 	if objects.NetworkPolicy != nil {
@@ -228,9 +272,13 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	// The policy comes first: the pod never runs without it.
 	if objects.NetworkPolicy == nil {
-		err = d.unrestrict(ctx, spec.Id)
+		if err = d.ensureSharedSidecarGuard(ctx); err == nil {
+			err = d.unrestrict(ctx, spec.Id)
+		}
 	} else {
-		_, err = client.NetworkingV1().NetworkPolicies(ns).Apply(ctx, objects.NetworkPolicy, applyOptions)
+		if err = d.applyNetworkPolicy(ctx, objects.NetworkPolicy); err == nil {
+			err = d.removeSharedSidecarGuard(ctx)
+		}
 	}
 	if rejected(err) {
 		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace network policy", "workspace", spec.Id, "error", err)
@@ -342,14 +390,38 @@ func (d *Driver) run(ctx context.Context, id string, desired *appsv1ac.StatefulS
 	case current != nil && replicas(current) > 0:
 		return nil, d.scaleToZero(ctx, id)
 	}
-	// What an earlier release ran a workspace as goes first, like any pod.
-	if err := ignoreNotFound(d.client.AppsV1().Deployments(d.namespace).Delete(ctx, WorkspaceName(id), metav1.DeleteOptions{})); err != nil {
-		return nil, err
+	// What an earlier release ran a workspace as goes first, skipping the
+	// DELETE completely when synced informers show no legacy Deployment.
+	name := WorkspaceName(id)
+	v := d.views.Load()
+	legacyExists := v == nil
+	if v != nil {
+		if _, err := v.deployments.Deployments(d.namespace).Get(name); err == nil {
+			legacyExists = true
+		} else if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
 	}
-	// Read from the cluster, not the informers, which may lag.
-	pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
-	if err != nil || len(pods.Items) > 0 {
-		return nil, err
+	if legacyExists {
+		if err := ignoreNotFound(d.client.AppsV1().Deployments(d.namespace).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+			return nil, err
+		}
+	}
+	// On a brand-new start (no existing StatefulSet or legacy Deployment) with
+	// synced informers, trust the informer cache and skip the live Pods.List.
+	// When replacing a scaled-to-zero StatefulSet or legacy Deployment, verify
+	// directly against the API server so ReadWriteOnce volumes never
+	// double-mount and a freshly deleted pod is observed immediately.
+	if v != nil && current == nil && !legacyExists {
+		cachedPods, err := v.pods.Pods(d.namespace).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: id}))
+		if err != nil || len(cachedPods) > 0 {
+			return nil, err
+		}
+	} else {
+		pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
+		if err != nil || len(pods.Items) > 0 {
+			return nil, err
+		}
 	}
 	return sets.Apply(ctx, desired, applyOptions)
 }
@@ -461,7 +533,7 @@ func containerFailureMessage(container, reason string) string {
 }
 
 func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Observation, error) {
-	gone, err := teardown(ctx, d.client, d.namespace, id)
+	gone, err := d.teardown(ctx, id)
 	if err != nil || !gone {
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, ""), err
 	}
@@ -470,35 +542,81 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 
 // teardown removes the objects a workspace runs as, scaling it to zero
 // first; it reports whether they and the workspace's pods are gone. Volumes
-// are separate and stay.
-func teardown(ctx context.Context, client kubernetes.Interface, ns, id string) (bool, error) {
-	name := WorkspaceName(id)
+// are separate and stay. Synced informer listers are checked first to avoid
+// redundant API calls for absent objects.
+func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
+	client, ns, name := d.client, d.namespace, WorkspaceName(id)
+	v := d.views.Load()
 	sets := client.AppsV1().StatefulSets(ns)
-	set, err := sets.Get(ctx, name, metav1.GetOptions{})
-	if err := ignoreNotFound(err); err != nil {
-		return false, err
+
+	setExists := true
+	if v != nil {
+		if _, err := v.sets.StatefulSets(ns).Get(name); apierrors.IsNotFound(err) {
+			setExists = false
+		} else if err != nil {
+			return false, err
+		}
 	}
-	if err == nil && replicas(set) > 0 {
-		_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
-			metav1.PatchOptions{FieldManager: fieldManager})
-		return false, ignoreNotFound(err)
+	if setExists {
+		set, err := sets.Get(ctx, name, metav1.GetOptions{})
+		if err := ignoreNotFound(err); err != nil {
+			return false, err
+		}
+		if apierrors.IsNotFound(err) {
+			setExists = false
+		} else if replicas(set) > 0 {
+			_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
+				metav1.PatchOptions{FieldManager: fieldManager})
+			return false, ignoreNotFound(err)
+		}
 	}
+
 	// What an earlier release ran a workspace as goes too.
-	if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-		return false, err
+	deployExists := v == nil
+	if v != nil {
+		if _, err := v.deployments.Deployments(ns).Get(name); err == nil {
+			deployExists = true
+		} else if !apierrors.IsNotFound(err) {
+			return false, err
+		}
 	}
-	pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
-	if err != nil || len(pods.Items) > 0 {
-		return false, err
+	if deployExists {
+		if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+			return false, err
+		}
 	}
-	if err := ignoreNotFound(sets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-		return false, err
+
+	if v != nil && !setExists && !deployExists {
+		cachedPods, err := v.pods.Pods(ns).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: id}))
+		if err != nil || len(cachedPods) > 0 {
+			return false, err
+		}
+	} else {
+		pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
+		if err != nil || len(pods.Items) > 0 {
+			return false, err
+		}
 	}
-	if err := ignoreNotFound(client.CoreV1().Secrets(ns).Delete(ctx, SidecarTLSSecretName(id), metav1.DeleteOptions{})); err != nil {
-		return false, err
+	if setExists {
+		if err := ignoreNotFound(sets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+			return false, err
+		}
+	}
+	secretExists := true
+	if v != nil && v.secrets != nil {
+		if _, err := v.secrets.Secrets(ns).Get(SidecarTLSSecretName(id)); apierrors.IsNotFound(err) {
+			secretExists = false
+		} else if err != nil {
+			return false, err
+		}
+	}
+	if secretExists {
+		if err := ignoreNotFound(client.CoreV1().Secrets(ns).Delete(ctx, SidecarTLSSecretName(id), metav1.DeleteOptions{})); err != nil {
+			return false, err
+		}
 	}
 	// Only once no pod is left that it restricts.
-	return true, ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}))
+	return true, d.unrestrict(ctx, id)
 }
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
@@ -641,6 +759,15 @@ func keepImmutable(desired *corev1ac.PersistentVolumeClaimApplyConfiguration, li
 }
 
 func (d *Driver) DeleteVolume(ctx context.Context, id string) (*workerv1.Observation, error) {
+	// Explicitly delete any transfer or clone Jobs first so a stuck Job pod
+	// with BlockOwnerDeletion cannot deadlock PVC protection finalization.
+	background := metav1.DeletePropagationBackground
+	jobs := d.client.BatchV1().Jobs(d.namespace)
+	for _, name := range []string{transferJobName(id), cloneJobName(id)} {
+		if err := ignoreNotFound(jobs.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+			return nil, err
+		}
+	}
 	claims := d.client.CoreV1().PersistentVolumeClaims(d.namespace)
 	if err := ignoreNotFound(claims.Delete(ctx, VolumeName(id), metav1.DeleteOptions{})); err != nil {
 		return nil, err

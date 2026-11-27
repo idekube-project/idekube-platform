@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,10 +33,14 @@ type Config struct {
 	AccessToken string `env:"ACCESS_TOKEN,required"`
 	// What the agent configures the sidecar with.
 	SidecarToken string `env:"SIDECAR_TOKEN"`
-	// Mount paths of the workspace's volumes, comma-separated.
-	Mounts   []string `env:"MOUNTS" envSeparator:","`
-	Dir      string   `env:"DIR" envDefault:"/run/idekube"`
-	TasksDir string   `env:"TASKS_DIR" envDefault:"/run/idekube-tasks"`
+	// Legacy comma-separated mount paths (fallback for older pods).
+	Mounts []string `env:"MOUNTS" envSeparator:","`
+	// JSON mount mapping (virtual workspace path -> isolated sidecar disk path).
+	MountsJSON string `env:"MOUNTS_JSON"`
+	Dir        string `env:"DIR" envDefault:"/run/idekube"`
+	TasksDir   string `env:"TASKS_DIR" envDefault:"/run/idekube-tasks"`
+	// How long /healthz waits for the first configuration before opening.
+	Patience time.Duration `env:"PATIENCE" envDefault:"60s"`
 	// Empty listens on worker.SidecarPort, where the gateway looks.
 	Listen string `env:"LISTEN"`
 	// Empty listens on worker.SidecarAgentPort when TLSDir is set.
@@ -82,11 +87,17 @@ func main() {
 		slog.Error("failed", "error", err)
 		os.Exit(1)
 	}
+	volumeMounts, err := sidecar.ParseMounts(cfg.MountsJSON, cfg.Mounts)
+	if err != nil {
+		slog.Error("failed", "error", err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	slog.Info("starting", "version", config.Version, "workspace", cfg.WorkspaceID)
 	s := sidecar.New(sidecar.Options{
-		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, AgentToken: cfg.SidecarToken, Mounts: cfg.Mounts,
+		AgentURL: cfg.AgentURL, Workspace: cfg.WorkspaceID, Token: cfg.AccessToken, AgentToken: cfg.SidecarToken,
+		Mounts: cfg.Mounts, VolumeMounts: volumeMounts, Patience: cfg.Patience,
 		Dir: cfg.Dir, TasksDir: cfg.TasksDir, Listen: cmp.Or(cfg.Listen, fmt.Sprintf(":%d", worker.SidecarPort)),
 		AgentListen: cmp.Or(cfg.AgentListen, fmt.Sprintf(":%d", worker.SidecarAgentPort)), TLSDir: cfg.TLSDir,
 		Version: config.Version, Log: logging.For("sidecar"),
@@ -167,7 +178,13 @@ func transfer(direction, dir string) error {
 	case "out":
 		return sidecar.TransferOut(ctx, dir, where, client)
 	case "in":
-		return sidecar.TransferIn(ctx, dir, where, client)
+		var maxBytes int64
+		if raw := os.Getenv("IDEKUBE_VOLUME_MAX_BYTES"); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+				maxBytes = n
+			}
+		}
+		return sidecar.TransferInWithLimits(ctx, dir, where, client, maxBytes, 0)
 	}
 	return fmt.Errorf("no transfer %s", direction)
 }

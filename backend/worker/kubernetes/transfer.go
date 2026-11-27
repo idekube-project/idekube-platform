@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -59,24 +60,28 @@ func (d *Driver) TransferDigest(volume string) (transfer, digest string) {
 }
 
 // transferJob moves the contents of the claim of volume as t says.
-func transferJob(volume, token, agentURL, namespace string, t *workerv1.Transfer, cfg worker.Config, labels map[string]string,
+func transferJob(volume, token, agentURL, namespace string, t *workerv1.Transfer, sizeMB uint64, cfg worker.Config, labels map[string]string,
 	owner *corev1.PersistentVolumeClaim,
 ) *batchv1ac.JobApplyConfiguration {
 	direction := "out"
 	if t.Direction == workerv1.TransferDirection_TRANSFER_DIRECTION_IN {
 		direction = "in"
 	}
+	env := []*corev1ac.EnvVarApplyConfiguration{
+		corev1ac.EnvVar().WithName("IDEKUBE_AGENT").WithValue(agentURL),
+		corev1ac.EnvVar().WithName("IDEKUBE_VOLUME").WithValue(volume),
+		corev1ac.EnvVar().WithName("IDEKUBE_TRANSFER").WithValue(t.Id),
+		corev1ac.EnvVar().WithName("IDEKUBE_TRANSFER_TOKEN").WithValue(token),
+	}
+	if direction == "in" && sizeMB > 0 {
+		env = append(env, corev1ac.EnvVar().WithName("IDEKUBE_VOLUME_MAX_BYTES").WithValue(strconv.FormatUint(sizeMB<<20, 10)))
+	}
 	container := corev1ac.Container().
 		WithName("transfer").
 		WithImage(Mirrored(cfg.Sidecar.Image, cfg.RegistryMirrors)).
 		WithImagePullPolicy(corev1.PullPolicy(cfg.ImagePullPolicy)).
 		WithArgs("transfer", direction, "/data").
-		WithEnv(
-			corev1ac.EnvVar().WithName("IDEKUBE_AGENT").WithValue(agentURL),
-			corev1ac.EnvVar().WithName("IDEKUBE_VOLUME").WithValue(volume),
-			corev1ac.EnvVar().WithName("IDEKUBE_TRANSFER").WithValue(t.Id),
-			corev1ac.EnvVar().WithName("IDEKUBE_TRANSFER_TOKEN").WithValue(token),
-		).
+		WithEnv(env...).
 		WithVolumeMounts(corev1ac.VolumeMount().WithName("data").WithMountPath("/data").WithReadOnly(direction == "out")).
 		WithResources(corev1ac.ResourceRequirements().
 			WithRequests(corev1.ResourceList{corev1.ResourceCPU: quantity("%dm", 50), corev1.ResourceMemory: quantity("%dMi", 96)}).
@@ -107,6 +112,7 @@ func transferJob(volume, token, agentURL, namespace string, t *workerv1.Transfer
 			WithName(owner.Name).WithUID(owner.UID).WithBlockOwnerDeletion(true)).
 		WithSpec(batchv1ac.JobSpec().
 			WithBackoffLimit(2).
+			WithActiveDeadlineSeconds(jobActiveDeadline).
 			WithTTLSecondsAfterFinished(cloneJobTTL).
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
@@ -185,7 +191,7 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 		}
 		labels := map[string]string{VolumeLabel: spec.Id, TransferLabel: t.Id}
 		maps.Copy(labels, d.agent.Owned())
-		if _, err := jobs.Apply(ctx, transferJob(spec.Id, token, d.agentURL, ns, t, cfg, labels, claim), applyOptions); err != nil {
+		if _, err := jobs.Apply(ctx, transferJob(spec.Id, token, d.agentURL, ns, t, spec.SizeMb, cfg, labels, claim), applyOptions); err != nil {
 			return nil, err
 		}
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil

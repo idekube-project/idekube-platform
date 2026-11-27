@@ -3,6 +3,7 @@ package sidecar
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
@@ -28,9 +29,9 @@ import (
 
 const (
 	// The workspace's container waits this long at most for the first
-	// configuration, so that it starts without its variables rather than
-	// not at all when the control plane is out of reach.
-	patience = 20 * time.Second
+	// configuration, so that dense startup bursts finish before opening
+	// /healthz while still starting if the control plane is unreachable.
+	defaultPatience = 60 * time.Second
 	// What a pushed configuration may weigh.
 	maxConfig = 4 << 20
 	// A task's log is rotated past this size, keeping one older part.
@@ -52,9 +53,13 @@ type Options struct {
 	Dir string
 	// Where the workspace's tasks leave their output.
 	TasksDir string
-	// Mount paths of the workspace's volumes, which the sidecar serves.
+	// Legacy mount paths of the workspace's volumes when VolumeMounts is unset.
 	Mounts []string
-	Listen string
+	// Explicit mapping from workspace virtual mount paths to sidecar disk paths.
+	VolumeMounts []Mount
+	// How long /healthz waits for initial configuration before opening; 0 uses defaultPatience.
+	Patience time.Duration
+	Listen   string
 	// Where the sidecar serves /agent/v1 over mTLS when TLSDir is set.
 	AgentListen string
 	// Directory holding ca.crt, tls.crt and tls.key for the agent mTLS listener.
@@ -68,8 +73,9 @@ type Options struct {
 // of its own: what it may do reaches no further than its workspace.
 type Sidecar struct {
 	Options
-	started time.Time
-	mu      sync.Mutex
+	started          time.Time
+	mu               sync.Mutex
+	unconfiguredWarn sync.Once
 	// The revision of what was applied in this process, 0 before anything was.
 	// Starting at 0 ensures the agent re-pushes configuration into memory after
 	// a sidecar restart.
@@ -82,7 +88,7 @@ type Sidecar struct {
 }
 
 func New(o Options) *Sidecar {
-	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.Dir, o.TasksDir, o.Mounts)}
+	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.Dir, o.TasksDir, normalizeMounts(o.VolumeMounts, o.Mounts))}
 }
 
 // HTTPAddr returns the bound address of the plain HTTP listener once started.
@@ -119,7 +125,7 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	if err := write(filepath.Join(s.Dir, "git-credential.sh"), GitCredentialHelper, 0o755); err != nil {
 		return err
 	}
-	if err := write(filepath.Join(s.Dir, "mounts"), MountsList(s.Mounts), 0o644); err != nil {
+	if err := write(filepath.Join(s.Dir, "mounts"), MountsList(virtualMountPaths(s.VolumeMounts, s.Mounts)), 0o644); err != nil {
 		return err
 	}
 	mux := http.NewServeMux()
@@ -128,7 +134,7 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		mux.HandleFunc("GET "+agentPrefix+"/revision", s.agent(s.current))
 		mux.HandleFunc("PUT "+agentPrefix+"/config", s.agent(s.configure))
 	}
-	files := &Files{Mounts: s.Mounts, Token: s.Token, TasksDir: s.TasksDir, Tasks: s.taskNames}
+	files := &Files{Mounts: s.Mounts, VolumeMounts: s.VolumeMounts, Token: s.Token, TasksDir: s.TasksDir, Tasks: s.taskNames}
 	served := http.NewServeMux()
 	files.Routes(API(served, s.Version), served)
 	mux.Handle(Prefix+"/", files.Guard(served))
@@ -235,12 +241,27 @@ func (s *Sidecar) taskNames() []string {
 	return nil
 }
 
+func (s *Sidecar) patience() time.Duration {
+	if s.Patience > 0 {
+		return s.Patience
+	}
+	return defaultPatience
+}
+
 // healthz lets the workspace's container start once the configuration is
 // written, or once it has waited long enough for it.
 func (s *Sidecar) healthz(w http.ResponseWriter, _ *http.Request) {
-	if s.revision.Load() == 0 && time.Since(s.started) < patience {
-		http.Error(w, "waiting for the configuration", http.StatusServiceUnavailable)
-		return
+	if s.revision.Load() == 0 {
+		wait := s.patience()
+		if time.Since(s.started) < wait {
+			http.Error(w, "waiting for the configuration", http.StatusServiceUnavailable)
+			return
+		}
+		s.unconfiguredWarn.Do(func() {
+			if s.Log != nil {
+				s.Log.Warn("starting workspace without configuration after waiting", "waited", wait)
+			}
+		})
 	}
 	_, _ = w.Write([]byte("ok"))
 }
@@ -299,38 +320,92 @@ var newer = protojson.UnmarshalOptions{DiscardUnknown: true}
 // rotate keeps every task's log under maxLog, with one older part: a
 // chatty task must not fill the directory, which would evict the pod.
 // Tasks append, so a log truncated under them goes on from its start.
+// Everything runs inside os.OpenRoot(s.TasksDir) without following symlinks,
+// copying only the tail maxLog bytes via an atomic temp file + rename.
 func (s *Sidecar) rotate() {
-	logs, _ := filepath.Glob(filepath.Join(s.TasksDir, "*.log"))
-	for _, log := range logs {
-		info, err := os.Stat(log)
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= maxLog {
+	if s.TasksDir == "" {
+		return
+	}
+	root, err := os.OpenRoot(s.TasksDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".log") {
 			continue
 		}
-		if err := copyFile(log, log+".1"); err != nil {
-			s.Log.Warn("rotating a task's log failed", "log", log, "error", err)
+		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			if s.Log != nil {
+				s.Log.Warn("refusing to rotate non-regular task log", "log", name)
+			}
 			continue
 		}
-		if err := os.Truncate(log, 0); err != nil {
-			s.Log.Warn("rotating a task's log failed", "log", log, "error", err)
+		if err := s.rotateOne(root, name); err != nil && s.Log != nil {
+			s.Log.Warn("rotating a task's log failed", "log", name, "error", err)
 		}
 	}
 }
 
-func copyFile(from, to string) error {
-	in, err := os.Open(from)
+func (s *Sidecar) rotateOne(root *os.Root, name string) error {
+	f, info, err := openRegularInRoot(root, name, os.O_RDWR)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if info.Size() <= maxLog {
+		return nil
+	}
+	if _, err := f.Seek(info.Size()-maxLog, io.SeekStart); err != nil {
+		return err
+	}
+	target := name + ".1"
+	if prevInfo, err := root.Lstat(target); err == nil && (prevInfo.Mode()&os.ModeSymlink != 0 || !prevInfo.Mode().IsRegular()) {
+		if s.Log != nil {
+			s.Log.Warn("refusing to follow non-regular rotated task log target", "target", target)
+		}
+		return errNotRegular
+	}
+	tmp := ".rotate-" + rand.Text()
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
-	out, err := os.Create(to)
-	if err != nil {
+	renamed := false
+	defer func() {
+		if out != nil {
+			_ = out.Close()
+		}
+		if !renamed {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if _, err := io.Copy(out, io.LimitReader(f, maxLog)); err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
+	if err := out.Close(); err != nil {
+		out = nil
 		return err
 	}
-	return out.Close()
+	out = nil
+	if err := root.Rename(tmp, target); err != nil {
+		return err
+	}
+	renamed = true
+	return f.Truncate(0)
 }
 
 // apply writes the configuration where the hook and the shells read it.

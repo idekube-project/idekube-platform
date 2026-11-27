@@ -25,7 +25,13 @@ import (
 // archive whose writing stopped half-way is never read as whole.
 
 // PartSize is the most a part of a transfer holds.
-const PartSize = 32 << 20
+const (
+	PartSize = 32 << 20
+	// Default archive-bomb caps when a volume quota is not supplied.
+	defaultMaxUnpackBytes   int64 = 256 << 30
+	defaultMaxUnpackEntries       = 1_000_000
+	maxZstdDecoderWindow          = 128 << 20
+)
 
 // Manifest is the last object of a transfer.
 type Manifest struct {
@@ -158,6 +164,8 @@ func put(ctx context.Context, where Where, client *http.Client, object string, b
 		said, _ := io.ReadAll(io.LimitReader(response.Body, 512))
 		return fmt.Errorf("putting %s: %s %s", object, response.Status, strings.TrimSpace(string(said)))
 	}
+	// Drain any 2xx response body so the transport reuses keep-alive connections.
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	return nil
 }
 
@@ -192,6 +200,18 @@ func unwrapURL(err error) error {
 // TransferIn reads a transfer's archive back into dir, which holds nothing
 // of it yet; run again after it stopped half-way, it writes it all again.
 func TransferIn(ctx context.Context, dir string, where Where, client *http.Client) error {
+	return TransferInWithLimits(ctx, dir, where, client, defaultMaxUnpackBytes, defaultMaxUnpackEntries)
+}
+
+// TransferInWithLimits reads a transfer's archive back into dir, enforcing
+// upper bounds on total extracted bytes and entry count to prevent archive bombs.
+func TransferInWithLimits(ctx context.Context, dir string, where Where, client *http.Client, maxBytes int64, maxEntries int) error {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxUnpackBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxUnpackEntries
+	}
 	body, err := get(ctx, where, client, "manifest")
 	if err != nil {
 		return err
@@ -220,13 +240,17 @@ func TransferIn(ctx context.Context, dir string, where Where, client *http.Clien
 		_ = w.Close()
 	}()
 	defer func() { _ = r.Close() }()
-	return unpack(r, dir)
+	return unpackLimited(r, dir, maxBytes, maxEntries)
 }
 
 // unpack writes a compressed tar into dir, never outside it, whatever its
 // names and links say.
 func unpack(in io.Reader, dir string) error {
-	z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(2))
+	return unpackLimited(in, dir, defaultMaxUnpackBytes, defaultMaxUnpackEntries)
+}
+
+func unpackLimited(in io.Reader, dir string, maxBytes int64, maxEntries int) error {
+	z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(2), zstd.WithDecoderMaxWindow(maxZstdDecoderWindow))
 	if err != nil {
 		return err
 	}
@@ -243,6 +267,8 @@ func unpack(in io.Reader, dir string) error {
 	}
 	// Directories take their times once what they hold is written.
 	var dirs []stamped
+	var totalBytes int64
+	entries := 0
 	for {
 		header, err := t.Next()
 		if errors.Is(err, io.EOF) {
@@ -250,6 +276,10 @@ func unpack(in io.Reader, dir string) error {
 		}
 		if err != nil {
 			return err
+		}
+		entries++
+		if maxEntries > 0 && entries > maxEntries {
+			return fmt.Errorf("archive exceeds maximum entry count (%d)", maxEntries)
 		}
 		name := filepath.Clean(filepath.FromSlash(header.Name))
 		mode := fs.FileMode(header.Mode).Perm()
@@ -270,6 +300,12 @@ func unpack(in io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeReg:
+			if header.Size < 0 {
+				return fmt.Errorf("archive entry %q has negative size", header.Name)
+			}
+			if maxBytes > 0 && header.Size > maxBytes-totalBytes {
+				return fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxBytes)
+			}
 			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
@@ -277,7 +313,17 @@ func unpack(in io.Reader, dir string) error {
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(f, t)
+			var n int64
+			if maxBytes > 0 {
+				remaining := maxBytes - totalBytes
+				n, err = io.Copy(f, io.LimitReader(t, remaining+1))
+				if err == nil && n > remaining {
+					err = fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxBytes)
+				}
+			} else {
+				n, err = io.Copy(f, t)
+			}
+			totalBytes += n
 			if closed := f.Close(); err == nil {
 				err = closed
 			}

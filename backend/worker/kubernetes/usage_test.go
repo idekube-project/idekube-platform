@@ -1,7 +1,13 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,5 +141,127 @@ func TestBuildUsageCollectsStorageAndGPU(t *testing.T) {
 	}
 	if len(got.Volumes) != 1 || got.Volumes[0].UsedMb != 1024 || got.Volumes[0].CapacityMb != 10240 {
 		t.Fatalf("volume usage: %+v", got.Volumes)
+	}
+}
+
+func TestUsageScrapesOnlyActiveNodesDirectlyAndReturnsPartialResults(t *testing.T) {
+	ctx := t.Context()
+
+	var fastHits, slowHits, idleHits atomic.Int32
+	fastKubelet := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/stats/summary" {
+			http.NotFound(w, r)
+			return
+		}
+		fastHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"node": {"cpu": {"usageNanoCores": 1000000000}, "memory": {"workingSetBytes": 1073741824}},
+			"pods": [{
+				"podRef": {"name": "ws-fast-0", "namespace": "workspaces", "uid": "u1"},
+				"cpu": {"usageNanoCores": 500000000},
+				"memory": {"workingSetBytes": 536870912}
+			}]
+		}`))
+	}))
+	t.Cleanup(fastKubelet.Close)
+
+	slowKubelet := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slowHits.Add(1)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(slowKubelet.Close)
+
+	idleKubelet := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		idleHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(idleKubelet.Close)
+
+	hostPort := func(rawURL string) (string, int32) {
+		h, p, err := net.SplitHostPort(rawURL[len("https://"):])
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, int32(port)
+	}
+	fastHost, fastPort := hostPort(fastKubelet.URL)
+	slowHost, slowPort := hostPort(slowKubelet.URL)
+	idleHost, idlePort := hostPort(idleKubelet.URL)
+
+	makeNode := func(name, ip string, port int32) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Status: corev1.NodeStatus{
+				Addresses:       []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}},
+				DaemonEndpoints: corev1.NodeDaemonEndpoints{KubeletEndpoint: corev1.DaemonEndpoint{Port: port}},
+				Allocatable: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("4"),
+					corev1.ResourceMemory: resource.MustParse("8Gi"),
+				},
+			},
+		}
+	}
+
+	client := fake.NewClientset(
+		makeNode("fast-node", fastHost, fastPort),
+		makeNode("slow-node", slowHost, slowPort),
+		makeNode("idle-node", idleHost, idlePort),
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "ws-fast-0", Namespace: "workspaces",
+				Labels: map[string]string{WorkspaceLabel: "fast", "app.kubernetes.io/managed-by": "idekube"},
+			},
+			Spec:   corev1.PodSpec{NodeName: "fast-node"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "ws-slow-0", Namespace: "workspaces",
+				Labels: map[string]string{WorkspaceLabel: "slow", "app.kubernetes.io/managed-by": "idekube"},
+			},
+			Spec:   corev1.PodSpec{NodeName: "slow-node"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.2"},
+		},
+	)
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	driver.kubeletClient = fastKubelet.Client()
+	// Allow fastKubelet's client TLS to also reach slowKubelet in this test.
+	tlsTransport := fastKubelet.Client().Transport.(*http.Transport).Clone()
+	tlsTransport.TLSClientConfig.InsecureSkipVerify = true
+	driver.kubeletClient = &http.Client{Transport: tlsTransport}
+
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+	eventually(t, "informers synced for direct kubelet usage test", func() bool {
+		return driver.Watched() && driver.pod("ws-fast-0") != nil && driver.pod("ws-slow-0") != nil
+	})
+
+	scrapeCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	got, err := driver.Usage(scrapeCtx)
+	if err != nil {
+		t.Fatalf("Usage returned error instead of partial results: %v", err)
+	}
+	if fastHits.Load() != 1 || slowHits.Load() != 1 {
+		t.Fatalf("hits fast=%d slow=%d, want 1 and 1", fastHits.Load(), slowHits.Load())
+	}
+	if idleHits.Load() != 0 {
+		t.Fatalf("idle node without workspace pods was scraped %d times", idleHits.Load())
+	}
+	if len(got.Nodes) != 1 || got.Nodes[0].Name != "fast-node" {
+		t.Fatalf("partial nodes = %+v, want only fast-node", got.Nodes)
+	}
+	if len(got.Workspaces) != 1 || got.Workspaces[0].Id != "fast" {
+		t.Fatalf("partial workspaces = %+v, want only fast", got.Workspaces)
+	}
+	// Verify zero nodes/proxy calls were issued to the Kubernetes API server.
+	for _, a := range client.Actions() {
+		if a.GetSubresource() == "proxy" {
+			t.Fatalf("Usage used forbidden nodes/proxy subresource: %v", a)
+		}
 	}
 }
