@@ -19,7 +19,7 @@ export default {
   configureSchedule: '配置策略',
   restoreTitle: '恢复',
   restoreHint:
-    '恢复时使用产生该备份的同一版本，先停止 API 服务器，在平台的 pod 中执行下面的命令：它会替换数据库中的全部内容。必须使用同一个 secret key，因为加密存储的数据会原样恢复。',
+    '恢复时请使用产生该备份的同一版本，先停止平台服务再执行下面的命令：它会替换数据库中的全部内容。必须配置相同的加密密钥，以便还原加密存储的数据。',
   audit: { take: '发起备份' },
   settings: {
     sections: { backup: '备份' },
@@ -43,10 +43,10 @@ export default {
       backup: {
         schedule_preset: '自动触发数据库备份的计划。',
         schedule:
-          'Proxmox / systemd OnCalendar 语法，例如 02:00、*:0/15、mon..fri 03:30、sat 04:00 或 *-*-01 00:00。',
+          'systemd OnCalendar 日历语法，例如 02:00、*:0/15、mon..fri 03:30、sat 04:00 或 *-*-01 00:00。',
         timezone: '用于触发计划和保留时间桶的 IANA 时区，例如 UTC 或 Asia/Shanghai。',
         retention:
-          'Proxmox 风格保留策略，按最新优先依次计算（最近 → 小时 → 天 → 周 → 月 → 年）。没有备份的时间段不占名额；全为 0 时保留所有备份。',
+          '按最新优先依次计算的保留策略（最近 → 小时 → 天 → 周 → 月 → 年）。没有备份的时间段不占名额；全为 0 时保留所有备份。',
         Retention: {
           keep_last: '始终保留最新的若干份备份。',
           keep_hourly: '在包含备份的不同小时中，各保留最新一份剩余备份。',

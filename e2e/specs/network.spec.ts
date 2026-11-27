@@ -54,7 +54,7 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
 
   await test.step('a workspace lets one of its team in from its drawer', async () => {
     await page.goto(`/workspaces?ws=${web}`)
-    await drawer().getByText('Nothing else reaches it.').waitFor()
+    await drawer().getByText('No other workspace can reach it.').waitFor()
     await drawer().getByRole('combobox', { name: 'Peer' }).click()
     await page.getByRole('option', { name: 'client' }).click()
     await drawer().getByRole('textbox', { name: 'Ports' }).fill('80')

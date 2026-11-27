@@ -10,8 +10,8 @@ Rules become a NetworkPolicy for each workspace, which the cluster's network enf
 
 With no rules:
 
-- a workspace is reached by its worker alone: the gateway that serves it, and the agent that serves its files and tasks;
-- it reaches anything, and always its worker and DNS.
+- other workspaces cannot reach a workspace (essential platform connectivity for serving the workspace, its files and its tasks is always allowed);
+- a workspace can reach external destinations and DNS.
 
 Rules come in three levels, read in this order:
 
@@ -19,7 +19,7 @@ Rules come in three levels, read in this order:
 2. **its worker's**, for the workspaces of one worker;
 3. **the workspace's own**.
 
-Within and across levels, **the first rule that decides about some traffic wins**: a worker cannot undo what the platform denies, nor a workspace what its worker denies. What no rule decides keeps the default: nothing else reaches a workspace, and the workspace reaches anything else.
+Within and across levels, **the first rule that decides about some traffic wins**: a worker cannot undo what the platform denies, nor a workspace what its worker denies. What no rule decides keeps the default: other workspaces cannot reach a workspace, and it can reach anywhere.
 
 ## The platform's and the workers' rules
 
@@ -61,7 +61,7 @@ The API is `PATCH /v1/settings/network` for the platform's rules, and `GET /v1/n
 
 In a workspace's drawer, under **Network**, whoever may change the workspace lets in the whole team, or one workspace of the team, on a protocol and ports. A rule about a workspace goes when that workspace is deleted. Changes are audited as `network.update`.
 
-The drawer also lists the platform's and the worker's rules that concern the workspace, and warns when its worker does not enforce network policies.
+The drawer also lists the platform's and the worker's rules that concern the workspace, and warns when network isolation is not enforced in the workspace's environment.
 
 ## Enforcement
 
@@ -89,7 +89,7 @@ Restarting the agent checks again at once.
 
 ## Without isolation
 
-**Keep workspaces apart**, on the Network page, is the `isolation` field of the `network` settings section, on unless turned off. Off, workspaces drop their egress and cross-workspace restrictions within a minute and exchange all other traffic freely, while the default sidecar NetworkPolicy remains in place to restrict sidecar ports `7070` and `7071` exclusively to the worker's agent pods; all configured rules are kept for when isolation is turned on again.
+**Keep workspaces apart**, on the Network page, is the `isolation` field of the `network` settings section, on unless turned off. Off, workspaces drop their egress and cross-workspace restrictions within a minute and exchange traffic freely, while internal platform management endpoints remain restricted to the platform itself; all configured rules are kept for when isolation is turned on again.
 
 An installation upgraded from a release where this was the network plugin keeps what it had: isolation stays off where the plugin was off and workspaces existed. Where the plugin was turned on in the deployment's settings file rather than on the Plugins page, the upgrade cannot tell: clear the override on the Network page.
 

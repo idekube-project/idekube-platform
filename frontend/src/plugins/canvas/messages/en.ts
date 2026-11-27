@@ -100,7 +100,7 @@ export default {
     lti_refused: 'The LMS refused the launch: {message}',
     lti_state:
       'Your browser did not keep the launch. Allow cookies for IDEKube, or open the activity in a new tab.',
-    lti_token: 'The LMS’s token is not valid. Launch the activity again.',
+    lti_token: 'The launch from the LMS could not be verified. Launch the activity again.',
   },
   audit: {
     connect: 'Connected a person of an LMS',

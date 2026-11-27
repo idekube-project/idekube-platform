@@ -17,7 +17,7 @@ export function bodyText({ code, message }: { code: string; message: string }): 
 
 // statusText says why the platform cannot get a resource where it should
 // be, by its code, or else what its worker said of it.
-export function statusText(resource: { status_code: string; status_message: string }): string {
+export function statusText(resource: { status_code?: string; status_message: string }): string {
   const { status_code: code, status_message: message } = resource
   if (!code) return message
   const { t, te } = i18n.global

@@ -19,7 +19,7 @@ export default {
   configureSchedule: 'Configurer la politique',
   restoreTitle: 'Restauration',
   restoreHint:
-    'Restaurez dans la base de la version qui a pris la sauvegarde, serveurs d’API arrêtés, depuis un pod de la plateforme : elle remplace ce que la base contient. La même clé secrète doit être réglée, car ce qu’elle a scellé revient tel quel.',
+    'Restaurez avec la même version de la plateforme, services arrêtés : cela remplace toute la base de données. La même clé secrète doit être configurée pour relire les données chiffrées.',
   audit: { take: 'A demandé une sauvegarde' },
   settings: {
     sections: { backup: 'Sauvegardes' },
@@ -43,11 +43,11 @@ export default {
       backup: {
         schedule_preset: 'Quand les sauvegardes automatiques sont déclenchées.',
         schedule:
-          'Syntaxe OnCalendar Proxmox / systemd, p. ex. 02:00, *:0/15, mon..fri 03:30, sat 04:00 ou *-*-01 00:00.',
+          'Syntaxe systemd OnCalendar, p. ex. 02:00, *:0/15, mon..fri 03:30, sat 04:00 ou *-*-01 00:00.',
         timezone:
           'Fuseau horaire IANA utilisé pour la planification et la rétention, p. ex. UTC ou Europe/Paris.',
         retention:
-          'Politique de purge de style Proxmox évaluée du plus récent au plus ancien (dernières → heure → jour → semaine → mois → année). Les périodes vides ne consomment pas de quota ; tout à zéro conserve tout.',
+          'Politique de rétention évaluée du plus récent au plus ancien (dernières → heure → jour → semaine → mois → année). Les périodes vides ne consomment pas de quota ; tout à zéro conserve tout.',
         Retention: {
           keep_last: 'Toujours conserver ce nombre de sauvegardes les plus récentes.',
           keep_hourly: 'Conserver la dernière sauvegarde restante pour autant d’heures distinctes.',

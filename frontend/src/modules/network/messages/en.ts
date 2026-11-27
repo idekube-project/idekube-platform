@@ -1,12 +1,12 @@
 export default {
   title: 'Network',
   description:
-    'Keeps workspaces from reaching each other, and what else the rules of administrators and workspaces say, where the cluster enforces NetworkPolicy.',
+    'Keeps workspaces from reaching each other and applies administrator and workspace traffic rules where network isolation is enforced.',
   nav: { network: 'Network' },
   order:
-    "The platform's rules come first, for every worker. They are read in order, and the first rule about some traffic decides. Workspaces are always reached by their worker, and reach it and DNS.",
-  then: "After the platform's rules come those of the workspace's worker, then those each workspace has of its own, which let in workspaces of its team. Whatever no rule decides: nothing else reaches a workspace, and it reaches anything else.",
-  none: 'No rules: workspaces are reached by nothing but their worker, and reach anything.',
+    'Platform rules apply first across all nodes. They are evaluated in order, and the first matching rule decides. Essential platform connectivity and DNS are always allowed.',
+  then: "After platform rules come the rules of the workspace's node, then each workspace's own rules (to allow workspaces of its team). Traffic no rule decides: other workspaces cannot reach it, and it can reach anywhere.",
+  none: 'No rules: workspaces are isolated from each other and can reach anywhere.',
   add: 'Add a rule',
   saved: 'Rules saved. Running workspaces take them within a minute.',
   loadFailed: 'The rules cannot be loaded',
@@ -17,10 +17,10 @@ export default {
   workerOrder:
     "These rules apply to this worker's workspaces, after the platform's and before the workspaces' own.",
   enforcement: 'Network policies:',
-  by: { platform: 'platform', worker: 'worker' },
+  by: { platform: 'platform', worker: 'node' },
   unenforced:
-    "This worker's network does not enforce network policies: these rules change nothing until it does.",
-  unchecked: 'Whether this worker enforces network policies is not known yet.',
+    'Network isolation is not enforced in this environment: these rules have no effect until it is.',
+  unchecked: 'Whether network isolation is enforced in this environment is not yet confirmed.',
   rule: 'Rule',
   keep: 'Keep',
   direction: 'Direction',
@@ -40,8 +40,8 @@ export default {
   note: 'Note',
   all: 'all traffic',
   anyOn: 'port {ports}',
-  reachedBy: 'Reached by its worker, and as these say:',
-  isolated: 'Nothing else reaches it.',
+  reachedBy: 'Incoming traffic follows these rules:',
+  isolated: 'No other workspace can reach it.',
   remove: 'Remove',
   wholeTeam: 'Whole team',
   allow: 'Allow',
@@ -52,7 +52,7 @@ export default {
   },
   isolation: 'Keep workspaces apart',
   isolationHint:
-    'Workspaces are reached by their worker alone and reach anything, but for what the rules say. Off, their traffic is unrestricted and no rule applies.',
+    'When on, workspaces are isolated from each other and can reach anywhere, except as rules specify. When off, traffic is unrestricted and no rule applies.',
   notIsolated: 'The platform does not keep workspaces apart: its traffic is unrestricted.',
   isolationOff: 'Workspaces are not kept apart: no rule below applies until they are.',
   unenforcedWorkers:

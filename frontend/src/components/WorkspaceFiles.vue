@@ -63,7 +63,7 @@ async function act(run: () => Promise<unknown>, done: string) {
     await run()
     toast.success(done)
   } catch (error) {
-    toast.error(error instanceof ApiError ? error.message : errorText(error))
+    toast.error(errorText(error))
   } finally {
     await refresh()
   }

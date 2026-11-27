@@ -127,14 +127,14 @@ export default {
         smtp_host: 'Vide n’envoie aucun courriel.',
         smtp_username: 'Vide envoie sans se connecter.',
         from: "p. ex. IDEKube <noreply{'@'}example.org>.",
-        emails_per_minute: 'Toutes répliques confondues.',
+        emails_per_minute: 'À l’échelle de la plateforme.',
         email_off:
           'Quoi que chacun choisisse. Couper team.invited empêche aussi d’inviter par adresse dans les équipes.',
         retention_days: 'Lues ou non.',
         webhooks:
           'Les discussions et services informés des notifications des types qu’ils demandent.',
         user_webhooks: 'Seulement à des adresses publiques.',
-        webhooks_per_minute: 'Toutes répliques confondues.',
+        webhooks_per_minute: 'À l’échelle de la plateforme.',
         Webhook: {
           secret:
             'Vide ne signe rien. Le JSON est signé dans X-Idekube-Signature ; Feishu et DingTalk comme ils le demandent.',

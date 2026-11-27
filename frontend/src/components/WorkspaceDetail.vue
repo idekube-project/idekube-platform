@@ -4,7 +4,7 @@ import { CircleAlert, CircleStop, Clock, ExternalLink, Pencil, Play, Trash2 } fr
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { apiQuery } from '@/api/query'
+import { apiQuery, locationsQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import PhaseBadge from '@/components/PhaseBadge.vue'
 import StatusNote from '@/components/StatusNote.vue'
@@ -36,6 +36,7 @@ const { title: tierTitle } = useAccelerators()
 const shown = computed({ get: () => !!id.value, set: (value) => value || (id.value = '') })
 const path = computed(() => ({ workspace_id: id.value }))
 
+const { data: locations } = useQuery(locationsQuery)
 const { data: workspace, error } = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}', () => ({ params: { path: path.value } })),
   enabled: shown,
@@ -229,7 +230,9 @@ const facts = computed<Fact[]>(() => {
     ...(ws.sidecar_outdated
       ? [{ label: t('workspace.sidecar'), value: t('workspace.sidecarOutdated') }]
       : []),
-    { label: t('workspace.worker'), value: ws.worker.title || ws.worker.name },
+    ...((locations.value?.length ?? 0) > 1
+      ? [{ label: t('workspace.worker'), value: ws.worker.title || ws.worker.name }]
+      : []),
     {
       label: t('team.label'),
       value: ws.personal ? t('team.personalOf', { name: ws.team_name }) : ws.team_name,

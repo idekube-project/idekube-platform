@@ -34,7 +34,7 @@ export default {
   nodes: 'Nodes',
   noNodes: 'No worker tells what it uses',
   noNodesBody:
-    'A worker tells once its chart lets its agents read what the kubelets say (agent.usage), within a minute.',
+    'Enable usage reporting (agent.usage) in the worker deployment configuration to receive metrics within a minute.',
   busiest: 'Busiest workspaces',
   noneRunning: 'No workspace runs.',
   storageVolumes: 'Volume storage',

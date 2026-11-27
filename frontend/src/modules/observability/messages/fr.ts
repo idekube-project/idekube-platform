@@ -9,7 +9,7 @@ export default {
   refresh: 'Actualiser',
   workerFilter: 'Filtrer par nœud de travail',
   allWorkers: 'Tous les nœuds',
-  scopeSummary: '{workers} workers · {nodes} nœuds',
+  scopeSummary: '{workers} nœuds de travail · {nodes} hôtes',
   clusterCpu: 'CPU du cluster',
   clusterMemory: 'Mémoire du cluster',
   nodeStorage: 'Disque des nœuds',
@@ -35,7 +35,7 @@ export default {
   nodes: 'Nœuds',
   noNodes: 'Aucun nœud de travail ne dit ce qu’il utilise',
   noNodesBody:
-    'Un nœud de travail le dit, dans la minute, dès que son chart laisse ses agents lire ce que disent les kubelets (agent.usage).',
+    'Activez la collecte d’utilisation (agent.usage) dans la configuration du nœud de travail pour recevoir les métriques dans la minute.',
   busiest: 'Espaces les plus actifs',
   noneRunning: 'Aucun espace ne tourne.',
   storageVolumes: 'Stockage des volumes',

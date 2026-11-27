@@ -94,7 +94,7 @@ export default {
     lti_message: 'IDEKube 不支持这种启动方式。',
     lti_refused: '学习平台拒绝了启动：{message}',
     lti_state: '浏览器没有保留这次启动。请允许 IDEKube 使用 Cookie，或在新标签页中打开活动。',
-    lti_token: '学习平台的令牌无效，请重新打开活动。',
+    lti_token: '学习平台的启动凭据无效，请重新打开活动。',
   },
   audit: {
     connect: '连接了 LMS 身份',

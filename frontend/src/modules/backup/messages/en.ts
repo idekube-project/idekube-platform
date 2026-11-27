@@ -19,7 +19,7 @@ export default {
   configureSchedule: 'Configure policy',
   restoreTitle: 'Restoring',
   restoreHint:
-    'Restore into the database of the release that took the backup, with the API servers stopped, from a pod of the platform: it replaces what the database holds. The same secret key must be set, since what it sealed is restored as it was.',
+    'Restore using the same platform version that took the backup, with the platform stopped: it replaces the entire database. The same secret key must be configured so encrypted data can be read.',
   audit: { take: 'Asked for a backup' },
   settings: {
     sections: { backup: 'Backups' },
@@ -43,11 +43,11 @@ export default {
       backup: {
         schedule_preset: 'When automatic database backups are triggered.',
         schedule:
-          'Proxmox / systemd OnCalendar syntax, e.g. 02:00, *:0/15, mon..fri 03:30, sat 04:00, or *-*-01 00:00.',
+          'systemd OnCalendar syntax, e.g. 02:00, *:0/15, mon..fri 03:30, sat 04:00, or *-*-01 00:00.',
         timezone:
           'IANA time zone used for both the schedule and retention buckets, e.g. UTC or Asia/Shanghai.',
         retention:
-          'Proxmox-style prune policy evaluated newest-first (last → hourly → daily → weekly → monthly → yearly). Empty buckets do not consume quota; all zeros keeps every backup.',
+          'Retention policy evaluated newest-first (last → hourly → daily → weekly → monthly → yearly). Empty periods do not consume quota; all zeros keeps every backup.',
         Retention: {
           keep_last: 'Always keep this many of the most recent backups.',
           keep_hourly: 'Keep the newest remaining backup in this many distinct hours.',

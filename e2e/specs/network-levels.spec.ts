@@ -95,13 +95,13 @@ test(
         rows.join(' | '),
       ).toBe(true)
       expect(
-        rows.some((r) => /worker/.test(r) && r.includes(target.ip)),
+        rows.some((r) => /node/.test(r) && r.includes(target.ip)),
         rows.join(' | '),
       ).toBe(true)
       await expect(section.getByRole('note')).toHaveCount(0)
       await page.goto(`/workspaces?ws=${far}`)
       const elsewhere = page.locator('section', { has: page.getByRole('heading', { name: 'Network' }) })
-      await elsewhere.getByRole('note').getByText('does not enforce network policies').waitFor()
+      await elsewhere.getByRole('note').getByText('Network isolation is not enforced in this environment').waitFor()
     })
   },
 )

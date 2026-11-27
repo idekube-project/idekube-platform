@@ -132,7 +132,7 @@ export default {
     plans: 'Offres',
     requests: 'Demandes',
     plansHint:
-      'Des quotas, plafonds de dépenses et octrois cron récurrents prédéfinis que les équipes ont ou demandent.',
+      'Des quotas, plafonds de dépenses et octrois planifiés récurrents prédéfinis que les équipes ont ou demandent.',
     newPlan: 'Nouvelle offre',
     editPlan: 'Modifier {name}',
     planSaved: 'Offre enregistrée.',
@@ -392,7 +392,7 @@ export default {
   status: {
     internal_error:
       'Une erreur s’est produite sur la plateforme. Elle réessaie ; si cela persiste, prévenez un administrateur.',
-    timeout: 'Le nœud de travail a mis trop de temps à répondre. La plateforme réessaie.',
+    timeout: 'L’opération a pris trop de temps. Elle sera réessayée.',
     unavailable: 'La plateforme est occupée. Elle réessaie.',
   },
   batch: {
@@ -424,9 +424,9 @@ export default {
     },
   },
   workspace: {
-    sidecar: 'Sidecar',
+    sidecar: 'Mise à jour système',
     sidecarOutdated:
-      'Une version plus récente est sortie : redémarrez l’espace de travail pour la prendre.',
+      'Une mise à jour est disponible : redémarrez l’espace de travail pour l’appliquer.',
     autoUpgrade: 'Prendre les nouvelles révisions de son modèle',
     autoUpgradeHint: 'À son démarrage, il prend la révision que son modèle publie alors.',
     revisionRequired:
@@ -485,16 +485,16 @@ export default {
     tierHint: 'Le modèle propose plusieurs types d’appareils, à des prix différents.',
     tierPrice: '{tier} · {price} crédits par appareil et par heure',
     accelerators: 'Accélérateurs',
-    acceleratorsHint: 'Ajoutez une ou plusieurs classes d’accélérateurs proposées par le nœud.',
+    acceleratorsHint: 'Ajoutez une ou plusieurs classes d’accélérateurs disponibles.',
     addAccelerator: 'Ajouter un accélérateur',
     noAccelerators: 'Aucun accélérateur demandé.',
     acceleratorType: 'Classe d’accélérateur',
     acceleratorCount: 'Nombre d’accélérateurs',
     acceleratorFree: '{available}/{total} libres',
     acceleratorUnoffered:
-      'Cette classe d’accélérateur n’est pas proposée par le nœud ou le modèle choisi.',
+      'Cette classe d’accélérateur n’est pas proposée par cet emplacement ou ce modèle.',
     acceleratorsNoCommonWorker:
-      'Aucun nœud disponible ne propose ensemble toutes les classes d’accélérateurs choisies.',
+      'Aucun emplacement disponible ne propose ensemble toutes les classes d’accélérateurs choisies.',
     liveSections: 'Appliqué sans redémarrage',
     liveSectionsHint:
       'Les modifications ci-dessous sont enregistrées immédiatement et s’appliquent sans redémarrer l’espace de travail.',
@@ -529,14 +529,14 @@ export default {
       restoreTitle: 'Restaurer {name}',
       restoreManyTitle: 'Restaurer {n} volume | Restaurer {n} volumes',
       restoreHint:
-        'Choisissez le nœud de travail sur lequel restaurer le volume. Il sera prêt une fois son contenu téléchargé depuis l’archive.',
+        'Choisissez où restaurer le volume. Il sera prêt une fois son contenu téléchargé depuis l’archive.',
       restoreTarget: 'Nœud cible',
       restoreTargetHint:
-        'Seuls les nœuds en ligne acceptant de nouveaux volumes avec une classe de stockage compatible sont listés.',
+        'Seuls les emplacements en ligne acceptant de nouveaux volumes avec une classe de volume compatible sont listés.',
       restoreDetachWarning:
         'Restaurer sur un autre nœud détache ce volume des espaces arrêtés sur son nœud précédent.',
       restoreNoWorkers:
-        'Aucun nœud en ligne ne propose de classe de volume compatible pour l’instant.',
+        'Aucun emplacement en ligne ne propose de classe de volume compatible pour l’instant.',
       restorePickWorker: 'Choisir un nœud',
       currentWorker: '{title} (actuel)',
       cancel: 'Arrêter l’archivage',
@@ -591,7 +591,7 @@ export default {
     recreated: 'Le volume « {name} » est recréé vide',
     recreateTitle: 'Recréer « {name} » vide ?',
     recreateBody:
-      'Ses données ont disparu du cluster qui le contenait. Il est réclamé à nouveau, vide, et les espaces de travail qui le montent peuvent redémarrer.',
+      'Ses données sous-jacentes ont été perdues. Le recréer initialise un volume vide afin que les espaces qui le montent puissent redémarrer.',
     capacity: 'Capacité',
     search: 'Rechercher un volume',
     volume: 'Volume',
@@ -704,7 +704,7 @@ export default {
     line: 'Ligne {line}',
     noProblems: 'Aucun problème',
     preview: 'Aperçu',
-    offered: 'Proposé par le cluster',
+    offered: 'Disponible sur la plateforme',
     accelerators: 'Accélérateurs',
     runtimes: 'Runtimes',
     use: 'Créer un espace',
@@ -778,7 +778,7 @@ export default {
     tagAdd: 'Ajouter l’étiquette',
     tagRemove: 'Retirer l’étiquette',
     deletingHint:
-      'Un compte en cours de suppression disparaît une fois ses espaces de travail et volumes retirés. Ce qui attend un worker disparu s’oublie depuis la page de ce worker.',
+      'Un compte en cours de suppression disparaît une fois ses espaces de travail et volumes retirés. Ce qui attend un nœud de travail disparu s’oublie depuis la page de ce nœud.',
     security: 'Sécurité',
     signOutEverywhere: 'Déconnecter partout',
     signedOut: '{name} est déconnecté partout',
@@ -910,7 +910,7 @@ export default {
         delete: 'Espace supprimé',
         attach: 'Volume attaché',
         detach: 'Volume détaché',
-        forget: 'Espace de travail oublié sur son worker',
+        forget: 'Espace de travail oublié sur son nœud de travail',
         require_revision: 'Révision de modèle exigée',
         set_idle_limits: 'Limites d’inactivité d’une équipe définies',
       },
@@ -925,7 +925,7 @@ export default {
         update: 'Volume modifié',
         recreate: 'Volume recréé vide',
         delete: 'Volume supprimé',
-        forget: 'Volume oublié sur son worker',
+        forget: 'Volume oublié sur son nœud de travail',
       },
       template: {
         move: 'Modèle déplacé',
@@ -1018,7 +1018,7 @@ export default {
       saved: 'Limites d’inactivité enregistrées',
       strict: 'Détection stricte de l’inactivité interactive',
       strictHint:
-        'Seuls le trafic direct de l’utilisateur et les connexions navigateur ou SSH actives comptent ; le trafic du sidecar est ignoré.',
+        'Seuls le trafic direct de l’utilisateur et les connexions navigateur ou SSH actives comptent ; le trafic système en arrière-plan est ignoré.',
       disconnectTimeout: 'Délai après déconnexion',
       disconnectHint:
         'Arrête l’espace après ce délai une fois toutes les connexions fermées. Laissez vide ou 0 pour désactiver.',
@@ -1784,28 +1784,29 @@ export default {
     shortHint:
       'D’après son dernier inventaire, par exemple après le retrait de nœuds. Les espaces de travail qui n’obtiennent pas leur place sont arrêtés à l’expiration de leur délai de lancement.',
     waiting: 'En attente de retrait',
-    waitingHint: 'Supprimés, ils attendent que le cluster du worker retire ce qu’ils y ont.',
+    waitingHint:
+      'Supprimés, ils attendent que le cluster du nœud de travail retire ce qu’ils y ont.',
     waitingSilent:
-      'Supprimés, ils attendent que le cluster du worker retire ce qu’ils y ont. Le worker ne répond plus : en oublier un le retire de la plateforme seule, sans toucher à ce que son cluster peut encore contenir.',
+      'Supprimés, ils attendent que le cluster du nœud de travail retire ce qu’ils y ont. Le nœud de travail ne répond plus : en oublier un le retire de la plateforme seule, sans toucher à ce que son cluster peut encore contenir.',
     kind: { workspace: 'Espace de travail', volume: 'Volume' },
     forget: 'Oublier',
     forgetTitle: 'Oublier « {name} » ?',
     forgetBody:
-      'Il est retiré de la plateforme sans que son worker ne retire quoi que ce soit de son cluster. À faire seulement pour un worker disparu ou qui ne reviendra pas tel quel.',
+      'Il est retiré de la plateforme sans que son nœud de travail ne retire quoi que ce soit de son cluster. À faire seulement pour un nœud disparu ou qui ne reviendra pas tel quel.',
     forgotten: 'Oublié',
     strangers:
-      'Son cluster contient {count} espaces de travail et volumes que les agents de ce worker n’ont pas créés',
+      'Son cluster contient {count} espaces de travail et volumes que les agents de ce nœud de travail n’ont pas créés',
     strangersOf:
-      'Ils sont du worker « {name} » : ce cluster l’a sans doute fait tourner avant que son agent soit inscrit à nouveau. Ils restent tels quels. Pour les reprendre, renouvelez le jeton de ce worker et installez le chart avec lui, sous le même nom de release, puis supprimez ce worker.',
+      'Ils appartiennent au nœud de travail « {name} » : ce cluster l’a sans doute fait tourner avant que son agent soit inscrit à nouveau. Ils restent tels quels. Pour les reprendre, renouvelez le jeton de ce nœud et réinstallez le chart avec le même nom de déploiement Helm, puis supprimez ce nœud.',
     strangersRelease:
-      'Ils sont de ce worker, créés par une autre release de son chart, que les agents de celle-ci laissent tels quels. Réinstallez le chart sous ce nom de release pour les reprendre.',
+      'Ils appartiennent à ce nœud de travail, créés par un autre déploiement Helm de son chart, que les agents actuels laissent tels quels. Réinstallez le chart sous ce nom de déploiement pour les reprendre.',
     strangersUnknown:
-      'Ils sont d’un worker que cette installation ne connaît pas ({id}), par exemple d’un autre plan de contrôle. Ils restent tels quels.',
+      'Ils appartiennent à un nœud de travail que cette installation ne connaît pas ({id}), par exemple d’un autre plan de contrôle. Ils restent tels quels.',
     disconnectedAgents: 'Déconnectés ({n})',
     overview: 'Aperçu',
     automatic: 'Automatique',
     firstUse: 'Au premier montage',
-    deferHint: 'Il va sur le worker du premier espace qui le monte.',
+    deferHint: 'Placé sur le même nœud que le premier espace qui le monte.',
     placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',
     fixedByVolumes: 'Il s’exécute sur le nœud des volumes qu’il monte.',
     enroll: 'Enregistrer un nœud',
@@ -1903,23 +1904,23 @@ export default {
     resumedCordoned: 'Nœud repris en état isolé',
     resumeTitle: 'Reprendre {name} ?',
     resumeBody:
-      'Ses agents prennent dès lors l’état du plan de contrôle, et ce qui en diffère dans le cluster y est ramené : ce qui a été créé depuis une sauvegarde restaurée peut être arrêté ou supprimé. Reprenez-le une fois la base de données correcte.',
+      'Ses agents reprennent dès lors l’état du plan de contrôle, et tout écart dans le cluster y est synchronisé : ce qui a été créé depuis une sauvegarde restaurée peut être arrêté ou supprimé. Reprenez une fois la base vérifiée.',
     resumeTarget: 'État après reprise',
     resumeActiveHint:
-      'Les espaces de travail et volumes existants reprennent leur réconciliation, et le nœud accepte de nouveaux placements.',
+      'Les espaces de travail et volumes existants reprennent leur synchronisation, et le nœud accepte de nouveaux placements.',
     resumeCordonedHint:
-      'Les espaces de travail et volumes existants reprennent leur réconciliation, tandis que le nœud reste isolé et n’accepte aucun nouvel espace ni volume.',
+      'Les espaces de travail et volumes existants reprennent leur synchronisation, tandis que le nœud reste isolé et n’accepte aucun nouvel espace ni volume.',
     maintenanceHint:
       'En maintenance, le nœud est gardé tel quel : ses agents n’appliquent et ne suppriment rien, et ses espaces de travail continuent de tourner.',
     maintenanceSchedulingHint:
       'Quitter la maintenance nécessite de reprendre le nœud : choisissez Actif ou Isolé pour confirmer.',
     maintenanceByHand: 'Mis en maintenance par un administrateur.',
     agents: 'Agents',
-    agentsHint: 'Chaque agent du nœud du dernier jour, par son pod.',
+    agentsHint: 'Chaque instance d’agent de ce nœud vue au cours du dernier jour.',
     connected: 'Connecté',
     disconnected: 'Déconnecté',
     leading: 'Meneur',
-    leadingHint: 'Lui seul rapporte l’inventaire, configure les sidecars et retire les orphelins',
+    leadingHint: 'Instance principale chargée de rapporter la capacité et d’assurer la maintenance',
     leaving: 'En sortie',
     held: 'Garde le cluster : {reason}',
     refused: 'Refusé : {error}',
@@ -1957,7 +1958,7 @@ export default {
   },
   files: {
     insecure:
-      'Son nœud le sert sans HTTPS : ses fichiers et ses tâches ne peuvent pas s’afficher ici.',
+      'Cet espace de travail est servi sans HTTPS : ses fichiers et ses tâches ne peuvent pas s’afficher ici.',
     title: 'Fichiers',
     volumes: 'Volumes',
     upload: 'Téléverser',
@@ -2111,14 +2112,15 @@ export default {
       'Seul un volume partagé peut l’être en lecture seule ou écriture. Utilisez le montage par clonage pour ce volume.',
     volume_shared_read_only: 'Ce volume est partagé en lecture seule avec l’équipe.',
     volume_class_incompatible:
-      'Le nœud cible propose cette classe de volume avec un autre mode de partage.',
+      'L’emplacement cible propose cette classe de volume avec un autre mode de partage.',
     volume_clone_busy:
       'Ce volume est monté par un espace en cours d’exécution et ne peut pas être cloné pour le moment. Arrêtez d’abord cet espace.',
     volume_empty: 'Le volume ne contient encore rien à cloner.',
     volume_too_small: 'Un clone contient au moins autant que le volume d’origine.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",
-    volume_archived: 'L’espace monte des volumes archivés : {message}',
+    volume_archived:
+      'Cette action ne peut pas utiliser un volume archivé. Restaurez-le ou détachez-le d’abord.',
     volume_in_use: 'Arrêtez d’abord les espaces qui montent le volume.',
     volume_not_archived: 'Seul un volume archivé peut être restauré.',
     volume_not_archiving: 'Le volume n’est pas en cours d’archivage.',
@@ -2132,18 +2134,18 @@ export default {
     captcha_invalid: 'La vérification a échoué. Recommencez-la.',
     captcha_unavailable:
       'La vérification ne peut pas être contrôlée pour le moment. Réessayez plus tard.',
-    not_deleting: 'Seul ce qui a été supprimé et attend le worker peut être oublié.',
+    not_deleting: 'Seul ce qui a été supprimé et attend le nœud de travail peut être oublié.',
     worker_heard:
-      'Le worker a donné des nouvelles ces dernières minutes : il retire de lui-même ce qui est supprimé.',
+      'Le nœud de travail a donné des nouvelles ces dernières minutes : il retire de lui-même ce qui est supprimé.',
     storage_frozen:
       'L’équipe est sans crédit depuis trop longtemps : ses volumes sont conservés, mais aucun n’est créé ni agrandi tant qu’elle n’a pas de crédit.',
     worker_in_use:
       'Le nœud a encore des espaces ou des volumes. Retirez-les d’abord, ou forcez le retrait.',
-    worker_unoffered: 'Aucun nœud ne propose ce qu’il faut.',
+    worker_unoffered: 'Aucun environnement disponible ne propose les ressources demandées.',
     worker_full:
-      'Le worker n’a pas la place pour tous à la fois pour l’instant. Essayez moins, plus petits ou plus tard.',
+      'La capacité disponible ne suffit pas pour démarrer tous les nœuds à la fois. Essayez-en moins, plus petits ou plus tard.',
     no_worker:
-      'Aucun nœud n’accepte de nouveaux espaces pour le moment. Contactez un administrateur.',
+      'Aucune capacité de calcul n’est disponible pour de nouveaux espaces. Contactez un administrateur.',
     volumes_apart:
       'Ces volumes sont sur des nœuds différents ; un espace ne monte que les volumes de son nœud.',
     volume_elsewhere: 'Le volume est sur un autre nœud que l’espace.',
@@ -2176,14 +2178,16 @@ export default {
     unavailable: 'La plateforme est occupée. Réessayez dans un instant.',
     under_review: 'La révision est en relecture ; retirez-la pour la modifier.',
     unsupported_media_type: 'Ce type de contenu n’est pas accepté.',
-    worker_cordoned: 'Ce nœud n’accepte plus rien de nouveau. Choisissez-en un autre.',
-    worker_error: 'Le nœud n’a pas pu le faire. Cela sera réessayé.',
+    worker_cordoned:
+      'Cet emplacement n’accepte plus de nouvelles ressources. Choisissez-en un autre.',
+    worker_error: 'L’opération n’a pas pu aboutir. Elle sera réessayée.',
     worker_message_too_large:
-      'Ce qui devait être envoyé au nœud ou en revenir est trop volumineux. Contactez un administrateur.',
+      'Cette configuration est trop volumineuse pour être appliquée. Contactez un administrateur.',
     worker_outdated:
-      'L’agent du nœud est trop ancien pour cela. Demandez à un administrateur de le mettre à jour.',
-    worker_slow: 'Le nœud n’a pas répondu à temps. Cela sera réessayé.',
-    worker_maintenance: 'Le nœud est en maintenance. Cela sera réessayé dès qu’il sera repris.',
+      'Cet environnement doit être mis à jour pour cette fonction. Contactez un administrateur.',
+    worker_slow: 'Le système n’a pas répondu à temps. L’opération sera réessayée.',
+    worker_maintenance:
+      'Cet environnement est en maintenance. L’opération sera réessayée dès sa reprise.',
     worker_in_maintenance: 'Reprenez le nœud pour le sortir de la maintenance.',
     worker_not_in_maintenance: 'Placez le nœud en maintenance avant de le vidanger.',
     worker_held_for_safety:
@@ -2191,8 +2195,9 @@ export default {
     worker_offline:
       'Le nœud est hors ligne. Attendez qu’un agent se connecte avant de le vidanger.',
     worker_draining:
-      'Le nœud est en cours de vidange. Réessayez plus tard ou choisissez un autre nœud.',
-    worker_unreachable: 'Le nœud n’est pas connecté. Cela sera réessayé dès qu’il le sera.',
+      'Cet emplacement est en cours de maintenance. Réessayez plus tard ou choisissez-en un autre.',
+    worker_unreachable:
+      'Le service de calcul est temporairement injoignable. L’opération sera réessayée dès son retour.',
   },
   notices: {
     auth: {
@@ -2251,26 +2256,26 @@ export default {
     },
     worker: {
       short: {
-        label: 'Un worker manque de place',
-        title: 'Le worker {name} manque de place',
-        body: 'Le cluster du worker {name} n’a plus la place pour ce qui doit y tourner : {lacks}. Les espaces de travail qui n’obtiennent pas leur place sont arrêtés à l’expiration de leur délai de lancement ; ajoutez des nœuds, ou déplacez la charge ailleurs.',
+        label: 'Un nœud de travail manque de place',
+        title: 'Le nœud de travail {name} manque de place',
+        body: 'Le cluster du nœud de travail {name} n’a plus la place pour ce qui doit y tourner : {lacks}. Les espaces de travail qui n’obtiennent pas leur place sont arrêtés à l’expiration de leur délai de lancement ; ajoutez des nœuds, ou déplacez la charge ailleurs.',
       },
       offline: {
-        label: 'Un worker ne répond plus',
-        title: 'Le worker {name} ne répond plus',
-        body: 'Aucun agent du worker {name} ne donne de nouvelles depuis cinq minutes. Ses espaces de travail sont injoignables et ne peuvent être modifiés tant qu’aucun n’est de retour ; vérifiez son cluster et ses agents.',
+        label: 'Un nœud de travail ne répond plus',
+        title: 'Le nœud de travail {name} ne répond plus',
+        body: 'Aucun agent du nœud de travail {name} ne donne de nouvelles depuis cinq minutes. Ses espaces de travail sont injoignables et ne peuvent être modifiés tant qu’aucun n’est de retour ; vérifiez son cluster et ses agents.',
       },
     },
     storage: {
       volume_archived: {
         label: 'Un de vos volumes est archivé',
         title: 'Le volume {name} est archivé',
-        body: 'Le volume {name} a été déplacé dans l’archive, qui coûte moins, et n’occupe plus de stockage sur son nœud de travail. Restaurez-le quand vous en aurez besoin ; il est prêt une fois son contenu revenu.',
+        body: 'Le volume {name} a été déplacé dans l’archive, qui coûte moins, et a libéré son stockage actif. Restaurez-le quand vous en aurez besoin ; il est prêt une fois son contenu revenu.',
       },
       volume_lost: {
         label: 'Un volume a été perdu',
         title: 'Le volume {name} a été perdu',
-        body: "Le volume {name} a disparu du cluster qui le contenait, et ses données avec lui. Les espaces de travail qui le montent ne démarrent pas tant qu'il n'est pas recréé vide ou démonté.",
+        body: 'Le stockage sous-jacent du volume {name} a été perdu avec ses données. Les espaces qui le montent ne peuvent pas démarrer tant qu’il n’est pas recréé vide ou détaché.',
       },
     },
     workspace: {
@@ -2282,12 +2287,12 @@ export default {
       unschedulable: {
         label: 'Un espace de travail arrêté faute d’avoir démarré',
         title: 'Votre espace de travail {name} a été arrêté : il n’a pas démarré',
-        body: 'Votre espace de travail {name} a été arrêté car il n’a pas démarré à temps, et ne retient plus le quota de son équipe. Son worker a dit : {message}. Redémarrez-le plus tard, ou demandez moins.',
+        body: 'Votre espace de travail {name} a été arrêté car il n’a pas démarré à temps, et ne retient plus le quota de son équipe. Raison : {message}. Redémarrez-le plus tard, ou demandez moins.',
       },
       unreachable: {
         label: 'Un espace de travail est injoignable',
         title: 'Votre espace de travail {name} est injoignable',
-        body: 'Votre espace de travail {name} est injoignable : son worker {worker} ne donne plus de nouvelles depuis quelques minutes. Il n’est pas facturé entre-temps, et revient de lui-même quand le worker est de retour.',
+        body: 'Votre espace de travail {name} est temporairement injoignable car son environnement de calcul ne répond plus. Il n’est pas facturé entre-temps et reviendra automatiquement.',
       },
       idle: {
         label: 'Un espace de travail arrêté faute d’utilisation',
@@ -2315,9 +2320,9 @@ export default {
         body: "Votre espace de travail {name} n'a pas démarré : {message}",
       },
       worker_drain: {
-        label: 'Un espace de travail arrêté pour maintenance du nœud',
+        label: 'Un espace de travail arrêté pour maintenance',
         title: 'Votre espace de travail {name} a été arrêté pour maintenance',
-        body: "Votre espace de travail {name} a été arrêté car son worker est en cours de vidange pour maintenance. Ses volumes sont en cours d'archivage.",
+        body: 'Votre espace de travail {name} a été arrêté pour maintenance système. Ses volumes sont en cours d’archivage.',
       },
     },
     template: {

@@ -195,7 +195,7 @@ test(
         .getByText('无法调度')
         .first()
         .waitFor()
-      await page.getByText('已停止：工作节点未能及时容纳全部节点。').waitFor()
+      await page.getByText('已停止：未能及时获得足够资源容纳全部节点。').waitFor()
     })
   },
 )

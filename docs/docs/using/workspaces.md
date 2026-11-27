@@ -53,7 +53,7 @@ stateDiagram-v2
 | `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. A workspace that does not run within the start timeout, 15 minutes unless an administrator set otherwise, is stopped, frees its quota, and you are told why. |
 | `running` | The workspace is ready and reachable. |
 | `stopping` | The container is being shut down. |
-| `stopped` | Nothing runs and only the volumes remain in the cluster. CPU, memory and GPU are released from your team's quota. |
+| `stopped` | Nothing runs and only the volumes remain. CPU, memory and GPU are released from your team's quota. |
 | `failed` | The workspace cannot start without intervention, for example because the image cannot be pulled or the container keeps crashing. The status message carries the reason. |
 | `deleting` | The workspace is being removed. |
 
@@ -99,7 +99,7 @@ Starting checks your quota again and picks up the revision its template publishe
 
 A workspace is **stopped automatically** when it has seen too little traffic through the platform for longer than its idle timeout. Typing in an editor or a terminal, loading pages and working over SSH all count; an open tab nobody looks at does not. The default timeout and the longest one allowed are set by the administrator (one hour and no limit unless changed); `0` disables it where no limit applies. A shared team's admins may set the team's own default and longest timeout, up to a ceiling the administrator sets, on the team's **Settings** tab (a personal team keeps the platform's); a longest timeout lowered there applies at once to the workspaces that run. Activity is tracked to the minute. A long-running job does not count as activity unless something keeps talking to the workspace.
 
-Shared teams can also enable **strict interactive idle detection** (ignoring background sidecar traffic and tracking active browser/SSH connections through the gateway), set a **disconnect timeout** that reclaims a workspace after all active connections close, and set a **maximum continuous runtime** cap from when a workspace starts. When a workspace is stopped for inactivity, disconnect, or reaching its maximum runtime, its creator is notified.
+Shared teams can also enable **strict interactive idle detection** (ignoring background system traffic and tracking active browser or SSH connections), set a **disconnect timeout** that reclaims a workspace after all active connections close, and set a **maximum continuous runtime** cap from when a workspace starts. When a workspace is stopped for inactivity, disconnect, or reaching its maximum runtime, its creator is notified.
 
 The workspace detail drawer shows the workspace's ID, description, effective idle and runtime limits, last activity, uptime, and a live countdown to automatic reclamation while the workspace is running.
 

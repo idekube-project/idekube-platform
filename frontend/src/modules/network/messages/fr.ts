@@ -1,12 +1,12 @@
 export default {
   title: 'Réseau',
   description:
-    'Empêche les espaces de travail de se joindre entre eux, et applique les autres règles des administrateurs et des espaces, là où le cluster applique NetworkPolicy.',
+    'Empêche les espaces de travail de se joindre entre eux et applique les règles des administrateurs et des espaces lorsque l’isolation réseau est active.',
   nav: { network: 'Réseau' },
   order:
-    'Les règles de la plateforme viennent en premier, pour chaque worker. Elles sont lues dans l’ordre, et la première qui porte sur un trafic décide. Les espaces sont toujours joints par leur worker, et joignent celui-ci et le DNS.',
-  then: 'Après les règles de la plateforme viennent celles du worker de l’espace, puis celles propres à chaque espace, qui laissent entrer des espaces de son équipe. Pour ce qu’aucune règle ne décide : rien d’autre ne joint un espace, et il joint tout le reste.',
-  none: 'Aucune règle : les espaces ne sont joints que par leur worker, et joignent tout.',
+    'Les règles de la plateforme s’appliquent d’abord à tous les nœuds de travail. Elles sont évaluées dans l’ordre et la première règle correspondante décide. La connectivité essentielle de la plateforme et le DNS restent toujours autorisés.',
+  then: 'Viennent ensuite les règles du nœud de travail de l’espace, puis celles de l’espace lui-même (pour autoriser les espaces de son équipe). Trafic sans règle : les autres espaces ne peuvent pas le joindre, et il peut joindre l’extérieur.',
+  none: 'Aucune règle : les espaces sont isolés entre eux et peuvent joindre l’extérieur.',
   add: 'Ajouter une règle',
   saved: 'Règles enregistrées. Les espaces en cours les appliquent dans la minute.',
   loadFailed: 'Les règles ne peuvent pas être chargées',
@@ -15,12 +15,13 @@ export default {
   platform: 'Plateforme',
   scopes: 'Règles de',
   workerOrder:
-    'Ces règles s’appliquent aux espaces de ce worker, après celles de la plateforme et avant celles des espaces.',
+    'Ces règles s’appliquent aux espaces de ce nœud de travail, après celles de la plateforme et avant celles des espaces.',
   enforcement: 'Politiques réseau :',
-  by: { platform: 'plateforme', worker: 'worker' },
+  by: { platform: 'plateforme', worker: 'nœud' },
   unenforced:
-    'Le réseau de ce worker n’applique pas les politiques réseau : ces règles ne changent rien tant qu’il ne le fait pas.',
-  unchecked: 'On ne sait pas encore si ce worker applique les politiques réseau.',
+    'L’isolation réseau n’est pas appliquée dans cet environnement : ces règles restent sans effet tant qu’elle ne l’est pas.',
+  unchecked:
+    'L’application de l’isolation réseau dans cet environnement n’est pas encore confirmée.',
   rule: 'Règle',
   keep: 'Garder',
   direction: 'Sens',
@@ -40,8 +41,8 @@ export default {
   note: 'Note',
   all: 'tout le trafic',
   anyOn: 'port {ports}',
-  reachedBy: 'Joint par son worker, et comme suit :',
-  isolated: 'Rien d’autre ne le joint.',
+  reachedBy: 'Le trafic entrant suit ces règles :',
+  isolated: 'Aucun autre espace ne peut le joindre.',
   remove: 'Retirer',
   wholeTeam: 'Toute l’équipe',
   allow: 'Autoriser',
@@ -52,12 +53,12 @@ export default {
   },
   isolation: 'Isoler les espaces',
   isolationHint:
-    'Les espaces ne sont joints que par leur worker et joignent tout, sauf ce que disent les règles. Désactivé, leur trafic est libre et aucune règle ne s’applique.',
+    'Activé, les espaces sont isolés entre eux et joignent l’extérieur, sauf règles contraires. Désactivé, le trafic est libre et aucune règle ne s’applique.',
   notIsolated: 'La plateforme n’isole pas les espaces : son trafic est libre.',
   isolationOff:
     'Les espaces ne sont pas isolés : aucune règle ci-dessous ne s’applique tant qu’ils ne le sont pas.',
   unenforcedWorkers:
-    'Ces workers n’appliquent pas les politiques réseau, rien n’isole donc leurs espaces : {names}',
+    'Ces nœuds de travail n’appliquent pas les politiques réseau, rien n’isole donc leurs espaces : {names}',
   settings: {
     sections: {
       network: 'Réseau',

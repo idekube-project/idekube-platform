@@ -9,7 +9,7 @@ export default {
   saved: 'Cluster “{name}” updated',
   size: 'Nodes',
   sizeHint:
-    'Each node is a workspace of the template. All of them run on one worker, scheduled at once or not at all.',
+    'Each node is a workspace created from this template. All nodes start together or not at all.',
   perNode: 'Each node',
   shared: 'Shared volumes',
   sharedHint:
@@ -37,7 +37,7 @@ export default {
     'Set on every node alike, and on nodes added later. Shells and SSH sessions opened afterwards see them.',
   restartNote: 'Its nodes run: they restart, together, to take this.',
   reason: {
-    unschedulable: 'Stopped: the worker had no room for every node in time.',
+    unschedulable: 'Stopped: not enough capacity was available for all nodes in time.',
     idle: 'Stopped: no node was used for its idle timeout.',
     node: 'Stopped: the platform stopped one of its nodes.',
   },
@@ -55,7 +55,7 @@ export default {
     unschedulable: {
       label: 'A cluster stopped for want of room',
       title: 'Your cluster {name} was stopped: no room for it',
-      body: 'Your cluster {name} was stopped because its worker had no room for every node in time. Start it again later, or make it smaller.',
+      body: 'Your cluster {name} was stopped because not enough capacity was available for all nodes in time. Start it again later, or make it smaller.',
     },
     idle: {
       label: 'A cluster stopped for idleness',

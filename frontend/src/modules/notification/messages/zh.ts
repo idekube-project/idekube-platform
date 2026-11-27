@@ -121,13 +121,13 @@ export default {
         smtp_host: '留空则不发送邮件。',
         smtp_username: '留空则不登录直接发送。',
         from: "例如 IDEKube <noreply{'@'}example.org>。",
-        emails_per_minute: '所有副本合计。',
+        emails_per_minute: '全平台合计。',
         email_off:
           '不论用户怎么选择都不发邮件。关闭 team.invited 后，也不能再按邮箱地址邀请别人加入团队。',
         retention_days: '无论是否已读。',
         webhooks: '平台把所订阅类型的通知推送到这些聊天群和服务。',
         user_webhooks: '只能推送到公网地址。',
-        webhooks_per_minute: '所有副本合计。',
+        webhooks_per_minute: '全平台合计。',
         Webhook: {
           secret:
             '留空则不签名。JSON 格式签名在 X-Idekube-Signature 头中；飞书和钉钉按各自要求签名。',

@@ -129,7 +129,7 @@ export default {
     plans: 'Plans',
     requests: 'Requests',
     plansHint:
-      'Presets of a quota, spending limits, and recurring cron credit grants that teams have or ask for.',
+      'Presets of a quota, spending limits, and recurring scheduled credit grants that teams have or ask for.',
     newPlan: 'New plan',
     editPlan: 'Edit {name}',
     planSaved: 'Plan saved.',
@@ -386,7 +386,7 @@ export default {
   status: {
     internal_error:
       'Something went wrong on the platform. It is tried again; if it goes on, tell an administrator.',
-    timeout: 'The worker took too long. It is tried again.',
+    timeout: 'The operation timed out. It will be tried again.',
     unavailable: 'The platform is busy. It is tried again.',
   },
   batch: {
@@ -418,8 +418,8 @@ export default {
     },
   },
   workspace: {
-    sidecar: 'Sidecar',
-    sidecarOutdated: 'A newer one is out: restart the workspace to take it.',
+    sidecar: 'Runtime update',
+    sidecarOutdated: 'A newer version is available: restart the workspace to apply it.',
     autoUpgrade: 'Take new revisions of its template',
     autoUpgradeHint: 'When it starts, it takes the revision its template publishes then.',
     revisionRequired:
@@ -476,16 +476,16 @@ export default {
     tierHint: 'The template offers several kinds of device, priced differently.',
     tierPrice: '{tier} · {price} credits per device-hour',
     accelerators: 'Accelerators',
-    acceleratorsHint: 'Add one or more accelerator classes offered by the worker.',
+    acceleratorsHint: 'Add one or more available accelerator classes.',
     addAccelerator: 'Add accelerator',
     noAccelerators: 'No accelerators requested.',
     acceleratorType: 'Accelerator class',
     acceleratorCount: 'Accelerator count',
     acceleratorFree: '{available}/{total} free',
     acceleratorUnoffered:
-      'This accelerator class is not offered on the selected worker or template.',
+      'This accelerator class is not offered by the selected location or template.',
     acceleratorsNoCommonWorker:
-      'No single accepting worker offers all selected accelerator classes together.',
+      'No single available location offers all selected accelerator classes together.',
     liveSections: 'Applied without restart',
     liveSectionsHint: 'Changes below save immediately and apply without restarting the workspace.',
     shmHint: '/dev/shm, used by browsers and data loaders. It counts against the memory limit.',
@@ -518,13 +518,13 @@ export default {
       restoreTitle: 'Restore {name}',
       restoreManyTitle: 'Restore {n} volume | Restore {n} volumes',
       restoreHint:
-        'Choose the worker cluster to restore the volume to. It will be ready once its contents finish downloading from the archive.',
+        'Choose where to restore the volume. It becomes ready once its contents finish downloading from the archive.',
       restoreTarget: 'Target worker',
       restoreTargetHint:
-        'Only online workers accepting new volumes with a compatible storage class are listed.',
+        'Only online locations accepting new volumes with a compatible volume class are listed.',
       restoreDetachWarning:
         'Restoring to a different worker detaches this volume from stopped workspaces on its previous worker.',
-      restoreNoWorkers: 'No online worker offers a compatible volume class right now.',
+      restoreNoWorkers: 'No online location offers a compatible volume class right now.',
       restorePickWorker: 'Choose a worker',
       currentWorker: '{title} (current)',
       cancel: 'Stop archiving',
@@ -580,7 +580,7 @@ export default {
     recreated: 'Volume “{name}” is recreated empty',
     recreateTitle: 'Recreate “{name}” empty?',
     recreateBody:
-      'Its data is gone from the cluster that held it. It is claimed again holding nothing, and the workspaces that mount it can start again.',
+      'Its underlying data was lost. Recreating initializes an empty volume so workspaces that mount it can start again.',
     capacity: 'Capacity',
     search: 'Search volumes',
     volume: 'Volume',
@@ -690,7 +690,7 @@ export default {
     line: 'Line {line}',
     noProblems: 'No problems',
     preview: 'Preview',
-    offered: 'Offered by the cluster',
+    offered: 'Available on the platform',
     accelerators: 'Accelerators',
     runtimes: 'Runtimes',
     use: 'Create workspace',
@@ -1002,7 +1002,7 @@ export default {
       saved: 'Idle limits saved',
       strict: 'Strict interactive idle detection',
       strictHint:
-        'Only direct user traffic and active browser or SSH connections count as activity; background sidecar traffic is ignored.',
+        'Only direct user traffic and active browser or SSH connections count as activity; background system traffic is ignored.',
       disconnectTimeout: 'Disconnect timeout',
       disconnectHint:
         'Stop a workspace this long after all active user connections close. Leave empty or 0 to disable.',
@@ -1771,7 +1771,7 @@ export default {
     overview: 'Overview',
     automatic: 'Automatic',
     firstUse: 'When first mounted',
-    deferHint: 'It goes to the worker of the first workspace that mounts it.',
+    deferHint: 'Placed alongside the first workspace that mounts it.',
     placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
     fixedByVolumes: 'It runs on the worker of the volumes it mounts.',
     enroll: 'Enroll worker',
@@ -1869,23 +1869,23 @@ export default {
     resumedCordoned: 'Worker resumed as cordoned',
     resumeTitle: 'Resume {name}?',
     resumeBody:
-      'Its agents take the control plane’s state from now on, and what differs in the cluster is reconciled to it: what was created since a restored backup may be stopped or removed. Resume once the database is right.',
+      'Its agents take the control plane’s state from now on, and any drift in the cluster is synced back to it: resources created since a restored backup may be stopped or removed. Resume once the database is verified.',
     resumeTarget: 'State after resume',
     resumeActiveHint:
-      'Existing workspaces and volumes resume reconciling, and the worker accepts new placements.',
+      'Existing workspaces and volumes resume syncing, and the worker accepts new placements.',
     resumeCordonedHint:
-      'Existing workspaces and volumes resume reconciling, while the worker stays cordoned and accepts no new workspaces or volumes.',
+      'Existing workspaces and volumes resume syncing, while the worker stays cordoned and accepts no new workspaces or volumes.',
     maintenanceHint:
       'In maintenance the worker is held as it is: its agents apply and remove nothing, and its workspaces go on running.',
     maintenanceSchedulingHint:
       'Leaving maintenance requires resuming the worker: choose Active or Cordoned to confirm.',
     maintenanceByHand: 'Put in maintenance by an administrator.',
     agents: 'Agents',
-    agentsHint: 'Each agent of the worker of the last day, by its pod.',
+    agentsHint: 'Each agent instance of this worker seen in the last day.',
     connected: 'Connected',
     disconnected: 'Disconnected',
     leading: 'Leader',
-    leadingHint: 'It alone reports the inventory, configures sidecars and removes orphans',
+    leadingHint: 'Primary instance responsible for reporting capacity and background maintenance',
     leaving: 'Leaving',
     held: 'Holds the cluster: {reason}',
     refused: 'Refused: {error}',
@@ -1919,7 +1919,8 @@ export default {
     deleteBody: 'New terminals no longer see it; running services keep it until they restart.',
   },
   files: {
-    insecure: 'Its worker serves it without HTTPS, so its files and tasks cannot be shown here.',
+    insecure:
+      'This workspace is served without HTTPS, so its files and tasks cannot be shown here.',
     title: 'Files',
     volumes: 'Volumes',
     upload: 'Upload',
@@ -2063,14 +2064,14 @@ export default {
       'Only a shared-class volume can be shared read-only or read-write. Use mount-by-clone for this volume.',
     volume_shared_read_only: 'This volume is shared read-only with the team.',
     volume_class_incompatible:
-      'The target worker offers this volume class with a different sharing mode.',
+      'The target location offers this volume class with a different sharing mode.',
     volume_clone_busy:
       'This volume is mounted by a running workspace and cannot be cloned right now. Stop that workspace first.',
     volume_empty: 'The volume holds nothing yet to clone.',
     volume_too_small: 'A clone holds at least as much as the volume it is cloned from.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',
-    volume_archived: 'The workspace mounts archived volumes: {message}',
+    volume_archived: 'This action cannot use an archived volume. Restore or detach it first.',
     volume_in_use: 'Stop the workspaces that mount the volume first.',
     volume_not_archived: 'Only an archived volume can be restored.',
     volume_not_archiving: 'The volume is not being archived.',
@@ -2090,10 +2091,11 @@ export default {
       'The team has had no credit for too long: its volumes are kept, but none is made or grown until it has credit again.',
     worker_in_use:
       'The worker still has workspaces or volumes. Remove them first, or force the removal.',
-    worker_unoffered: 'No worker offers what this needs.',
+    worker_unoffered: 'No available environment offers the requested resources.',
     worker_full:
-      'The worker has no room for all of them at once now. Try fewer, smaller, or later.',
-    no_worker: 'No worker takes new workspaces right now. Ask an administrator.',
+      'Not enough capacity is available to start all nodes at once right now. Try fewer, smaller, or later.',
+    no_worker:
+      'No compute capacity is available for new workspaces right now. Ask an administrator.',
     volumes_apart:
       'The volumes are on different workers; a workspace mounts only volumes of its own worker.',
     volume_elsewhere: 'The volume is on another worker than the workspace.',
@@ -2125,20 +2127,22 @@ export default {
     unavailable: 'The platform is busy. Try again in a moment.',
     under_review: 'The revision is under review; withdraw it to make changes.',
     unsupported_media_type: 'This kind of content is not accepted.',
-    worker_cordoned: 'The worker takes nothing new. Choose another one.',
-    worker_error: 'The worker could not do it. It is tried again.',
-    worker_message_too_large:
-      'What was to be sent to or from the worker is too large. Ask an administrator.',
-    worker_outdated: 'The worker’s agent is too old for this. Ask an administrator to upgrade it.',
-    worker_slow: 'The worker did not answer in time. It is tried again.',
-    worker_maintenance: 'The worker is in maintenance. It is tried again once it is resumed.',
+    worker_cordoned: 'This location is not accepting new resources. Choose another one.',
+    worker_error: 'The operation could not be completed. It will be tried again.',
+    worker_message_too_large: 'This configuration is too large to apply. Contact an administrator.',
+    worker_outdated:
+      'This compute environment needs an update to support this feature. Ask an administrator.',
+    worker_slow: 'The system took too long to respond. It will be tried again.',
+    worker_maintenance:
+      'This compute environment is undergoing maintenance. It will be tried again once resumed.',
     worker_in_maintenance: 'Resume the worker to take it out of maintenance.',
     worker_not_in_maintenance: 'Put the worker in maintenance before draining it.',
     worker_held_for_safety:
       'The worker is held for safety; resume it after verifying the database before draining.',
     worker_offline: 'The worker is offline. Wait for an agent to connect before draining.',
-    worker_draining: 'The worker is currently draining. Try again later or choose another worker.',
-    worker_unreachable: 'The worker is not connected. It is tried again once it is.',
+    worker_draining: 'This location is undergoing maintenance. Try again later or choose another.',
+    worker_unreachable:
+      'The compute service is temporarily unreachable. It will be tried again once connected.',
   },
   notices: {
     auth: {
@@ -2211,12 +2215,12 @@ export default {
       volume_archived: {
         label: 'A volume of yours is archived',
         title: 'The volume {name} is archived',
-        body: 'The volume {name} was moved to the archive, which costs less, and holds no storage on its worker any more. Restore it when you need it again; it is ready once what it held is back.',
+        body: 'The volume {name} was moved to the archive, which costs less, and freed its active storage. Restore it when you need it again; it is ready once its contents are back.',
       },
       volume_lost: {
         label: 'A volume was lost',
         title: 'The volume {name} was lost',
-        body: 'The volume {name} is gone from the cluster that held it, and its data with it. Workspaces that mount it do not start until it is recreated empty or no longer mounted.',
+        body: 'The underlying storage for volume {name} was lost along with its data. Workspaces that mount it cannot start until it is recreated empty or detached.',
       },
     },
     workspace: {
@@ -2228,12 +2232,12 @@ export default {
       unschedulable: {
         label: 'A workspace stopped as it did not start',
         title: 'Your workspace {name} was stopped: it did not start',
-        body: 'Your workspace {name} was stopped because it did not start in time, and no longer holds its team’s quota. Its worker said: {message}. Start it again later, or ask for less.',
+        body: 'Your workspace {name} was stopped because it did not start in time, and no longer holds its team’s quota. Reason: {message}. Start it again later, or ask for less.',
       },
       unreachable: {
         label: 'A workspace cannot be reached',
         title: 'Your workspace {name} cannot be reached',
-        body: 'Your workspace {name} cannot be reached: its worker {worker} has not been heard from for a few minutes. It is not charged meanwhile, and is found again on its own once the worker is back.',
+        body: 'Your workspace {name} cannot be reached because its compute environment is temporarily unresponsive. It is not charged meanwhile, and will recover automatically once service returns.',
       },
       idle: {
         label: 'A workspace stopped for idleness',
@@ -2261,9 +2265,9 @@ export default {
         body: 'Your workspace {name} failed to start: {message}',
       },
       worker_drain: {
-        label: 'A workspace stopped for worker maintenance',
-        title: 'Your workspace {name} was stopped for worker maintenance',
-        body: 'Your workspace {name} was stopped because its worker is being drained for maintenance. Its volumes are being archived.',
+        label: 'A workspace stopped for maintenance',
+        title: 'Your workspace {name} was stopped for maintenance',
+        body: 'Your workspace {name} was stopped for system maintenance. Its volumes are being archived.',
       },
     },
     template: {

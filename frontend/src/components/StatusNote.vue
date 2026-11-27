@@ -6,7 +6,7 @@ import { statusText } from '@/i18n/errors'
 // should be, or what its worker said of it. A block stands on its own, e.g.
 // in a drawer; otherwise it is a line under the phase.
 const props = defineProps<{
-  resource: { phase: string; status_code: string; status_message: string }
+  resource: { phase: string; status_code?: string; status_message: string }
   block?: boolean
 }>()
 

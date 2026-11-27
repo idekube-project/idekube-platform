@@ -103,7 +103,7 @@ export default {
     lti_refused: 'La plateforme a refusé le lancement : {message}',
     lti_state:
       'Votre navigateur n’a pas gardé le lancement. Autorisez les cookies pour IDEKube, ou ouvrez l’activité dans un nouvel onglet.',
-    lti_token: 'Le jeton de la plateforme n’est pas valide. Relancez l’activité.',
+    lti_token: 'Le lancement depuis la plateforme n’a pas pu être vérifié. Relancez l’activité.',
   },
   audit: {
     connect: 'A connecté une personne d’un LMS',

@@ -7,6 +7,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import type { Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import PhaseBadge from '@/components/PhaseBadge.vue'
+import StatusNote from '@/components/StatusNote.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import Reachability from '@/modules/network/Reachability.vue'
 import { Badge } from '@/components/ui/badge'
@@ -110,9 +111,7 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
                 class="hover:text-primary block truncate font-medium hover:underline"
                 >{{ node.name }}</RouterLink
               >
-              <p v-if="node.status_message" class="text-muted-foreground truncate text-xs">
-                {{ node.status_message }}
-              </p>
+              <StatusNote :resource="node" />
             </div>
             <PhaseBadge :phase="node.phase" />
           </li>

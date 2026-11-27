@@ -32,7 +32,7 @@ export default {
   nothingYet: '还没有测量数据。',
   nodes: '节点',
   noNodes: '还没有工作节点上报用量',
-  noNodesBody: '工作节点的 chart 允许 agent 读取 kubelet 数据（agent.usage）后，一分钟内即会上报。',
+  noNodesBody: '在工作节点部署配置中开启用量采集（agent.usage）后，一分钟内即会上报。',
   busiest: '资源占用最多的工作空间',
   noneRunning: '没有运行中的工作空间。',
   storageVolumes: '存储卷用量',

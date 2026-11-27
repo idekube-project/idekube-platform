@@ -125,13 +125,13 @@ export default {
         smtp_host: 'Empty sends no email.',
         smtp_username: 'Empty sends without signing in.',
         from: "e.g. IDEKube <noreply{'@'}example.org>.",
-        emails_per_minute: 'Across the replicas.',
+        emails_per_minute: 'Platform-wide.',
         email_off:
           'Whatever people choose. Turning off team.invited also stops inviting people to teams by address.',
         retention_days: 'Read or not.',
         webhooks: 'Chat channels and services told of the notifications of the kinds they ask for.',
         user_webhooks: 'Only at public addresses.',
-        webhooks_per_minute: 'Across the replicas.',
+        webhooks_per_minute: 'Platform-wide.',
         Webhook: {
           secret:
             'Empty signs nothing. JSON is signed in X-Idekube-Signature; Feishu and DingTalk as they ask.',

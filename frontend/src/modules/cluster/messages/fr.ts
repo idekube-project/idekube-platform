@@ -9,7 +9,7 @@ export default {
   saved: 'Grappe « {name} » mise à jour',
   size: 'Nœuds',
   sizeHint:
-    'Chaque nœud est un espace du modèle. Tous tournent sur un même worker, planifiés ensemble ou pas du tout.',
+    'Chaque nœud est un espace issu de ce modèle. Tous les nœuds démarrent ensemble ou pas du tout.',
   perNode: 'Chaque nœud',
   shared: 'Volumes partagés',
   sharedHint:
@@ -39,7 +39,7 @@ export default {
     'Définies sur chaque nœud, et sur ceux ajoutés plus tard. Les terminaux et sessions SSH ouverts ensuite les voient.',
   restartNote: 'Ses nœuds tournent : ils redémarrent, ensemble, pour en tenir compte.',
   reason: {
-    unschedulable: 'Arrêtée : le worker n’a pas eu la place pour tous les nœuds à temps.',
+    unschedulable: 'Arrêtée : la capacité disponible n’a pas suffi pour tous les nœuds à temps.',
     idle: 'Arrêtée : aucun nœud n’a servi pendant son délai d’inactivité.',
     node: 'Arrêtée : la plateforme a arrêté l’un de ses nœuds.',
   },
@@ -57,7 +57,7 @@ export default {
     unschedulable: {
       label: 'Une grappe arrêtée faute de place',
       title: 'Votre grappe {name} a été arrêtée : pas de place',
-      body: 'Votre grappe {name} a été arrêtée car son worker n’a pas eu la place pour tous ses nœuds à temps. Redémarrez-la plus tard, ou réduisez-la.',
+      body: 'Votre grappe {name} a été arrêtée faute de capacité disponible pour tous ses nœuds à temps. Redémarrez-la plus tard, ou réduisez-la.',
     },
     idle: {
       label: 'Une grappe arrêtée faute d’utilisation',

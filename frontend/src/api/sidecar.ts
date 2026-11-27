@@ -29,13 +29,26 @@ function credentials(workspace: string): Promise<Credentials> {
   return next
 }
 
+const statusCodes: Record<number, string> = {
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not_found',
+  408: 'timeout',
+  409: 'conflict',
+  413: 'request_entity_too_large',
+  429: 'too_many_requests',
+  502: 'unavailable',
+  503: 'unavailable',
+  504: 'timeout',
+}
+
 async function toError(response: Response): Promise<ApiError> {
   const body = (await response.json().catch(() => ({}))) as { detail?: string; title?: string }
-  return new ApiError(
-    String(response.status),
-    body.detail ?? body.title ?? response.statusText,
-    response.status,
-  )
+  const detail = body.detail?.trim() || ''
+  const code =
+    statusCodes[response.status] ??
+    (response.status >= 500 || !detail ? 'internal_error' : String(response.status))
+  return new ApiError(code, detail || body.title || response.statusText, response.status)
 }
 
 // The sidecar of a workspace, reached on the workspace's own host through its gateway.
