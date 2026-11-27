@@ -222,7 +222,7 @@ minikube.delete: ## Delete the minikube node, a second worker's and their networ
 # GROUP narrows to one or more subsystems; TIER=extended adds slower and
 # extra-infrastructure specs (@services, @multi-worker, @canvas, @zitadel, @chaos, @internet);
 # SPECS narrows further to specific files, e.g. SPECS=specs/gateway.spec.ts.
-e2e: ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=standard|extended)
+e2e: cli ## Run the browser end-to-end suite against minikube (GROUP=<name>, TIER=standard|extended)
 	cd e2e && pnpm install --frozen-lockfile && KUBE_CONTEXT=$(PROFILE) KUBE_NAMESPACE=$(NAMESPACE) \
 		GROUP=$(GROUP) TIER=$(TIER) pnpm exec playwright test $(SPECS)
 

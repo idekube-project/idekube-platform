@@ -1,12 +1,16 @@
 // SSH into workspaces as people do: through the WebSocket tunnel of their
-// SSH endpoint, with keys ssh-keygen made.
+// SSH endpoint, carried by idk, with keys ssh-keygen made.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Json } from './fixtures'
 
 export type Key = { path: string; public: string }
+
+// idk is the command line `make e2e` builds.
+const idk = process.env.IDK ?? fileURLToPath(new URL('../../bin/idk', import.meta.url))
 
 const keyDirs: string[] = []
 process.on('exit', () => {
@@ -21,7 +25,7 @@ export function newKey(comment: string): Key {
   return { path, public: readFileSync(`${path}.pub`, 'utf8').trim() }
 }
 
-// tunnel is where websocat reaches a workspace's SSH endpoint.
+// tunnel is the address of a workspace's SSH tunnel, as its page shows it.
 export function tunnel(workspace: Json): string {
   const url = new URL(workspace.endpoints.find((e: Json) => e.protocol === 'ssh').url)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -34,7 +38,8 @@ export function ssh(workspace: Json, key: Key, command: string, user = 'idekube'
     'ssh',
     [
       ...['-i', key.path, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null'],
-      ...['-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-o', `ProxyCommand=websocat --binary ${tunnel(workspace)}`],
+      ...['-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR'],
+      ...['-o', `ProxyCommand="${idk}" ssh --stdio ${tunnel(workspace)}`],
       `${user}@idekube-${workspace.id}`,
       command,
     ],
