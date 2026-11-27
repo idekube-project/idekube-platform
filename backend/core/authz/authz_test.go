@@ -52,7 +52,11 @@ func TestMayAccessRouteMaintainScopes(t *testing.T) {
 		{http.MethodPost, "/v1/clusters/{cluster_id}/stop", true},
 		{http.MethodDelete, "/v1/clusters/{cluster_id}", true},
 		{http.MethodGet, "/v1/teams/{team_id}/idle", true},
-		{http.MethodGet, "/v1/canvas/activities/{id}", true},
+
+		// Plugin routes declare scopes via api.Scoped and are not hardcoded in MayAccessRoute.
+		{http.MethodGet, "/v1/canvas/activities/{id}", false},
+		{http.MethodPost, "/v1/canvas/activities/{id}/workspace", false},
+		{http.MethodGet, "/v1/git/accounts", false},
 
 		// Explicitly denied: session, sidecar token, variables, config mutation, mounts, network write, git repos, cross-resource.
 		{http.MethodPost, "/v1/workspaces", false},
@@ -74,7 +78,6 @@ func TestMayAccessRouteMaintainScopes(t *testing.T) {
 		{http.MethodPut, "/v1/clusters/{cluster_id}/network", false},
 		{http.MethodPost, "/v1/templates/{template_id}/require", false},
 		{http.MethodPut, "/v1/teams/{team_id}/idle", false},
-		{http.MethodPost, "/v1/canvas/activities/{id}/workspace", false},
 		{http.MethodGet, "/v1/volumes", false},
 		{http.MethodPost, "/v1/volumes/{volume_id}/archive", false},
 		{http.MethodDelete, "/v1/volumes/{volume_id}", false},

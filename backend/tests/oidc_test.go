@@ -32,6 +32,7 @@ func newIDP(t *testing.T, e *env) *idp {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]string{
+				"issuer":                 p.server.URL,
 				"authorization_endpoint": p.server.URL + "/authorize",
 				"token_endpoint":         p.server.URL + "/token",
 				"userinfo_endpoint":      p.server.URL + "/userinfo",
@@ -195,6 +196,7 @@ func TestAuth_OIDCTokenEndpointSupportsBasicAndPostAuth(t *testing.T) {
 				switch r.URL.Path {
 				case "/.well-known/openid-configuration":
 					_ = json.NewEncoder(w).Encode(map[string]string{
+						"issuer":                 server.URL,
 						"authorization_endpoint": server.URL + "/authorize",
 						"token_endpoint":         server.URL + "/token",
 						"userinfo_endpoint":      server.URL + "/userinfo",

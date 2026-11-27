@@ -396,12 +396,7 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 			return true
 		}
 		return p.HasScope("teams:write") || p.Can("team:manage")
-	case strings.HasPrefix(path, "/v1/canvas/activities/"):
-		if read {
-			return p.HasScope("workspaces:read") || p.HasScope("account:read") || p.Can("workspace:read") || p.Can("workspace:maintain") || p.Can("workspace:manage")
-		}
-		return p.HasScope("workspaces:write") || p.Can("workspace:manage")
-	case match("/v1/users/me"), match("/v1/auth"), match("/v1/notifications"), match("/v1/announcements"), match("/v1/git"), match("/v1/canvas"):
+	case match("/v1/users/me"), match("/v1/auth"), match("/v1/notifications"), match("/v1/announcements"):
 		if read {
 			return p.HasScope("account:read")
 		}

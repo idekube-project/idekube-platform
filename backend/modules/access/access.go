@@ -54,16 +54,6 @@ const (
 	valkeyForgetBatch = 500
 )
 
-// versionedPrincipalCache and sessionChecker match the helpers exposed by
-// modules/user once merged, while allowing graceful fallbacks in isolation.
-type versionedPrincipalCache interface {
-	GetVersion(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, int64, error)
-}
-
-type sessionChecker interface {
-	Active(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
-}
-
 type Settings struct {
 	SessionTTLS   int   `json:"session_ttl_s" unit:"seconds" minimum:"60" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
 	ActivityBytes int64 `json:"activity_bytes" unit:"bytes" advanced:"true" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
@@ -460,19 +450,9 @@ func (a *Access) holder(workspaceID, token string) (held, bool) {
 
 func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID, needVersion bool) (*authz.Principal, int64, error) {
 	if a.principals != nil {
-		if vpc, ok := any(a.principals).(versionedPrincipalCache); ok {
-			return vpc.GetVersion(ctx, q, account)
-		}
+		return a.principals.GetVersion(ctx, q, account)
 	}
-	var (
-		principal *authz.Principal
-		err       error
-	)
-	if a.principals != nil {
-		principal, err = a.principals.Get(ctx, q, account)
-	} else {
-		principal, err = user.PrincipalOf(ctx, q, account)
-	}
+	principal, err := user.PrincipalOf(ctx, q, account)
 	if err != nil || !needVersion {
 		return principal, 0, err
 	}
@@ -487,19 +467,10 @@ func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uui
 }
 
 func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID string) (bool, error) {
-	if sessionID == "" {
+	if sessionID == "" || a.sessions == nil {
 		return true, nil
 	}
-	if a.sessions != nil {
-		if sc, ok := any(a.sessions).(sessionChecker); ok {
-			return sc.Active(ctx, account, sessionID)
-		}
-	}
-	if a.d == nil || a.d.Bus == nil || a.d.Bus.Client == nil {
-		return true, nil
-	}
-	c := a.d.Bus.Client
-	return c.Do(ctx, c.B().Hexists().Key(a.d.Bus.Key("sessions", account.String())).Field(sessionID).Build()).AsBool()
+	return a.sessions.Active(ctx, account, sessionID)
 }
 
 // admits tells whether an account is active, its bound credentials version and

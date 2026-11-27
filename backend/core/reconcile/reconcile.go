@@ -33,6 +33,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -100,19 +101,37 @@ type Reconciler struct {
 	// of the spec the row asks for now.
 	Recorded func(ctx context.Context, tx *db.Tx, id, phase string) error
 
-	pool   *pgxpool.Pool
-	errors *apierr.Errors
-	loop   *work.Loop[*Claimed]
-	log    *slog.Logger
+	pool     *pgxpool.Pool
+	readPool atomic.Pointer[pgxpool.Pool]
+	errors   *apierr.Errors
+	loop     *work.Loop[*Claimed]
+	log      *slog.Logger
 }
 
 // Bind gives the reconciler its database and what errors mean; called once
 // at assembly.
 func (r *Reconciler) Bind(pool *pgxpool.Pool, errs *apierr.Errors) {
 	r.pool, r.errors = pool, errs
+	r.readPool.Store(pool)
 	r.log = logging.For("reconcile." + r.Table)
 	r.loop = work.New("reconcile."+r.Table, work.Queue[*Claimed](r), func() int { return Batch }, Lease,
 		func(*Claimed) time.Duration { return timeout })
+}
+
+// SetReadPool configures the pool read-only queries such as Count read from.
+// Passing nil falls back to the primary pool.
+func (r *Reconciler) SetReadPool(pool *pgxpool.Pool) {
+	if pool == nil {
+		pool = r.pool
+	}
+	r.readPool.Store(pool)
+}
+
+func (r *Reconciler) queryPool() *pgxpool.Pool {
+	if rp := r.readPool.Load(); rp != nil {
+		return rp
+	}
+	return r.pool
 }
 
 // Request marks a row as changed: its next generation, which a trigger makes
@@ -328,7 +347,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 
 // Count reports how many rows are in each phase.
 func (r *Reconciler) Count(ctx context.Context) (map[string]int64, error) {
-	rows, err := r.pool.Query(ctx, fmt.Sprintf("SELECT phase, count(*) FROM %s GROUP BY phase",
+	rows, err := r.queryPool().Query(ctx, fmt.Sprintf("SELECT phase, count(*) FROM %s GROUP BY phase",
 		pgx.Identifier{r.Table}.Sanitize()))
 	if err != nil {
 		return nil, err

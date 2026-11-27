@@ -77,7 +77,14 @@ func TestOps_WorkerUsageShownAndExposed(t *testing.T) {
 	}
 	exposed := metrics()
 	expect(t, strings.Contains(exposed, `idekube_node_allocatable_cpu_cores{node="n1",worker="local"} 4`), true)
-	expect(t, strings.Contains(exposed, `idekube_volume_used_bytes{team=`), true)
-	expect(t, strings.Contains(exposed, `idekube_workspace_cpu_cores`), false)
+	// By default workspace_metrics is off: aggregate team/node series are emitted, per-UUID series are omitted.
+	expect(t, strings.Contains(exposed, `idekube_team_volume_used_bytes{team=`), true, exposed)
+	expect(t, strings.Contains(exposed, `idekube_volume_used_bytes{`), false, exposed)
+	expect(t, strings.Contains(exposed, `idekube_workspace_cpu_cores`), false, exposed)
 	expect(t, e.GET("/v1/workspaces/"+id+"/usage", alice).get("measured"), any(false))
+
+	// Enabling workspace_metrics opts into per-UUID workspace/volume series on /metrics.
+	expect(t, e.PATCH("/v1/settings/observability", admin, map[string]any{"workspace_metrics": true}).status, http.StatusOK)
+	detailed := metrics()
+	expect(t, strings.Contains(detailed, `idekube_volume_used_bytes{team=`), true, detailed)
 }

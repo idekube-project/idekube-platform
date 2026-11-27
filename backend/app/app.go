@@ -462,13 +462,17 @@ func (app *App) refresh(ctx context.Context) {
 }
 
 // WithReadPool configures a separate read-replica pool for read-only API
-// requests and /v1/meta. Passing nil falls back to the primary pool.
+// requests, /v1/meta, and /metrics counts. Passing nil falls back to the primary pool.
 func (app *App) WithReadPool(pool *pgxpool.Pool) *App {
 	if pool == nil {
 		pool = app.Deps.Pool
 	}
 	app.ReadPool = pool
 	app.API.SetReadPool(pool)
+	app.Jobs.SetReadPool(pool)
+	for _, r := range app.Reconcilers {
+		r.SetReadPool(pool)
+	}
 	return app
 }
 

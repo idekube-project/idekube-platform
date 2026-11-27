@@ -300,10 +300,41 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 		v.loadMu.Unlock()
 		return out, nil
 	}
+	startGen := v.loadGen
 	v.loadMu.Unlock()
 
+	fetch := func(src db.DBTX) (map[uuid.UUID]workers.Load, error) {
+		rows, err := store.New(src).WorkerLoads(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[uuid.UUID]workers.Load, len(rows))
+		for _, row := range rows {
+			out[*row.WorkerID] = workers.Load{Count: row.Volumes}
+		}
+		return out, nil
+	}
+
+	pool := v.readPool()
+	// An active transaction on the primary pool must query its own connection
+	// directly and not wait on singleflight or the pool, which would deadlock
+	// when concurrent transactions saturate pool_max_conns waiting on row locks.
+	if tx, ok := q.(*db.Tx); ok && tx.Active() && (pool == nil || v.d == nil || pool == v.d.Pool) {
+		out, err := fetch(tx)
+		if err != nil {
+			return nil, err
+		}
+		v.loadMu.Lock()
+		if v.loadGen == startGen {
+			v.loadMap = out
+			v.loadAt = time.Now()
+		}
+		v.loadMu.Unlock()
+		return maps.Clone(out), nil
+	}
+
 	src := q
-	if pool := v.readPool(); pool != nil {
+	if pool != nil {
 		src = pool
 	}
 	res, err, _ := v.loadGroup.Do("loads", func() (any, error) {
@@ -316,13 +347,9 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 		startGen := v.loadGen
 		v.loadMu.Unlock()
 
-		rows, err := store.New(src).WorkerLoads(ctx)
+		out, err := fetch(src)
 		if err != nil {
 			return nil, err
-		}
-		out := make(map[uuid.UUID]workers.Load, len(rows))
-		for _, row := range rows {
-			out[*row.WorkerID] = workers.Load{Count: row.Volumes}
 		}
 		v.loadMu.Lock()
 		if v.loadGen == startGen {

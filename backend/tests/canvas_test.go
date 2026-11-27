@@ -20,6 +20,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/plugins/canvas"
 )
 
 const canvasIssuer = "https://canvas.instructure.com"
@@ -225,10 +226,15 @@ func (e *env) launch(l *lms, who person, message string, custom map[string]any, 
 	return response{status: landed.StatusCode, header: landed.Header, body: string(raw)}
 }
 
-// page reads what a browser would be shown at path.
-func (e *env) page(path string) response {
+// page reads what a browser would be shown at path, optionally sending headers.
+func (e *env) page(path string, extra ...headers) response {
 	e.t.Helper()
 	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+path, nil)
+	for _, h := range extra {
+		for k, v := range h {
+			request.Header.Set(k, v)
+		}
+	}
 	shown, err := e.client.Do(request)
 	if err != nil {
 		e.t.Fatal(err)
@@ -256,6 +262,21 @@ func TestPlugins_CanvasLMSRegistersDynamically(t *testing.T) {
 	admin := e.admin()
 	e.PATCH("/v1/settings/platform", admin, map[string]any{"external_url": "https://idekube.example.org"})
 	e.turn("canvas", true)
+
+	// Default production SSRF guard blocks loopback registration endpoints and spends the link.
+	ssrfLink := e.POST("/v1/canvas/registrations", admin, nil)
+	expect(t, ssrfLink.status, http.StatusOK, ssrfLink.body)
+	ssrfPasted, _ := url.Parse(ssrfLink.get("url").(string))
+	ssrfQuery := ssrfPasted.Query()
+	ssrfQuery.Set("openid_configuration", l.URL+"/api/lti/security/openid-configuration")
+	ssrfQuery.Set("registration_token", "reg-token")
+	blocked := e.page("/v1/canvas/register?" + ssrfQuery.Encode())
+	expect(t, blocked.status, http.StatusBadRequest, blocked.body)
+	expect(t, strings.Contains(blocked.body.(string), "not a public address"), true, blocked.body)
+
+	// Inject the local mock server's transport for end-to-end registration testing.
+	t.Cleanup(canvas.SetRegisterTransport(l.Client().Transport))
+
 	link := e.POST("/v1/canvas/registrations", admin, nil)
 	expect(t, link.status, http.StatusOK, link.body)
 	pasted, _ := url.Parse(link.get("url").(string))
@@ -322,13 +343,14 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	expect(t, e.GET(session+"/templates", nil).status, http.StatusOK)
 	expect(t, e.GET(session+"/files", nil).get("code").(string), "lms_unauthorized")
 	// A teacher who declines is told so, and can ask again.
-	declined, _ := url.Parse(e.POST(session+"/authorize", nil, nil).get("url").(string))
-	refused := e.page("/v1/canvas/oauth/callback?state=" + url.QueryEscape(declined.Query().Get("state")) + "&error=access_denied&error_description=The+user+denied+access")
+	declinedResp := e.POST(session+"/authorize", nil, nil)
+	declined, _ := url.Parse(declinedResp.get("url").(string))
+	refused := e.page("/v1/canvas/oauth/callback?state="+url.QueryEscape(declined.Query().Get("state"))+"&error=access_denied&error_description=The+user+denied+access", browser(declinedResp))
 	expect(t, strings.Contains(refused.body.(string), "Not allowed: the LMS refused: The user denied access"), true, refused.body)
 	started := e.POST(session+"/authorize", nil, nil)
 	asked, _ := url.Parse(started.get("url").(string))
 	expect(t, asked.Path, "/login/oauth2/auth")
-	allowed := e.page("/v1/canvas/oauth/callback?state=" + url.QueryEscape(asked.Query().Get("state")) + "&code=good")
+	allowed := e.page("/v1/canvas/oauth/callback?state="+url.QueryEscape(asked.Query().Get("state"))+"&code=good", browser(started))
 	expect(t, strings.Contains(allowed.body.(string), "<p>Allowed."), true, allowed.body)
 	listed := e.GET(session+"/files", nil)
 	expect(t, listed.status, http.StatusOK, listed.body)

@@ -334,10 +334,29 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 		s.loadMu.Unlock()
 		return out, nil
 	}
+	startGen := s.loadGen
 	s.loadMu.Unlock()
 
+	pool := s.readPool()
+	// An active transaction on the primary pool must query its own connection
+	// directly and not wait on singleflight or the pool, which would deadlock
+	// when concurrent transactions saturate pool_max_conns waiting on row locks.
+	if tx, ok := q.(*db.Tx); ok && tx.Active() && (pool == nil || s.d == nil || pool == s.d.Pool) {
+		fetched, err := fetchWorkerLoads(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		s.loadMu.Lock()
+		if s.loadGen == startGen {
+			s.loadMap = fetched
+			s.loadAt = time.Now()
+		}
+		s.loadMu.Unlock()
+		return cloneLoadMap(fetched), nil
+	}
+
 	src := q
-	if pool := s.readPool(); pool != nil {
+	if pool != nil {
 		src = pool
 	}
 	v, err, _ := s.loadGroup.Do("loads", func() (any, error) {

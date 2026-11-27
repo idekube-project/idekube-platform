@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -261,7 +262,20 @@ var (
 			TLSHandshakeTimeout: 10 * time.Second,
 		},
 	}
+	registerTransportOverride atomic.Pointer[http.RoundTripper]
 )
+
+// SetRegisterTransport swaps the transport used by LTI dynamic registration
+// (intended for integration tests against local mock LMS servers) and returns
+// a restore function. Production leaves this unset and enforces publicOnly.
+func SetRegisterTransport(rt http.RoundTripper) func() {
+	var next *http.RoundTripper
+	if rt != nil {
+		next = &rt
+	}
+	prev := registerTransportOverride.Swap(next)
+	return func() { registerTransportOverride.Store(prev) }
+}
 
 func publicOnly(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
@@ -384,7 +398,11 @@ func exchange(ctx context.Context, method, address, token string, body, into any
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := registerClient.Do(request)
+	hc := registerClient
+	if rt := registerTransportOverride.Load(); rt != nil {
+		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect, Transport: *rt}
+	}
+	response, err := hc.Do(request)
 	if err != nil {
 		if errors.Is(err, errNotPublic) {
 			return errNotPublic

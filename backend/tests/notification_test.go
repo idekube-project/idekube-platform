@@ -158,19 +158,20 @@ func TestOps_AnnouncementReachesAudience(t *testing.T) {
 		"email":    true,
 	})
 	expect(t, announced.status, http.StatusCreated, announced.body)
-	expect(t, announced.get("recipients").(json.Number).String(), "1")
+	e.work()
+	expect(t, e.GET("/v1/announcements", admin).get("items", 0, "recipients").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", alice).get("count").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", e.login("bob", "bob-password")).get("count").(json.Number).String(), "0")
 	listed := e.GET("/v1/notifications", alice)
 	expect(t, listed.get("items", 0, "title").(string), "Maintenance")
 	expect(t, listed.get("items", 0, "kind").(string), "announcement")
 
-	e.run("notification.email")
+	e.run("notification.email_bulk")
 	got := s.received("alice@example.org")
 	expect(t, len(got), 1, got)
 	expect(t, got[0][0], "[IDEKube] Maintenance")
 	expect(t, strings.Contains(got[0][1], "The platform restarts tonight."), true, got[0][1])
-	e.run("notification.email")
+	e.run("notification.email_bulk")
 	expect(t, len(s.received("alice@example.org")), 1)
 
 	read := e.POST("/v1/notifications/read", alice, map[string]any{"all": true})
@@ -180,8 +181,11 @@ func TestOps_AnnouncementReachesAudience(t *testing.T) {
 	everyone := e.POST("/v1/announcements", admin, map[string]any{
 		"title": "Welcome", "body": "Hello.", "audience": map[string]any{"kind": "all"}, "email": false,
 	})
-	expect(t, everyone.get("recipients").(json.Number).String(), "3")
-	expect(t, e.GET("/v1/announcements", admin).get("total").(json.Number).String(), "2")
+	expect(t, everyone.status, http.StatusCreated, everyone.body)
+	e.work()
+	allAnnouncements := e.GET("/v1/announcements", admin)
+	expect(t, allAnnouncements.get("items", 0, "recipients").(json.Number).String(), "3")
+	expect(t, allAnnouncements.get("total").(json.Number).String(), "2")
 	expect(t, e.POST("/v1/announcements", alice, map[string]any{
 		"title": "x", "body": "y", "audience": map[string]any{"kind": "all"},
 	}).status, http.StatusForbidden)
@@ -325,6 +329,7 @@ func TestOps_PlatformWebhooksHearWhatTheyAskFor(t *testing.T) {
 		"title": "Maintenance", "body": "Tonight.", "audience": map[string]any{"kind": "all"}, "email": false,
 	})
 	expect(t, announced.status, http.StatusCreated, announced.body)
+	e.work()
 	e.run("notification.webhook")
 	got := h.received()
 	expect(t, len(got), 2, got)
@@ -347,7 +352,7 @@ func TestOps_PlatformWebhooksHearWhatTheyAskFor(t *testing.T) {
 	h.status = http.StatusServiceUnavailable
 	h.mu.Unlock()
 	e.POST("/v1/announcements", admin, map[string]any{"title": "Again", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
-	e.run("notification.webhook")
+	e.work()
 	expect(t, len(h.received()), 3)
 	expect(t, scanned[int32](e, "SELECT attempts FROM notification_hooks_due"), 1)
 	e.exec("UPDATE notification_hooks_due SET due_at = now()")
@@ -378,9 +383,11 @@ func TestOps_PeoplesWebhooksReachOnlyPublicAddresses(t *testing.T) {
 	prefs := e.PUT("/v1/notifications/preferences", alice, []map[string]any{{"kind": "announcement", "email": true, "webhook": false}})
 	expect(t, prefs.status, http.StatusOK, prefs.body)
 	e.POST("/v1/announcements", admin, map[string]any{"title": "Quiet", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
+	e.work()
 	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due"), 0)
 	e.PUT("/v1/notifications/preferences", alice, []map[string]any{{"kind": "announcement", "email": true, "webhook": true}})
 	e.POST("/v1/announcements", admin, map[string]any{"title": "Loud", "body": "x", "audience": map[string]any{"kind": "all"}, "email": false})
+	e.work()
 	expect(t, scanned[int64](e, "SELECT count(*) FROM notification_hooks_due WHERE user_id IS NOT NULL"), 1)
 	expect(t, e.DELETE("/v1/notifications/webhook", alice).status, http.StatusNoContent)
 	// Gone, what was owed to it is dropped.
@@ -399,7 +406,8 @@ func TestOps_AnnouncementReachesPeopleOfTag(t *testing.T) {
 		"audience": map[string]any{"kind": "tags", "ids": []string{"cohort-2026", "nobody"}},
 	})
 	expect(t, announced.status, http.StatusCreated, announced.body)
-	expect(t, announced.get("recipients").(json.Number).String(), "1")
+	e.work()
+	expect(t, e.GET("/v1/announcements", admin).get("items", 0, "recipients").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", alice).get("count").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", admin).get("count").(json.Number).String(), "0")
 }
@@ -419,11 +427,12 @@ func TestOps_NoMinuteSendsMoreEmailsThanAllowed(t *testing.T) {
 			"title": fmt.Sprintf("News %d", i), "body": "b", "email": true,
 			"audience": map[string]any{"kind": "users", "ids": []string{aliceID}},
 		}).status, http.StatusCreated)
-		e.run("notification.email")
+		e.work()
+		e.run("notification.email_bulk")
 	}
 	expect(t, len(s.received("alice@example.org")), 2)
 	// Once the minute passed, the rest follow as the allowance frees.
 	e.exec(`UPDATE notification_sends SET at = at - interval '2 minutes'`)
-	e.run("notification.email")
+	e.run("notification.email_bulk")
 	expect(t, len(s.received("alice@example.org")), 4)
 }

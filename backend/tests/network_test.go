@@ -41,8 +41,8 @@ func TestNetwork_RulesOfWorkspaceComeAfterPlatformAndWorker(t *testing.T) {
 	one := e.workspace(admin, template, map[string]any{"name": "one"})["id"].(string)
 	two := e.workspace(admin, template, map[string]any{"name": "two"})["id"].(string)
 	e.reconcile()
-	// A workspace is reached by its worker alone, and reaches anything.
-	expect(t, e.network(one), `{"egress":[{}]}`)
+	// By default a workspace is reached by its worker alone, and reaches public addresses (private/IMDS CIDRs denied).
+	expect(t, e.network(one), `{"egress":[{"peers":[{"addresses":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","100.64.0.0/10","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16"]}},{"addresses":{"cidr":"::/0","except":["fc00::/7","fe80::/10"]}}]}]}`)
 
 	// Administrators' rules apply to every running workspace at once.
 	set := e.PATCH("/v1/settings/network", admin, map[string]any{"rules": []map[string]any{

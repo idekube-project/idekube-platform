@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -135,13 +136,14 @@ type Options struct {
 
 // Runner draws jobs from the queue and keeps the schedules.
 type Runner struct {
-	pool    *pgxpool.Pool
-	store   *settings.Store
-	errors  *apierr.Errors
-	worker  string
-	kinds   map[string]Kind
-	loop    *work.Loop[claim]
-	Publish func(context.Context)
+	pool     *pgxpool.Pool
+	readPool atomic.Pointer[pgxpool.Pool]
+	store    *settings.Store
+	errors   *apierr.Errors
+	worker   string
+	kinds    map[string]Kind
+	loop     *work.Loop[claim]
+	Publish  func(context.Context)
 	// Whether jobs of a kind run now; those of a plugin that is off do not.
 	Active func(kind string) bool
 	// How long running jobs may finish once the replica stops, before they
@@ -556,9 +558,25 @@ func (r *Runner) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+// SetReadPool configures the pool read-only queries such as Count read from.
+// Passing nil falls back to the primary pool.
+func (r *Runner) SetReadPool(pool *pgxpool.Pool) {
+	if pool == nil {
+		pool = r.pool
+	}
+	r.readPool.Store(pool)
+}
+
+func (r *Runner) queryPool() *pgxpool.Pool {
+	if rp := r.readPool.Load(); rp != nil {
+		return rp
+	}
+	return r.pool
+}
+
 // Count reports how many jobs are in each status.
 func (r *Runner) Count(ctx context.Context) (map[string]int64, error) {
-	rows, err := r.pool.Query(ctx, "SELECT status, count(*) FROM jobs GROUP BY status")
+	rows, err := r.queryPool().Query(ctx, "SELECT status, count(*) FROM jobs GROUP BY status")
 	if err != nil {
 		return nil, err
 	}

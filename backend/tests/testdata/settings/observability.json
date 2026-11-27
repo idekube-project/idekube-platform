@@ -13,18 +13,26 @@
         "minimum": 0,
         "title": "Volume Full Percent",
         "type": "integer"
+      },
+      "workspace_metrics": {
+        "description": "Emit per-workspace and per-volume UUID series on /metrics. Off by default to avoid high Prometheus cardinality at scale; worker, team and node aggregates are always emitted.",
+        "title": "Workspace Metrics",
+        "type": "boolean",
+        "x-advanced": true
       }
     },
     "title": "Settings",
     "type": "object",
     "x-order": [
       "prometheus_url",
-      "volume_full_percent"
+      "volume_full_percent",
+      "workspace_metrics"
     ]
   },
   "title": "Observability",
   "value": {
     "prometheus_url": "",
-    "volume_full_percent": 90
+    "volume_full_percent": 90,
+    "workspace_metrics": false
   }
 }

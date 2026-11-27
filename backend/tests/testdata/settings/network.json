@@ -87,6 +87,71 @@
   "title": "Network",
   "value": {
     "isolation": true,
-    "rules": []
+    "rules": [
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block IPv4 link-local and cloud metadata (IMDS)",
+        "peer": "169.254.0.0/16",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block AWS IPv6 instance metadata (IMDS)",
+        "peer": "fd00:ec2::254/128",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block RFC 1918 private network (10/8)",
+        "peer": "10.0.0.0/8",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block RFC 1918 private network (172.16/12)",
+        "peer": "172.16.0.0/12",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block RFC 1918 private network (192.168/16)",
+        "peer": "192.168.0.0/16",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block CGNAT and internal cluster ranges (100.64/10)",
+        "peer": "100.64.0.0/10",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block IPv6 unique local addresses (ULA)",
+        "peer": "fc00::/7",
+        "ports": "",
+        "protocol": "any"
+      },
+      {
+        "action": "deny",
+        "direction": "egress",
+        "note": "Block IPv6 link-local addresses",
+        "peer": "fe80::/10",
+        "ports": "",
+        "protocol": "any"
+      }
+    ]
   }
 }
