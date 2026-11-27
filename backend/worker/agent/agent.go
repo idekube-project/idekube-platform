@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
@@ -146,10 +147,11 @@ type Agent struct {
 	configure  sync.Once
 	// Signalled when the gateway's routes may have changed, when sidecars
 	// may have to be configured, and each routine when it may have work.
-	reroute    chan struct{}
-	residecar  chan struct{}
-	recheckTLS chan struct{}
-	routines   []routine
+	reroute      chan struct{}
+	residecar    chan struct{}
+	recheckTLS   chan struct{}
+	reconfigured chan struct{}
+	routines     []routine
 	// What each workspace's sidecar was configured with; under mu.
 	pushed          map[string]configured
 	sidecarHTTP     *http.Client
@@ -176,8 +178,9 @@ type Agent struct {
 	told reported
 	// The worker's settings and the control plane's release, as last said;
 	// under mu.
-	settings worker.Config
-	release  string
+	settings   worker.Config
+	lastConfig []byte
+	release    string
 	// Whether it leads the worker's agents in the cluster: the leader alone
 	// removes orphans, checks the network, reports the inventory and
 	// configures sidecars.
@@ -202,7 +205,8 @@ func New(o Options) *Agent {
 	tlsState := &sidecarTLSState{}
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
-		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), pushed: map[string]configured{},
+		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
+		pushed:      map[string]configured{},
 		sidecarHTTP: newSidecarHTTPClient(), sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
 	for _, r := range o.Cluster.Routines() {
 		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
@@ -535,6 +539,13 @@ func (a *Agent) session(ctx context.Context) error {
 			a.report(ctx, conn)
 		case <-a.health:
 			a.report(ctx, conn)
+		case <-a.reconfigured:
+			if !a.leading.Load() {
+				continue
+			}
+			if err := a.snapshot(ctx, conn, false); err != nil {
+				a.Log.Warn("telling what the cluster holds failed", "error", err)
+			}
 		case <-snapshot.C:
 			if !a.leading.Load() {
 				continue
@@ -568,11 +579,19 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	a.Cluster.Configure(cfg)
 	a.Cluster.Identify(configure.WorkerId)
 	a.mu.Lock()
+	configChanged := a.lastConfig != nil && !bytes.Equal(a.lastConfig, configure.Config)
+	a.lastConfig = bytes.Clone(configure.Config)
 	a.settings, a.release = cfg, configure.Version
 	a.externalURL = configure.ExternalUrl
 	a.mu.Unlock()
 	a.configure.Do(func() { close(a.configured) })
 	a.signal()
+	if configChanged && a.reconfigured != nil {
+		select {
+		case a.reconfigured <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 

@@ -119,6 +119,9 @@ func New(d *module.Deps) *Workers {
 		d.Bus.Subscribe(topic, w.recheck)
 		d.Bus.Subscribe(RevisionsTopic, w.nudgeRevisions)
 	}
+	if d.Settings != nil {
+		d.Settings.OnReload(func(ctx context.Context) { _ = w.recheck(ctx) })
+	}
 	return w
 }
 

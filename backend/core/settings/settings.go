@@ -275,6 +275,7 @@ type Store struct {
 	values      map[string]*atomic.Value
 	hooks       map[string][]Hook
 	schemaHooks map[string][]SchemaHook
+	onReload    []func(context.Context)
 	// One reload at a time, and what the last one found invalid.
 	reloading  sync.Mutex
 	generation atomic.Uint64
@@ -335,6 +336,12 @@ func (s *Store) OnUpdate(name string, hook Hook) {
 // at assembly only.
 func (s *Store) OnSchema(name string, hook SchemaHook) {
 	s.schemaHooks[name] = append(s.schemaHooks[name], hook)
+}
+
+// OnReload registers a callback invoked after Reload finishes applying fresh
+// settings; called at assembly only.
+func (s *Store) OnReload(fn func(context.Context)) {
+	s.onReload = append(s.onReload, fn)
 }
 
 func (s *Store) deployment() (map[string]Doc, error) {
@@ -425,6 +432,16 @@ func merge(docs ...Doc) Doc {
 // Reloads run one at a time, so that a reload that read before a change
 // cannot store its values after one that read since.
 func (s *Store) Reload(ctx context.Context) error {
+	if err := s.reload(ctx); err != nil {
+		return err
+	}
+	for _, fn := range s.onReload {
+		fn(ctx)
+	}
+	return nil
+}
+
+func (s *Store) reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	deployed, err := s.deployment()
