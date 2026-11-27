@@ -47,8 +47,8 @@ agent.run: ## Run the local worker's agent against the kubeconfig's cluster
 frontend.run: ## Run the web UI on :5173, proxying /v1 to :8080
 	cd frontend && pnpm install && pnpm dev
 
-docs.run: ## Serve the documentation site with live reload
-	cd docs && pnpm install && pnpm start
+docs.run: ## Serve the documentation site with live reload (LOCALE=<lang> for a translation)
+	cd docs && pnpm install && pnpm start $(if $(LOCALE),--locale $(LOCALE))
 
 ##@ Generated code
 

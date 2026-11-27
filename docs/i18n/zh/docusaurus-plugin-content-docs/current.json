@@ -1,0 +1,30 @@
+{
+  "version.label": {
+    "message": "Next",
+    "description": "The label for version current"
+  },
+  "sidebar.docs.category.Getting started": {
+    "message": "快速开始",
+    "description": "The label for category 'Getting started' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Administration": {
+    "message": "管理",
+    "description": "The label for category 'Administration' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Plugins": {
+    "message": "插件",
+    "description": "The label for category 'Plugins' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Using IDEKube": {
+    "message": "使用 IDEKube",
+    "description": "The label for category 'Using IDEKube' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Architecture": {
+    "message": "架构",
+    "description": "The label for category 'Architecture' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.Development": {
+    "message": "开发",
+    "description": "The label for category 'Development' in sidebar 'docs'"
+  }
+}

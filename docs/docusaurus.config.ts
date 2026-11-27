@@ -1,6 +1,7 @@
 import type * as Preset from '@docusaurus/preset-classic'
 import type { Config } from '@docusaurus/types'
 import { themes } from 'prism-react-renderer'
+import translations from './src/remark/translations'
 
 const repo = 'https://github.com/idekube-project/idekube-platform'
 
@@ -17,7 +18,17 @@ const config: Config = {
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
 
-  i18n: { defaultLocale: 'en', locales: ['en'] },
+  // The languages of the UI. A page is written in English and translated
+  // under i18n/<locale>; one not translated yet shows in English.
+  i18n: {
+    defaultLocale: 'en',
+    locales: ['en', 'zh', 'fr'],
+    localeConfigs: {
+      en: { label: 'English' },
+      zh: { label: '中文', htmlLang: 'zh-Hans' },
+      fr: { label: 'Français' },
+    },
+  },
 
   markdown: {
     // .md files are CommonMark, so `<id>` and `{code}` in prose need no escaping.
@@ -35,6 +46,8 @@ const config: Config = {
           routeBasePath: '/',
           sidebarPath: './sidebars.ts',
           editUrl: `${repo}/edit/main/docs/`,
+          editLocalizedFiles: true,
+          beforeDefaultRemarkPlugins: [translations],
         },
         blog: false,
         theme: { customCss: './src/css/custom.css' },
@@ -50,6 +63,7 @@ const config: Config = {
       items: [
         { type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Documentation' },
         { to: '/api', label: 'API', position: 'left' },
+        { type: 'localeDropdown', position: 'right' },
         { href: repo, label: 'GitHub', position: 'right' },
       ],
     },

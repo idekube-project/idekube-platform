@@ -58,7 +58,7 @@ For the complete system, images and chart included, use [`make minikube.up`](../
 | `backend.run` | Migrate, then run the API server on `:8080`. |
 | `agent.run` | Run the agent of the worker `local` against the kubeconfig's current context. |
 | `frontend.run` | Run the web UI on `:5173`. |
-| `docs.run` | Serve this site with live reload. |
+| `docs.run` | Serve this site with live reload; `LOCALE=zh` serves a translation. |
 | `gen` | Regenerate everything derived from `proto/`, the SQL and the API (`gen.proto`, `gen.sql`, `gen.openapi`, `gen.client`). |
 | `gen.check` | Regenerate and fail when the committed files are stale. |
 | `fmt` | Format the backend (gofmt, goimports) and the frontend (prettier). |
