@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,19 +94,44 @@ func (a *Auth) challenge(ctx context.Context, u store.User, mfa user.MFA) (*MFAC
 	return &MFAChallenge{Ticket: ticket, Methods: methods}, nil
 }
 
-var expired = apierr.Unauthorized("mfa_expired", "the sign-in expired or had too many attempts; sign in again")
+var (
+	expired = apierr.Unauthorized("mfa_expired", "the sign-in expired or had too many attempts; sign in again")
+
+	// mfaAttempt increments attempts only on a live, expiring ticket so an
+	// expired key can never be recreated without a TTL.
+	mfaAttempt = valkey.NewLuaScript(`
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl <= 0 then
+  if pttl == -1 then redis.call('DEL', KEYS[1]) end
+  return false
+end
+local tries = redis.call('HINCRBY', KEYS[1], 'attempts', 1)
+local id = redis.call('HGET', KEYS[1], 'user')
+if not id or tries > tonumber(ARGV[1]) then
+  redis.call('DEL', KEYS[1])
+  return false
+end
+return id
+`)
+
+	// mfaSetWebAuthn stores WebAuthn challenge state only while the ticket is
+	// still live with a TTL.
+	mfaSetWebAuthn = valkey.NewLuaScript(`
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl <= 0 then
+  if pttl == -1 then redis.call('DEL', KEYS[1]) end
+  return 0
+end
+redis.call('HSET', KEYS[1], 'webauthn', ARGV[1])
+return 1
+`)
+)
 
 // attempt counts one try against a ticket and returns its account. Counting
 // happens before checking, so concurrent guesses share the same budget.
 func (a *Auth) attempt(ctx context.Context, tx *db.Tx, ticket string) (store.User, error) {
-	c := a.d.Bus.Client
-	tries, err := c.Do(ctx, c.B().Hincrby().Key(a.challengeKey(ticket)).Field("attempts").Increment(1).Build()).AsInt64()
-	if err != nil {
-		return store.User{}, err
-	}
-	id, err := c.Do(ctx, c.B().Hget().Key(a.challengeKey(ticket)).Field("user").Build()).ToString()
-	if valkey.IsValkeyNil(err) || err == nil && tries > maxAttempts {
-		_ = c.Do(ctx, c.B().Del().Key(a.challengeKey(ticket)).Build()).Error()
+	id, err := mfaAttempt.Exec(ctx, a.d.Bus.Client, []string{a.challengeKey(ticket)}, []string{strconv.Itoa(maxAttempts)}).ToString()
+	if valkey.IsValkeyNil(err) {
 		return store.User{}, expired
 	}
 	if err != nil {
@@ -274,9 +300,12 @@ func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map
 		return nil, apierr.BadRequest("webauthn_unavailable", "%s", err.Error())
 	}
 	raw, _ := json.Marshal(session)
-	c := a.d.Bus.Client
-	if err := c.Do(ctx, c.B().Hset().Key(a.challengeKey(ticket)).FieldValue().FieldValue("webauthn", string(raw)).Build()).Error(); err != nil {
+	ok, err := mfaSetWebAuthn.Exec(ctx, a.d.Bus.Client, []string{a.challengeKey(ticket)}, []string{string(raw)}).AsInt64()
+	if err != nil {
 		return nil, err
+	}
+	if ok == 0 {
+		return nil, expired
 	}
 	return asMap(assertion)
 }

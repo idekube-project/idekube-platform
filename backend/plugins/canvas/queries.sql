@@ -7,6 +7,27 @@ SELECT * FROM canvas_keys ORDER BY created_at;
 -- name: AddKey :exec
 INSERT INTO canvas_keys (kid, private_key) VALUES ($1, $2);
 
+-- name: UpdateKeyPrivateKey :exec
+UPDATE canvas_keys SET private_key = $2 WHERE kid = $1;
+
+-- name: ListPlatformsForReseal :many
+SELECT id, api_client_secret FROM canvas_platforms WHERE api_client_secret IS NOT NULL ORDER BY id;
+
+-- name: UpdatePlatformSecret :exec
+UPDATE canvas_platforms SET api_client_secret = $2 WHERE id = $1;
+
+-- name: ListTokensForReseal :many
+SELECT user_id, platform_id, access_token, refresh_token FROM canvas_tokens ORDER BY user_id, platform_id;
+
+-- name: UpdateTokenSealed :exec
+UPDATE canvas_tokens SET access_token = $3, refresh_token = $4 WHERE user_id = $1 AND platform_id = $2;
+
+-- name: ListPlatformActivityIDs :many
+SELECT id FROM canvas_activities WHERE platform_id = $1;
+
+-- name: ListActiveBundles :many
+SELECT bundle FROM canvas_activities WHERE bundle <> '';
+
 -- name: ListPlatforms :many
 SELECT * FROM canvas_platforms ORDER BY title;
 

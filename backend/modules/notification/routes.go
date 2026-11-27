@@ -15,6 +15,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
@@ -205,52 +206,31 @@ func (n *Notifications) routes(a *api.API) {
 	api.Register(a, announce, api.Require(Send),
 		func(ctx context.Context, r *api.Request, in *struct{ Body AnnouncementIn }) (*api.Body[AnnouncementOut], error) {
 			body := in.Body
-			target := store.AnnounceParams{Everyone: body.Audience.Kind == "all", Users: []uuid.UUID{}, Teams: []uuid.UUID{}, Roles: []string{}, Tags: []string{}}
-			var err error
 			switch body.Audience.Kind {
-			case "teams":
-				target.Teams, err = uuids(body.Audience.IDs)
-			case "users":
-				target.Users, err = uuids(body.Audience.IDs)
-			case "roles":
-				target.Roles = body.Audience.IDs
-			case "tags":
-				target.Tags = body.Audience.IDs
-			}
-			if err != nil {
-				return nil, err
+			case "teams", "users":
+				if _, err := uuids(body.Audience.IDs); err != nil {
+					return nil, err
+				}
 			}
 			audience, err := json.Marshal(body.Audience)
 			if err != nil {
 				return nil, err
 			}
-			q := store.New(r.Tx)
-			row, err := q.CreateAnnouncement(ctx, store.CreateAnnouncementParams{
+			row, err := store.New(r.Tx).CreateAnnouncement(ctx, store.CreateAnnouncementParams{
 				AuthorID: &r.Actor.ID, AuthorName: r.Actor.Username, Title: body.Title, Body: body.Body,
 				Audience: audience, Email: body.Email && n.emails(announcement),
 			})
 			if err != nil {
 				return nil, err
 			}
-			target.ID = row.ID
-			reached, err := q.Announce(ctx, target)
-			if err != nil {
-				return nil, err
-			}
-			row.Recipients = int32(reached)
-			if err := q.SetRecipients(ctx, store.SetRecipientsParams{ID: row.ID, Recipients: row.Recipients}); err != nil {
-				return nil, err
-			}
-			if body.Email {
-				if err := n.flush(ctx, r.Tx); err != nil {
-					return nil, err
-				}
-			}
-			if err := n.hookAll(ctx, r.Tx, announcement, "announcement:"+row.ID.String(), []byte("{}"), body.Title, body.Body, "/notifications"); err != nil {
+			if _, err := n.d.Jobs.Enqueue(ctx, r.Tx, announcer, announcePayload{ID: row.ID}, jobs.Options{
+				Key:   "announcement:" + row.ID.String(),
+				Actor: r.Actor,
+			}); err != nil {
 				return nil, err
 			}
 			err = n.d.Audit.Record(ctx, r.Tx, r.Actor, "notification.announce", row.ID.String(),
-				audit.Detail{"title": body.Title, "audience": body.Audience.Kind, "recipients": reached, "email": body.Email})
+				audit.Detail{"title": body.Title, "audience": body.Audience.Kind, "email": body.Email})
 			return api.Reply(announcementOut(row)), err
 		})
 

@@ -74,8 +74,11 @@ func (g *Git) stateKey(s string) string { return g.d.Bus.Key("git", "state", s) 
 
 func (g *Git) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "git") }
+	readScope := api.Scoped("git:read", "account:read")
+	writePersonal := api.Personal.WithScope("git:write", "account:write")
+	writeWorkspace := api.Scoped("git:write", "workspaces:write", "workspace:manage")
 
-	api.Register(a, op(http.MethodGet, "/v1/git/accounts", "list_git_accounts"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/git/accounts", "list_git_accounts"), readScope,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]AccountOut], error) {
 			accounts, err := store.New(r.Tx).ListAccounts(ctx, r.Actor.ID)
 			out := make([]AccountOut, len(accounts))
@@ -87,7 +90,7 @@ func (g *Git) routes(a *api.API) {
 
 	add := api.Created(op(http.MethodPost, "/v1/git/accounts", "add_git_token"))
 	add.Description = "Keep a token for a Git host. Workspaces of the caller's personal team use it from then on."
-	api.Register(a, add, api.Personal,
+	api.Register(a, add, writePersonal,
 		func(ctx context.Context, r *api.Request, in *struct{ Body TokenIn }) (*api.Body[AccountOut], error) {
 			host, err := hostOf(in.Body.URL, g.allowInsecureHTTP())
 			if err != nil {
@@ -114,7 +117,7 @@ func (g *Git) routes(a *api.API) {
 
 	del := op(http.MethodDelete, "/v1/git/accounts/{account_id}", "delete_git_account")
 	del.Description = "Revoke an OAuth account upstream when supported, then unlink it locally. Set force=true to remove it locally even if upstream revocation fails."
-	api.Register(a, del, api.Personal,
+	api.Register(a, del, writePersonal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			AccountID uuid.UUID `path:"account_id"`
 			Force     bool      `query:"force" doc:"Remove the account locally even if upstream token revocation fails."`
@@ -211,7 +214,7 @@ func (g *Git) routes(a *api.API) {
 	connect := op(http.MethodPost, "/v1/git/providers/{name}/connect", "connect_git_provider")
 	connect.Description = "Start connecting the caller's account on a provider: send the browser to the returned URL. " +
 		"The provider sends it back to /v1/git/callback, which returns to the profile."
-	api.Register(a, connect, api.Personal,
+	api.Register(a, connect, writePersonal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			Name  string `path:"name"`
 			Scope string `query:"scope" enum:"rw,ro" doc:"Access scope to request: rw (default) or ro (read-only, where supported by the provider)."`
@@ -265,7 +268,7 @@ func (g *Git) routes(a *api.API) {
 		back("connected=" + url.QueryEscape(connected))
 	})
 
-	api.Register(a, op(http.MethodGet, "/v1/git/repositories", "list_git_repositories"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/git/repositories", "list_git_repositories"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			Account uuid.UUID `query:"account"`
 			Q       string    `query:"q" maxLength:"100"`
@@ -303,7 +306,7 @@ func (g *Git) routes(a *api.API) {
 
 	setRepos := op(http.MethodPut, "/v1/workspaces/{workspace_id}/git/repositories", "set_workspace_git_repositories")
 	setRepos.Description = "Replace the user-added repositories a workspace clones. New repositories clone into a running workspace without restarting it; removed repositories stop syncing and their files stay on disk."
-	api.Register(a, setRepos, api.Authenticated,
+	api.Register(a, setRepos, writeWorkspace,
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkspaceID string `path:"workspace_id"`
 			Body        RepositoriesUpdate
@@ -372,7 +375,8 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 		return "", apierr.NotFound("not_found", "no provider named %s", s.Provider)
 	}
 	scope := cmp.Or(s.Scope, ModeRW)
-	token, err := oauthForScope(p, g.callback(), scope).Exchange(ctx, code)
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	token, err := oauthForScope(p, g.callback(), scope).Exchange(httpCtx, code)
 	if err != nil {
 		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code: %v", p.Name, err)
 	}

@@ -1,11 +1,14 @@
 package user
 
 import (
+	"cmp"
 	"context"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/valkey-io/valkey-go"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -16,14 +19,19 @@ import (
 )
 
 const (
-	// AuthzTopic is published whenever cached principals or API tokens may be stale.
-	AuthzTopic   = "user.authz"
-	authCacheTTL = 15 * time.Second
-	authCacheMax = 10_000
+	// AuthzTopic is published whenever all cached principals or API tokens may be stale.
+	AuthzTopic           = "user.authz"
+	authzUserTopic       = "user.authz.user"
+	authzStream          = "user.authz"
+	authzStreamMaxLen    = 4096
+	authzStreamReadBatch = 500
+	authCacheTTL         = 15 * time.Second
+	authCacheMax         = 10_000
 )
 
 type cachedPrincipal struct {
 	principal *authz.Principal
+	version   int64
 	until     time.Time
 }
 
@@ -36,6 +44,11 @@ type cachedToken struct {
 	until     time.Time
 }
 
+type loadedPrincipal struct {
+	principal *authz.Principal
+	version   int64
+}
+
 // authCache bounds in-memory caching of active principals and API tokens per replica.
 // An epoch counter prevents an in-flight DB read that started before an invalidation
 // from populating the cache with stale data after the invalidation runs.
@@ -43,6 +56,9 @@ type authCache struct {
 	ttl        time.Duration
 	maxEntries int
 	now        func() time.Time
+
+	streamMu     sync.Mutex
+	lastStreamID string
 
 	mu            sync.RWMutex
 	epoch         uint64
@@ -66,6 +82,97 @@ func newAuthCache(ttl time.Duration, maxEntries int) *authCache {
 	}
 }
 
+func latestStreamID(ctx context.Context, b *bus.Bus) string {
+	if b == nil || b.Client == nil {
+		return "0-0"
+	}
+	entries, err := b.Client.Do(ctx,
+		b.Client.B().Xrevrange().Key(b.StreamKey(authzStream)).End("+").Start("-").Count(1).Build(),
+	).AsXRange()
+	if err != nil || len(entries) == 0 {
+		return "0-0"
+	}
+	return entries[0].ID
+}
+
+func (c *authCache) subscribeBus(b *bus.Bus) {
+	if b == nil {
+		return
+	}
+	if b.Client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c.lastStreamID = latestStreamID(ctx, b)
+		cancel()
+	}
+	b.Subscribe(AuthzTopic, func(ctx context.Context) error {
+		c.invalidateAll()
+		if b.Client != nil {
+			c.streamMu.Lock()
+			c.lastStreamID = latestStreamID(ctx, b)
+			c.streamMu.Unlock()
+		}
+		return nil
+	})
+	b.Subscribe(authzUserTopic, func(ctx context.Context) error {
+		c.syncStream(ctx, b)
+		return nil
+	})
+}
+
+func (c *authCache) syncStream(ctx context.Context, b *bus.Bus) {
+	if b == nil || b.Client == nil {
+		c.invalidateAll()
+		return
+	}
+	c.streamMu.Lock()
+	defer c.streamMu.Unlock()
+	after := cmp.Or(c.lastStreamID, "0-0")
+	key := b.StreamKey(authzStream)
+	res, err := b.Client.Do(ctx,
+		b.Client.B().Xread().Count(authzStreamReadBatch).Streams().Key(key).Id(after).Build(),
+	).AsXRead()
+	if valkey.IsValkeyNil(err) {
+		return
+	}
+	if err != nil {
+		c.invalidateAll()
+		return
+	}
+	entries := res[key]
+	if len(entries) == 0 {
+		return
+	}
+	if len(entries) >= authzStreamReadBatch {
+		c.lastStreamID = cmp.Or(latestStreamID(ctx, b), entries[len(entries)-1].ID)
+		c.invalidateAll()
+		return
+	}
+	var all bool
+	ids := make([]uuid.UUID, 0, len(entries))
+	for _, e := range entries {
+		c.lastStreamID = e.ID
+		target := e.FieldValues["target"]
+		if target == "all" {
+			all = true
+			continue
+		}
+		if raw, ok := strings.CutPrefix(target, "user:"); ok {
+			if id, err := uuid.Parse(raw); err == nil {
+				ids = append(ids, id)
+				continue
+			}
+		}
+		all = true
+	}
+	if all {
+		c.invalidateAll()
+		return
+	}
+	for _, id := range ids {
+		c.invalidateUser(id)
+	}
+}
+
 func clonePrincipal(p *authz.Principal) *authz.Principal {
 	return p.Clone()
 }
@@ -85,17 +192,17 @@ func (c *authCache) currentEpoch() uint64 {
 	return e
 }
 
-func (c *authCache) getUser(id uuid.UUID) (*authz.Principal, bool) {
+func (c *authCache) getUser(id uuid.UUID) (*authz.Principal, int64, bool) {
 	c.mu.RLock()
 	entry, ok := c.byUserID[id]
 	c.mu.RUnlock()
 	if !ok || !c.now().Before(entry.until) {
-		return nil, false
+		return nil, 0, false
 	}
-	return clonePrincipal(entry.principal), true
+	return clonePrincipal(entry.principal), entry.version, true
 }
 
-func (c *authCache) setUser(id uuid.UUID, p *authz.Principal, startEpoch uint64) {
+func (c *authCache) setUser(id uuid.UUID, p *authz.Principal, version int64, startEpoch uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epoch != startEpoch {
@@ -107,6 +214,7 @@ func (c *authCache) setUser(id uuid.UUID, p *authz.Principal, startEpoch uint64)
 	}
 	c.byUserID[id] = cachedPrincipal{
 		principal: clonePrincipal(p),
+		version:   version,
 		until:     now.Add(c.ttl),
 	}
 }
@@ -130,29 +238,35 @@ func (c *authCache) evictUsersLocked(now time.Time) {
 	}
 }
 
-func (c *authCache) loadUser(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, error) {
-	if p, ok := c.getUser(id); ok {
-		return p, nil
+func (c *authCache) loadUserVersion(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, int64, error) {
+	if p, version, ok := c.getUser(id); ok {
+		return p, version, nil
 	}
 	c.mu.RLock()
 	group := c.userGroup
 	c.mu.RUnlock()
 	v, err, _ := group.Do(id.String(), func() (any, error) {
-		if p, ok := c.getUser(id); ok {
-			return p, nil
+		if p, version, ok := c.getUser(id); ok {
+			return loadedPrincipal{principal: p, version: version}, nil
 		}
 		startEpoch := c.currentEpoch()
-		p, err := PrincipalOf(ctx, q, id)
+		p, version, err := PrincipalWithVersion(ctx, q, id)
 		if err != nil {
 			return nil, err
 		}
-		c.setUser(id, p, startEpoch)
-		return p, nil
+		c.setUser(id, p, version, startEpoch)
+		return loadedPrincipal{principal: p, version: version}, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return clonePrincipal(v.(*authz.Principal)), nil
+	loaded := v.(loadedPrincipal)
+	return clonePrincipal(loaded.principal), loaded.version, nil
+}
+
+func (c *authCache) loadUser(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, error) {
+	p, _, err := c.loadUserVersion(ctx, q, id)
+	return p, err
 }
 
 func (c *authCache) getToken(digest [32]byte) (cachedToken, bool) {
@@ -309,24 +423,26 @@ func (c *authCache) invalidateAll() {
 }
 
 // PrincipalCache caches active principals for read-only callers outside Users
-// (such as workspace gateway authorization) and clears on AuthzTopic updates.
+// (such as workspace gateway authorization) and handles targeted and global
+// invalidations from Valkey.
 type PrincipalCache struct {
 	cache *authCache
 }
 
-// NewPrincipalCache builds a bounded principal cache subscribed to AuthzTopic on b.
+// NewPrincipalCache builds a bounded principal cache subscribed to authz invalidations on b.
 func NewPrincipalCache(b *bus.Bus) *PrincipalCache {
 	c := &PrincipalCache{cache: newAuthCache(authCacheTTL, authCacheMax)}
-	if b != nil {
-		b.Subscribe(AuthzTopic, func(context.Context) error {
-			c.cache.invalidateAll()
-			return nil
-		})
-	}
+	c.cache.subscribeBus(b)
 	return c
 }
 
 // Get resolves an active account's principal, serving from cache when fresh.
 func (c *PrincipalCache) Get(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, error) {
 	return c.cache.loadUser(ctx, q, id)
+}
+
+// GetVersion resolves an active account's principal and its current
+// credentials_version, serving both from cache when fresh.
+func (c *PrincipalCache) GetVersion(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, int64, error) {
+	return c.cache.loadUserVersion(ctx, q, id)
 }

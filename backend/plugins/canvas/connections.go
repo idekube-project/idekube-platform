@@ -65,8 +65,10 @@ func (c *Canvas) launchFor(ctx context.Context, tx *db.Tx, caller uuid.UUID, id 
 
 func (c *Canvas) connectionRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "canvas") }
+	readScope := api.Scoped("canvas:read", "account:read")
+	writePersonal := api.Personal.WithScope("canvas:write", "account:write")
 
-	api.Register(a, op(http.MethodGet, "/v1/canvas/launches/{id}", "get_canvas_launch"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/canvas/launches/{id}", "get_canvas_launch"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
 		},
@@ -77,7 +79,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 
 	connect := op(http.MethodPost, "/v1/canvas/launches/{id}/connect", "connect_canvas_launch")
 	connect.Description = "Connect the person a launch names to the caller and record their course participation."
-	api.Register(a, connect, api.Personal,
+	api.Register(a, connect, writePersonal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID string `path:"id"`
 		},
@@ -128,7 +130,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/canvas/connections", "list_canvas_connections"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/canvas/connections", "list_canvas_connections"), readScope,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]ConnectionOut], error) {
 			rows, err := store.New(r.Tx).ConnectionsOf(ctx, r.Actor.ID)
 			out := make([]ConnectionOut, len(rows))
@@ -144,7 +146,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 	disconnect := op(http.MethodDelete, "/v1/canvas/connections/{platform_id}/{subject}", "disconnect_canvas")
 	disconnect.Description = "Disconnect a person of an LMS from the caller. The caller stays in the teams they joined."
 	disconnect.DefaultStatus = http.StatusNoContent
-	api.Register(a, disconnect, api.Personal,
+	api.Register(a, disconnect, writePersonal,
 		func(ctx context.Context, r *api.Request, in *struct {
 			PlatformID uuid.UUID `path:"platform_id"`
 			Subject    string    `path:"subject"`

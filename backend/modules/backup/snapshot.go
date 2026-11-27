@@ -27,13 +27,21 @@ import (
 // Format names what a backup is written as.
 const Format = "idekube-backup/1"
 
+// SequenceState records a PostgreSQL sequence's position so every sequence
+// (identity, serial, or standalone) resumes cleanly after restore.
+type SequenceState struct {
+	LastValue int64 `json:"last_value"`
+	IsCalled  bool  `json:"is_called"`
+}
+
 // Manifest says what a backup holds.
 type Manifest struct {
 	Format string    `json:"format"`
 	Taken  time.Time `json:"taken"`
 	// The schema it was taken of: the version of each set of migrations.
-	Versions map[string]int64 `json:"versions"`
-	Tables   []string         `json:"tables"`
+	Versions  map[string]int64         `json:"versions"`
+	Tables    []string                 `json:"tables"`
+	Sequences map[string]SequenceState `json:"sequences,omitempty"`
 }
 
 // schema is what a snapshot needs of the database's schema: the tables and
@@ -63,6 +71,32 @@ func schema(ctx context.Context, tx pgx.Tx) (tables []string, versions map[strin
 		versions[strings.TrimPrefix(name, "goose_")] = version
 	}
 	return data, versions, nil
+}
+
+// sequences reads every non-goose sequence in current_schema() with its
+// last_value and is_called state.
+func sequences(ctx context.Context, tx pgx.Tx) (map[string]SequenceState, error) {
+	rows, err := tx.Query(ctx, `SELECT sequencename::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename`)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]SequenceState, len(names))
+	for _, name := range names {
+		if strings.HasPrefix(name, "goose_") {
+			continue
+		}
+		var state SequenceState
+		if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT last_value, is_called FROM %s", pgx.Identifier{name}.Sanitize())).
+			Scan(&state.LastValue, &state.IsCalled); err != nil {
+			return nil, fmt.Errorf("sequence %s: %w", name, err)
+		}
+		out[name] = state
+	}
+	return out, nil
 }
 
 // framer writes what is written to it as frames.
@@ -102,7 +136,11 @@ func Take(ctx context.Context, pool *pgxpool.Pool, w io.Writer) (Manifest, error
 	if err != nil {
 		return Manifest{}, err
 	}
-	m := Manifest{Format: Format, Taken: time.Now().UTC(), Versions: versions, Tables: tables}
+	seqs, err := sequences(ctx, tx)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m := Manifest{Format: Format, Taken: time.Now().UTC(), Versions: versions, Tables: tables, Sequences: seqs}
 	z, err := zstd.NewWriter(w)
 	if err != nil {
 		return m, err
@@ -200,10 +238,14 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	}
 	// The foreign keys go while the tables are filled, whatever their order
 	// and though some go round in a circle, and come back as they were,
-	// which checks what was filled.
+	// which checks what was filled. Use pg_class.relname + pg_namespace so
+	// non-public schemas are never misquoted.
 	rows, err := tx.Query(ctx, `
-		SELECT c.conrelid::regclass::text, c.conname::text, pg_get_constraintdef(c.oid) FROM pg_constraint c
-		WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace`)
+		SELECT cl.relname::text, c.conname::text, pg_get_constraintdef(c.oid)
+		FROM pg_constraint c
+		JOIN pg_class cl ON cl.oid = c.conrelid
+		JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+		WHERE c.contype = 'f' AND ns.nspname = current_schema()`)
 	if err != nil {
 		return m, err
 	}
@@ -228,6 +270,13 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	if _, err := tx.Exec(ctx, "TRUNCATE "+strings.Join(quoted, ", ")+" RESTART IDENTITY"); err != nil {
 		return m, err
 	}
+	// Disable user triggers across all tables while loading rows so AFTER/BEFORE
+	// INSERT triggers never mutate or duplicate restored data.
+	for _, table := range tables {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DISABLE TRIGGER USER", pgx.Identifier{table}.Sanitize())); err != nil {
+			return m, fmt.Errorf("disable triggers on %s: %w", table, err)
+		}
+	}
 	for range m.Tables {
 		name, err := in.ReadString('\n')
 		if err != nil {
@@ -242,33 +291,83 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 			return m, fmt.Errorf("%s: %w", table, err)
 		}
 	}
+	for _, table := range tables {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ENABLE TRIGGER USER", pgx.Identifier{table}.Sanitize())); err != nil {
+			return m, fmt.Errorf("enable triggers on %s: %w", table, err)
+		}
+	}
 	for _, k := range keys {
 		if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s %s",
 			pgx.Identifier{k.table}.Sanitize(), pgx.Identifier{k.name}.Sanitize(), k.definition)); err != nil {
 			return m, fmt.Errorf("%s of %s: %w", k.name, k.table, err)
 		}
 	}
-	// Identities go on from what the tables hold.
-	rows, err = tx.Query(ctx, `
+	if err := restoreSequences(ctx, tx, m.Sequences); err != nil {
+		return m, err
+	}
+	return m, tx.Commit(ctx)
+}
+
+func restoreSequences(ctx context.Context, tx pgx.Tx, saved map[string]SequenceState) error {
+	rows, err := tx.Query(ctx, `SELECT sequencename::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename`)
+	if err != nil {
+		return err
+	}
+	existing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	restored := make(map[string]bool, len(existing))
+	for _, name := range existing {
+		if state, ok := saved[name]; ok {
+			if _, err := tx.Exec(ctx, "SELECT setval(format('%I.%I', current_schema(), $1::text), $2, $3)",
+				name, state.LastValue, state.IsCalled); err != nil {
+				return fmt.Errorf("sequence %s: %w", name, err)
+			}
+			restored[name] = true
+		}
+	}
+	if len(restored) == len(existing) {
+		return nil
+	}
+	// Fallback for legacy backups created before manifest sequence capture:
+	// advance any serial/identity sequence not explicitly listed in manifest.
+	colRows, err := tx.Query(ctx, `
 		SELECT table_name::text, column_name::text FROM information_schema.columns
 		WHERE table_schema = current_schema() AND (is_identity = 'YES' OR column_default LIKE 'nextval(%')`)
 	if err != nil {
-		return m, err
+		return err
 	}
 	type column struct{ table, name string }
-	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (column, error) {
+	columns, err := pgx.CollectRows(colRows, func(row pgx.CollectableRow) (column, error) {
 		var c column
 		return c, row.Scan(&c.table, &c.name)
 	})
 	if err != nil {
-		return m, err
+		return err
 	}
 	for _, c := range columns {
+		var seqName *string
+		if err := tx.QueryRow(ctx, "SELECT pg_get_serial_sequence(format('%I.%I', current_schema(), $1::text), $2::text)", c.table, c.name).
+			Scan(&seqName); err != nil {
+			return fmt.Errorf("%s.%s: %w", c.table, c.name, err)
+		}
+		if seqName == nil {
+			continue
+		}
+		bare := *seqName
+		if _, after, ok := strings.Cut(bare, "."); ok {
+			bare = after
+		}
+		bare = strings.Trim(bare, `"`)
+		if restored[bare] {
+			continue
+		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(
-			"SELECT setval(pg_get_serial_sequence($1, $2), coalesce((SELECT max(%s) FROM %s), 0) + 1, false)",
-			pgx.Identifier{c.name}.Sanitize(), pgx.Identifier{c.table}.Sanitize()), c.table, c.name); err != nil {
-			return m, fmt.Errorf("%s.%s: %w", c.table, c.name, err)
+			"SELECT setval($1, coalesce((SELECT max(%s) FROM %s), 0) + 1, false)",
+			pgx.Identifier{c.name}.Sanitize(), pgx.Identifier{c.table}.Sanitize()), *seqName); err != nil {
+			return fmt.Errorf("%s.%s: %w", c.table, c.name, err)
 		}
 	}
-	return m, tx.Commit(ctx)
+	return nil
 }

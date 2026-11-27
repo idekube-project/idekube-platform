@@ -328,7 +328,7 @@ func (c *Canvas) admit(ctx context.Context, tx *db.Tx, p store.CanvasPlatform, l
 		}); err != nil {
 			return err
 		}
-	} else {
+	} else if course.Title != l.Course || (l.APIID != "" && course.APIID != l.APIID) {
 		if err := q.UpdateCourse(ctx, store.UpdateCourseParams{
 			PlatformID: p.ID, ContextID: l.Context, Title: l.Course, APIID: l.APIID,
 		}); err != nil {

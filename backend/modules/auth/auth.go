@@ -8,7 +8,9 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +83,41 @@ type Settings struct {
 	AccessTokenTTLS  int        `json:"access_token_ttl_s" unit:"seconds" advanced:"true"`
 	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" unit:"seconds" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
 	Providers        []Provider `json:"providers"`
+}
+
+func (s Settings) Validate() error {
+	seen := make(map[string]bool, len(s.Providers))
+	for _, p := range s.Providers {
+		if seen[p.Name] {
+			return fmt.Errorf("providers: %s is named twice", p.Name)
+		}
+		seen[p.Name] = true
+		if p.Issuer == "" && (p.AuthorizationURL == "" || p.TokenURL == "" || p.UserinfoURL == "") {
+			return fmt.Errorf("providers: %s needs an issuer or all three endpoint URLs", p.Name)
+		}
+		for field, raw := range map[string]string{
+			"issuer":            p.Issuer,
+			"authorization_url": p.AuthorizationURL,
+			"token_url":         p.TokenURL,
+			"userinfo_url":      p.UserinfoURL,
+		} {
+			if raw == "" {
+				continue
+			}
+			if err := validHTTPURL(raw); err != nil {
+				return fmt.Errorf("providers: %s.%s: %w", p.Name, field, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validHTTPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("not an http(s) URL")
+	}
+	return nil
 }
 
 var Section = settings.New("auth", "Authentication", func() Settings {
@@ -410,8 +447,32 @@ func (a *Auth) Module() *module.Module {
 			}},
 		},
 		Events:  []string{resetKind},
-		Notices: []notice.Kind{resetNotice},
+		Notices: []notice.Kind{a.resetNotice()},
+		Reseal:  a.reseal,
 	}
+}
+
+func (a *Auth) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListUsersWithTOTP(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		sealed, changed, err := a.d.Signer.Reseal(row.TotpSecret)
+		if err != nil {
+			return count, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.SetTOTP(ctx, store.SetTOTPParams{ID: row.ID, TotpSecret: sealed}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }
 
 // Public is how one signs in, as the sign-in page offers it.

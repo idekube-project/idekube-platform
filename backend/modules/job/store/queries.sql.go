@@ -12,7 +12,7 @@ import (
 const cancelJob = `-- name: CancelJob :one
 UPDATE jobs SET status = 'cancelled', lease_until = NULL, finished_at = now(), error = 'cancelled by ' || $1::text
 WHERE id = $2
-RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority
 `
 
 type CancelJobParams struct {
@@ -42,6 +42,7 @@ func (q *Queries) CancelJob(ctx context.Context, arg CancelJobParams) (Job, erro
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.Priority,
 	)
 	return i, err
 }
@@ -68,7 +69,7 @@ func (q *Queries) CountJobs(ctx context.Context, arg CountJobsParams) (int64, er
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at FROM jobs WHERE id = $1
+SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority FROM jobs WHERE id = $1
 `
 
 func (q *Queries) GetJob(ctx context.Context, id int64) (Job, error) {
@@ -93,6 +94,7 @@ func (q *Queries) GetJob(ctx context.Context, id int64) (Job, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.Priority,
 	)
 	return i, err
 }
@@ -116,7 +118,7 @@ func (q *Queries) GetSchedule(ctx context.Context, kind string) (JobSchedule, er
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at FROM jobs
+SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority FROM jobs
 WHERE ($1::text = '' OR status = $1)
   AND ($2::text = '' OR kind = $2)
   AND ($3::text = '' OR id::text = $3 OR kind ILIKE '%' || $3 || '%' OR coalesce(key, '') ILIKE '%' || $3 || '%'
@@ -167,6 +169,7 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.Priority,
 		); err != nil {
 			return nil, err
 		}
@@ -210,7 +213,7 @@ func (q *Queries) ListSchedules(ctx context.Context) ([]JobSchedule, error) {
 }
 
 const lockJob = `-- name: LockJob :one
-SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at FROM jobs WHERE id = $1 FOR UPDATE
+SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority FROM jobs WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockJob(ctx context.Context, id int64) (Job, error) {
@@ -235,6 +238,7 @@ func (q *Queries) LockJob(ctx context.Context, id int64) (Job, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.Priority,
 	)
 	return i, err
 }
@@ -242,7 +246,7 @@ func (q *Queries) LockJob(ctx context.Context, id int64) (Job, error) {
 const requeueJob = `-- name: RequeueJob :one
 UPDATE jobs SET status = 'queued', attempts = 0, run_at = now(), error = '', finished_at = NULL
 WHERE id = $1
-RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority
 `
 
 func (q *Queries) RequeueJob(ctx context.Context, id int64) (Job, error) {
@@ -267,6 +271,7 @@ func (q *Queries) RequeueJob(ctx context.Context, id int64) (Job, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.Priority,
 	)
 	return i, err
 }

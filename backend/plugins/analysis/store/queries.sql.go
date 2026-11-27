@@ -134,16 +134,43 @@ func (q *Queries) Count(ctx context.Context, arg CountParams) error {
 }
 
 const daily = `-- name: Daily :many
+WITH ev AS (
+    SELECT day,
+        count(*) FILTER (WHERE kind = 'login')::bigint AS logins,
+        count(*) FILTER (WHERE kind = 'start')::bigint AS starts
+    FROM analysis_events
+    WHERE day BETWEEN $1::date AND $2::date
+    GROUP BY day
+),
+mins AS (
+    SELECT day,
+        coalesce(sum(running_minutes), 0)::bigint AS running_minutes,
+        coalesce(sum(active_minutes), 0)::bigint AS active_minutes
+    FROM analysis_minutes
+    WHERE day BETWEEN $1::date AND $2::date
+    GROUP BY day
+),
+active AS (
+    SELECT day, count(DISTINCT user_id)::bigint AS active_users
+    FROM (
+        SELECT day, user_id FROM analysis_events
+        WHERE day BETWEEN $1::date AND $2::date AND kind = 'login' AND user_id IS NOT NULL
+        UNION
+        SELECT day, user_id FROM analysis_minutes
+        WHERE day BETWEEN $1::date AND $2::date AND active_minutes > 0 AND user_id IS NOT NULL
+    ) u
+    GROUP BY day
+)
 SELECT d.day::date AS day,
-    (SELECT count(DISTINCT x.user_id) FROM (
-        SELECT e.user_id FROM analysis_events e WHERE e.day = d.day AND e.kind = 'login'
-        UNION SELECT m.user_id FROM analysis_minutes m WHERE m.day = d.day AND m.active_minutes > 0
-    ) x WHERE x.user_id IS NOT NULL)::bigint AS active_users,
-    (SELECT count(*) FROM analysis_events e WHERE e.day = d.day AND e.kind = 'login')::bigint AS logins,
-    (SELECT count(*) FROM analysis_events e WHERE e.day = d.day AND e.kind = 'start')::bigint AS starts,
-    (SELECT coalesce(sum(m.running_minutes), 0) FROM analysis_minutes m WHERE m.day = d.day)::bigint AS running_minutes,
-    (SELECT coalesce(sum(m.active_minutes), 0) FROM analysis_minutes m WHERE m.day = d.day)::bigint AS active_minutes
+    coalesce(a.active_users, 0)::bigint AS active_users,
+    coalesce(e.logins, 0)::bigint AS logins,
+    coalesce(e.starts, 0)::bigint AS starts,
+    coalesce(m.running_minutes, 0)::bigint AS running_minutes,
+    coalesce(m.active_minutes, 0)::bigint AS active_minutes
 FROM generate_series($1::date, $2::date, interval '1 day') AS d(day)
+LEFT JOIN active a ON a.day = d.day::date
+LEFT JOIN ev e ON e.day = d.day::date
+LEFT JOIN mins m ON m.day = d.day::date
 ORDER BY 1
 `
 
@@ -209,15 +236,48 @@ func (q *Queries) Event(ctx context.Context, arg EventParams) error {
 	return err
 }
 
+const eventBatch = `-- name: EventBatch :exec
+INSERT INTO analysis_events (id, day, user_id, kind)
+SELECT a.id, b.day, NULLIF(c.user_id, '')::uuid, d.kind
+FROM unnest($1::text[]) WITH ORDINALITY AS a(id, ord)
+JOIN unnest($2::date[]) WITH ORDINALITY AS b(day, ord) USING (ord)
+JOIN unnest($3::text[]) WITH ORDINALITY AS c(user_id, ord) USING (ord)
+JOIN unnest($4::text[]) WITH ORDINALITY AS d(kind, ord) USING (ord)
+ON CONFLICT (id) DO NOTHING
+`
+
+type EventBatchParams struct {
+	Ids     []string
+	Days    []pgtype.Date
+	UserIds []string
+	Kinds   []string
+}
+
+func (q *Queries) EventBatch(ctx context.Context, arg EventBatchParams) error {
+	_, err := q.db.Exec(ctx, eventBatch,
+		arg.Ids,
+		arg.Days,
+		arg.UserIds,
+		arg.Kinds,
+	)
+	return err
+}
+
 const perPerson = `-- name: PerPerson :many
 WITH minutes AS (
     SELECT day, user_id, sum(running_minutes)::bigint AS running, sum(active_minutes)::bigint AS active,
         count(*)::bigint AS workspaces
-    FROM analysis_minutes WHERE day BETWEEN $4::date AND $5::date AND user_id IS NOT NULL GROUP BY 1, 2
+    FROM analysis_minutes
+    WHERE day BETWEEN greatest($4::date, $1::date) AND $5::date
+      AND user_id IS NOT NULL
+    GROUP BY 1, 2
 ), events AS (
     SELECT day, user_id, count(*) FILTER (WHERE kind = 'login')::bigint AS logins,
         count(*) FILTER (WHERE kind = 'start')::bigint AS starts
-    FROM analysis_events WHERE day BETWEEN $4::date AND $5::date AND user_id IS NOT NULL GROUP BY 1, 2
+    FROM analysis_events
+    WHERE day BETWEEN greatest($4::date, $1::date) AND $5::date
+      AND user_id IS NOT NULL
+    GROUP BY 1, 2
 )
 SELECT coalesce(m.day, e.day)::date AS day, coalesce(m.user_id, e.user_id)::uuid AS user_id, u.username,
     coalesce(m.running, 0)::bigint AS running_minutes, coalesce(m.active, 0)::bigint AS active_minutes,
@@ -285,14 +345,57 @@ func (q *Queries) PerPerson(ctx context.Context, arg PerPersonParams) ([]PerPers
 	return items, nil
 }
 
-const prune = `-- name: Prune :execrows
-WITH events AS (DELETE FROM analysis_events WHERE day < $1::date),
-samples AS (DELETE FROM analysis_samples WHERE slot < $1::date)
-DELETE FROM analysis_minutes WHERE day < $1::date
+const pruneEvents = `-- name: PruneEvents :execrows
+DELETE FROM analysis_events WHERE id IN (
+    SELECT id FROM analysis_events WHERE day < $1::date LIMIT $2
+)
 `
 
-func (q *Queries) Prune(ctx context.Context, before pgtype.Date) (int64, error) {
-	result, err := q.db.Exec(ctx, prune, before)
+type PruneEventsParams struct {
+	Before pgtype.Date
+	Batch  int32
+}
+
+func (q *Queries) PruneEvents(ctx context.Context, arg PruneEventsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneEvents, arg.Before, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneMinutes = `-- name: PruneMinutes :execrows
+DELETE FROM analysis_minutes WHERE (day, workspace_id) IN (
+    SELECT day, workspace_id FROM analysis_minutes WHERE day < $1::date LIMIT $2
+)
+`
+
+type PruneMinutesParams struct {
+	Before pgtype.Date
+	Batch  int32
+}
+
+func (q *Queries) PruneMinutes(ctx context.Context, arg PruneMinutesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneMinutes, arg.Before, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneSamples = `-- name: PruneSamples :execrows
+DELETE FROM analysis_samples WHERE slot IN (
+    SELECT slot FROM analysis_samples WHERE slot < $1::date LIMIT $2
+)
+`
+
+type PruneSamplesParams struct {
+	Before pgtype.Date
+	Batch  int32
+}
+
+func (q *Queries) PruneSamples(ctx context.Context, arg PruneSamplesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneSamples, arg.Before, arg.Batch)
 	if err != nil {
 		return 0, err
 	}

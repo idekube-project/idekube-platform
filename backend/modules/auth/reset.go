@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -108,9 +110,10 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 		if err := c.Do(ctx, c.B().Set().Key(a.resetKey(token)).Value(string(raw)).Ex(resetTTL).Build()).Error(); err != nil {
 			return err
 		}
+		sealed := base64.RawURLEncoding.EncodeToString(a.d.Signer.Seal([]byte(token)))
 		if err := a.d.Events.Publish(ctx, tx, events.Event{
 			ID: "auth.password_reset:" + uuid.NewString(), Type: resetKind, Target: u.ID.String(),
-			Detail: map[string]any{"address": *u.Email, "token": token, "locale": u.Locale, "username": u.Username},
+			Detail: map[string]any{"address": *u.Email, "token_sealed": sealed, "locale": u.Locale, "username": u.Username},
 		}); err != nil {
 			return err
 		}
@@ -144,20 +147,39 @@ func (a *Auth) reset(ctx context.Context, tx *db.Tx, in PasswordReset) error {
 }
 
 // resetNotice sends the link to the account's address.
-var resetNotice = notice.Kind{
-	Name: resetKind, Email: true, On: resetKind,
-	Tell: func(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, error) {
-		text := func(key string) string { v, _ := e.Detail[key].(string); return v }
-		return &notice.Notice{
-			Addresses: []string{text("address")}, Locale: text("locale"), Link: "/reset-password#" + text("token"),
-			Params: map[string]string{"username": text("username")},
-		}, nil
-	},
-	Texts: map[string]notice.Text{
-		"en": {Subject: "Set a new password", Body: "Someone asked to set a new password for {username}. Follow the link within half an hour to do so; if it was not you, ignore this email."},
-		"zh": {Subject: "设置新密码", Body: "有人请求为 {username} 设置新密码。请在半小时内点击链接完成；如果不是你本人操作，请忽略这封邮件。"},
-		"fr": {Subject: "Choisir un nouveau mot de passe", Body: "Quelqu'un a demandé un nouveau mot de passe pour {username}. Suivez le lien dans la demi-heure pour le choisir ; si ce n'était pas vous, ignorez cet e-mail."},
-	},
+func (a *Auth) resetNotice() notice.Kind {
+	return notice.Kind{
+		Name: resetKind, Email: true, On: resetKind,
+		Tell: func(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, error) {
+			text := func(key string) string { v, _ := e.Detail[key].(string); return v }
+			token := ""
+			if raw := text("token_sealed"); raw != "" {
+				sealed, err := base64.RawURLEncoding.DecodeString(raw)
+				if err != nil {
+					return nil, fmt.Errorf("password reset token: %w", err)
+				}
+				plain, err := a.d.Signer.Open(sealed)
+				if err != nil {
+					return nil, fmt.Errorf("password reset token: %w", err)
+				}
+				token = string(plain)
+			} else if legacy := text("token"); legacy != "" {
+				token = legacy
+			}
+			if token == "" {
+				return nil, nil
+			}
+			return &notice.Notice{
+				Addresses: []string{text("address")}, Locale: text("locale"), Link: "/reset-password#" + token,
+				Params: map[string]string{"username": text("username")},
+			}, nil
+		},
+		Texts: map[string]notice.Text{
+			"en": {Subject: "Set a new password", Body: "Someone asked to set a new password for {username}. Follow the link within half an hour to do so; if it was not you, ignore this email."},
+			"zh": {Subject: "设置新密码", Body: "有人请求为 {username} 设置新密码。请在半小时内点击链接完成；如果不是你本人操作，请忽略这封邮件。"},
+			"fr": {Subject: "Choisir un nouveau mot de passe", Body: "Quelqu'un a demandé un nouveau mot de passe pour {username}. Suivez le lien dans la demi-heure pour le choisir ; si ce n'était pas vous, ignorez cet e-mail."},
+		},
+	}
 }
 
 func (a *Auth) resetRoutes(r *api.API) {

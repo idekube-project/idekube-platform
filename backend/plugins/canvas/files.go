@@ -18,6 +18,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 	"golang.org/x/oauth2"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
@@ -35,6 +36,8 @@ func (c *Canvas) authorizeKey(state string) string { return c.d.Bus.Key("canvas"
 type grant struct {
 	User     uuid.UUID `json:"user"`
 	Platform uuid.UUID `json:"platform"`
+	Verifier string    `json:"verifier"`
+	Browser  string    `json:"browser"`
 }
 
 func (c *Canvas) oauth(p store.CanvasPlatform) (*oauth2.Config, error) {
@@ -55,19 +58,25 @@ func (c *Canvas) oauth(p store.CanvasPlatform) (*oauth2.Config, error) {
 	}, nil
 }
 
-// authorization starts a teacher's allowing the platform to read their files.
-func (c *Canvas) authorization(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, error) {
+// authorization starts a teacher's allowing the platform to read their files,
+// bound to the browser via api.Flow and protected by PKCE.
+func (c *Canvas) authorization(ctx context.Context, user uuid.UUID, p store.CanvasPlatform) (string, http.Cookie, error) {
+	external, err := platform.RequireExternalURL(c.d.Settings)
+	if err != nil {
+		return "", http.Cookie{}, err
+	}
 	config, err := c.oauth(p)
 	if err != nil {
-		return "", err
+		return "", http.Cookie{}, err
 	}
-	state := security.Token(24)
-	raw, _ := json.Marshal(grant{User: user, Platform: p.ID})
-	client := c.d.Bus.Client
-	if err := client.Do(ctx, client.B().Set().Key(c.authorizeKey(state)).Value(string(raw)).Ex(10*time.Minute).Build()).Error(); err != nil {
-		return "", err
+	cookie, bound := api.Flow(external, 10*time.Minute)
+	state, verifier := security.Token(24), security.Token(48)
+	raw, _ := json.Marshal(grant{User: user, Platform: p.ID, Verifier: verifier, Browser: bound})
+	valkeyClient := c.d.Bus.Client
+	if err := valkeyClient.Do(ctx, valkeyClient.B().Set().Key(c.authorizeKey(state)).Value(string(raw)).Ex(10*time.Minute).Build()).Error(); err != nil {
+		return "", http.Cookie{}, err
 	}
-	return config.AuthCodeURL(state), nil
+	return config.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), cookie, nil
 }
 
 var authorized = template.Must(template.New("authorized").Parse(`<!doctype html>
@@ -79,7 +88,11 @@ var authorized = template.Must(template.New("authorized").Parse(`<!doctype html>
 // callback ends an authorization, in the window the teacher opened for it.
 func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	err := c.authorized(r.Context(), r.URL.Query())
+	browser := ""
+	if cookie, err := r.Cookie(api.FlowCookie); err == nil {
+		browser = cookie.Value
+	}
+	err := c.authorized(r.Context(), r.URL.Query(), browser)
 	page := struct {
 		Message string
 		OK      bool
@@ -91,10 +104,10 @@ func (c *Canvas) callback(w http.ResponseWriter, r *http.Request) {
 	_ = authorized.Execute(w, page)
 }
 
-func (c *Canvas) authorized(ctx context.Context, answer url.Values) error {
-	client := c.d.Bus.Client
+func (c *Canvas) authorized(ctx context.Context, answer url.Values, browser string) error {
+	valkeyClient := c.d.Bus.Client
 	state := answer.Get("state")
-	raw, err := client.Do(ctx, client.B().Getdel().Key(c.authorizeKey(state)).Build()).ToString()
+	raw, err := valkeyClient.Do(ctx, valkeyClient.B().Getdel().Key(c.authorizeKey(state)).Build()).ToString()
 	if err != nil || state == "" {
 		return errors.New("the authorization expired; start again")
 	}
@@ -105,6 +118,9 @@ func (c *Canvas) authorized(ctx context.Context, answer url.Values) error {
 	if err := json.Unmarshal([]byte(raw), &g); err != nil {
 		return err
 	}
+	if !api.Bound(browser, g.Browser) {
+		return errors.New("the authorization was started in another browser; start again")
+	}
 	p, err := store.New(c.d.Pool).GetPlatform(ctx, g.Platform)
 	if err != nil {
 		return err
@@ -113,7 +129,8 @@ func (c *Canvas) authorized(ctx context.Context, answer url.Values) error {
 	if err != nil {
 		return err
 	}
-	token, err := config.Exchange(ctx, answer.Get("code"))
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	token, err := config.Exchange(httpCtx, answer.Get("code"), oauth2.VerifierOption(g.Verifier))
 	if err != nil {
 		return err
 	}
@@ -294,8 +311,23 @@ type File struct {
 	Size int64  `json:"size"`
 }
 
+// sameOrigin reports whether candidate shares the same http(s) scheme and host as base.
+func sameOrigin(base, candidate *url.URL) bool {
+	if base == nil || candidate == nil {
+		return false
+	}
+	if candidate.Scheme != "http" && candidate.Scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(base.Scheme, candidate.Scheme) && strings.EqualFold(base.Host, candidate.Host)
+}
+
 // apiGet reads a page of the REST API and the link to the next one.
 func apiGet(ctx context.Context, address, token string, into any) (string, error) {
+	baseParsed, err := url.Parse(address)
+	if err != nil {
+		return "", err
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
@@ -317,7 +349,12 @@ func apiGet(ctx context.Context, address, token string, into any) (string, error
 	}
 	for part := range strings.SplitSeq(response.Header.Get("Link"), ",") {
 		if strings.Contains(part, `rel="next"`) {
-			return strings.Trim(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "<>"), nil
+			rawNext := strings.Trim(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "<>")
+			nextParsed, err := url.Parse(rawNext)
+			if err != nil || !sameOrigin(baseParsed, nextParsed) {
+				return "", fmt.Errorf("pagination link rejected: %s", rawNext)
+			}
+			return rawNext, nil
 		}
 	}
 	return "", nil
@@ -402,7 +439,7 @@ func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io
 	if strings.EqualFold(fileParsed.Scheme, baseParsed.Scheme) && strings.EqualFold(fileParsed.Host, baseParsed.Host) {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := client.Do(request)
+	response, err := downloadClient.Do(request)
 	if err != nil {
 		return nil, 0, err
 	}

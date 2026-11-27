@@ -164,9 +164,14 @@ func budget(ctx context.Context, q *store.Queries, channel string, perMinute int
 	return max(perMinute-int(sent), 0), err
 }
 
-// send sends the emails owed, as many as a minute allows. One run at a time
-// sends: a schedule's run is unique. A run that dies half-way sends the
-// rest again, so an email is sent at least once.
+type owedEmail struct {
+	outgoing
+	sent   func() error
+	failed func(error) error
+}
+
+// send sends transactional emails owed (direct-address mail first, then
+// single-user notices), as many as a minute allows.
 func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	cfg := Section.Of(n.d.Settings)
 	q := store.New(n.d.Pool)
@@ -180,26 +185,38 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 	if err != nil || left == 0 {
 		return err
 	}
-	due, err := q.DueEmails(ctx, int32(left))
+	known := n.knownKinds()
+	outbox, err := q.DueMail(ctx, store.DueMailParams{Known: known, Lim: int32(left)})
 	if err != nil {
 		return err
 	}
-	outbox, err := q.DueMail(ctx, int32(left-len(due)))
-	if err != nil || len(due)+len(outbox) == 0 {
-		return err
+	var due []store.DueTransactionalEmailsRow
+	if rem := left - len(outbox); rem > 0 {
+		due, err = q.DueTransactionalEmails(ctx, store.DueTransactionalEmailsParams{Known: known, Lim: int32(rem)})
+		if err != nil {
+			return err
+		}
 	}
-	if err := q.Sending(ctx, store.SendingParams{Channel: "email", N: int32(len(due) + len(outbox))}); err != nil {
-		return err
+	all := make([]owedEmail, 0, len(outbox)+len(due))
+	for _, row := range outbox {
+		if !n.canRender(row.Kind, "", "") {
+			continue
+		}
+		all = append(all, owedEmail{
+			outgoing: outgoing{
+				Kind: row.Kind, Link: row.Link, Locale: row.Locale, Params: row.Params, Address: &row.Address, Unknown: true,
+			},
+			sent: func() error { return q.Mailed(ctx, row.ID) },
+			failed: func(err error) error {
+				return q.MailFailed(ctx, store.MailFailedParams{ID: row.ID, Error: cmp.Or(err.Error(), "failed")})
+			},
+		})
 	}
-	// Each email owed, with how to record that it was sent or failed.
-	type owed struct {
-		outgoing
-		sent   func() error
-		failed func(error) error
-	}
-	var all []owed
 	for _, row := range due {
-		all = append(all, owed{
+		if !n.canRender(row.Kind, row.Title, row.Body) {
+			continue
+		}
+		all = append(all, owedEmail{
 			outgoing: outgoing{
 				Kind: row.Kind, Title: row.Title, Body: row.Body, Link: row.Link, Locale: row.Locale, Params: row.Params,
 				Address: row.Address,
@@ -210,16 +227,58 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 			},
 		})
 	}
-	for _, row := range outbox {
-		all = append(all, owed{
+	return n.deliverEmails(ctx, job, cfg, q, all)
+}
+
+// sendBulk sends announcement emails on the low-priority queue while reserving
+// rate-limit headroom for transactional emails.
+func (n *Notifications) sendBulk(ctx context.Context, job *jobs.Job) error {
+	cfg := Section.Of(n.d.Settings)
+	if cfg.SMTPHost == "" {
+		return nil
+	}
+	q := store.New(n.d.Pool)
+	left, err := budget(ctx, q, "email", cfg.EmailsPerMinute)
+	if err != nil || left == 0 {
+		return err
+	}
+	reserve := 0
+	if cfg.EmailsPerMinute >= 5 {
+		reserve = min(cfg.EmailsPerMinute/5, 10)
+	}
+	avail := left - reserve
+	if avail <= 0 {
+		return nil
+	}
+	due, err := q.DueBulkEmails(ctx, store.DueBulkEmailsParams{Known: n.knownKinds(), Lim: int32(avail)})
+	if err != nil || len(due) == 0 {
+		return err
+	}
+	all := make([]owedEmail, 0, len(due))
+	for _, row := range due {
+		if !n.canRender(row.Kind, row.Title, row.Body) {
+			continue
+		}
+		all = append(all, owedEmail{
 			outgoing: outgoing{
-				Kind: row.Kind, Link: row.Link, Locale: row.Locale, Params: row.Params, Address: &row.Address, Unknown: true,
+				Kind: row.Kind, Title: row.Title, Body: row.Body, Link: row.Link, Locale: row.Locale, Params: row.Params,
+				Address: row.Address,
 			},
-			sent: func() error { return q.Mailed(ctx, row.ID) },
+			sent: func() error { return q.Emailed(ctx, row.ID) },
 			failed: func(err error) error {
-				return q.MailFailed(ctx, store.MailFailedParams{ID: row.ID, Error: cmp.Or(err.Error(), "failed")})
+				return q.EmailFailed(ctx, store.EmailFailedParams{ID: row.ID, Error: cmp.Or(err.Error(), "failed"), Attempts: emailAttempts})
 			},
 		})
+	}
+	return n.deliverEmails(ctx, job, cfg, q, all)
+}
+
+func (n *Notifications) deliverEmails(ctx context.Context, job *jobs.Job, cfg Settings, q *store.Queries, all []owedEmail) error {
+	if len(all) == 0 {
+		return nil
+	}
+	if err := q.Sending(ctx, store.SendingParams{Channel: "email", N: int32(len(all))}); err != nil {
+		return err
 	}
 	client, err := cfg.client()
 	if err != nil {

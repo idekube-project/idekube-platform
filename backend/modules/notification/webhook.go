@@ -236,7 +236,13 @@ var (
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 var (
-	shared       = netip.MustParsePrefix("100.64.0.0/10")
+	blockedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+	}
 	errNotPublic = errors.New("the webhook host is not a public address")
 )
 
@@ -252,8 +258,13 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || shared.Contains(ip) {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return errNotPublic
+	}
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(ip) {
+			return errNotPublic
+		}
 	}
 	return nil
 }
@@ -352,25 +363,34 @@ func (n *Notifications) target(ctx context.Context, q *store.Queries, row store.
 	return target{url: string(raw), format: w.Format, locale: row.Locale, client: peopleClient, user: &w}, nil
 }
 
-// hookAll owes what reached inboxes from source to the webhooks that hear
-// of it: the platform's of its kind, and those of the people it reached.
-func (n *Notifications) hookAll(ctx context.Context, tx *db.Tx, kind, source string, params []byte, title, body, link string) error {
+// hookPlatform queues a notification for every configured platform webhook
+// that subscribes to kind, returning whether at least one row was queued.
+func (n *Notifications) hookPlatform(ctx context.Context, tx *db.Tx, kind, source string, params []byte, title, body, link string) (bool, error) {
 	q := store.New(tx)
-	cfg := Section.Of(n.d.Settings)
 	owed := false
-	for _, w := range cfg.Webhooks {
+	for _, w := range Section.Of(n.d.Settings).Webhooks {
 		if !w.hears(kind) {
 			continue
 		}
 		if err := q.HookPlatform(ctx, store.HookPlatformParams{
 			Webhook: &w.Name, Kind: kind, Source: source, Locale: w.Locale, Params: params, Title: title, Body: body, Link: link,
 		}); err != nil {
-			return err
+			return false, err
 		}
 		owed = true
 	}
-	if cfg.UserWebhooks {
-		reached, err := q.HookInbox(ctx, source)
+	return owed, nil
+}
+
+// hookAll owes what reached inboxes from source to the webhooks that hear
+// of it: the platform's of its kind, and those of the people it reached.
+func (n *Notifications) hookAll(ctx context.Context, tx *db.Tx, kind, source string, params []byte, title, body, link string) error {
+	owed, err := n.hookPlatform(ctx, tx, kind, source, params, title, body, link)
+	if err != nil {
+		return err
+	}
+	if Section.Of(n.d.Settings).UserWebhooks {
+		reached, err := store.New(tx).HookInbox(ctx, source)
 		if err != nil {
 			return err
 		}
@@ -379,7 +399,7 @@ func (n *Notifications) hookAll(ctx context.Context, tx *db.Tx, kind, source str
 	if !owed {
 		return nil
 	}
-	_, err := n.d.Jobs.Enqueue(ctx, tx, hooker, nil, jobs.Options{Key: jobs.ScheduleKey(hooker)})
+	_, err = n.d.Jobs.Enqueue(ctx, tx, hooker, nil, jobs.Options{Key: jobs.ScheduleKey(hooker)})
 	return err
 }
 
@@ -395,9 +415,18 @@ func (n *Notifications) hook(ctx context.Context, job *jobs.Job) error {
 	if err != nil || left == 0 {
 		return err
 	}
-	due, err := q.DueHooks(ctx, int32(left))
-	if err != nil || len(due) == 0 {
+	rows, err := q.DueHooks(ctx, store.DueHooksParams{Known: n.knownKinds(), Lim: int32(left)})
+	if err != nil || len(rows) == 0 {
 		return err
+	}
+	due := make([]store.NotificationHooksDue, 0, len(rows))
+	for _, row := range rows {
+		if n.canRender(row.Kind, row.Title, row.Body) {
+			due = append(due, row)
+		}
+	}
+	if len(due) == 0 {
+		return nil
 	}
 	if err := q.Sending(ctx, store.SendingParams{Channel: "webhook", N: int32(len(due))}); err != nil {
 		return err

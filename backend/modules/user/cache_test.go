@@ -42,6 +42,8 @@ func (r *fakeRows) Scan(dest ...any) error {
 			*d = row[i].(uuid.UUID)
 		case *string:
 			*d = row[i].(string)
+		case *int64:
+			*d = row[i].(int64)
 		case **string:
 			*d = row[i].(*string)
 		case **bool:
@@ -91,7 +93,7 @@ func TestAuthCacheUserCoalescingCloningAndInvalidation(t *testing.T) {
 				<-release
 			}
 			return &fakeRows{rows: [][]any{{
-				userID, "alice", "active", new("custom"), new(false), []string{"user:read"},
+				userID, "alice", "active", int64(3), new("custom"), new(false), []string{"user:read"},
 			}}}, nil
 		},
 	}
@@ -167,11 +169,11 @@ func TestAuthCachePreventsStaleFillAcrossInvalidation(t *testing.T) {
 				close(inFlight)
 				<-release
 				return &fakeRows{rows: [][]any{{
-					userID, "alice", "active", new("old_role"), new(false), []string{"user:write"},
+					userID, "alice", "active", int64(1), new("old_role"), new(false), []string{"user:write"},
 				}}}, nil
 			}
 			return &fakeRows{rows: [][]any{{
-				userID, "alice", "active", new("new_role"), new(false), []string{"user:read"},
+				userID, "alice", "active", int64(2), new("new_role"), new(false), []string{"user:read"},
 			}}}, nil
 		},
 	}
@@ -277,7 +279,7 @@ func TestAuthCacheBoundsSize(t *testing.T) {
 	for i := range 50 {
 		id := uuid.New()
 		p := authz.NewPrincipal(id, fmt.Sprintf("u%d", i), []string{"user"}, nil)
-		cache.setUser(id, p, cache.currentEpoch())
+		cache.setUser(id, p, 1, cache.currentEpoch())
 		var digest [32]byte
 		digest[0] = byte(i)
 		cache.setToken(digest, cachedToken{

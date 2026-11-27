@@ -5,9 +5,11 @@
 package analysis
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,6 +24,8 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -37,8 +41,17 @@ const (
 	// How often what runs is sampled, which is also what a sample counts.
 	step = 5 * time.Minute
 	// The longest span asked for at once.
-	maxSpan  = 366 * 24 * time.Hour
-	pageRows = 2000
+	maxSpan    = 366 * 24 * time.Hour
+	pageRows   = 2000
+	pruneBatch = 5000
+
+	eventStream       = "analysis:events"
+	eventGroup        = "analysis"
+	eventStreamMaxLen = 100_000
+	eventBatchSize    = 200
+	eventFlushJob     = "analysis.flush"
+	eventFlushEvery   = 15 * time.Second
+	eventFlushArmTTL  = 5 * time.Second
 )
 
 //go:embed migrations/*.sql
@@ -68,13 +81,14 @@ func New(d *module.Deps, _ *modules.Platform) *module.Module {
 		Permissions: []authz.Permission{{Name: Read, Description: "See and export how people use the platform."}},
 		Grants:      map[string][]string{"admin": {Read}},
 		Handlers: []events.Handler{
-			{On: "auth.login", Run: a.heard("login")},
+			{On: "auth.login", Priority: jobs.PriorityLow, Run: a.heard("login")},
 			// Each start that ran, whoever asked for it, of its creator.
-			{On: "workspace.running", Run: a.heard("start")},
+			{On: "workspace.running", Priority: jobs.PriorityLow, Run: a.heard("start")},
 		},
 		Jobs: []jobs.Kind{
-			{Name: "analysis.sample", Every: step, Run: a.sample},
-			{Name: "analysis.prune", Every: 24 * time.Hour, Run: a.prune},
+			{Name: eventFlushJob, Every: eventFlushEvery, Priority: jobs.PriorityLow, Run: a.flush},
+			{Name: "analysis.sample", Every: step, Priority: jobs.PriorityLow, Run: a.sample},
+			{Name: "analysis.prune", Every: 24 * time.Hour, Priority: jobs.PriorityLow, Run: a.prune},
 		},
 		Routes: a.routes,
 	}
@@ -84,15 +98,158 @@ func date(t time.Time) pgtype.Date {
 	return pgtype.Date{Time: t.UTC().Truncate(24 * time.Hour), Valid: true}
 }
 
-// heard keeps an event of a kind, once.
+func (a *Analysis) consumerName() string {
+	if a.d != nil && a.d.Config.Replica != "" {
+		return a.d.Config.Replica
+	}
+	return "analysis"
+}
+
+func (a *Analysis) flushArmedKey() string {
+	return a.d.Bus.Key("analysis", "flush", "armed")
+}
+
+// heard buffers an analysis event into the bounded Valkey Stream so bursts
+// coalesce into bulk SQL upserts; falls back to direct PostgreSQL writes when
+// Valkey is unavailable.
 func (a *Analysis) heard(kind string) func(context.Context, events.Event) error {
 	return func(ctx context.Context, e events.Event) error {
 		user := e.Actor
 		if creator, err := uuid.Parse(fmt.Sprint(e.Detail["creator"])); err == nil {
 			user = &creator
 		}
+		if err := a.pushStream(ctx, e.ID, date(e.At), user, kind); err == nil {
+			a.armFlush(ctx)
+			return nil
+		} else if !errors.Is(err, bus.ErrUnavailable) {
+			slog.WarnContext(ctx, "analysis stream add failed; writing directly", "logger", Name, "error", err)
+		}
 		return store.New(a.d.Pool).Event(ctx, store.EventParams{ID: e.ID, Day: date(e.At), UserID: user, Kind: kind})
 	}
+}
+
+func (a *Analysis) pushStream(ctx context.Context, id string, dayVal pgtype.Date, user *uuid.UUID, kind string) error {
+	if a.d == nil || a.d.Bus == nil {
+		return bus.ErrUnavailable
+	}
+	userStr := ""
+	if user != nil {
+		userStr = user.String()
+	}
+	_, err := a.d.Bus.StreamAdd(ctx, eventStream, eventStreamMaxLen, map[string]string{
+		"id":      id,
+		"day":     day(dayVal),
+		"user_id": userStr,
+		"kind":    kind,
+	})
+	return err
+}
+
+// armFlush enqueues a single deduplicated analysis.flush job for the first
+// event in a short window so micro-batches drain promptly without writing a
+// PostgreSQL job row per event.
+func (a *Analysis) armFlush(ctx context.Context) {
+	if a.d == nil || a.d.Bus == nil || a.d.Bus.Client == nil || a.d.Jobs == nil || a.d.Pool == nil {
+		return
+	}
+	c := a.d.Bus.Client
+	if err := c.Do(ctx, c.B().Set().Key(a.flushArmedKey()).Value("1").Nx().Ex(eventFlushArmTTL).Build()).Error(); err != nil {
+		return
+	}
+	_ = db.In(ctx, a.d.Pool, func(tx *db.Tx) error {
+		_, err := a.d.Jobs.Enqueue(ctx, tx, eventFlushJob, nil, jobs.Options{Key: jobs.ScheduleKey(eventFlushJob)})
+		return err
+	})
+}
+
+// flush drains buffered analysis events from the Valkey Stream in bounded
+// micro-batches into bulk PostgreSQL upserts.
+func (a *Analysis) flush(ctx context.Context, job *jobs.Job) error {
+	if a.d == nil || a.d.Bus == nil {
+		job.Result = map[string]int{"flushed": 0}
+		return nil
+	}
+	if err := a.d.Bus.StreamGroupCreate(ctx, eventStream, eventGroup, "0"); err != nil {
+		if errors.Is(err, bus.ErrUnavailable) {
+			job.Result = map[string]int{"flushed": 0}
+			return nil
+		}
+		return err
+	}
+	consumer := a.consumerName()
+	flushed := 0
+	// First finish any unacknowledged entries left by an earlier crashed attempt
+	// on this consumer, then drain new entries until the stream is caught up.
+	for _, streamID := range []string{"0", ">"} {
+		for {
+			entries, err := a.d.Bus.StreamReadGroup(ctx, eventStream, eventGroup, consumer, streamID, eventBatchSize, 0)
+			if bus.IsNoGroup(err) {
+				if err := a.d.Bus.StreamGroupCreate(ctx, eventStream, eventGroup, "0"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if len(entries) == 0 {
+				break
+			}
+			if err := a.persistEntries(ctx, entries); err != nil {
+				return err
+			}
+			ackIDs := make([]string, len(entries))
+			for i, e := range entries {
+				ackIDs[i] = e.ID
+			}
+			if _, err := a.d.Bus.StreamAck(ctx, eventStream, eventGroup, ackIDs...); err != nil {
+				return err
+			}
+			flushed += len(entries)
+			if len(entries) < eventBatchSize {
+				break
+			}
+		}
+	}
+	if a.d.Bus.Client != nil {
+		_ = a.d.Bus.Client.Do(ctx, a.d.Bus.Client.B().Del().Key(a.flushArmedKey()).Build()).Error()
+	}
+	job.Result = map[string]int{"flushed": flushed}
+	return nil
+}
+
+func (a *Analysis) persistEntries(ctx context.Context, entries []bus.StreamEntry) error {
+	ids := make([]string, 0, len(entries))
+	days := make([]pgtype.Date, 0, len(entries))
+	userIDs := make([]string, 0, len(entries))
+	kinds := make([]string, 0, len(entries))
+	for _, e := range entries {
+		id := e.Values["id"]
+		kind := e.Values["kind"]
+		parsedDay, err := time.Parse(time.DateOnly, e.Values["day"])
+		if id == "" || kind == "" || err != nil {
+			continue
+		}
+		uid := e.Values["user_id"]
+		if uid != "" {
+			if _, err := uuid.Parse(uid); err != nil {
+				uid = ""
+			}
+		}
+		ids = append(ids, id)
+		days = append(days, date(parsedDay))
+		userIDs = append(userIDs, uid)
+		kinds = append(kinds, kind)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return store.New(a.d.Pool).EventBatch(ctx, store.EventBatchParams{
+		Ids:     ids,
+		Days:    days,
+		UserIds: userIDs,
+		Kinds:   kinds,
+	})
 }
 
 // sample adds the minutes of a step to every workspace that runs, once per
@@ -108,10 +265,32 @@ func (a *Analysis) sample(ctx context.Context, job *jobs.Job) error {
 }
 
 func (a *Analysis) prune(ctx context.Context, job *jobs.Job) error {
-	days := Section.Of(a.d.Settings).RetentionDays
-	deleted, err := store.New(a.d.Pool).Prune(ctx, date(time.Now().AddDate(0, 0, -days)))
-	job.Result = map[string]int64{"deleted": deleted}
-	return err
+	before := date(time.Now().AddDate(0, 0, -Section.Of(a.d.Settings).RetentionDays))
+	q := store.New(a.d.Pool)
+	var total int64
+	pruneLoop := func(fn func() (int64, error)) error {
+		for {
+			n, err := fn()
+			total += n
+			job.Result = map[string]int64{"deleted": total}
+			if err != nil || n < pruneBatch {
+				return err
+			}
+		}
+	}
+	if err := pruneLoop(func() (int64, error) {
+		return q.PruneEvents(ctx, store.PruneEventsParams{Before: before, Batch: pruneBatch})
+	}); err != nil {
+		return err
+	}
+	if err := pruneLoop(func() (int64, error) {
+		return q.PruneSamples(ctx, store.PruneSamplesParams{Before: before, Batch: pruneBatch})
+	}); err != nil {
+		return err
+	}
+	return pruneLoop(func() (int64, error) {
+		return q.PruneMinutes(ctx, store.PruneMinutesParams{Before: before, Batch: pruneBatch})
+	})
 }
 
 // Span is the days asked about, both included.
@@ -235,9 +414,10 @@ func (a *Analysis) routes(r *api.API) {
 				hctx.SetHeader("Content-Disposition", fmt.Sprintf(`attachment; filename="usage-%s-%s.csv"`, day(since), day(until)))
 				w := csv.NewWriter(hctx.BodyWriter())
 				_ = w.Write([]string{"day", "person", "logins", "starts", "workspaces", "running_minutes", "active_minutes"})
+				pool := cmp.Or(r.ReadPool(), a.d.Pool)
 				params := store.PerPersonParams{Since: since, Until: until, Lim: pageRows, AfterDay: date(time.Time{})}
 				for {
-					rows, err := store.New(a.d.Pool).PerPerson(hctx.Context(), params)
+					rows, err := store.New(pool).PerPerson(hctx.Context(), params)
 					if err != nil {
 						// The status is sent: cut the stream so the client sees it incomplete.
 						slog.ErrorContext(hctx.Context(), "analysis export failed", "logger", Name, "error", err)

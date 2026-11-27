@@ -93,6 +93,31 @@ func (q *Queries) LastScheduledRun(ctx context.Context) (time.Time, error) {
 	return column_1, err
 }
 
+const listActiveRunNames = `-- name: ListActiveRunNames :many
+SELECT name FROM backup_runs WHERE status IN ('running', 'done') AND name <> ''
+`
+
+// Object keys referenced by running or completed backups that must not be swept.
+func (q *Queries) ListActiveRunNames(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listActiveRunNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDoneRuns = `-- name: ListDoneRuns :many
 SELECT id, name, status, started_at, finished_at, bytes, tables, error, actor_name FROM backup_runs WHERE status = 'done' ORDER BY started_at DESC, id DESC
 `
@@ -121,6 +146,31 @@ func (q *Queries) ListDoneRuns(ctx context.Context) ([]BackupRun, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrphanCandidateNames = `-- name: ListOrphanCandidateNames :many
+SELECT name FROM backup_runs WHERE status IN ('failed', 'pruned') AND name <> ''
+`
+
+// Object keys left on failed or pruned runs so orphan sweep can remove them immediately.
+func (q *Queries) ListOrphanCandidateNames(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOrphanCandidateNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -167,12 +217,41 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]BackupRun
 	return items, nil
 }
 
+const pruneOldRuns = `-- name: PruneOldRuns :execrows
+DELETE FROM backup_runs
+WHERE status IN ('pruned', 'failed') AND started_at < now() - make_interval(days => $1::int)
+`
+
+// Removes old pruned/failed run history rows so backup_runs stays bounded.
+func (q *Queries) PruneOldRuns(ctx context.Context, days int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneOldRuns, days)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pruned = `-- name: Pruned :exec
 UPDATE backup_runs SET status = 'pruned' WHERE id = $1
 `
 
 func (q *Queries) Pruned(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, pruned, id)
+	return err
+}
+
+const setRunName = `-- name: SetRunName :exec
+UPDATE backup_runs SET name = $2 WHERE id = $1
+`
+
+type SetRunNameParams struct {
+	ID   int64
+	Name string
+}
+
+// Persists the target object key before S3 upload begins so crashes cannot orphan objects.
+func (q *Queries) SetRunName(ctx context.Context, arg SetRunNameParams) error {
+	_, err := q.db.Exec(ctx, setRunName, arg.ID, arg.Name)
 	return err
 }
 

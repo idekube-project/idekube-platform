@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
@@ -31,10 +32,9 @@ import (
 // of an account is the version going up, in PostgreSQL, and removing them
 // from Valkey only tidies up.
 //
-// A rotated token is not deleted but marked, and lives on for a minute:
-// asked again, it gives the same successor, which is derived from it with
-// the server's key. A client that lost the answer to a reload or to the
-// network is then still signed in, and nothing secret is stored for it.
+// A rotated token is not deleted but marked, and lives on for a minute with
+// its sealed successor: asked again, it gives the same successor even across
+// secret-key rotation, so a client that lost the answer stays signed in.
 
 type Session struct {
 	ID        string    `json:"id"`
@@ -48,8 +48,10 @@ type Session struct {
 
 type stored struct {
 	Session
-	Refresh string `json:"refresh"`
-	Version int64  `json:"version"`
+	Refresh   string `json:"refresh"`
+	Version   int64  `json:"version"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+	SeenUnix  int64  `json:"seen_unix,omitempty"`
 	// Who acts as the account in the session, and until when it lasts,
 	// whatever the refresh tokens' lifetime.
 	Impersonator *security.Actor `json:"impersonator,omitempty"`
@@ -59,9 +61,60 @@ type grant struct {
 	User    string `json:"user"`
 	Session string `json:"session"`
 	Rotated bool   `json:"rotated,omitempty"`
+	// Base64url AES-GCM sealed successor token kept only for rotationGrace.
+	Next string `json:"next,omitempty"`
 }
 
-const rotationGrace = time.Minute
+const (
+	rotationGrace      = time.Minute
+	maxSessionsPerUser = 50
+)
+
+// storeSession saves a new refresh grant and session entry, prunes expired
+// hash entries, enforces maxSessionsPerUser by evicting the least recently
+// seen sessions, and returns the evicted refresh token digests for cleanup.
+//
+// KEYS: refresh key, user's sessions hash.
+// ARGV: grant JSON, ttl seconds, session ID, meta JSON, now unix, max sessions.
+var storeSession = valkey.NewLuaScript(`
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+local now = tonumber(ARGV[5])
+local cap = tonumber(ARGV[6])
+local ttl = tonumber(ARGV[2])
+local all = redis.call('HGETALL', KEYS[2])
+local live = {}
+local evicted = {}
+for i = 1, #all, 2 do
+  local sid = all[i]
+  local ok, item = pcall(cjson.decode, all[i + 1])
+  if sid ~= ARGV[3] then
+    if not ok or (item.expires_at and tonumber(item.expires_at) <= now) then
+      redis.call('HDEL', KEYS[2], sid)
+      if ok and item.refresh and item.refresh ~= '' then
+        table.insert(evicted, item.refresh)
+      end
+    else
+      local seen = tonumber(item.seen_unix) or 0
+      table.insert(live, {sid = sid, seen = seen, refresh = item.refresh or ''})
+    end
+  end
+end
+if #live + 1 > cap then
+  table.sort(live, function(a, b) return a.seen < b.seen end)
+  local drop = (#live + 1) - cap
+  for i = 1, drop do
+    redis.call('HDEL', KEYS[2], live[i].sid)
+    if live[i].refresh ~= '' then
+      table.insert(evicted, live[i].refresh)
+    end
+  end
+end
+if redis.call('TTL', KEYS[2]) < ttl then
+  redis.call('EXPIRE', KEYS[2], ttl)
+end
+return evicted
+`)
 
 // rotate replaces a refresh token by its successor, once: a token already
 // rotated changes nothing. It answers the token's grant, or nothing when the
@@ -69,7 +122,8 @@ const rotationGrace = time.Minute
 //
 // KEYS: the token's grant, its successor's, the user's sessions.
 // ARGV: grace and lifetime in seconds, the successor's digest, the client's
-// address, user agent and time.
+// address, user agent, RFC3339 time, sealed successor token, now unix, and
+// expires_at unix.
 var rotate = valkey.NewLuaScript(`
 local raw = redis.call('GET', KEYS[1])
 if not raw then return false end
@@ -79,10 +133,24 @@ if not stored then return false end
 if not grant.rotated then
   redis.call('SET', KEYS[2], raw, 'EX', ARGV[2])
   grant.rotated = true
+  grant.next = ARGV[7]
   redis.call('SET', KEYS[1], cjson.encode(grant), 'EX', ARGV[1])
   local meta = cjson.decode(stored)
   meta.refresh, meta.ip, meta.user_agent, meta.seen_at = ARGV[3], ARGV[4], ARGV[5], ARGV[6]
+  meta.seen_unix = tonumber(ARGV[8])
+  meta.expires_at = tonumber(ARGV[9])
   redis.call('HSET', KEYS[3], grant.session, cjson.encode(meta))
+  local now = tonumber(ARGV[8])
+  local all = redis.call('HGETALL', KEYS[3])
+  for i = 1, #all, 2 do
+    local sid = all[i]
+    if sid ~= grant.session then
+      local ok, item = pcall(cjson.decode, all[i + 1])
+      if not ok or (item.expires_at and tonumber(item.expires_at) <= now) then
+        redis.call('HDEL', KEYS[3], sid)
+      end
+    end
+  end
   if redis.call('TTL', KEYS[3]) < tonumber(ARGV[2]) then
     redis.call('EXPIRE', KEYS[3], ARGV[2])
   end
@@ -130,25 +198,52 @@ func (s *Sessions) Impersonate(ctx context.Context, user uuid.UUID, version int6
 }
 
 func (s *Sessions) store(ctx context.Context, user uuid.UUID, meta stored, ttl time.Duration) (string, string, error) {
-	meta.SeenAt, meta.IP, meta.UserAgent = time.Now().UTC(), api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256)
+	now := time.Now().UTC()
+	seconds := max(int64(1), int64(ttl.Seconds()))
+	meta.SeenAt, meta.IP, meta.UserAgent = now, api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256)
+	meta.SeenUnix = now.Unix()
+	meta.ExpiresAt = now.Unix() + seconds
 	token := security.Token(32)
 	meta.Refresh = hex.EncodeToString(security.Digest(token))
 	value, _ := json.Marshal(grant{User: user.String(), Session: meta.ID})
 	raw, _ := json.Marshal(meta)
-	c := s.client
-	seconds := int64(ttl.Seconds())
-	// The account's sessions live as long as the longest of them.
-	for _, err := range c.DoMulti(ctx,
-		c.B().Set().Key(s.refreshKey(meta.Refresh)).Value(string(value)).ExSeconds(seconds).Build(),
-		c.B().Hset().Key(s.sessionsKey(user)).FieldValue().FieldValue(meta.ID, string(raw)).Build(),
-		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Nx().Build(),
-		c.B().Expire().Key(s.sessionsKey(user)).Seconds(seconds).Gt().Build(),
-	) {
-		if err.Error() != nil {
-			return "", "", err.Error()
+	evicted, err := storeSession.Exec(ctx, s.client,
+		[]string{s.refreshKey(meta.Refresh), s.sessionsKey(user)},
+		[]string{
+			string(value), strconv.FormatInt(seconds, 10), meta.ID, string(raw),
+			strconv.FormatInt(now.Unix(), 10), strconv.Itoa(maxSessionsPerUser),
+		},
+	).AsStrSlice()
+	if err != nil {
+		return "", "", err
+	}
+	if len(evicted) > 0 {
+		keys := make([]string, len(evicted))
+		for i, digest := range evicted {
+			keys[i] = s.refreshKey(digest)
+		}
+		if err := s.client.Do(ctx, s.client.B().Del().Key(keys...).Build()).Error(); err != nil {
+			return "", "", err
 		}
 	}
 	return token, meta.ID, nil
+}
+
+// Active reports whether sessionID currently belongs to a live, non-expired
+// session of userID.
+func (s *Sessions) Active(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
+	if sessionID == "" {
+		return false, nil
+	}
+	meta, err := s.get(ctx, userID, sessionID)
+	if err != nil || meta == nil {
+		return false, err
+	}
+	if meta.ExpiresAt > 0 && time.Now().Unix() >= meta.ExpiresAt {
+		return false, nil
+	}
+	alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
+	return alive > 0, err
 }
 
 // Lookup finds the session of a refresh token, rotated or not.
@@ -190,19 +285,38 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 			return Rotated{}, false, nil
 		}
 	}
+	now := time.Now().UTC()
+	seconds := max(int64(1), int64(ttl.Seconds()))
 	next := s.signer.Derive("refresh", token)
 	digest := hex.EncodeToString(security.Digest(next))
-	err = rotate.Exec(ctx, s.client,
+	nextSealed := base64.RawURLEncoding.EncodeToString(s.signer.Seal([]byte(next)))
+	raw, err := rotate.Exec(ctx, s.client,
 		[]string{s.refreshKey(hex.EncodeToString(security.Digest(token))), s.refreshKey(digest), s.sessionsKey(g.user)},
 		[]string{
-			strconv.Itoa(int(rotationGrace.Seconds())), strconv.Itoa(int(ttl.Seconds())), digest,
-			api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256), time.Now().UTC().Format(time.RFC3339Nano),
-		}).Error()
+			strconv.Itoa(int(rotationGrace.Seconds())), strconv.FormatInt(seconds, 10), digest,
+			api.ClientIP(ctx), text.Clip(api.UserAgent(ctx), 256), now.Format(time.RFC3339Nano),
+			nextSealed, strconv.FormatInt(now.Unix(), 10), strconv.FormatInt(now.Unix()+seconds, 10),
+		}).ToString()
 	if valkey.IsValkeyNil(err) {
 		return Rotated{}, false, nil
 	}
 	if err != nil {
 		return Rotated{}, false, err
+	}
+	var returned grant
+	if err := json.Unmarshal([]byte(raw), &returned); err != nil {
+		return Rotated{}, false, err
+	}
+	if returned.Rotated && returned.Next != "" {
+		sealed, err := base64.RawURLEncoding.DecodeString(returned.Next)
+		if err != nil {
+			return Rotated{}, false, err
+		}
+		opened, err := s.signer.Open(sealed)
+		if err != nil {
+			return Rotated{}, false, err
+		}
+		next = string(opened)
 	}
 	return Rotated{User: g.user, Session: g.Session, Refresh: next, Version: meta.Version, Impersonator: meta.Impersonator}, true, nil
 }
@@ -270,24 +384,43 @@ func (s *Sessions) List(ctx context.Context, user uuid.UUID, current string) ([]
 	if err != nil {
 		return nil, err
 	}
-	out := []Session{}
+	if len(all) == 0 {
+		return []Session{}, nil
+	}
+	type item struct {
+		id   string
+		meta stored
+	}
+	items := make([]item, 0, len(all))
+	cmds := make([]valkey.Completed, 0, len(all))
 	for id, raw := range all {
 		var meta stored
 		if err := json.Unmarshal([]byte(raw), &meta); err != nil {
 			return nil, err
 		}
-		alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
+		items = append(items, item{id: id, meta: meta})
+		cmds = append(cmds, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build())
+	}
+	results := s.client.DoMulti(ctx, cmds...)
+	out := make([]Session, 0, len(items))
+	var dead []string
+	for i, res := range results {
+		alive, err := res.AsInt64()
 		if err != nil {
 			return nil, err
 		}
 		if alive == 0 {
-			if err := s.client.Do(ctx, s.client.B().Hdel().Key(s.sessionsKey(user)).Field(id).Build()).Error(); err != nil {
-				return nil, err
-			}
+			dead = append(dead, items[i].id)
 			continue
 		}
-		meta.Current = id == current
+		meta := items[i].meta
+		meta.Current = items[i].id == current
 		out = append(out, meta.Session)
+	}
+	if len(dead) > 0 {
+		if err := s.client.Do(ctx, s.client.B().Hdel().Key(s.sessionsKey(user)).Field(dead...).Build()).Error(); err != nil {
+			return nil, err
+		}
 	}
 	slices.SortFunc(out, func(a, b Session) int { return b.SeenAt.Compare(a.SeenAt) })
 	return out, nil
@@ -313,16 +446,34 @@ func (s *Sessions) Revoke(ctx context.Context, user uuid.UUID, session string) (
 
 // RevokeAll ends every session of a user but keep, e.g. after a password change.
 func (s *Sessions) RevokeAll(ctx context.Context, user uuid.UUID, keep string) error {
-	ids, err := s.client.Do(ctx, s.client.B().Hkeys().Key(s.sessionsKey(user)).Build()).AsStrSlice()
-	if err != nil {
+	all, err := s.client.Do(ctx, s.client.B().Hgetall().Key(s.sessionsKey(user)).Build()).AsStrMap()
+	if err != nil || len(all) == 0 {
 		return err
 	}
-	for _, id := range ids {
+	delRefresh := make([]string, 0, len(all))
+	delFields := make([]string, 0, len(all))
+	for id, raw := range all {
 		if id == keep {
 			continue
 		}
-		if _, err := s.Revoke(ctx, user, id); err != nil {
-			return err
+		delFields = append(delFields, id)
+		var meta stored
+		if err := json.Unmarshal([]byte(raw), &meta); err == nil && meta.Refresh != "" {
+			delRefresh = append(delRefresh, s.refreshKey(meta.Refresh))
+		}
+	}
+	if len(delFields) == 0 {
+		return nil
+	}
+	c := s.client
+	cmds := make([]valkey.Completed, 0, 2)
+	if len(delRefresh) > 0 {
+		cmds = append(cmds, c.B().Del().Key(delRefresh...).Build())
+	}
+	cmds = append(cmds, c.B().Hdel().Key(s.sessionsKey(user)).Field(delFields...).Build())
+	for _, r := range c.DoMulti(ctx, cmds...) {
+		if r.Error() != nil {
+			return r.Error()
 		}
 	}
 	return nil

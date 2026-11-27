@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -175,12 +179,22 @@ func (c *Canvas) platformRoutes(a *api.API) {
 			PlatformID uuid.UUID `path:"platform_id"`
 		},
 		) (*struct{}, error) {
-			n, err := store.New(r.Tx).DeletePlatform(ctx, in.PlatformID)
+			q := store.New(r.Tx)
+			activityIDs, err := q.ListPlatformActivityIDs(ctx, in.PlatformID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := q.DeletePlatform(ctx, in.PlatformID)
 			if err == nil && n == 0 {
 				err = apierr.NotFound("not_found", "no such platform")
 			}
 			if err != nil {
 				return nil, err
+			}
+			if len(activityIDs) > 0 {
+				if _, err := c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.cleanup_platform", platformCleanup{Activities: activityIDs}, jobs.Options{}); err != nil {
+					return nil, err
+				}
 			}
 			c.platformsChanged(r.Tx)
 			return nil, c.d.Audit.Record(ctx, r.Tx, r.Actor, "canvas.unregister", in.PlatformID.String(), nil)
@@ -224,19 +238,81 @@ type openidConfiguration struct {
 	} `json:"https://purl.imsglobal.org/spec/lti-platform-configuration"`
 }
 
+var (
+	blockedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+	}
+	errNotPublic = errors.New("the LMS address is not a public address")
+	// Dynamic registration fetches user-supplied URLs, so block private/internal
+	// addresses and redirects.
+	registerClient = &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: noRedirect,
+		Transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}).DialContext,
+			MaxIdleConns:        20,
+			MaxIdleConnsPerHost: 5,
+			IdleConnTimeout:     60 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+	}
+)
+
+func publicOnly(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return err
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return errNotPublic
+	}
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(ip) {
+			return errNotPublic
+		}
+	}
+	return nil
+}
+
+func validHTTPURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, errors.New("not an http(s) URL")
+	}
+	return u, nil
+}
+
 func (c *Canvas) registered(ctx context.Context, link, configuration, token string) error {
-	client := c.d.Bus.Client
-	by, err := client.Do(ctx, client.B().Get().Key(c.registrationKey(link)).Build()).ToString()
-	if err != nil || link == "" {
+	valkeyClient := c.d.Bus.Client
+	if link == "" {
 		return errors.New("the registration link expired or was used; make another one")
 	}
-	where, err := url.Parse(configuration)
-	if err != nil || where.Scheme != "https" && where.Scheme != "http" {
+	by, err := valkeyClient.Do(ctx, valkeyClient.B().Getdel().Key(c.registrationKey(link)).Build()).ToString()
+	if err != nil {
+		return errors.New("the registration link expired or was used; make another one")
+	}
+	where, err := validHTTPURL(configuration)
+	if err != nil {
 		return errors.New("the LMS gave no configuration to read")
 	}
 	var config openidConfiguration
 	if err := exchange(ctx, http.MethodGet, configuration, token, nil, &config); err != nil {
 		return fmt.Errorf("reading the configuration of the LMS: %w", err)
+	}
+	for _, raw := range []string{config.RegistrationEndpoint, config.AuthorizationEndpoint, config.TokenEndpoint, config.JWKSURI} {
+		if _, err := validHTTPURL(raw); err != nil {
+			return errors.New("the LMS configuration has invalid endpoints")
+		}
 	}
 	login, launch, jwks := c.endpoints()
 	tool := map[string]any{
@@ -280,9 +356,6 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 		if err != nil {
 			return err
 		}
-		if err := client.Do(ctx, client.B().Del().Key(c.registrationKey(link)).Build()).Error(); err != nil {
-			return err
-		}
 		c.platformsChanged(tx)
 		admin, _ := uuid.Parse(by)
 		return c.d.Audit.Record(ctx, tx, nil, "canvas.register", row.ID.String(),
@@ -302,7 +375,7 @@ func exchange(ctx context.Context, method, address, token string, body, into any
 	}
 	request, err := http.NewRequestWithContext(ctx, method, address, payload)
 	if err != nil {
-		return err
+		return errors.New("invalid LMS endpoint")
 	}
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -311,17 +384,25 @@ func exchange(ctx context.Context, method, address, token string, body, into any
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := client.Do(request)
+	response, err := registerClient.Do(request)
 	if err != nil {
-		return err
+		if errors.Is(err, errNotPublic) {
+			return errNotPublic
+		}
+		logging.For("canvas").WarnContext(ctx, "LMS registration request failed", "method", method, "error", err)
+		return errors.New("could not reach the LMS")
 	}
 	defer func() { _ = response.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if err != nil {
-		return err
+		return errors.New("could not read the LMS response")
 	}
 	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("%s answered %s: %.300s", address, response.Status, raw)
+		logging.For("canvas").WarnContext(ctx, "LMS registration endpoint returned error", "method", method, "status", response.Status)
+		return errors.New("the LMS rejected the registration request")
 	}
-	return json.Unmarshal(raw, into)
+	if err := json.Unmarshal(raw, into); err != nil {
+		return errors.New("the LMS returned an invalid response")
+	}
+	return nil
 }

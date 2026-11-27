@@ -127,7 +127,7 @@ ORDER BY r.name;
 
 -- name: Bearer :many
 -- An account with the roles it holds, as APITokenOwner.
-SELECT u.id, u.username, u.status, r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.status, u.credentials_version, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name;
@@ -182,6 +182,9 @@ RETURNING avatar_version;
 
 -- name: SetTOTP :exec
 UPDATE users SET totp_secret = $2 WHERE id = $1;
+
+-- name: ListUsersWithTOTP :many
+SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL ORDER BY id;
 
 -- name: ReplaceRecoveryCodes :exec
 WITH cleared AS (DELETE FROM recovery_codes WHERE recovery_codes.user_id = @user_id)

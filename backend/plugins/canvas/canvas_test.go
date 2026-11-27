@@ -364,6 +364,7 @@ func setupTestInfra(t *testing.T, maxConns int) testInfra {
 		"migrations/00002_people.sql",
 		"migrations/00003_enrollments.sql",
 		"migrations/00004_course_teams.sql",
+		"migrations/00005_fk_indexes.sql",
 	} {
 		raw, err := migrations.ReadFile(name)
 		if err != nil {

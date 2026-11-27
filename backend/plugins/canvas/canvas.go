@@ -85,11 +85,86 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Routes:      c.routes,
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: Manage, Description: "Register the platform with LMS installations and configure them."}},
-		Grants:      map[string][]string{"admin": {Manage}},
-		Setup:       c.setup,
-		Stop:        func(context.Context) { stop() },
-		Jobs:        []jobs.Kind{{Name: "canvas.snapshot", Run: c.snapshot, Timeout: 30 * time.Minute}},
+		DomainScopes: []authz.DomainScope{
+			{Name: "canvas:read", Description: "Read your LMS launches, connections, and course activities."},
+			{Name: "canvas:write", Description: "Manage your LMS connections, course teams, and activity workspaces."},
+		},
+		Grants: map[string][]string{"admin": {Manage}},
+		Setup:  c.setup,
+		Stop:   func(context.Context) { stop() },
+		Jobs: []jobs.Kind{
+			{Name: "canvas.snapshot", Run: c.snapshot, Timeout: 30 * time.Minute},
+			{Name: "canvas.cleanup_platform", Priority: jobs.PriorityLow, Run: c.cleanupPlatform},
+			{Name: "canvas.gc", Every: 6 * time.Hour, Priority: jobs.PriorityLow, Run: c.gcBundles},
+		},
+		Reseal: c.reseal,
 	}
+}
+
+func (c *Canvas) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	count := 0
+	keys, err := q.ListKeys(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, k := range keys {
+		sealed, changed, err := c.d.Signer.Reseal(k.PrivateKey)
+		if err != nil {
+			return count, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdateKeyPrivateKey(ctx, store.UpdateKeyPrivateKeyParams{Kid: k.Kid, PrivateKey: sealed}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	platforms, err := q.ListPlatformsForReseal(ctx)
+	if err != nil {
+		return count, err
+	}
+	for _, p := range platforms {
+		sealed, changed, err := c.d.Signer.Reseal(p.APIClientSecret)
+		if err != nil {
+			return count, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdatePlatformSecret(ctx, store.UpdatePlatformSecretParams{ID: p.ID, APIClientSecret: sealed}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	tokens, err := q.ListTokensForReseal(ctx)
+	if err != nil {
+		return count, err
+	}
+	for _, tok := range tokens {
+		access, changedA, err := c.d.Signer.Reseal(tok.AccessToken)
+		if err != nil {
+			return count, err
+		}
+		refresh := tok.RefreshToken
+		changedR := false
+		if len(tok.RefreshToken) > 0 {
+			if refresh, changedR, err = c.d.Signer.Reseal(tok.RefreshToken); err != nil {
+				return count, err
+			}
+		}
+		if !changedA && !changedR {
+			continue
+		}
+		if err := q.UpdateTokenSealed(ctx, store.UpdateTokenSealedParams{
+			UserID: tok.UserID, PlatformID: tok.PlatformID, AccessToken: access, RefreshToken: refresh,
+		}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }
 
 // setup makes the key the platform signs with, the first time.
@@ -252,4 +327,11 @@ func (c *Canvas) retainVerifiers(active map[string]struct{}) {
 	}
 }
 
-var client = &http.Client{Timeout: 30 * time.Second}
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+var (
+	// API and OAuth requests never follow redirects so bearer tokens cannot be
+	// redirected to another host.
+	client         = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect}
+	downloadClient = &http.Client{Timeout: 30 * time.Second}
+)

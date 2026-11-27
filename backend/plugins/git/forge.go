@@ -332,7 +332,12 @@ func revokeToken(ctx context.Context, p Provider, accessToken, refreshToken stri
 	}
 }
 
-var client = &http.Client{Timeout: 15 * time.Second}
+var client = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // ask calls a provider's API with a token and reads its answer.
 func ask(ctx context.Context, address, token string) ([]byte, error) {

@@ -8,7 +8,10 @@ import (
 	"embed"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -25,9 +28,14 @@ import (
 const (
 	Name = "notification"
 	Send = "notification:send"
-	// The job that sends the emails owed; enqueued under its schedule's key
-	// whenever some are, so that they leave within seconds.
+	// Transactional emails (password resets, invitations, single-user notices).
 	sender = "notification.email"
+	// Bulk announcement emails, separated so blasts cannot starve transactional mail.
+	bulkSender = "notification.email_bulk"
+	// Background fan-out for announcements.
+	announcer     = "notification.announce"
+	announceBatch = 1000
+	pruneBatch    = 5000
 )
 
 //go:embed migrations/*.sql
@@ -97,11 +105,48 @@ func New(d *module.Deps) *module.Module {
 		Permissions: []authz.Permission{{Name: Send, Description: "Make announcements and send test emails."}},
 		Grants:      map[string][]string{"admin": {Send}, "operator": {Send}, "hr": {Send}},
 		Jobs: []jobs.Kind{
-			{Name: sender, Every: time.Minute, Run: n.send},
+			{Name: sender, Every: time.Minute, Priority: jobs.PriorityHigh, Run: n.send},
+			{Name: bulkSender, Every: time.Minute, Priority: jobs.PriorityLow, Run: n.sendBulk},
+			{Name: announcer, Priority: jobs.PriorityLow, Timeout: 30 * time.Minute, Run: n.fanOutAnnouncement},
 			{Name: hooker, Every: time.Minute, Run: n.hook},
-			{Name: "notification.prune", Every: 24 * time.Hour, Run: n.prune},
+			{Name: "notification.prune", Every: 24 * time.Hour, Priority: jobs.PriorityLow, Run: n.prune},
 		},
+		Reseal: n.reseal,
 	}
+}
+
+// isPrivateNotice reports whether a notice carries a direct-address or
+// secret-link payload (such as password resets or team invitations) that must
+// never be broadcast to webhooks.
+func isPrivateNotice(kind string, to []uuid.UUID, told notice.Notice) bool {
+	if kind == "auth.password_reset" || kind == "team.invited" {
+		return true
+	}
+	if len(told.Addresses) > 0 && len(to) == 0 {
+		return true
+	}
+	return strings.Contains(told.Link, "#")
+}
+
+// knownKinds lists the notice kinds registered on this replica so older
+// replicas during a rolling upgrade skip future kinds they cannot render.
+func (n *Notifications) knownKinds() []string {
+	kinds := n.d.Notices.Kinds()
+	out := make([]string, len(kinds))
+	for i, k := range kinds {
+		out[i] = k.Name
+	}
+	return out
+}
+
+// canRender reports whether this replica has text or a registered notice kind
+// for a queued row; rows with neither belong to a newer release's kind.
+func (n *Notifications) canRender(kind, title, body string) bool {
+	if title != "" || body != "" {
+		return true
+	}
+	_, ok := n.d.Notices.Kind(kind)
+	return ok
 }
 
 // deliver tells people of an event by a notice of a kind, once per event,
@@ -124,26 +169,34 @@ func (n *Notifications) deliver(ctx context.Context, k notice.Kind, e events.Eve
 				}
 			}
 		}
+		private := isPrivateNotice(k.Name, to, told)
 		if len(to) == 0 && len(told.Addresses) == 0 {
+			if private {
+				return nil
+			}
 			return n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link)
 		}
 		q := store.New(tx)
 		mailed := n.emails(k.Name)
-		if _, err := q.Notify(ctx, store.NotifyParams{
-			Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: to,
-			Title: "", Body: "", Mailed: mailed,
-		}); err != nil {
-			return err
+		if len(to) > 0 {
+			if _, err := q.Notify(ctx, store.NotifyParams{
+				Kind: k.Name, Source: e.ID, Params: raw, Link: told.Link, EmailByDefault: k.Email, Users: to,
+				Title: "", Body: "", Mailed: mailed,
+			}); err != nil {
+				return err
+			}
 		}
-		if mailed {
+		if mailed && len(told.Addresses) > 0 {
 			if err := q.Mail(ctx, store.MailParams{
 				Kind: k.Name, Source: e.ID, Addresses: told.Addresses, Locale: told.Locale, Params: raw, Link: told.Link,
 			}); err != nil {
 				return err
 			}
 		}
-		if err := n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link); err != nil {
-			return err
+		if !private {
+			if err := n.hookAll(ctx, tx, k.Name, e.ID, raw, "", "", told.Link); err != nil {
+				return err
+			}
 		}
 		return n.flush(ctx, tx)
 	})
@@ -155,14 +208,160 @@ func (n *Notifications) emails(kind string) bool {
 	return !slices.Contains(Section.Of(n.d.Settings).EmailOff, kind)
 }
 
-// flush has the emails owed sent now rather than at the next minute.
+// flush has transactional emails owed sent now rather than at the next minute.
 func (n *Notifications) flush(ctx context.Context, tx *db.Tx) error {
 	_, err := n.d.Jobs.Enqueue(ctx, tx, sender, nil, jobs.Options{Key: jobs.ScheduleKey(sender)})
 	return err
 }
 
-func (n *Notifications) prune(ctx context.Context, job *jobs.Job) error {
-	deleted, err := store.New(n.d.Pool).PruneInbox(ctx, int32(Section.Of(n.d.Settings).RetentionDays))
-	job.Result = map[string]int64{"deleted": deleted}
+// flushBulk has bulk announcement emails sent on the low-priority queue.
+func (n *Notifications) flushBulk(ctx context.Context, tx *db.Tx) error {
+	_, err := n.d.Jobs.Enqueue(ctx, tx, bulkSender, nil, jobs.Options{Key: jobs.ScheduleKey(bulkSender)})
 	return err
+}
+
+type announcePayload struct {
+	ID uuid.UUID `json:"id"`
+}
+
+func (n *Notifications) fanOutAnnouncement(ctx context.Context, job *jobs.Job) error {
+	payload, err := jobs.Decode[announcePayload](job)
+	if err != nil {
+		return apierr.Permanent(err)
+	}
+	row, err := store.New(n.d.Pool).GetAnnouncement(ctx, payload.ID)
+	if db.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var audience Audience
+	if err := json.Unmarshal(row.Audience, &audience); err != nil {
+		return apierr.Permanent(err)
+	}
+	filter := store.AnnounceAudienceBatchParams{
+		Everyone: audience.Kind == "all",
+		Users:    []uuid.UUID{},
+		Teams:    []uuid.UUID{},
+		Roles:    []string{},
+		Tags:     []string{},
+		Lim:      announceBatch,
+	}
+	switch audience.Kind {
+	case "teams":
+		filter.Teams, err = uuids(audience.IDs)
+	case "users":
+		filter.Users, err = uuids(audience.IDs)
+	case "roles":
+		filter.Roles = audience.IDs
+	case "tags":
+		filter.Tags = audience.IDs
+	}
+	if err != nil {
+		return apierr.Permanent(err)
+	}
+
+	source := "announcement:" + row.ID.String()
+	userWebhooks := Section.Of(n.d.Settings).UserWebhooks
+	userHooksQueued := false
+	for {
+		var batch []uuid.UUID
+		err := db.In(ctx, n.d.Pool, func(tx *db.Tx) error {
+			q := store.New(tx)
+			var err error
+			batch, err = q.AnnounceAudienceBatch(ctx, filter)
+			if err != nil || len(batch) == 0 {
+				return err
+			}
+			if _, err := q.AnnounceUsersBatch(ctx, store.AnnounceUsersBatchParams{ID: row.ID, Users: batch}); err != nil {
+				return err
+			}
+			if userWebhooks {
+				reached, err := q.HookInboxUsers(ctx, store.HookInboxUsersParams{Source: source, Users: batch})
+				if err != nil {
+					return err
+				}
+				userHooksQueued = userHooksQueued || reached > 0
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		filter.AfterID = batch[len(batch)-1]
+		if len(batch) < announceBatch {
+			break
+		}
+	}
+
+	var recipients int64
+	err = db.In(ctx, n.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		var err error
+		recipients, err = q.CountInboxBySource(ctx, source)
+		if err != nil {
+			return err
+		}
+		if err := q.SetRecipients(ctx, store.SetRecipientsParams{ID: row.ID, Recipients: int32(recipients)}); err != nil {
+			return err
+		}
+		platformHooksQueued, err := n.hookPlatform(ctx, tx, announcement, source, []byte("{}"), row.Title, row.Body, "/notifications")
+		if err != nil {
+			return err
+		}
+		if platformHooksQueued || userHooksQueued {
+			if _, err := n.d.Jobs.Enqueue(ctx, tx, hooker, nil, jobs.Options{Key: jobs.ScheduleKey(hooker)}); err != nil {
+				return err
+			}
+		}
+		if row.Email && recipients > 0 {
+			return n.flushBulk(ctx, tx)
+		}
+		return nil
+	})
+	job.Result = map[string]int64{"recipients": recipients}
+	return err
+}
+
+func (n *Notifications) prune(ctx context.Context, job *jobs.Job) error {
+	days := int32(Section.Of(n.d.Settings).RetentionDays)
+	q := store.New(n.d.Pool)
+	total := int64(0)
+	for {
+		deleted, err := q.PruneInbox(ctx, store.PruneInboxParams{Days: days, Batch: pruneBatch})
+		total += deleted
+		job.Result = map[string]int64{"deleted": total}
+		if err != nil || deleted < pruneBatch {
+			return err
+		}
+	}
+}
+
+func (n *Notifications) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListUserWebhooksForReseal(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		sealed, changed, err := n.d.Signer.Reseal(row.UrlSealed)
+		if err != nil {
+			return count, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdateUserWebhookSealed(ctx, store.UpdateUserWebhookSealedParams{
+			UserID: row.UserID, UrlSealed: sealed,
+		}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }

@@ -9,6 +9,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/notice"
 )
 
 func TestOnlyPublicAddressesAreReached(t *testing.T) {
@@ -17,6 +24,8 @@ func TestOnlyPublicAddressesAreReached(t *testing.T) {
 		"127.0.0.1:80": false, "10.1.2.3:80": false, "192.168.1.1:80": false, "172.16.0.1:80": false,
 		"169.254.169.254:80": false, "100.64.0.1:80": false, "[::1]:80": false, "[fd00::1]:80": false,
 		"[::ffff:127.0.0.1]:80": false, "0.0.0.0:80": false,
+		"0.1.2.3:80": false, "192.0.0.1:80": false, "198.18.0.1:80": false, "198.19.255.254:80": false,
+		"[64:ff9b::1]:80": false,
 	} {
 		err := publicOnly("tcp", address, nil)
 		if got := err == nil; got != public {
@@ -65,5 +74,43 @@ func TestEachFormatSaysTheNotification(t *testing.T) {
 		if !signed[format] {
 			t.Errorf("%s: not signed", format)
 		}
+	}
+}
+
+func TestPrivateNoticesAndUnknownFutureKinds(t *testing.T) {
+	if !isPrivateNotice("auth.password_reset", nil, notice.Notice{Addresses: []string{"a@b.c"}, Link: "/reset-password#tok"}) {
+		t.Error("password reset must be private")
+	}
+	if !isPrivateNotice("team.invited", []uuid.UUID{uuid.New()}, notice.Notice{Link: "/invite"}) {
+		t.Error("team.invited must be private")
+	}
+	if !isPrivateNotice("custom.direct", nil, notice.Notice{Addresses: []string{"a@b.c"}}) {
+		t.Error("direct-address notice with no inbox recipients must be private")
+	}
+	if !isPrivateNotice("custom.link", []uuid.UUID{uuid.New()}, notice.Notice{Link: "/accept#secret"}) {
+		t.Error("fragment token link notice must be private")
+	}
+	if isPrivateNotice("workspace.failed", []uuid.UUID{uuid.New()}, notice.Notice{Link: "/workspaces/1"}) {
+		t.Error("normal workspace notice should not be private")
+	}
+
+	reg := &notice.Registry{}
+	if err := reg.Add("worker", notice.Kind{
+		Name:  "worker.offline",
+		On:    "worker.offline",
+		Texts: map[string]notice.Text{"en": {Subject: "Offline", Body: "Worker offline"}},
+		Tell:  func(context.Context, db.DBTX, events.Event) (*notice.Notice, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n := &Notifications{d: &module.Deps{Notices: reg}}
+	if !n.canRender("worker.offline", "", "") {
+		t.Error("registered kind should be renderable")
+	}
+	if !n.canRender("announcement", "Hello", "World") {
+		t.Error("pre-rendered announcement should be renderable")
+	}
+	if n.canRender("ticket.replied", "", "") {
+		t.Error("unknown future kind with empty title/body must be skipped")
 	}
 }

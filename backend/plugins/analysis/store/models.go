@@ -127,6 +127,7 @@ type Job struct {
 	StartedAt     *time.Time
 	FinishedAt    *time.Time
 	UpdatedAt     time.Time
+	Priority      int16
 }
 
 type JobSchedule struct {

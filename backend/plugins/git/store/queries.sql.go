@@ -39,12 +39,43 @@ func (q *Queries) AddRepository(ctx context.Context, arg AddRepositoryParams) er
 	return err
 }
 
+const clearRefreshToken = `-- name: ClearRefreshToken :exec
+UPDATE git_accounts
+SET refresh_token = NULL, refresh_retry_at = NULL
+WHERE id = $1
+`
+
+// Clears a permanently rejected refresh token (invalid_grant) so it no longer
+// occupies the expiring refresh batch.
+func (q *Queries) ClearRefreshToken(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearRefreshToken, id)
+	return err
+}
+
 const clearRepositories = `-- name: ClearRepositories :exec
 DELETE FROM git_repositories WHERE workspace_id = $1
 `
 
 func (q *Queries) ClearRepositories(ctx context.Context, workspaceID string) error {
 	_, err := q.db.Exec(ctx, clearRepositories, workspaceID)
+	return err
+}
+
+const deferRefresh = `-- name: DeferRefresh :exec
+UPDATE git_accounts
+SET refresh_retry_at = now() + make_interval(secs => $2::double precision)
+WHERE id = $1
+`
+
+type DeferRefreshParams struct {
+	ID     uuid.UUID
+	DelayS float64
+}
+
+// Defers retrying an account after a transient refresh failure to prevent
+// head-of-line starvation of healthy accounts.
+func (q *Queries) DeferRefresh(ctx context.Context, arg DeferRefreshParams) error {
+	_, err := q.db.Exec(ctx, deferRefresh, arg.ID, arg.DelayS)
 	return err
 }
 
@@ -93,12 +124,15 @@ func (q *Queries) DeleteAccountIfTokensMatch(ctx context.Context, arg DeleteAcco
 
 const expiring = `-- name: Expiring :many
 SELECT id FROM git_accounts
-WHERE refresh_token IS NOT NULL AND expires_at < now() + make_interval(secs => $1::double precision)
+WHERE refresh_token IS NOT NULL
+  AND expires_at < now() + make_interval(secs => $1::double precision)
+  AND (refresh_retry_at IS NULL OR refresh_retry_at <= now())
 ORDER BY expires_at
 LIMIT 100
 `
 
-// Accounts whose token runs out soon and can be refreshed.
+// Accounts whose token runs out soon and can be refreshed, excluding accounts
+// currently in transient refresh backoff.
 func (q *Queries) Expiring(ctx context.Context, withinS float64) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, expiring, withinS)
 	if err != nil {
@@ -120,7 +154,7 @@ func (q *Queries) Expiring(ctx context.Context, withinS float64) ([]uuid.UUID, e
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope FROM git_accounts WHERE id = $1 AND user_id = $2
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at FROM git_accounts WHERE id = $1 AND user_id = $2
 `
 
 type GetAccountParams struct {
@@ -146,6 +180,7 @@ func (q *Queries) GetAccount(ctx context.Context, arg GetAccountParams) (GitAcco
 		&i.AuthorName,
 		&i.AuthorEmail,
 		&i.Scope,
+		&i.RefreshRetryAt,
 	)
 	return i, err
 }
@@ -168,7 +203,7 @@ func (q *Queries) GetUserIdentity(ctx context.Context, id uuid.UUID) (GetUserIde
 }
 
 const listAccounts = `-- name: ListAccounts :many
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope FROM git_accounts WHERE user_id = $1 ORDER BY host
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at FROM git_accounts WHERE user_id = $1 ORDER BY host
 `
 
 func (q *Queries) ListAccounts(ctx context.Context, userID uuid.UUID) ([]GitAccount, error) {
@@ -195,7 +230,38 @@ func (q *Queries) ListAccounts(ctx context.Context, userID uuid.UUID) ([]GitAcco
 			&i.AuthorName,
 			&i.AuthorEmail,
 			&i.Scope,
+			&i.RefreshRetryAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAccountsForReseal = `-- name: ListAccountsForReseal :many
+SELECT id, access_token, refresh_token FROM git_accounts ORDER BY id
+`
+
+type ListAccountsForResealRow struct {
+	ID           uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) ListAccountsForReseal(ctx context.Context) ([]ListAccountsForResealRow, error) {
+	rows, err := q.db.Query(ctx, listAccountsForReseal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAccountsForResealRow
+	for rows.Next() {
+		var i ListAccountsForResealRow
+		if err := rows.Scan(&i.ID, &i.AccessToken, &i.RefreshToken); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -239,7 +305,7 @@ func (q *Queries) ListRepositories(ctx context.Context, ids []string) ([]GitRepo
 }
 
 const lockAccount = `-- name: LockAccount :one
-SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope FROM git_accounts
+SELECT id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at FROM git_accounts
 WHERE id = $1 AND expires_at < now() + make_interval(secs => $2::double precision)
 FOR UPDATE SKIP LOCKED
 `
@@ -269,13 +335,14 @@ func (q *Queries) LockAccount(ctx context.Context, arg LockAccountParams) (GitAc
 		&i.AuthorName,
 		&i.AuthorEmail,
 		&i.Scope,
+		&i.RefreshRetryAt,
 	)
 	return i, err
 }
 
 const refreshed = `-- name: Refreshed :exec
 UPDATE git_accounts
-SET access_token = $2, refresh_token = coalesce($3, refresh_token), expires_at = $4
+SET access_token = $2, refresh_token = coalesce($3, refresh_token), expires_at = $4, refresh_retry_at = NULL
 WHERE id = $1
 `
 
@@ -302,8 +369,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (user_id, host) DO UPDATE SET
     provider = excluded.provider, login = excluded.login, username = excluded.username,
     access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at,
-    author_name = excluded.author_name, author_email = excluded.author_email, scope = excluded.scope
-RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope
+    author_name = excluded.author_name, author_email = excluded.author_email, scope = excluded.scope,
+    refresh_retry_at = NULL
+RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at
 `
 
 type SaveAccountParams struct {
@@ -351,6 +419,22 @@ func (q *Queries) SaveAccount(ctx context.Context, arg SaveAccountParams) (GitAc
 		&i.AuthorName,
 		&i.AuthorEmail,
 		&i.Scope,
+		&i.RefreshRetryAt,
 	)
 	return i, err
+}
+
+const updateAccountSealed = `-- name: UpdateAccountSealed :exec
+UPDATE git_accounts SET access_token = $2, refresh_token = $3 WHERE id = $1
+`
+
+type UpdateAccountSealedParams struct {
+	ID           uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) UpdateAccountSealed(ctx context.Context, arg UpdateAccountSealedParams) error {
+	_, err := q.db.Exec(ctx, updateAccountSealed, arg.ID, arg.AccessToken, arg.RefreshToken)
+	return err
 }

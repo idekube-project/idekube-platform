@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -28,8 +29,9 @@ import (
 )
 
 const (
-	stateTTL  = 600
-	ticketTTL = 60
+	stateTTL        = 600
+	ticketTTL       = 60
+	oidcMaxJSONBody = 1 << 20
 )
 
 func (a *Auth) provider(name string) (Provider, error) {
@@ -53,6 +55,7 @@ func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, use
 		return authorize, token, userinfo, nil
 	}
 	var discovered struct {
+		Issuer        string `json:"issuer"`
 		Authorization string `json:"authorization_endpoint"`
 		Token         string `json:"token_endpoint"`
 		Userinfo      string `json:"userinfo_endpoint"`
@@ -60,7 +63,21 @@ func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, use
 	if err := a.getJSON(ctx, strings.TrimRight(p.Issuer, "/")+"/.well-known/openid-configuration", "", &discovered); err != nil {
 		return "", "", "", err
 	}
-	return cmp.Or(authorize, discovered.Authorization), cmp.Or(token, discovered.Token), cmp.Or(userinfo, discovered.Userinfo), nil
+	if strings.TrimRight(discovered.Issuer, "/") != strings.TrimRight(p.Issuer, "/") {
+		return "", "", "", fmt.Errorf("OIDC discovery issuer %q does not match configured issuer %q", discovered.Issuer, p.Issuer)
+	}
+	authorize = cmp.Or(authorize, discovered.Authorization)
+	token = cmp.Or(token, discovered.Token)
+	userinfo = cmp.Or(userinfo, discovered.Userinfo)
+	for name, raw := range map[string]string{"authorization_endpoint": authorize, "token_endpoint": token, "userinfo_endpoint": userinfo} {
+		if raw == "" {
+			continue
+		}
+		if err := validHTTPURL(raw); err != nil {
+			return "", "", "", fmt.Errorf("OIDC %s: %w", name, err)
+		}
+	}
+	return authorize, token, userinfo, nil
 }
 
 func (a *Auth) getJSON(ctx context.Context, target, bearer string, into any) error {
@@ -79,7 +96,7 @@ func (a *Auth) getJSON(ctx context.Context, target, bearer string, into any) err
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("GET %s: %s", target, resp.Status)
 	}
-	decoder := json.NewDecoder(resp.Body)
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, oidcMaxJSONBody))
 	decoder.UseNumber()
 	return decoder.Decode(into)
 }
@@ -99,6 +116,7 @@ func (a *Auth) oauth(ctx context.Context, p Provider, external string) (*oauth2.
 }
 
 type pending struct {
+	Provider string `json:"provider"`
 	Verifier string `json:"verifier"`
 	Next     string `json:"next"`
 	// The account to link the identity to, instead of signing in.
@@ -128,7 +146,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, flow pending) (
 	}
 	cookie, bound := api.Flow(external, stateTTL*time.Second)
 	state, verifier := security.Token(24), security.Token(48)
-	flow.Verifier, flow.Browser = verifier, bound
+	flow.Provider, flow.Verifier, flow.Browser = p.Name, verifier, bound
 	saved, _ := json.Marshal(flow)
 	client := a.d.Bus.Client
 	if err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "state", state)).Value(string(saved)).
@@ -233,6 +251,9 @@ func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, st
 	var flow pending
 	if err := json.Unmarshal([]byte(saved), &flow); err != nil {
 		return store.User{}, pending{}, err
+	}
+	if flow.Provider != p.Name {
+		return store.User{}, pending{}, apierr.Forbidden("oidc_state", "the sign-in was started with another provider, try again")
 	}
 	if !api.Bound(browser, flow.Browser) {
 		return store.User{}, pending{}, apierr.Forbidden("oidc_state", "the sign-in was started in another browser, try again")

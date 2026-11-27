@@ -87,20 +87,21 @@ type Event struct {
 }
 
 type GitAccount struct {
-	ID           uuid.UUID
-	UserID       uuid.UUID
-	Host         string
-	Provider     string
-	Login        string
-	Username     string
-	AccessToken  []byte
-	RefreshToken []byte
-	ExpiresAt    *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	AuthorName   string
-	AuthorEmail  string
-	Scope        string
+	ID             uuid.UUID
+	UserID         uuid.UUID
+	Host           string
+	Provider       string
+	Login          string
+	Username       string
+	AccessToken    []byte
+	RefreshToken   []byte
+	ExpiresAt      *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	AuthorName     string
+	AuthorEmail    string
+	Scope          string
+	RefreshRetryAt *time.Time
 }
 
 type GitRepository struct {
@@ -132,6 +133,7 @@ type Job struct {
 	StartedAt     *time.Time
 	FinishedAt    *time.Time
 	UpdatedAt     time.Time
+	Priority      int16
 }
 
 type JobSchedule struct {

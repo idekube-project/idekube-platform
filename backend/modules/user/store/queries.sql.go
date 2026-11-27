@@ -87,19 +87,20 @@ func (q *Queries) AddRoles(ctx context.Context, arg AddRolesParams) error {
 }
 
 const bearer = `-- name: Bearer :many
-SELECT u.id, u.username, u.status, r.name AS role, r.builtin, r.permissions
+SELECT u.id, u.username, u.status, u.credentials_version, r.name AS role, r.builtin, r.permissions
 FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LEFT JOIN roles r ON r.name = ur.role
 WHERE u.id = $1
 ORDER BY r.name
 `
 
 type BearerRow struct {
-	ID          uuid.UUID
-	Username    string
-	Status      string
-	Role        *string
-	Builtin     *bool
-	Permissions []string
+	ID                 uuid.UUID
+	Username           string
+	Status             string
+	CredentialsVersion int64
+	Role               *string
+	Builtin            *bool
+	Permissions        []string
 }
 
 // An account with the roles it holds, as APITokenOwner.
@@ -116,6 +117,7 @@ func (q *Queries) Bearer(ctx context.Context, id uuid.UUID) ([]BearerRow, error)
 			&i.ID,
 			&i.Username,
 			&i.Status,
+			&i.CredentialsVersion,
 			&i.Role,
 			&i.Builtin,
 			&i.Permissions,
@@ -889,6 +891,35 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.CredentialsVersion,
 			&i.Source,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsersWithTOTP = `-- name: ListUsersWithTOTP :many
+SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL ORDER BY id
+`
+
+type ListUsersWithTOTPRow struct {
+	ID         uuid.UUID
+	TotpSecret []byte
+}
+
+func (q *Queries) ListUsersWithTOTP(ctx context.Context) ([]ListUsersWithTOTPRow, error) {
+	rows, err := q.db.Query(ctx, listUsersWithTOTP)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsersWithTOTPRow
+	for rows.Next() {
+		var i ListUsersWithTOTPRow
+		if err := rows.Scan(&i.ID, &i.TotpSecret); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

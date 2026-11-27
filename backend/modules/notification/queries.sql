@@ -13,23 +13,38 @@ INSERT INTO notification_announcements (author_id, author_name, title, body, aud
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
--- name: Announce :execrows
--- Delivers an announcement to its audience: everyone active, or the members
--- of teams, the holders of roles, the people of tags, or people named.
-INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due)
-SELECT u.id, 'announcement', 'announcement:' || a.id, a.title, a.body, '/notifications',
-    a.email AND u.email IS NOT NULL AND coalesce(p.email, true)
-FROM notification_announcements a
-CROSS JOIN users u
-LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = 'announcement'
-WHERE a.id = @id AND u.status = 'active' AND (
+-- name: GetAnnouncement :one
+SELECT * FROM notification_announcements WHERE id = $1;
+
+-- name: AnnounceAudienceBatch :many
+-- Returns the next cursor batch of active user IDs in an announcement's audience.
+SELECT u.id
+FROM users u
+WHERE u.status = 'active'
+  AND u.id > @after_id::uuid
+  AND (
     @everyone::boolean
     OR u.id = ANY(@users::uuid[])
     OR EXISTS (SELECT 1 FROM team_members m WHERE m.user_id = u.id AND m.team_id = ANY(@teams::uuid[]))
     OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = ANY(@roles::text[]))
     OR u.tags && @tags::text[]
 )
+ORDER BY u.id
+LIMIT @lim;
+
+-- name: AnnounceUsersBatch :execrows
+-- Delivers an announcement to one bounded batch of active users.
+INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due)
+SELECT u.id, 'announcement', 'announcement:' || a.id, a.title, a.body, '/notifications',
+    a.email AND u.email IS NOT NULL AND coalesce(p.email, true)
+FROM notification_announcements a
+JOIN users u ON u.id = ANY(@users::uuid[])
+LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = 'announcement'
+WHERE a.id = @id AND u.status = 'active'
 ON CONFLICT (user_id, source) DO NOTHING;
+
+-- name: CountInboxBySource :one
+SELECT count(*) FROM notification_inbox WHERE source = $1;
 
 -- name: SetRecipients :exec
 UPDATE notification_announcements SET recipients = $2 WHERE id = $1;
@@ -60,15 +75,30 @@ SELECT kind, email, webhook FROM notification_preferences WHERE user_id = $1;
 INSERT INTO notification_preferences (user_id, kind, email, webhook) VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email, webhook = excluded.webhook;
 
--- name: DueEmails :many
--- The emails owed, oldest first, with what writing them needs.
+-- name: DueTransactionalEmails :many
+-- Non-announcement inbox emails owed, oldest first, skipping unknown kinds
+-- with no pre-rendered text so older replicas leave them for newer ones.
 SELECT n.id, n.kind, n.params, n.title, n.body, n.link, n.created_at, n.email_attempts,
     u.email AS address, u.locale, u.username
 FROM notification_inbox n
 JOIN users u ON u.id = n.user_id
 WHERE n.email_due AND u.email IS NOT NULL
+  AND n.kind <> 'announcement'
+  AND (n.title <> '' OR n.body <> '' OR n.kind = ANY(@known::text[]))
 ORDER BY n.id
-LIMIT $1;
+LIMIT @lim;
+
+-- name: DueBulkEmails :many
+-- Bulk announcement emails owed, oldest first.
+SELECT n.id, n.kind, n.params, n.title, n.body, n.link, n.created_at, n.email_attempts,
+    u.email AS address, u.locale, u.username
+FROM notification_inbox n
+JOIN users u ON u.id = n.user_id
+WHERE n.email_due AND u.email IS NOT NULL
+  AND n.kind = 'announcement'
+  AND (n.title <> '' OR n.body <> '' OR n.kind = ANY(@known::text[]))
+ORDER BY n.id
+LIMIT @lim;
 
 -- name: Emailed :exec
 UPDATE notification_inbox SET email_due = false, emailed_at = now(), email_error = '' WHERE id = $1;
@@ -85,7 +115,12 @@ UPDATE notification_inbox SET email_due = false, email_error = 'no longer news w
 WHERE email_due AND created_at < now() - make_interval(secs => @max_age_s::double precision);
 
 -- name: PruneInbox :execrows
-DELETE FROM notification_inbox WHERE created_at < now() - make_interval(days => @days);
+DELETE FROM notification_inbox WHERE id IN (
+    SELECT id FROM notification_inbox
+    WHERE created_at < now() - make_interval(days => @days::int)
+    ORDER BY id
+    LIMIT @batch
+);
 
 -- name: EmailOwed :one
 SELECT email_due FROM notification_inbox WHERE user_id = $1 AND source = $2;
@@ -97,7 +132,10 @@ SELECT @kind, @source, address, @locale, @params, @link FROM unnest(@addresses::
 ON CONFLICT (address, source) DO NOTHING;
 
 -- name: DueMail :many
-SELECT * FROM notification_mail ORDER BY id LIMIT $1;
+SELECT * FROM notification_mail
+WHERE kind = ANY(@known::text[])
+ORDER BY id
+LIMIT @lim;
 
 -- name: Mailed :exec
 DELETE FROM notification_mail WHERE id = $1;
@@ -128,8 +166,23 @@ LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.kind = n.kin
 WHERE n.source = @source AND coalesce(p.webhook, true)
 ON CONFLICT (user_id, source) WHERE user_id IS NOT NULL DO NOTHING;
 
+-- name: HookInboxUsers :execrows
+-- Owes what reached a bounded batch of users from a source to their webhooks.
+INSERT INTO notification_hooks_due (user_id, kind, source, locale, params, title, body, link)
+SELECT n.user_id, n.kind, n.source, u.locale, n.params, n.title, n.body, n.link
+FROM notification_inbox n
+JOIN users u ON u.id = n.user_id
+JOIN notification_user_webhooks w ON w.user_id = n.user_id
+LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.kind = n.kind
+WHERE n.source = @source AND n.user_id = ANY(@users::uuid[]) AND coalesce(p.webhook, true)
+ON CONFLICT (user_id, source) WHERE user_id IS NOT NULL DO NOTHING;
+
 -- name: DueHooks :many
-SELECT * FROM notification_hooks_due WHERE due_at <= now() ORDER BY id LIMIT $1;
+SELECT * FROM notification_hooks_due
+WHERE due_at <= now()
+  AND (title <> '' OR body <> '' OR kind = ANY(@known::text[]))
+ORDER BY id
+LIMIT @lim;
 
 -- name: Hooked :exec
 DELETE FROM notification_hooks_due WHERE id = $1;
@@ -150,6 +203,12 @@ SELECT count(*) FROM notification_hooks_due WHERE due_at <= now();
 
 -- name: GetUserWebhook :one
 SELECT * FROM notification_user_webhooks WHERE user_id = $1;
+
+-- name: ListUserWebhooksForReseal :many
+SELECT user_id, url_sealed FROM notification_user_webhooks ORDER BY user_id;
+
+-- name: UpdateUserWebhookSealed :exec
+UPDATE notification_user_webhooks SET url_sealed = $2 WHERE user_id = $1;
 
 -- name: SetUserWebhook :one
 INSERT INTO notification_user_webhooks (user_id, url_sealed, host, format) VALUES ($1, $2, $3, $4)

@@ -566,6 +566,30 @@ func (q *Queries) GetToken(ctx context.Context, arg GetTokenParams) (CanvasToken
 	return i, err
 }
 
+const listActiveBundles = `-- name: ListActiveBundles :many
+SELECT bundle FROM canvas_activities WHERE bundle <> ''
+`
+
+func (q *Queries) ListActiveBundles(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listActiveBundles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var bundle string
+		if err := rows.Scan(&bundle); err != nil {
+			return nil, err
+		}
+		items = append(items, bundle)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listKeys = `-- name: ListKeys :many
 SELECT kid, private_key, created_at FROM canvas_keys ORDER BY created_at
 `
@@ -583,6 +607,30 @@ func (q *Queries) ListKeys(ctx context.Context) ([]CanvasKey, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlatformActivityIDs = `-- name: ListPlatformActivityIDs :many
+SELECT id FROM canvas_activities WHERE platform_id = $1
+`
+
+func (q *Queries) ListPlatformActivityIDs(ctx context.Context, platformID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPlatformActivityIDs, platformID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -615,6 +663,71 @@ func (q *Queries) ListPlatforms(ctx context.Context) ([]CanvasPlatform, error) {
 			&i.APIClientID,
 			&i.APIClientSecret,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlatformsForReseal = `-- name: ListPlatformsForReseal :many
+SELECT id, api_client_secret FROM canvas_platforms WHERE api_client_secret IS NOT NULL ORDER BY id
+`
+
+type ListPlatformsForResealRow struct {
+	ID              uuid.UUID
+	APIClientSecret []byte
+}
+
+func (q *Queries) ListPlatformsForReseal(ctx context.Context) ([]ListPlatformsForResealRow, error) {
+	rows, err := q.db.Query(ctx, listPlatformsForReseal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPlatformsForResealRow
+	for rows.Next() {
+		var i ListPlatformsForResealRow
+		if err := rows.Scan(&i.ID, &i.APIClientSecret); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTokensForReseal = `-- name: ListTokensForReseal :many
+SELECT user_id, platform_id, access_token, refresh_token FROM canvas_tokens ORDER BY user_id, platform_id
+`
+
+type ListTokensForResealRow struct {
+	UserID       uuid.UUID
+	PlatformID   uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) ListTokensForReseal(ctx context.Context) ([]ListTokensForResealRow, error) {
+	rows, err := q.db.Query(ctx, listTokensForReseal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTokensForResealRow
+	for rows.Next() {
+		var i ListTokensForResealRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.PlatformID,
+			&i.AccessToken,
+			&i.RefreshToken,
 		); err != nil {
 			return nil, err
 		}
@@ -903,6 +1016,20 @@ func (q *Queries) UpdateCourse(ctx context.Context, arg UpdateCourseParams) erro
 	return err
 }
 
+const updateKeyPrivateKey = `-- name: UpdateKeyPrivateKey :exec
+UPDATE canvas_keys SET private_key = $2 WHERE kid = $1
+`
+
+type UpdateKeyPrivateKeyParams struct {
+	Kid        string
+	PrivateKey []byte
+}
+
+func (q *Queries) UpdateKeyPrivateKey(ctx context.Context, arg UpdateKeyPrivateKeyParams) error {
+	_, err := q.db.Exec(ctx, updateKeyPrivateKey, arg.Kid, arg.PrivateKey)
+	return err
+}
+
 const updatePlatform = `-- name: UpdatePlatform :one
 UPDATE canvas_platforms SET title = $2, api_client_id = $3, api_client_secret = $4
 WHERE id = $1
@@ -938,6 +1065,41 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const updatePlatformSecret = `-- name: UpdatePlatformSecret :exec
+UPDATE canvas_platforms SET api_client_secret = $2 WHERE id = $1
+`
+
+type UpdatePlatformSecretParams struct {
+	ID              uuid.UUID
+	APIClientSecret []byte
+}
+
+func (q *Queries) UpdatePlatformSecret(ctx context.Context, arg UpdatePlatformSecretParams) error {
+	_, err := q.db.Exec(ctx, updatePlatformSecret, arg.ID, arg.APIClientSecret)
+	return err
+}
+
+const updateTokenSealed = `-- name: UpdateTokenSealed :exec
+UPDATE canvas_tokens SET access_token = $3, refresh_token = $4 WHERE user_id = $1 AND platform_id = $2
+`
+
+type UpdateTokenSealedParams struct {
+	UserID       uuid.UUID
+	PlatformID   uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) UpdateTokenSealed(ctx context.Context, arg UpdateTokenSealedParams) error {
+	_, err := q.db.Exec(ctx, updateTokenSealed,
+		arg.UserID,
+		arg.PlatformID,
+		arg.AccessToken,
+		arg.RefreshToken,
+	)
+	return err
 }
 
 const workspaceOf = `-- name: WorkspaceOf :one

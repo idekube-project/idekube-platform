@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,6 +37,7 @@ type fakeRunStore struct {
 	now               func() time.Time
 
 	startCalls         int
+	setRunNameCalls    int
 	finishDoneCalls    int
 	finishFailedCalls  int
 	finishCtxErr       error
@@ -43,9 +45,53 @@ type fakeRunStore struct {
 	lastFinish         store.FinishRunParams
 	pruneEnqueuedCount int
 	listDoneCalls      int
+	pruneOldCalls      int
 }
 
 func (f *fakeRunStore) abandoned(context.Context) error { return nil }
+
+func (f *fakeRunStore) setRunName(_ context.Context, id int64, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setRunNameCalls++
+	for i := range f.runs {
+		if f.runs[i].ID == id {
+			f.runs[i].Name = name
+		}
+	}
+	return nil
+}
+
+func (f *fakeRunStore) listActiveNames(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.runs {
+		if (r.Status == "running" || r.Status == "done") && r.Name != "" {
+			out = append(out, r.Name)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRunStore) listOrphanCandidateNames(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.runs {
+		if (r.Status == "failed" || r.Status == "pruned") && r.Name != "" {
+			out = append(out, r.Name)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRunStore) pruneOldRuns(_ context.Context, _ int32) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pruneOldCalls++
+	return 0, nil
+}
 
 func (f *fakeRunStore) lastScheduled(context.Context) (time.Time, error) {
 	f.mu.Lock()
@@ -765,5 +811,66 @@ func TestSchedulePreviewEndpoint(t *testing.T) {
 	a.Mux.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid schedule status = %d, want 422", badRec.Code)
+	}
+}
+
+func TestBackupPersistsNameBeforeUploadAndPruneSweepsOrphans(t *testing.T) {
+	backend := s3mem.New()
+	if err := backend.CreateBucket("idekube"); err != nil {
+		t.Fatal(err)
+	}
+	fakes3 := gofakes3.New(backend).Server()
+	var nameSeenBeforePut atomic.Bool
+	runs := &fakeRunStore{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			runs.mu.Lock()
+			if len(runs.runs) > 0 && runs.runs[len(runs.runs)-1].Name != "" {
+				nameSeenBeforePut.Store(true)
+			}
+			runs.mu.Unlock()
+		}
+		fakes3.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	oss := objectstore.Settings{
+		Endpoint: srv.URL, Region: "us-east-1", Bucket: "idekube",
+		AccessKey: "k", SecretKey: "s", PathStyle: true,
+	}
+	b := newTestBackups(t, oss, Settings{
+		SchedulePreset: "daily", Timezone: "UTC", Retention: Retention{KeepLast: 5},
+	}, runs)
+
+	if err := b.scheduled(t.Context(), &jobs.Job{Kind: take, Payload: json.RawMessage(`{"by":"admin"}`)}); err != nil {
+		t.Fatalf("scheduled take: %v", err)
+	}
+	if !nameSeenBeforePut.Load() || runs.setRunNameCalls != 1 {
+		t.Fatalf("expected name persisted before Put: seen=%v calls=%d", nameSeenBeforePut.Load(), runs.setRunNameCalls)
+	}
+
+	// Seed an orphaned S3 object belonging to a crashed/failed run.
+	orphanKey := "backups/20260101T000000Z-999.idekube.zst"
+	if err := b.d.Objects.Put(t.Context(), orphanKey, io.NopCloser(strings.NewReader("orphan-bytes"))); err != nil {
+		t.Fatalf("seed orphan: %v", err)
+	}
+	runs.mu.Lock()
+	runs.runs = append(runs.runs, store.BackupRun{ID: 999, Name: orphanKey, Status: "failed"})
+	runs.mu.Unlock()
+
+	pruneJob := &jobs.Job{Kind: prune}
+	if err := b.pruneJob(t.Context(), pruneJob); err != nil {
+		t.Fatalf("pruneJob: %v", err)
+	}
+	res, ok := pruneJob.Result.(map[string]int)
+	if !ok || res["orphans"] != 1 || runs.pruneOldCalls != 1 {
+		t.Fatalf("pruneJob result = %#v pruneOldCalls=%d, want orphans=1 pruneOldCalls=1", pruneJob.Result, runs.pruneOldCalls)
+	}
+	remaining, err := b.d.Objects.ListPrefix(t.Context(), "backups/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0].Name != runs.runs[0].Name {
+		t.Fatalf("remaining objects = %+v, want only %s", remaining, runs.runs[0].Name)
 	}
 }

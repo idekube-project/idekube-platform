@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"embed"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
@@ -31,8 +33,9 @@ import (
 const (
 	Name = "git"
 	// A token is refreshed once it runs out within this long.
-	refreshAhead = 15 * time.Minute
-	stateTTL     = 10 * time.Minute
+	refreshAhead   = 15 * time.Minute
+	refreshBackoff = 30 * time.Minute
+	stateTTL       = 10 * time.Minute
 )
 
 //go:embed migrations/*.sql
@@ -58,8 +61,45 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Public:     module.Tells(g.public),
 		Routes:     g.routes,
 		Settings:   []settings.Entry{Section},
-		Jobs:       []jobs.Kind{{Name: "git.refresh", Every: 5 * time.Minute, Run: g.refresh}},
+		DomainScopes: []authz.DomainScope{
+			{Name: "git:read", Description: "List your connected Git accounts and repositories."},
+			{Name: "git:write", Description: "Manage your connected Git accounts and workspace repositories."},
+		},
+		Jobs:   []jobs.Kind{{Name: "git.refresh", Every: 5 * time.Minute, Run: g.refresh}},
+		Reseal: g.reseal,
 	}
+}
+
+func (g *Git) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListAccountsForReseal(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		access, changedA, err := g.d.Signer.Reseal(row.AccessToken)
+		if err != nil {
+			return count, err
+		}
+		refresh := row.RefreshToken
+		changedR := false
+		if len(row.RefreshToken) > 0 {
+			if refresh, changedR, err = g.d.Signer.Reseal(row.RefreshToken); err != nil {
+				return count, err
+			}
+		}
+		if !changedA && !changedR {
+			continue
+		}
+		if err := q.UpdateAccountSealed(ctx, store.UpdateAccountSealedParams{
+			ID: row.ID, AccessToken: access, RefreshToken: refresh,
+		}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }
 
 type ProviderOut struct {
@@ -191,11 +231,24 @@ func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, li
 	return creds, name, email, nil
 }
 
+func isPermanentRefreshError(err error) bool {
+	if rErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+		if strings.EqualFold(rErr.ErrorCode, "invalid_grant") {
+			return true
+		}
+		if strings.Contains(strings.ToLower(string(rErr.Body)), `"invalid_grant"`) {
+			return true
+		}
+	}
+	return false
+}
+
 // refreshAccount renews a single account's OAuth token inside a locked
 // transaction so a single-use refresh token is never spent concurrently.
 func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Duration) (store.GitAccount, bool, error) {
 	var updated store.GitAccount
 	var did bool
+	var refreshErr error
 	err := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
 		a, err := q.LockAccount(ctx, store.LockAccountParams{ID: id, WithinS: within.Seconds()})
@@ -214,9 +267,16 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			return err
 		}
 		// Without an access token, the source spends the refresh token.
-		token, err := oauthForScope(p, g.callback(), a.Scope).TokenSource(ctx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+		httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+		token, err := oauthForScope(p, g.callback(), a.Scope).TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
 		if err != nil {
-			return err
+			refreshErr = err
+			// Commit the terminal clear or transient backoff so a failing
+			// account cannot block healthy accounts in subsequent batches.
+			if isPermanentRefreshError(err) {
+				return q.ClearRefreshToken(ctx, a.ID)
+			}
+			return q.DeferRefresh(ctx, store.DeferRefreshParams{ID: a.ID, DelayS: refreshBackoff.Seconds()})
 		}
 		access, renewal, expires := g.sealed(token)
 		if err := q.Refreshed(ctx, store.RefreshedParams{
@@ -235,7 +295,10 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 		}
 		return nil
 	})
-	return updated, did, err
+	if err != nil {
+		return updated, did, err
+	}
+	return updated, did, refreshErr
 }
 
 // refresh renews the tokens about to run out. Each account is refreshed in a

@@ -18,6 +18,8 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -44,6 +46,12 @@ const (
 	// Grace window for a due scheduled slot so slight job jitter does not skip it,
 	// while a restart hours later never backfills stale runs.
 	scheduleWindow = 5 * time.Minute
+	// Minimum age before an untracked object under backups/ is deleted as an orphan.
+	orphanGrace = time.Hour
+	// How long pruned/failed backup_runs history rows are retained.
+	oldRunRetentionDays = 90
+	// Long timeout for large database snapshots.
+	takeTimeout = 2 * time.Hour
 )
 
 //go:embed migrations/*.sql
@@ -196,10 +204,14 @@ type runStore interface {
 	abandoned(ctx context.Context) error
 	lastScheduled(ctx context.Context) (time.Time, error)
 	startRun(ctx context.Context, actor string) (store.BackupRun, error)
+	setRunName(ctx context.Context, id int64, name string) error
 	finishDone(ctx context.Context, arg store.FinishRunParams) error
 	finishFailed(ctx context.Context, arg store.FinishRunParams) error
 	listDone(ctx context.Context) ([]store.BackupRun, error)
+	listActiveNames(ctx context.Context) ([]string, error)
+	listOrphanCandidateNames(ctx context.Context) ([]string, error)
 	pruned(ctx context.Context, id int64) error
+	pruneOldRuns(ctx context.Context, days int32) (int64, error)
 }
 
 type pgRunStore struct {
@@ -212,6 +224,9 @@ func (p pgRunStore) lastScheduled(ctx context.Context) (time.Time, error) {
 }
 func (p pgRunStore) startRun(ctx context.Context, actor string) (store.BackupRun, error) {
 	return store.New(p.d.Pool).StartRun(ctx, actor)
+}
+func (p pgRunStore) setRunName(ctx context.Context, id int64, name string) error {
+	return store.New(p.d.Pool).SetRunName(ctx, store.SetRunNameParams{ID: id, Name: name})
 }
 func (p pgRunStore) finishFailed(ctx context.Context, arg store.FinishRunParams) error {
 	return store.New(p.d.Pool).FinishRun(ctx, arg)
@@ -230,26 +245,43 @@ func (p pgRunStore) finishDone(ctx context.Context, arg store.FinishRunParams) e
 func (p pgRunStore) listDone(ctx context.Context) ([]store.BackupRun, error) {
 	return store.New(p.d.Pool).ListDoneRuns(ctx)
 }
+func (p pgRunStore) listActiveNames(ctx context.Context) ([]string, error) {
+	return store.New(p.d.Pool).ListActiveRunNames(ctx)
+}
+func (p pgRunStore) listOrphanCandidateNames(ctx context.Context) ([]string, error) {
+	return store.New(p.d.Pool).ListOrphanCandidateNames(ctx)
+}
 func (p pgRunStore) pruned(ctx context.Context, id int64) error {
 	return store.New(p.d.Pool).Pruned(ctx, id)
 }
+func (p pgRunStore) pruneOldRuns(ctx context.Context, days int32) (int64, error) {
+	return store.New(p.d.Pool).PruneOldRuns(ctx, days)
+}
 
 type Backups struct {
-	d    *module.Deps
-	runs runStore
-	take func(ctx context.Context, w io.Writer) (Manifest, error)
-	now  func() time.Time
+	d        *module.Deps
+	runs     runStore
+	readPool func() *pgxpool.Pool
+	take     func(ctx context.Context, w io.Writer) (Manifest, error)
+	now      func() time.Time
 }
 
 func newBackups(d *module.Deps) *Backups {
-	return &Backups{
+	b := &Backups{
 		d:    d,
 		runs: pgRunStore{d: d},
-		take: func(ctx context.Context, w io.Writer) (Manifest, error) {
-			return Take(ctx, d.Pool, w)
-		},
-		now: time.Now,
+		now:  time.Now,
 	}
+	b.take = func(ctx context.Context, w io.Writer) (Manifest, error) {
+		pool := d.Pool
+		if b.readPool != nil {
+			if rp := b.readPool(); rp != nil {
+				pool = rp
+			}
+		}
+		return Take(ctx, pool, w)
+	}
+	return b
 }
 
 func New(d *module.Deps) *module.Module {
@@ -264,8 +296,8 @@ func New(d *module.Deps) *module.Module {
 		Routes:      b.routes,
 		Jobs: []jobs.Kind{
 			// Every minute it checks whether a scheduled slot is due.
-			{Name: take, Every: time.Minute, Run: b.scheduled},
-			{Name: prune, Every: time.Hour, Run: b.pruneJob},
+			{Name: take, Every: time.Minute, Timeout: takeTimeout, Priority: jobs.PriorityLow, Run: b.scheduled},
+			{Name: prune, Every: time.Hour, Priority: jobs.PriorityLow, Run: b.pruneJob},
 		},
 	}
 }
@@ -331,6 +363,14 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 		return err
 	}
 	name := fmt.Sprintf("backups/%s-%d.idekube.zst", run.StartedAt.UTC().Format("20060102T150405Z"), run.ID)
+	// Persist the object key before streaming to S3 so an OOM/crash mid-upload
+	// leaves a traceable key for backup.prune to clean up.
+	if err := b.runs.setRunName(ctx, run.ID, name); err != nil {
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		_ = b.runs.finishFailed(finishCtx, store.FinishRunParams{ID: run.ID, Status: "failed", Error: err.Error()})
+		cancel()
+		return err
+	}
 	counted := &counter{}
 	r, w := io.Pipe()
 	taken := make(chan error, 1)
@@ -378,8 +418,8 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	return err
 }
 
-// pruneJob removes backups beyond the retention policy. It runs as its own job
-// so transient delete failures retry independently of taking a backup.
+// pruneJob removes backups beyond the retention policy, sweeps unreferenced
+// S3 objects under backups/, and cleans up old pruned/failed run records.
 func (b *Backups) pruneJob(ctx context.Context, job *jobs.Job) error {
 	cfg := Section.Of(b.d.Settings)
 	done, err := b.runs.listDone(ctx)
@@ -391,31 +431,82 @@ func (b *Backups) pruneJob(ctx context.Context, job *jobs.Job) error {
 		return apierr.Permanent(err)
 	}
 	surplus := SelectSurplus(done, cfg.Retention, loc)
-	if len(surplus) == 0 {
-		job.Result = map[string]int{"pruned": 0}
-		return nil
-	}
+	var pruned, orphans int
 	if !b.d.Objects.Configured() {
-		job.Result = map[string]string{"skipped": "no object store is configured"}
-		return nil
-	}
-	if !b.d.Objects.Available() {
-		return objectstore.ErrUnavailable()
-	}
-	var pruned int
-	for _, run := range surplus {
-		if err := b.d.Objects.Delete(ctx, run.Name); err != nil {
-			job.Result = map[string]int{"pruned": pruned}
-			return err
+		if len(surplus) > 0 {
+			job.Result = map[string]string{"skipped": "no object store is configured"}
+			return nil
 		}
-		if err := b.runs.pruned(ctx, run.ID); err != nil {
-			job.Result = map[string]int{"pruned": pruned}
-			return err
+	} else {
+		if !b.d.Objects.Available() {
+			if len(surplus) > 0 {
+				return objectstore.ErrUnavailable()
+			}
+		} else {
+			for _, run := range surplus {
+				if err := b.d.Objects.Delete(ctx, run.Name); err != nil {
+					job.Result = map[string]int{"pruned": pruned}
+					return err
+				}
+				if err := b.runs.pruned(ctx, run.ID); err != nil {
+					job.Result = map[string]int{"pruned": pruned}
+					return err
+				}
+				pruned++
+			}
+			orphans, err = b.sweepOrphans(ctx)
+			if err != nil {
+				logging.For("backup").WarnContext(ctx, "sweeping orphaned backup objects failed", "error", err)
+			}
 		}
-		pruned++
 	}
-	job.Result = map[string]int{"pruned": pruned}
+	oldDeleted, err := b.runs.pruneOldRuns(ctx, oldRunRetentionDays)
+	if err != nil {
+		return err
+	}
+	job.Result = map[string]int{"pruned": pruned, "orphans": orphans, "runs_deleted": int(oldDeleted)}
 	return nil
+}
+
+func (b *Backups) sweepOrphans(ctx context.Context) (int, error) {
+	activeList, err := b.runs.listActiveNames(ctx)
+	if err != nil {
+		return 0, err
+	}
+	active := make(map[string]struct{}, len(activeList))
+	for _, name := range activeList {
+		active[name] = struct{}{}
+	}
+	candidateList, err := b.runs.listOrphanCandidateNames(ctx)
+	if err != nil {
+		return 0, err
+	}
+	candidates := make(map[string]struct{}, len(candidateList))
+	for _, name := range candidateList {
+		candidates[name] = struct{}{}
+	}
+	now := b.now()
+	var toDelete []string
+	if err := b.d.Objects.WalkPrefix(ctx, "backups/", func(obj objectstore.Object) error {
+		if _, keep := active[obj.Name]; keep {
+			return nil
+		}
+		_, knownOrphan := candidates[obj.Name]
+		if knownOrphan || now.Sub(obj.LastModified) >= orphanGrace {
+			toDelete = append(toDelete, obj.Name)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, key := range toDelete {
+		if err := b.d.Objects.Delete(ctx, key); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
 }
 
 type counter struct{ n int64 }
@@ -452,6 +543,7 @@ func runOut(r store.BackupRun) RunOut {
 }
 
 func (b *Backups) routes(a *api.API) {
+	b.readPool = a.ReadPool
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "backups") }
 
 	api.Register(a, op(http.MethodGet, "/v1/backups", "list_backups"), api.Require(Manage),

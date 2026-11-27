@@ -97,7 +97,7 @@ func out(row store.AuditLog) (AuditLogOut, error) {
 
 // export streams the records a filter selects as JSON Lines, oldest first,
 // page by page, so that a year of records is kept before retention removes it.
-func export(d *module.Deps) func(context.Context, *api.Request, *listInput) (*huma.StreamResponse, error) {
+func export(d *module.Deps, a *api.API) func(context.Context, *api.Request, *listInput) (*huma.StreamResponse, error) {
 	return func(ctx context.Context, r *api.Request, in *listInput) (*huma.StreamResponse, error) {
 		filter := store.ExportAuditLogsParams{
 			Q: in.Q, Action: in.Action, Since: optional(in.Since), Until: optional(in.Until), Lim: exportBatch,
@@ -112,8 +112,12 @@ func export(d *module.Deps) func(context.Context, *api.Request, *listInput) (*hu
 			hctx.SetHeader("Content-Disposition", `attachment; filename="audit.jsonl"`)
 			writer := hctx.BodyWriter()
 			encoder := json.NewEncoder(writer)
+			pool := a.ReadPool()
+			if pool == nil {
+				pool = d.Pool
+			}
 			for {
-				rows, err := store.New(d.Pool).ExportAuditLogs(hctx.Context(), filter)
+				rows, err := store.New(pool).ExportAuditLogs(hctx.Context(), filter)
 				for i := 0; err == nil && i < len(rows); i++ {
 					var record AuditLogOut
 					if record, err = out(rows[i]); err == nil {
@@ -163,11 +167,11 @@ func New(d *module.Deps) *module.Module {
 				api.Require("audit:read"), list)
 			exported := api.Operation(http.MethodGet, "/v1/audit/export", "export_audit_logs", "audit")
 			exported.Description = "The records the filters select, oldest first, as JSON Lines."
-			api.Register(a, exported, api.Require("audit:read"), export(d))
+			api.Register(a, exported, api.Require("audit:read"), export(d, a))
 		},
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: "audit:read", Description: "Read the audit log."}},
 		Grants:      map[string][]string{"admin": {"audit:read"}, "auditor": {"audit:read"}},
-		Jobs:        []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Run: prune(d)}},
+		Jobs:        []jobs.Kind{{Name: "audit.prune", Every: time.Hour, Priority: jobs.PriorityLow, Run: prune(d)}},
 	}
 }

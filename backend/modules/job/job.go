@@ -50,10 +50,52 @@ func out(j store.Job) JobOut {
 		CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Payload: map[string]any{},
 	}
 	_ = json.Unmarshal(j.Payload, &o.Payload)
+	if redacted, ok := redactValue(o.Payload).(map[string]any); ok {
+		o.Payload = redacted
+	}
 	if len(j.Result) > 0 {
 		_ = json.Unmarshal(j.Result, &o.Result)
 	}
 	return o
+}
+
+const redactedMask = "[REDACTED]"
+
+func isSensitiveKey(key string) bool {
+	k := strings.ToLower(key)
+	switch k {
+	case "token", "token_sealed", "secret", "password", "link", "credentials":
+		return true
+	}
+	for _, part := range []string{"token", "secret", "password", "credential"} {
+		if strings.Contains(k, part) {
+			return true
+		}
+	}
+	return strings.HasSuffix(k, "_link")
+}
+
+func redactValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			if isSensitiveKey(k) {
+				out[k] = redactedMask
+			} else {
+				out[k] = redactValue(elem)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = redactValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 type ScheduleOut struct {

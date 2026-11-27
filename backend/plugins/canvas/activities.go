@@ -269,21 +269,28 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			return api.Reply(out), err
 		})
 
+	type authorizeOut struct {
+		SetCookie http.Cookie `header:"Set-Cookie"`
+		Body      struct {
+			URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
+		}
+	}
 	api.Register(a, op(http.MethodPost, "/v1/canvas/deep-links/{id}/authorize", "authorize_canvas_files"), api.Public,
 		func(ctx context.Context, _ *api.Request, in *struct {
 			ID string `path:"id"`
 		},
-		) (*api.Body[struct {
-			URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
-		}], error) {
+		) (*authorizeOut, error) {
 			_, p, actor, err := c.placer(ctx, c.d.Pool, in.ID)
 			if err != nil {
 				return nil, err
 			}
-			address, err := c.authorization(ctx, actor.ID, p)
-			return api.Reply(struct {
-				URL string `json:"url" doc:"Where to open a window in which the teacher allows the platform to read their files."`
-			}{address}), err
+			address, cookie, err := c.authorization(ctx, actor.ID, p)
+			if err != nil {
+				return nil, err
+			}
+			out := &authorizeOut{SetCookie: cookie}
+			out.Body.URL = address
+			return out, nil
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/canvas/deep-links/{id}/templates", "list_canvas_templates"), api.Public,
@@ -396,7 +403,10 @@ func (c *Canvas) activityRoutes(a *api.API) {
 				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "course": course.Title, "team": in.Body.TeamID})
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/canvas/activities/{id}", "get_canvas_activity"), api.Authenticated,
+	canvasRead := api.Scoped("canvas:read", "workspaces:read", "account:read", "workspace:read", "workspace:maintain", "workspace:manage", Manage)
+	canvasWrite := api.Scoped("canvas:write", "workspaces:write", "workspace:manage", Manage)
+
+	api.Register(a, op(http.MethodGet, "/v1/canvas/activities/{id}", "get_canvas_activity"), canvasRead,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID uuid.UUID `path:"id"`
 		},
@@ -407,7 +417,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 
 	bindTeam := op(http.MethodPut, "/v1/canvas/activities/{id}/team", "bind_canvas_course_team")
 	bindTeam.Description = "Bind, change, or unbind the shared team associated with the activity's course."
-	api.Register(a, bindTeam, api.Authenticated,
+	api.Register(a, bindTeam, canvasWrite,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID   uuid.UUID `path:"id"`
 			Body CourseTeamIn
@@ -427,7 +437,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			return api.Reply(updated), err
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/canvas/activities/{id}/workspace", "start_canvas_activity"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/canvas/activities/{id}/workspace", "start_canvas_activity"), canvasWrite,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID   uuid.UUID `path:"id"`
 			Body *ActivityWorkspaceIn
@@ -503,7 +513,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 
 	resync := op(http.MethodPost, "/v1/canvas/activities/{id}/sync", "sync_canvas_activity")
 	resync.Description = "Take the activity's course files again. Workspaces that have them keep theirs."
-	api.Register(a, resync, api.Authenticated,
+	api.Register(a, resync, canvasWrite,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID uuid.UUID `path:"id"`
 		},
@@ -695,6 +705,11 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		return err
 	}
 	if err := q.Bundled(ctx, store.BundledParams{ID: a.ID, Bundle: name, BundleBytes: written.n}); err != nil {
+		if c.d.Objects.Available() {
+			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			_ = c.d.Objects.Delete(delCtx, name)
+			cancel()
+		}
 		return err
 	}
 	if a.Bundle != "" {
@@ -702,6 +717,77 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 			logging.For("canvas").WarnContext(ctx, "deleting the previous bundle failed", "activity", a.ID, "bundle", a.Bundle, "error", err)
 		}
 	}
+	return nil
+}
+
+type platformCleanup struct {
+	Activities []uuid.UUID `json:"activities"`
+}
+
+func (c *Canvas) cleanupPlatform(ctx context.Context, job *jobs.Job) error {
+	if !c.d.Objects.Configured() {
+		job.Result = map[string]int{"deleted": 0}
+		return nil
+	}
+	if !c.d.Objects.Available() {
+		return objectstore.ErrUnavailable()
+	}
+	in, err := jobs.Decode[platformCleanup](job)
+	if err != nil {
+		return apierr.Permanent(err)
+	}
+	cleaned := 0
+	for _, id := range in.Activities {
+		if err := c.d.Objects.DeletePrefix(ctx, "canvas/activities/"+id.String()+"/"); err != nil {
+			job.Result = map[string]int{"cleaned": cleaned}
+			return err
+		}
+		cleaned++
+	}
+	job.Result = map[string]int{"cleaned": cleaned}
+	return nil
+}
+
+const bundleOrphanGrace = 2 * time.Hour
+
+func (c *Canvas) gcBundles(ctx context.Context, job *jobs.Job) error {
+	if !c.d.Objects.Configured() {
+		job.Result = map[string]string{"skipped": "no object store is configured"}
+		return nil
+	}
+	if !c.d.Objects.Available() {
+		return objectstore.ErrUnavailable()
+	}
+	activeRows, err := store.New(c.d.Pool).ListActiveBundles(ctx)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]struct{}, len(activeRows))
+	for _, bundle := range activeRows {
+		active[bundle] = struct{}{}
+	}
+	cutoff := time.Now().Add(-bundleOrphanGrace)
+	var stale []string
+	if err := c.d.Objects.WalkPrefix(ctx, "canvas/activities/", func(obj objectstore.Object) error {
+		if _, keep := active[obj.Name]; keep {
+			return nil
+		}
+		if !obj.LastModified.After(cutoff) {
+			stale = append(stale, obj.Name)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	deleted := 0
+	for _, key := range stale {
+		if err := c.d.Objects.Delete(ctx, key); err != nil {
+			job.Result = map[string]int{"deleted": deleted}
+			return err
+		}
+		deleted++
+	}
+	job.Result = map[string]int{"deleted": deleted}
 	return nil
 }
 
