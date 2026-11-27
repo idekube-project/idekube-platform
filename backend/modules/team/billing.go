@@ -1,11 +1,13 @@
 package team
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,8 +31,14 @@ const (
 	milli = 1000
 	// Usage of an outage longer than this is not charged.
 	maxMetered = 15 * time.Minute
-	meterBatch = 100
-	pageSize   = 500
+	// Idle teams (no billable resources and ok credit state) are re-checked on
+	// this coarser cadence instead of every minute.
+	idleMeterEvery = 15 * time.Minute
+	meterBatch     = 100
+	meterChunk     = 20
+	allowanceBatch = 100
+	expireBatch    = 50
+	pageSize       = 500
 )
 
 // Traffic is the dimension of what a team's workspaces send and receive,
@@ -169,7 +177,7 @@ func (c Credit) exhausted() string {
 }
 
 func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit, error) {
-	book, err := t.plans(ctx, tx)
+	book, err := t.cachedPlans(ctx, tx)
 	if err != nil {
 		return Credit{}, err
 	}
@@ -214,6 +222,11 @@ func (t *Teams) creditWith(ctx context.Context, tx db.DBTX, book plans, team sto
 }
 
 func (t *Teams) grantInitial(ctx context.Context, tx *db.Tx, team store.Team) error {
+	// Only personal teams receive initial credits so users cannot farm credits
+	// by repeatedly creating, spending, and deleting shared teams.
+	if team.PersonalUserID == nil {
+		return nil
+	}
 	initial := millis(BillingSection.Of(t.d.Settings).InitialCredits)
 	if initial == 0 {
 		return nil
@@ -273,6 +286,11 @@ func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, te
 		if err := t.consumeExpiringLots(ctx, tx, team.ID, -delta); err != nil {
 			return nil, err
 		}
+		if team.MeteredIdle {
+			if err := q.ClearTeamMeterIdle(ctx, team.ID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return expiresAt, nil
 }
@@ -321,10 +339,18 @@ func (t *Teams) expireTeam(ctx context.Context, tx *db.Tx, teamID uuid.UUID, now
 	return res.ExpiredMillis, nil
 }
 
-// ExpireCredits sweeps expired credit lots across all active teams. Each team
-// is locked in its own transaction, so concurrent or repeated runs are idempotent.
+// ExpireCredits sweeps expired credit lots across all active teams in bounded,
+// ID-sorted chunks so concurrent or repeated runs are idempotent and deadlock-free.
 func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	now := t.now()
+	billing := BillingSection.Of(t.d.Settings)
+	var book plans
+	if billing.Enforce {
+		var err error
+		if book, err = t.plans(ctx, t.d.Pool); err != nil {
+			return err
+		}
+	}
 	after := uuid.Nil
 	expiredTeams, suspended := 0, 0
 	expiredMillis := int64(0)
@@ -338,22 +364,20 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 		if len(ids) == 0 {
 			break
 		}
-		for _, teamID := range ids {
-			n, stopped, err := t.expireTeamAndEnforce(ctx, teamID, now)
+		for chunk := range slices.Chunk(ids, expireBatch) {
+			teamsN, millisN, stopped, err := t.expireCreditsChunk(ctx, chunk, now, billing, book)
 			if err != nil {
 				return err
 			}
-			if n > 0 {
-				expiredTeams++
-				expiredMillis += n
-			}
+			expiredTeams += teamsN
+			expiredMillis += millisN
 			suspended += stopped
-		}
-		if job != nil {
-			job.Result = map[string]any{
-				"teams":     expiredTeams,
-				"credits":   credits(expiredMillis),
-				"suspended": suspended,
+			if job != nil {
+				job.Result = map[string]any{
+					"teams":     expiredTeams,
+					"credits":   credits(expiredMillis),
+					"suspended": suspended,
+				}
 			}
 		}
 		if len(ids) < pageSize {
@@ -367,50 +391,53 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
-func (t *Teams) expireTeamAndEnforce(ctx context.Context, teamID uuid.UUID, now time.Time) (int64, int, error) {
-	var expired int64
-	suspended := 0
+func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now time.Time, billing Billing, book plans) (int, int64, int, error) {
+	expiredTeams, suspended := 0, 0
+	expiredMillis := int64(0)
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
-		team, err := t.Lock(ctx, tx, teamID)
-		if apierr.IsNotFound(err) {
-			return nil
-		}
+		teams, err := store.New(tx).LockActiveTeams(ctx, ids)
 		if err != nil {
 			return err
 		}
-		expired, err = t.expireTeam(ctx, tx, team.ID, now)
-		if err != nil || expired == 0 {
-			return err
-		}
-		billing := BillingSection.Of(t.d.Settings)
-		if !billing.Enforce {
-			return nil
-		}
-		credit, err := t.credit(ctx, tx, team)
-		if err != nil {
-			return err
-		}
-		if credit.exhausted() == "" {
-			return nil
-		}
-		if err := t.fare(ctx, tx, team, credit, 0, billing, now); err != nil {
-			return err
-		}
-		if t.d.Ownership != nil {
-			used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+		for _, team := range teams {
+			expired, err := t.expireTeam(ctx, tx, team.ID, now)
 			if err != nil {
 				return err
 			}
-			if running(used) {
-				if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+			if expired == 0 {
+				continue
+			}
+			expiredTeams++
+			expiredMillis += expired
+			if !billing.Enforce {
+				continue
+			}
+			credit, err := t.creditWith(ctx, tx, book, team)
+			if err != nil {
+				return err
+			}
+			if credit.exhausted() == "" {
+				continue
+			}
+			if _, err := t.fare(ctx, tx, team, credit, 0, billing, now); err != nil {
+				return err
+			}
+			if t.d.Ownership != nil {
+				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+				if err != nil {
 					return err
 				}
-				suspended = 1
+				if running(used) {
+					if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+						return err
+					}
+					suspended++
+				}
 			}
 		}
 		return nil
 	})
-	return expired, suspended, err
+	return expiredTeams, expiredMillis, suspended, err
 }
 
 // Meter charges teams for what they held since they were last metered:
@@ -420,25 +447,81 @@ func (t *Teams) expireTeamAndEnforce(ctx context.Context, teamID uuid.UUID, now 
 // When credit is enforced, a team that ran out has its compute stopped.
 func (t *Teams) Meter(ctx context.Context, job *jobs.Job) error {
 	every := time.Minute
-	if kind, ok := t.d.Jobs.Kind("team.meter"); ok {
-		every = kind.Every
+	if t.d.Jobs != nil {
+		if kind, ok := t.d.Jobs.Kind("team.meter"); ok && kind.Every > 0 {
+			every = kind.Every
+		}
 	}
 	metered, suspended := 0, 0
 	for {
-		n, stopped, err := t.meterBatch(ctx, every)
+		due, n, stopped, err := t.meterBatchDue(ctx, every)
 		metered, suspended = metered+n, suspended+stopped
-		job.Result = map[string]int{"metered": metered, "suspended": suspended}
-		if err != nil || n < meterBatch {
+		if job != nil {
+			job.Result = map[string]int{"metered": metered, "suspended": suspended}
+		}
+		if err != nil || due < meterBatch || n == 0 {
 			return err
 		}
 	}
 }
 
 func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, error) {
+	_, n, suspended, err := t.meterBatchDue(ctx, every)
+	return n, suspended, err
+}
+
+func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, int, int, error) {
+	now := t.now()
+	half := every / 2
+	activeBefore := now.Add(-half)
+	idleBefore := now.Add(-max(idleMeterEvery-half, half))
+
+	dueRows, err := store.New(t.d.Pool).ListDueMetering(ctx, store.ListDueMeteringParams{
+		ActiveBefore: activeBefore,
+		IdleBefore:   idleBefore,
+		Lim:          meterBatch,
+	})
+	if err != nil || len(dueRows) == 0 {
+		return 0, 0, 0, err
+	}
+
+	// Sort team IDs ascending before locking so metering matches the global
+	// team lock order used by allowances, schedules, and batch operations.
+	ids := make([]uuid.UUID, len(dueRows))
+	for i, row := range dueRows {
+		ids[i] = row.ID
+	}
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
+	billing := BillingSection.Of(t.d.Settings)
+	var book plans
+	if billing.Enforce {
+		if book, err = t.plans(ctx, t.d.Pool); err != nil {
+			return len(dueRows), 0, 0, err
+		}
+	}
+
+	metered, suspended := 0, 0
+	for chunk := range slices.Chunk(ids, meterChunk) {
+		n, stopped, err := t.meterChunk(ctx, chunk, activeBefore, idleBefore, now, billing, book)
+		metered += n
+		suspended += stopped
+		if err != nil {
+			return len(dueRows), metered, suspended, err
+		}
+	}
+	return len(dueRows), metered, suspended, nil
+}
+
+func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing, book plans) (int, int, error) {
 	n, suspended := 0, 0
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
-		teams, err := q.ClaimMetering(ctx, store.ClaimMeteringParams{Every: every.Seconds() / 2, Lim: meterBatch})
+		teams, err := q.LockTeamsForMetering(ctx, store.LockTeamsForMeteringParams{
+			Ids:          ids,
+			ActiveBefore: activeBefore,
+			IdleBefore:   idleBefore,
+		})
 		if err != nil {
 			return err
 		}
@@ -446,36 +529,26 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 		if n == 0 {
 			return nil
 		}
-		billing := BillingSection.Of(t.d.Settings)
-		now := t.now()
-		ids := make([]uuid.UUID, n)
-		for i, team := range teams {
-			ids[i] = team.ID
-		}
-		if err := q.SetMetered(ctx, store.SetMeteredParams{Ids: ids, MeteredAt: now}); err != nil {
-			return err
-		}
-		var book plans
-		if billing.Enforce {
-			if book, err = t.plans(ctx, tx); err != nil {
-				return err
-			}
-		}
+		var activeIDs, idleIDs []uuid.UUID
 		for _, team := range teams {
 			if team.Status == "active" {
 				if _, err := t.expireTeam(ctx, tx, team.ID, now); err != nil {
 					return err
 				}
 			}
-			hours := min(now.Sub(team.MeteredAt), maxMetered).Hours()
-			charged, err := t.d.Ownership.Billable(ctx, tx, team.ID)
-			if err != nil {
-				return err
+			hours := min(max(now.Sub(team.MeteredAt), 0), maxMetered).Hours()
+			var charged map[string]int64
+			if t.d.Ownership != nil {
+				if charged, err = t.d.Ownership.Billable(ctx, tx, team.ID); err != nil {
+					return err
+				}
 			}
 			detail, total := map[string]int64{}, int64(0)
-			for dimension, n := range charged {
-				if cost := millis(float64(n) * billing.Prices.of(dimension) * hours); cost > 0 {
-					detail[dimension], total = cost, total+cost
+			if hours > 0 {
+				for dimension, v := range charged {
+					if cost := millis(float64(v) * billing.Prices.of(dimension) * hours); cost > 0 {
+						detail[dimension], total = cost, total+cost
+					}
 				}
 			}
 			if total > 0 {
@@ -491,28 +564,63 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 					return err
 				}
 			}
-			if !billing.Enforce || team.Status != "active" {
-				continue
+			state := team.CreditState
+			exhausted := false
+			usedChecked := false
+			if billing.Enforce && team.Status == "active" {
+				credit, err := t.creditWith(ctx, tx, book, team)
+				if err != nil {
+					return err
+				}
+				perHour := 0.0
+				if hours > 0 {
+					perHour = float64(total) / milli / hours
+				}
+				if state, err = t.fare(ctx, tx, team, credit, perHour, billing, now); err != nil {
+					return err
+				}
+				if credit.exhausted() != "" {
+					exhausted = true
+					if t.d.Ownership != nil {
+						// Suspended is what a team asked to run, whether it runs yet or not.
+						used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
+						if err != nil {
+							return err
+						}
+						usedChecked = true
+						if running(used) {
+							if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+								return err
+							}
+							suspended++
+						}
+					}
+				}
 			}
-			credit, err := t.creditWith(ctx, tx, book, team)
-			if err != nil {
-				return err
-			}
-			if err := t.fare(ctx, tx, team, credit, float64(total)/milli/hours, billing, now); err != nil {
-				return err
-			}
-			if credit.exhausted() != "" {
-				// Suspended is what a team asked to run, whether it runs yet or not.
+			canIdle := team.Status == "active" && state == "ok" && !exhausted && total == 0 && !hasPositive(charged)
+			if canIdle && !team.MeteredIdle && !usedChecked && t.d.Ownership != nil {
 				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 				if err != nil {
 					return err
 				}
 				if running(used) {
-					if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
-						return err
-					}
-					suspended++
+					canIdle = false
 				}
+			}
+			if canIdle {
+				idleIDs = append(idleIDs, team.ID)
+			} else {
+				activeIDs = append(activeIDs, team.ID)
+			}
+		}
+		if len(activeIDs) > 0 {
+			if err := q.SetMetered(ctx, store.SetMeteredParams{Ids: activeIDs, MeteredAt: now, Idle: false}); err != nil {
+				return err
+			}
+		}
+		if len(idleIDs) > 0 {
+			if err := q.SetMetered(ctx, store.SetMeteredParams{Ids: idleIDs, MeteredAt: now, Idle: true}); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -522,7 +630,7 @@ func (t *Teams) meterBatch(ctx context.Context, every time.Duration) (int, int, 
 
 // fare records how a team fares with its credit, spending perHour now, and
 // publishes it each time that comes to be worse than fine.
-func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) error {
+func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (string, error) {
 	state, since := "ok", (*time.Time)(nil)
 	switch {
 	case credit.Balance <= 0:
@@ -537,19 +645,19 @@ func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Cre
 		state = "low"
 	}
 	if state == team.CreditState && (since == nil) == (team.ExhaustedAt == nil) {
-		return nil
+		return state, nil
 	}
 	if err := store.New(tx).SetCreditState(ctx, store.SetCreditStateParams{ID: team.ID, CreditState: state, ExhaustedAt: since}); err != nil {
-		return err
+		return state, err
 	}
 	if state == "ok" || state == team.CreditState {
-		return nil
+		return state, nil
 	}
 	hours := 0.0
 	if perHour > 0 {
 		hours = credit.Balance / perHour
 	}
-	return t.d.Events.Publish(ctx, tx, events.Event{
+	return state, t.d.Events.Publish(ctx, tx, events.Event{
 		ID: fmt.Sprintf("team.credit_%s:%s:%d", state, team.ID, now.UnixMicro()), Type: "team.credit_" + state, Target: team.ID.String(),
 		Detail: map[string]any{"name": team.Name, "balance": fmt.Sprintf("%.2f", credit.Balance), "hours": fmt.Sprintf("%.0f", hours),
 			"days": fmt.Sprint(billing.GraceDays)},
@@ -564,21 +672,30 @@ func running(used map[string]int64) bool {
 	return used["cpu_m"] > 0 || used["memory_mb"] > 0 || used["gpu"] > 0
 }
 
+func hasPositive(m map[string]int64) bool {
+	for _, v := range m {
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Allowances grants every team the allowances of the periods that began.
 // Each grant has a key per period, so a repeated run grants nothing twice.
 func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 	granted := int64(0)
 	after := uuid.Nil
 	now := t.now()
+	book, err := t.plans(ctx, t.d.Pool)
+	if err != nil {
+		return err
+	}
 	for {
 		var page []store.ActiveTeamsAfterRow
 		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 			q := store.New(tx)
-			book, err := t.plans(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{At: now, After: after, Lim: pageSize}); err != nil {
+			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{At: now, After: after, Lim: allowanceBatch}); err != nil {
 				return err
 			}
 			for _, team := range page {
@@ -601,8 +718,10 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 			}
 			return nil
 		})
-		job.Result = map[string]int64{"granted": granted}
-		if err != nil || len(page) < pageSize {
+		if job != nil {
+			job.Result = map[string]int64{"granted": granted}
+		}
+		if err != nil || len(page) < allowanceBatch {
 			return err
 		}
 		after = page[len(page)-1].ID

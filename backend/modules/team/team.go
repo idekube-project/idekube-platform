@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,9 @@ const (
 	Create = "team:create"
 	Read   = "team:read"
 	Manage = "team:manage"
+
+	pruneBatch      = 5000
+	retentionWindow = 180 * 24 * time.Hour
 )
 
 // Quota caps what a team holds at once. Compute counts only while it runs.
@@ -302,7 +306,7 @@ func (t *Teams) baselineQuota(ctx context.Context, q db.DBTX, team store.Team) (
 		if err != nil {
 			return Quota{}, "", err
 		}
-		book, err := t.plans(ctx, q)
+		book, err := t.cachedPlans(ctx, q)
 		if err != nil {
 			return Quota{}, "", err
 		}
@@ -399,7 +403,7 @@ func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.T
 	if err != nil {
 		return 0, "", err
 	}
-	book, err := t.plans(ctx, q)
+	book, err := t.cachedPlans(ctx, q)
 	if err != nil {
 		return 0, "", err
 	}
@@ -411,7 +415,7 @@ func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.T
 func (t *Teams) effectiveMaxOwnedTeams(ctx context.Context, q db.DBTX, userID uuid.UUID) (int, string, error) {
 	personal, err := store.New(q).PersonalTeam(ctx, &userID)
 	if db.IsNotFound(err) {
-		book, perr := t.plans(ctx, q)
+		book, perr := t.cachedPlans(ctx, q)
 		if perr != nil {
 			return 0, "", perr
 		}
@@ -458,7 +462,7 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 		return err
 	}
 	if !compute || !BillingSection.Of(t.d.Settings).Enforce {
-		return nil
+		return t.wakeIfIdle(ctx, tx, team, compute, delta)
 	}
 	if _, err := t.expireTeam(ctx, tx, team.ID, t.now()); err != nil {
 		return err
@@ -470,7 +474,27 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 	if reason := credit.exhausted(); reason != "" {
 		return apierr.New(402, "insufficient_credit", "%s", reason)
 	}
-	return nil
+	return t.wakeIfIdle(ctx, tx, team, compute, delta)
+}
+
+func (t *Teams) wakeIfIdle(ctx context.Context, tx *db.Tx, team store.Team, compute bool, delta []Delta) error {
+	if !team.MeteredIdle {
+		return nil
+	}
+	growing := compute
+	for _, extra := range delta {
+		if extra.N > 0 {
+			growing = true
+			break
+		}
+	}
+	if !growing {
+		return nil
+	}
+	return store.New(tx).WakeTeamMetering(ctx, store.WakeTeamMeteringParams{
+		ID:        team.ID,
+		MeteredAt: t.now(),
+	})
 }
 
 // Usage is what a team holds against its quota.
@@ -641,6 +665,46 @@ func (t *Teams) CollectDeleted(ctx context.Context, job *jobs.Job) error {
 	return err
 }
 
+// Prune removes terminal team requests and expired/revoked quota and plan
+// overrides older than retentionWindow in bounded batches.
+func (t *Teams) Prune(ctx context.Context, job *jobs.Job) error {
+	before := t.now().UTC().Add(-retentionWindow)
+	q := store.New(t.d.Pool)
+	pruneAll := func(step func() (int64, error)) (int64, error) {
+		var total int64
+		for {
+			n, err := step()
+			total += n
+			if err != nil || n < pruneBatch {
+				return total, err
+			}
+		}
+	}
+	qo, err := pruneAll(func() (int64, error) {
+		return q.PruneQuotaOverrides(ctx, store.PruneQuotaOverridesParams{Before: before, Lim: pruneBatch})
+	})
+	if err != nil {
+		return err
+	}
+	po, err := pruneAll(func() (int64, error) {
+		return q.PrunePlanOverrides(ctx, store.PrunePlanOverridesParams{Before: before, Lim: pruneBatch})
+	})
+	if err != nil {
+		return err
+	}
+	reqs, err := pruneAll(func() (int64, error) {
+		return q.PruneRequests(ctx, store.PruneRequestsParams{Before: before, Lim: pruneBatch})
+	})
+	if job != nil {
+		job.Result = map[string]int64{
+			"quota_overrides": qo,
+			"plan_overrides":  po,
+			"requests":        reqs,
+		}
+	}
+	return err
+}
+
 var permissions = []authz.Permission{
 	{Name: Create, Description: "Create shared teams, up to the configured number."},
 	{Name: Read, Description: "See every team, its members and what it holds."},
@@ -665,7 +729,7 @@ func (t *Teams) Module() *module.Module {
 		},
 		Routes:   t.routes,
 		Events:   []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", quotaOverrideExpiredEvent, planOverrideExpiredEvent, "team.invited", requested, approved, rejected},
-		Notices:  append(append(notices, invitationNotices...), requestNotices...),
+		Notices:  slices.Concat(notices, t.invitationNotices(), requestNotices),
 		Settings: []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
 			return Public{
@@ -692,14 +756,15 @@ func (t *Teams) Module() *module.Module {
 		},
 		Jobs: []jobs.Kind{
 			{Name: "team.collect_deleted", Every: 30 * time.Second, Run: t.CollectDeleted},
-			{Name: "team.meter", Every: time.Minute, Run: t.Meter},
-			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
-			{Name: "team.expire_credits", Every: time.Minute, Run: t.ExpireCredits},
+			{Name: "team.meter", Every: time.Minute, Priority: jobs.PriorityHigh, Run: t.Meter},
+			{Name: "team.allowances", Every: 10 * time.Minute, Timeout: 30 * time.Minute, Priority: jobs.PriorityHigh, Run: t.Allowances},
+			{Name: "team.expire_credits", Every: time.Minute, Timeout: 30 * time.Minute, Priority: jobs.PriorityLow, Run: t.ExpireCredits},
 			{Name: "team.expire_quota_overrides", Every: time.Minute, Run: t.ExpireQuotaOverrides},
 			{Name: "team.expire_plan_overrides", Every: time.Minute, Run: t.ExpirePlanOverrides},
 			{Name: creditSchedulesJob, Every: time.Minute, Run: t.DispatchCreditSchedules},
-			{Name: creditScheduleRunJob, Run: t.RunCreditSchedule},
-			{Name: "team.prune_invitations", Every: 24 * time.Hour, Run: t.pruneInvitations},
+			{Name: creditScheduleRunJob, Timeout: 30 * time.Minute, Priority: jobs.PriorityLow, Run: t.RunCreditSchedule},
+			{Name: "team.prune_invitations", Every: 24 * time.Hour, Priority: jobs.PriorityLow, Run: t.pruneInvitations},
+			{Name: "team.prune", Every: 24 * time.Hour, Timeout: 30 * time.Minute, Priority: jobs.PriorityLow, Run: t.Prune},
 		},
 	}
 }

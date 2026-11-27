@@ -90,6 +90,7 @@ func setupTeamTestDB(t *testing.T) *pgxpool.Pool {
 			status varchar(16) DEFAULT 'queued' NOT NULL,
 			attempts integer DEFAULT 0 NOT NULL,
 			max_attempts integer NOT NULL,
+			priority smallint DEFAULT 0 NOT NULL,
 			run_at timestamptz DEFAULT now() NOT NULL,
 			lease_until timestamptz,
 			worker varchar(128) DEFAULT '' NOT NULL,
@@ -118,6 +119,7 @@ func setupTeamTestDB(t *testing.T) *pgxpool.Pool {
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
 		"00010_plan_unification.sql",
+		"00011_indexes_and_metering.sql",
 	} {
 		execMigration(t, pool, f)
 	}

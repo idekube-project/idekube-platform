@@ -88,6 +88,21 @@ func (c *planCache) read(ctx context.Context, q db.DBTX) (plans, error) {
 	return buildPlans(rows), err
 }
 
+// cachedPlans returns the warm in-memory plan snapshot when valid, avoiding
+// per-transaction AllPlans queries on paths that do not mutate team_plans.
+// On a cold miss it delegates to plans(ctx, q), staying on q if q is an active tx.
+func (t *Teams) cachedPlans(ctx context.Context, q db.DBTX) (plans, error) {
+	c := &t.planCache
+	c.mu.RLock()
+	if c.valid && c.clock().Sub(c.at) < planCacheTTL {
+		book := c.book
+		c.mu.RUnlock()
+		return book, nil
+	}
+	c.mu.RUnlock()
+	return t.plans(ctx, q)
+}
+
 func (t *Teams) plans(ctx context.Context, q db.DBTX) (plans, error) {
 	c := &t.planCache
 	// A transaction uses its own connection and never caches uncommitted plans.
@@ -231,7 +246,7 @@ type PlanRef struct {
 // planRefs resolves a team's effective plan, its permanent baseline plan, any
 // active temporary plan override, and the effective plan's UUID.
 func (t *Teams) planRefs(ctx context.Context, q db.DBTX, team store.Team) (effective, baseline *PlanRef, override *PlanOverrideOut, effPlanID *uuid.UUID, err error) {
-	book, err := t.plans(ctx, q)
+	book, err := t.cachedPlans(ctx, q)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}

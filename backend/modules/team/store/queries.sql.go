@@ -53,6 +53,47 @@ func (q *Queries) ActivePlanOverride(ctx context.Context, arg ActivePlanOverride
 	return i, err
 }
 
+const activePlanOverridesForTeams = `-- name: ActivePlanOverridesForTeams :many
+SELECT DISTINCT ON (team_id) team_id, plan_id
+FROM team_plan_overrides
+WHERE team_id = ANY($1::uuid[])
+  AND status = 'active'
+  AND starts_at <= $2::timestamptz
+  AND expires_at > $2::timestamptz
+  AND plan_id IS NOT NULL
+ORDER BY team_id, created_at DESC
+`
+
+type ActivePlanOverridesForTeamsParams struct {
+	Ids []uuid.UUID
+	At  time.Time
+}
+
+type ActivePlanOverridesForTeamsRow struct {
+	TeamID uuid.UUID
+	PlanID *uuid.UUID
+}
+
+func (q *Queries) ActivePlanOverridesForTeams(ctx context.Context, arg ActivePlanOverridesForTeamsParams) ([]ActivePlanOverridesForTeamsRow, error) {
+	rows, err := q.db.Query(ctx, activePlanOverridesForTeams, arg.Ids, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActivePlanOverridesForTeamsRow
+	for rows.Next() {
+		var i ActivePlanOverridesForTeamsRow
+		if err := rows.Scan(&i.TeamID, &i.PlanID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const activeQuotaOverride = `-- name: ActiveQuotaOverride :one
 SELECT id, team_id, quota, max_owned_teams, note, starts_at, expires_at, status, created_by, created_name, ended_by, ended_name, ended_at, request_id, created_at, updated_at FROM team_quota_overrides
 WHERE team_id = $1
@@ -93,43 +134,79 @@ func (q *Queries) ActiveQuotaOverride(ctx context.Context, arg ActiveQuotaOverri
 }
 
 const activeTeamIDsByPlanAfter = `-- name: ActiveTeamIDsByPlanAfter :many
-WITH eff AS (
-    SELECT t.id, t.personal_user_id,
-           coalesce(po.plan_id, t.plan_id) AS effective_plan_id
-    FROM teams t
-    LEFT JOIN team_plan_overrides po
-      ON po.team_id = t.id
-     AND po.status = 'active'
-     AND po.starts_at <= $3::timestamptz
-     AND po.expires_at > $3::timestamptz
-    WHERE t.status = 'active'
-      AND t.id > $4
-)
-SELECT eff.id
-FROM eff
-JOIN team_plans p ON p.id = $1
-WHERE (
-    eff.effective_plan_id = p.id
-    OR (eff.effective_plan_id IS NULL AND p.default_for = 'personal' AND eff.personal_user_id IS NOT NULL)
-    OR (eff.effective_plan_id IS NULL AND p.default_for = 'shared' AND eff.personal_user_id IS NULL)
-)
-ORDER BY eff.id
-LIMIT $2
+SELECT id FROM (
+    (
+        SELECT t.id
+        FROM teams t
+        WHERE t.status = 'active'
+          AND t.plan_id = $1::uuid
+          AND t.id > $2
+          AND NOT EXISTS (
+              SELECT 1 FROM team_plan_overrides po
+              WHERE po.team_id = t.id
+                AND po.status = 'active'
+                AND po.starts_at <= $3::timestamptz
+                AND po.expires_at > $3::timestamptz
+                AND po.plan_id IS NOT NULL
+                AND po.plan_id <> $1::uuid
+          )
+        ORDER BY t.id
+        LIMIT $4
+    )
+    UNION
+    (
+        SELECT po.team_id AS id
+        FROM team_plan_overrides po
+        JOIN teams t ON t.id = po.team_id
+        WHERE po.status = 'active'
+          AND po.plan_id = $1::uuid
+          AND po.starts_at <= $3::timestamptz
+          AND po.expires_at > $3::timestamptz
+          AND po.team_id > $2
+          AND t.status = 'active'
+        ORDER BY po.team_id
+        LIMIT $4
+    )
+    UNION
+    (
+        SELECT t.id
+        FROM teams t
+        WHERE $5::text <> ''
+          AND t.status = 'active'
+          AND t.plan_id IS NULL
+          AND t.id > $2
+          AND (t.personal_user_id IS NOT NULL) = ($5::text = 'personal')
+          AND NOT EXISTS (
+              SELECT 1 FROM team_plan_overrides po
+              WHERE po.team_id = t.id
+                AND po.status = 'active'
+                AND po.starts_at <= $3::timestamptz
+                AND po.expires_at > $3::timestamptz
+                AND po.plan_id IS NOT NULL
+          )
+        ORDER BY t.id
+        LIMIT $4
+    )
+) matched
+ORDER BY id
+LIMIT $4
 `
 
 type ActiveTeamIDsByPlanAfterParams struct {
-	PlanID uuid.UUID
-	Lim    int32
-	At     time.Time
-	After  uuid.UUID
+	PlanID     uuid.UUID
+	After      uuid.UUID
+	At         time.Time
+	Lim        int32
+	DefaultFor string
 }
 
 func (q *Queries) ActiveTeamIDsByPlanAfter(ctx context.Context, arg ActiveTeamIDsByPlanAfterParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, activeTeamIDsByPlanAfter,
 		arg.PlanID,
-		arg.Lim,
-		arg.At,
 		arg.After,
+		arg.At,
+		arg.Lim,
+		arg.DefaultFor,
 	)
 	if err != nil {
 		return nil, err
@@ -460,56 +537,6 @@ func (q *Queries) ClaimDueCreditSchedules(ctx context.Context, arg ClaimDueCredi
 	return items, nil
 }
 
-const claimMetering = `-- name: ClaimMetering :many
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams
-WHERE metered_at <= now() - make_interval(secs => $1::float8)
-ORDER BY metered_at
-LIMIT $2
-FOR UPDATE SKIP LOCKED
-`
-
-type ClaimMeteringParams struct {
-	Every float64
-	Lim   int32
-}
-
-func (q *Queries) ClaimMetering(ctx context.Context, arg ClaimMeteringParams) ([]Team, error) {
-	rows, err := q.db.Query(ctx, claimMetering, arg.Every, arg.Lim)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Team
-	for rows.Next() {
-		var i Team
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
-			&i.PersonalUserID,
-			&i.Quota,
-			&i.CreditPolicy,
-			&i.Status,
-			&i.MeteredAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.CreditState,
-			&i.ExhaustedAt,
-			&i.MemberQuota,
-			&i.PlanID,
-			&i.BalanceMillis,
-			&i.MaxOwnedTeams,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const clearDefault = `-- name: ClearDefault :exec
 UPDATE team_plans SET default_for = NULL WHERE default_for = $1::text AND id <> $2
 `
@@ -522,6 +549,15 @@ type ClearDefaultParams struct {
 // Another plan becomes the default of a kind of team.
 func (q *Queries) ClearDefault(ctx context.Context, arg ClearDefaultParams) error {
 	_, err := q.db.Exec(ctx, clearDefault, arg.DefaultFor, arg.ID)
+	return err
+}
+
+const clearTeamMeterIdle = `-- name: ClearTeamMeterIdle :exec
+UPDATE teams SET metered_idle = false WHERE id = $1 AND metered_idle
+`
+
+func (q *Queries) ClearTeamMeterIdle(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearTeamMeterIdle, id)
 	return err
 }
 
@@ -609,27 +645,33 @@ func (q *Queries) CountOwners(ctx context.Context, teamID uuid.UUID) (int64, err
 }
 
 const countPlanTeams = `-- name: CountPlanTeams :one
-SELECT count(DISTINCT t.id)
-FROM teams t
-LEFT JOIN team_plan_overrides po
-  ON po.team_id = t.id
- AND po.status = 'active'
- AND po.starts_at <= $1::timestamptz
- AND po.expires_at > $1::timestamptz
-WHERE t.status = 'active'
-  AND (t.plan_id = $2 OR po.plan_id = $2)
+SELECT count(*)::bigint
+FROM (
+    SELECT t.id AS team_id
+    FROM teams t
+    WHERE t.status = 'active' AND t.plan_id = $1
+    UNION
+    SELECT po.team_id
+    FROM team_plan_overrides po
+    JOIN teams t ON t.id = po.team_id
+    WHERE t.status = 'active'
+      AND po.status = 'active'
+      AND po.starts_at <= $2::timestamptz
+      AND po.expires_at > $2::timestamptz
+      AND po.plan_id = $1
+) matched
 `
 
 type CountPlanTeamsParams struct {
-	At     time.Time
 	PlanID *uuid.UUID
+	At     time.Time
 }
 
 func (q *Queries) CountPlanTeams(ctx context.Context, arg CountPlanTeamsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countPlanTeams, arg.At, arg.PlanID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	row := q.db.QueryRow(ctx, countPlanTeams, arg.PlanID, arg.At)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countRequests = `-- name: CountRequests :one
@@ -984,7 +1026,7 @@ func (q *Queries) CreateRequest(ctx context.Context, arg CreateRequestParams) (T
 
 const createTeam = `-- name: CreateTeam :one
 INSERT INTO teams (name, description, personal_user_id) VALUES ($1, $2, $3)
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle
 `
 
 type CreateTeamParams struct {
@@ -1013,6 +1055,7 @@ func (q *Queries) CreateTeam(ctx context.Context, arg CreateTeamParams) (Team, e
 		&i.PlanID,
 		&i.BalanceMillis,
 		&i.MaxOwnedTeams,
+		&i.MeteredIdle,
 	)
 	return i, err
 }
@@ -1358,7 +1401,7 @@ func (q *Queries) GetPlan(ctx context.Context, id uuid.UUID) (TeamPlan, error) {
 }
 
 const getTeam = `-- name: GetTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle FROM teams WHERE id = $1
 `
 
 func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -1381,6 +1424,7 @@ func (q *Queries) GetTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.PlanID,
 		&i.BalanceMillis,
 		&i.MaxOwnedTeams,
+		&i.MeteredIdle,
 	)
 	return i, err
 }
@@ -1534,6 +1578,55 @@ func (q *Queries) ListDeletingTeams(ctx context.Context) ([]uuid.UUID, error) {
 	return items, nil
 }
 
+const listDueMetering = `-- name: ListDueMetering :many
+(
+    SELECT id, metered_at FROM teams
+    WHERE NOT metered_idle AND metered_at <= $2::timestamptz
+    ORDER BY metered_at
+    LIMIT $1
+)
+UNION ALL
+(
+    SELECT id, metered_at FROM teams
+    WHERE metered_idle AND metered_at <= $3::timestamptz
+    ORDER BY metered_at
+    LIMIT $1
+)
+ORDER BY metered_at
+LIMIT $1
+`
+
+type ListDueMeteringParams struct {
+	Lim          int32
+	ActiveBefore time.Time
+	IdleBefore   time.Time
+}
+
+type ListDueMeteringRow struct {
+	ID        uuid.UUID
+	MeteredAt time.Time
+}
+
+func (q *Queries) ListDueMetering(ctx context.Context, arg ListDueMeteringParams) ([]ListDueMeteringRow, error) {
+	rows, err := q.db.Query(ctx, listDueMetering, arg.Lim, arg.ActiveBefore, arg.IdleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueMeteringRow
+	for rows.Next() {
+		var i ListDueMeteringRow
+		if err := rows.Scan(&i.ID, &i.MeteredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiringLotsForUpdate = `-- name: ListExpiringLotsForUpdate :many
 SELECT id, remaining FROM credit_ledger
 WHERE team_id = $1 AND expires_at IS NOT NULL AND remaining > 0
@@ -1615,8 +1708,15 @@ const listMembers = `-- name: ListMembers :many
 SELECT m.team_id, m.user_id, m.role, m.created_at, m.quota, u.username, u.display_name, u.email
 FROM team_members m JOIN users u ON u.id = m.user_id
 WHERE m.team_id = $1
-ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, lower(u.username)
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, lower(u.username), m.user_id
+LIMIT $3 OFFSET $2
 `
+
+type ListMembersParams struct {
+	TeamID uuid.UUID
+	Off    int32
+	Lim    int32
+}
 
 type ListMembersRow struct {
 	TeamID      uuid.UUID
@@ -1629,8 +1729,8 @@ type ListMembersRow struct {
 	Email       *string
 }
 
-func (q *Queries) ListMembers(ctx context.Context, teamID uuid.UUID) ([]ListMembersRow, error) {
-	rows, err := q.db.Query(ctx, listMembers, teamID)
+func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error) {
+	rows, err := q.db.Query(ctx, listMembers, arg.TeamID, arg.Off, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -1780,18 +1880,29 @@ func (q *Queries) ListPlanCreditSchedulesForUpdate(ctx context.Context, targetPl
 }
 
 const listPlans = `-- name: ListPlans :many
-SELECT p.id, p.name, p.description, p.quota, p.credit_policy, p.default_for, p.created_at, p.updated_at, p.max_owned_teams, (
-    SELECT count(DISTINCT t.id)
+WITH plan_teams AS (
+    SELECT t.plan_id, t.id AS team_id
     FROM teams t
-    LEFT JOIN team_plan_overrides po
-      ON po.team_id = t.id
-     AND po.status = 'active'
-     AND po.starts_at <= $1::timestamptz
-     AND po.expires_at > $1::timestamptz
+    WHERE t.status = 'active' AND t.plan_id IS NOT NULL
+    UNION
+    SELECT po.plan_id, po.team_id
+    FROM team_plan_overrides po
+    JOIN teams t ON t.id = po.team_id
     WHERE t.status = 'active'
-      AND (t.plan_id = p.id OR po.plan_id = p.id)
-) AS teams
-FROM team_plans p ORDER BY p.name
+      AND po.status = 'active'
+      AND po.starts_at <= $1::timestamptz
+      AND po.expires_at > $1::timestamptz
+      AND po.plan_id IS NOT NULL
+),
+counts AS (
+    SELECT plan_id, count(*)::bigint AS teams
+    FROM plan_teams
+    GROUP BY plan_id
+)
+SELECT p.id, p.name, p.description, p.quota, p.credit_policy, p.default_for, p.created_at, p.updated_at, p.max_owned_teams, coalesce(c.teams, 0)::bigint AS teams
+FROM team_plans p
+LEFT JOIN counts c ON c.plan_id = p.id
+ORDER BY p.name
 `
 
 type ListPlansRow struct {
@@ -1932,7 +2043,7 @@ func (q *Queries) ListRequests(ctx context.Context, arg ListRequestsParams) ([]L
 
 const listTeams = `-- name: ListTeams :many
 WITH page AS (
-    SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, t.member_quota, t.plan_id, t.balance_millis, t.max_owned_teams, m.role AS my_role
+    SELECT t.id, t.name, t.description, t.personal_user_id, t.quota, t.credit_policy, t.status, t.metered_at, t.created_at, t.updated_at, t.credit_state, t.exhausted_at, t.member_quota, t.plan_id, t.balance_millis, t.max_owned_teams, t.metered_idle, m.role AS my_role
     FROM teams t LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = $1
     WHERE t.status = 'active'
       AND (NOT $2::boolean OR m.user_id IS NOT NULL)
@@ -1941,7 +2052,7 @@ WITH page AS (
     ORDER BY t.personal_user_id IS NULL, lower(t.name), t.id
     LIMIT $6 OFFSET $5
 )
-SELECT p.id, p.name, p.description, p.personal_user_id, p.quota, p.credit_policy, p.status, p.metered_at, p.created_at, p.updated_at, p.credit_state, p.exhausted_at, p.member_quota, p.plan_id, p.balance_millis, p.max_owned_teams, p.my_role, (SELECT count(*) FROM team_members c WHERE c.team_id = p.id) AS members
+SELECT p.id, p.name, p.description, p.personal_user_id, p.quota, p.credit_policy, p.status, p.metered_at, p.created_at, p.updated_at, p.credit_state, p.exhausted_at, p.member_quota, p.plan_id, p.balance_millis, p.max_owned_teams, p.metered_idle, p.my_role, (SELECT count(*) FROM team_members c WHERE c.team_id = p.id) AS members
 FROM page p
 ORDER BY p.personal_user_id IS NULL, lower(p.name), p.id
 `
@@ -1972,6 +2083,7 @@ type ListTeamsRow struct {
 	PlanID         *uuid.UUID
 	BalanceMillis  int64
 	MaxOwnedTeams  *int32
+	MeteredIdle    bool
 	MyRole         *string
 	Members        int64
 }
@@ -2009,8 +2121,54 @@ func (q *Queries) ListTeams(ctx context.Context, arg ListTeamsParams) ([]ListTea
 			&i.PlanID,
 			&i.BalanceMillis,
 			&i.MaxOwnedTeams,
+			&i.MeteredIdle,
 			&i.MyRole,
 			&i.Members,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockActiveTeams = `-- name: LockActiveTeams :many
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle FROM teams
+WHERE id = ANY($1::uuid[]) AND status = 'active'
+ORDER BY id
+FOR UPDATE
+`
+
+func (q *Queries) LockActiveTeams(ctx context.Context, ids []uuid.UUID) ([]Team, error) {
+	rows, err := q.db.Query(ctx, lockActiveTeams, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Team
+	for rows.Next() {
+		var i Team
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.PersonalUserID,
+			&i.Quota,
+			&i.CreditPolicy,
+			&i.Status,
+			&i.MeteredAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreditState,
+			&i.ExhaustedAt,
+			&i.MemberQuota,
+			&i.PlanID,
+			&i.BalanceMillis,
+			&i.MaxOwnedTeams,
+			&i.MeteredIdle,
 		); err != nil {
 			return nil, err
 		}
@@ -2097,7 +2255,7 @@ func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, e
 }
 
 const lockTeam = `-- name: LockTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE id = $1 FOR UPDATE
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle FROM teams WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -2120,8 +2278,64 @@ func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
 		&i.PlanID,
 		&i.BalanceMillis,
 		&i.MaxOwnedTeams,
+		&i.MeteredIdle,
 	)
 	return i, err
+}
+
+const lockTeamsForMetering = `-- name: LockTeamsForMetering :many
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle FROM teams
+WHERE id = ANY($1::uuid[])
+  AND (
+    (NOT metered_idle AND metered_at <= $2::timestamptz)
+    OR (metered_idle AND metered_at <= $3::timestamptz)
+  )
+ORDER BY id
+FOR UPDATE SKIP LOCKED
+`
+
+type LockTeamsForMeteringParams struct {
+	Ids          []uuid.UUID
+	ActiveBefore time.Time
+	IdleBefore   time.Time
+}
+
+func (q *Queries) LockTeamsForMetering(ctx context.Context, arg LockTeamsForMeteringParams) ([]Team, error) {
+	rows, err := q.db.Query(ctx, lockTeamsForMetering, arg.Ids, arg.ActiveBefore, arg.IdleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Team
+	for rows.Next() {
+		var i Team
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.PersonalUserID,
+			&i.Quota,
+			&i.CreditPolicy,
+			&i.Status,
+			&i.MeteredAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreditState,
+			&i.ExhaustedAt,
+			&i.MemberQuota,
+			&i.PlanID,
+			&i.BalanceMillis,
+			&i.MaxOwnedTeams,
+			&i.MeteredIdle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const memberQuota = `-- name: MemberQuota :one
@@ -2217,7 +2431,7 @@ func (q *Queries) MyInvitations(ctx context.Context, userID *uuid.UUID) ([]MyInv
 }
 
 const personalTeam = `-- name: PersonalTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams FROM teams WHERE personal_user_id = $1
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle FROM teams WHERE personal_user_id = $1
 `
 
 func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (Team, error) {
@@ -2240,6 +2454,7 @@ func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (
 		&i.PlanID,
 		&i.BalanceMillis,
 		&i.MaxOwnedTeams,
+		&i.MeteredIdle,
 	)
 	return i, err
 }
@@ -2266,11 +2481,89 @@ func (q *Queries) PlanByName(ctx context.Context, name string) (TeamPlan, error)
 }
 
 const pruneInvitations = `-- name: PruneInvitations :execrows
-DELETE FROM team_invitations WHERE expires_at < now()
+DELETE FROM team_invitations
+WHERE id IN (
+    SELECT id FROM team_invitations
+    WHERE expires_at < now()
+    ORDER BY id
+    LIMIT $1
+)
 `
 
-func (q *Queries) PruneInvitations(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneInvitations)
+func (q *Queries) PruneInvitations(ctx context.Context, lim int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneInvitations, lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const prunePlanOverrides = `-- name: PrunePlanOverrides :execrows
+DELETE FROM team_plan_overrides
+WHERE id IN (
+    SELECT id FROM team_plan_overrides
+    WHERE status <> 'active'
+      AND coalesce(ended_at, expires_at) < $1::timestamptz
+    ORDER BY id
+    LIMIT $2
+)
+`
+
+type PrunePlanOverridesParams struct {
+	Before time.Time
+	Lim    int32
+}
+
+func (q *Queries) PrunePlanOverrides(ctx context.Context, arg PrunePlanOverridesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, prunePlanOverrides, arg.Before, arg.Lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneQuotaOverrides = `-- name: PruneQuotaOverrides :execrows
+DELETE FROM team_quota_overrides
+WHERE id IN (
+    SELECT id FROM team_quota_overrides
+    WHERE status <> 'active'
+      AND coalesce(ended_at, expires_at) < $1::timestamptz
+    ORDER BY id
+    LIMIT $2
+)
+`
+
+type PruneQuotaOverridesParams struct {
+	Before time.Time
+	Lim    int32
+}
+
+func (q *Queries) PruneQuotaOverrides(ctx context.Context, arg PruneQuotaOverridesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneQuotaOverrides, arg.Before, arg.Lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneRequests = `-- name: PruneRequests :execrows
+DELETE FROM team_requests
+WHERE id IN (
+    SELECT id FROM team_requests
+    WHERE status <> 'pending'
+      AND coalesce(decided_at, created_at) < $1::timestamptz
+    ORDER BY id
+    LIMIT $2
+)
+`
+
+type PruneRequestsParams struct {
+	Before time.Time
+	Lim    int32
+}
+
+func (q *Queries) PruneRequests(ctx context.Context, arg PruneRequestsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneRequests, arg.Before, arg.Lim)
 	if err != nil {
 		return 0, err
 	}
@@ -2505,16 +2798,17 @@ func (q *Queries) SetMembersQuota(ctx context.Context, arg SetMembersQuotaParams
 }
 
 const setMetered = `-- name: SetMetered :exec
-UPDATE teams SET metered_at = $1 WHERE id = ANY($2::uuid[])
+UPDATE teams SET metered_at = $1, metered_idle = $2 WHERE id = ANY($3::uuid[])
 `
 
 type SetMeteredParams struct {
 	MeteredAt time.Time
+	Idle      bool
 	Ids       []uuid.UUID
 }
 
 func (q *Queries) SetMetered(ctx context.Context, arg SetMeteredParams) error {
-	_, err := q.db.Exec(ctx, setMetered, arg.MeteredAt, arg.Ids)
+	_, err := q.db.Exec(ctx, setMetered, arg.MeteredAt, arg.Idle, arg.Ids)
 	return err
 }
 
@@ -2932,7 +3226,7 @@ func (q *Queries) UpdatePlanCreditSchedule(ctx context.Context, arg UpdatePlanCr
 const updateTeam = `-- name: UpdateTeam :one
 UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7, max_owned_teams = $8
 WHERE id = $1
-RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams
+RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle
 `
 
 type UpdateTeamParams struct {
@@ -2975,6 +3269,21 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		&i.PlanID,
 		&i.BalanceMillis,
 		&i.MaxOwnedTeams,
+		&i.MeteredIdle,
 	)
 	return i, err
+}
+
+const wakeTeamMetering = `-- name: WakeTeamMetering :exec
+UPDATE teams SET metered_idle = false, metered_at = $1 WHERE id = $2 AND metered_idle
+`
+
+type WakeTeamMeteringParams struct {
+	MeteredAt time.Time
+	ID        uuid.UUID
+}
+
+func (q *Queries) WakeTeamMetering(ctx context.Context, arg WakeTeamMeteringParams) error {
+	_, err := q.db.Exec(ctx, wakeTeamMetering, arg.MeteredAt, arg.ID)
+	return err
 }

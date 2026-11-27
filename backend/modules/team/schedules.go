@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -25,6 +26,7 @@ const (
 	creditSchedulesJob    = "team.credit_schedules"
 	creditScheduleRunJob  = "team.credit_schedule_run"
 	scheduleDispatchBatch = 100
+	scheduleGrantChunk    = 100
 	maxScheduleError      = 1000
 )
 
@@ -453,7 +455,15 @@ func (t *Teams) RunCreditSchedule(ctx context.Context, job *jobs.Job) error {
 	ledgerKey := fmt.Sprintf("sched:%s:%d", row.ID, slot.Unix())
 	note := cmp.Or(strings.TrimSpace(row.Note), row.Name)
 
-	granted, err := t.applyPlanCreditSchedule(ctx, *row.TargetPlanID, row.Credits, grantAt, expiresAt, ledgerKey, note)
+	granted, err := t.applyPlanCreditSchedule(ctx, *row.TargetPlanID, row.Credits, grantAt, expiresAt, ledgerKey, note, func(total int) {
+		if job != nil {
+			job.Result = map[string]any{
+				"schedule_id": row.ID.String(),
+				"slot_at":     slot.Format(time.RFC3339),
+				"granted":     total,
+			}
+		}
+	})
 	if err != nil {
 		t.recordScheduleError(ctx, row.ID, err)
 		return err
@@ -467,10 +477,12 @@ func (t *Teams) RunCreditSchedule(ctx context.Context, job *jobs.Job) error {
 	}); err != nil {
 		return err
 	}
-	job.Result = map[string]any{
-		"schedule_id": row.ID.String(),
-		"slot_at":     slot.Format(time.RFC3339),
-		"granted":     granted,
+	if job != nil {
+		job.Result = map[string]any{
+			"schedule_id": row.ID.String(),
+			"slot_at":     slot.Format(time.RFC3339),
+			"granted":     granted,
+		}
 	}
 	return nil
 }
@@ -485,17 +497,29 @@ func (t *Teams) recordScheduleError(ctx context.Context, id uuid.UUID, runErr er
 }
 
 func (t *Teams) applyPlanCreditSchedule(ctx context.Context, planID uuid.UUID, amountMillis int64,
-	grantAt time.Time, expiresAt *time.Time, ledgerKey, note string,
+	grantAt time.Time, expiresAt *time.Time, ledgerKey, note string, onProgress func(int),
 ) (int, error) {
 	q := store.New(t.d.Pool)
+	plan, err := q.GetPlan(ctx, planID)
+	if db.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defaultFor := ""
+	if plan.DefaultFor != nil {
+		defaultFor = *plan.DefaultFor
+	}
 	granted := 0
 	after := uuid.Nil
 	for {
 		ids, err := q.ActiveTeamIDsByPlanAfter(ctx, store.ActiveTeamIDsByPlanAfterParams{
-			PlanID: planID,
-			At:     t.now().UTC(),
-			After:  after,
-			Lim:    pageSize,
+			PlanID:     planID,
+			DefaultFor: defaultFor,
+			At:         t.now().UTC(),
+			After:      after,
+			Lim:        pageSize,
 		})
 		if err != nil {
 			return granted, err
@@ -503,12 +527,15 @@ func (t *Teams) applyPlanCreditSchedule(ctx context.Context, planID uuid.UUID, a
 		if len(ids) == 0 {
 			break
 		}
-		for _, teamID := range ids {
-			n, err := t.grantScheduledTeam(ctx, teamID, planID, amountMillis, grantAt, expiresAt, ledgerKey, note)
+		for chunk := range slices.Chunk(ids, scheduleGrantChunk) {
+			n, err := t.grantScheduledChunk(ctx, chunk, plan, amountMillis, grantAt, expiresAt, ledgerKey, note)
 			if err != nil {
 				return granted, err
 			}
 			granted += int(n)
+			if onProgress != nil {
+				onProgress(granted)
+			}
 		}
 		if len(ids) < pageSize {
 			break
@@ -518,58 +545,81 @@ func (t *Teams) applyPlanCreditSchedule(ctx context.Context, planID uuid.UUID, a
 	return granted, nil
 }
 
-func (t *Teams) grantScheduledTeam(ctx context.Context, teamID, planID uuid.UUID, amountMillis int64,
+func teamMatchesPlan(team store.Team, effPlanID *uuid.UUID, plan store.TeamPlan) bool {
+	if effPlanID != nil {
+		return *effPlanID == plan.ID
+	}
+	if plan.DefaultFor == nil {
+		return false
+	}
+	return (*plan.DefaultFor == "personal") == (team.PersonalUserID != nil)
+}
+
+func (t *Teams) grantScheduledChunk(ctx context.Context, ids []uuid.UUID, plan store.TeamPlan, amountMillis int64,
 	slot time.Time, expiresAt *time.Time, ledgerKey, note string,
 ) (int64, error) {
 	var added int64
 	now := t.now().UTC()
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
-		locked, err := t.Lock(ctx, tx, teamID)
-		if apierr.IsNotFound(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		// Re-verify effective plan under the team lock so mid-batch plan changes
-		// or temporary plan expirations never grant credits for the wrong plan.
-		effPlanID, _, err := t.effectivePlanID(ctx, tx, locked)
-		if err != nil {
-			return err
-		}
-		book, err := t.plans(ctx, tx)
-		if err != nil {
-			return err
-		}
-		effPlan := book.of(t, effPlanID, locked.PersonalUserID != nil)
-		if effPlan == nil || effPlan.ID != planID {
-			return nil
-		}
-		if _, err := t.expireTeam(ctx, tx, locked.ID, now); err != nil {
-			return err
-		}
 		q := store.New(tx)
-		remaining := int64(0)
-		if expiresAt != nil {
-			bal, err := q.Balance(ctx, locked.ID)
+		lockedTeams, err := q.LockActiveTeams(ctx, ids)
+		if err != nil {
+			return err
+		}
+		if len(lockedTeams) == 0 {
+			return nil
+		}
+		lockedIDs := make([]uuid.UUID, len(lockedTeams))
+		for i, team := range lockedTeams {
+			lockedIDs[i] = team.ID
+		}
+		ovRows, err := q.ActivePlanOverridesForTeams(ctx, store.ActivePlanOverridesForTeamsParams{
+			Ids: lockedIDs,
+			At:  now,
+		})
+		if err != nil {
+			return err
+		}
+		overrides := make(map[uuid.UUID]*uuid.UUID, len(ovRows))
+		for _, ov := range ovRows {
+			overrides[ov.TeamID] = ov.PlanID
+		}
+		for _, locked := range lockedTeams {
+			// Re-verify effective plan under the team lock so mid-batch plan changes
+			// or temporary plan expirations never grant credits for the wrong plan.
+			effPlanID := locked.PlanID
+			if ovPlanID, ok := overrides[locked.ID]; ok && ovPlanID != nil {
+				effPlanID = ovPlanID
+			}
+			if !teamMatchesPlan(locked, effPlanID, plan) {
+				continue
+			}
+			expired, err := t.expireTeam(ctx, tx, locked.ID, now)
 			if err != nil {
 				return err
 			}
-			remaining = max(0, amountMillis+min(0, bal))
+			remaining := int64(0)
+			if expiresAt != nil {
+				bal := locked.BalanceMillis - expired
+				remaining = max(0, amountMillis+min(0, bal))
+			}
+			n, err := q.AddCredit(ctx, store.AddCreditParams{
+				TeamID:    locked.ID,
+				At:        slot,
+				Kind:      "allowance",
+				Amount:    amountMillis,
+				Key:       &ledgerKey,
+				Note:      note,
+				ActorName: "system",
+				ExpiresAt: expiresAt,
+				Remaining: remaining,
+			})
+			if err != nil {
+				return err
+			}
+			added += n
 		}
-		n, err := q.AddCredit(ctx, store.AddCreditParams{
-			TeamID:    locked.ID,
-			At:        slot,
-			Kind:      "allowance",
-			Amount:    amountMillis,
-			Key:       &ledgerKey,
-			Note:      note,
-			ActorName: "system",
-			ExpiresAt: expiresAt,
-			Remaining: remaining,
-		})
-		added = n
-		return err
+		return nil
 	})
 	return added, err
 }

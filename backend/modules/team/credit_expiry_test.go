@@ -113,6 +113,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 			status varchar(16) DEFAULT 'queued' NOT NULL,
 			attempts integer DEFAULT 0 NOT NULL,
 			max_attempts integer NOT NULL,
+			priority smallint DEFAULT 0 NOT NULL,
 			run_at timestamptz DEFAULT now() NOT NULL,
 			lease_until timestamptz,
 			worker varchar(128) DEFAULT '' NOT NULL,
@@ -141,6 +142,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
 		"00010_plan_unification.sql",
+		"00011_indexes_and_metering.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -583,8 +585,8 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		t.Fatalf("approve permanent = %v, want nil", gotCreditExp)
 	}
 
-	// 8. Verify Down + Up migration symmetry for 00010, 00009 and 00008.
-	for _, f := range []string{"00010_plan_unification.sql", "00009_billing_v2.sql", "00008_credit_expiry.sql"} {
+	// 8. Verify Down + Up migration symmetry for 00011, 00010, 00009 and 00008.
+	for _, f := range []string{"00011_indexes_and_metering.sql", "00010_plan_unification.sql", "00009_billing_v2.sql", "00008_credit_expiry.sql"} {
 		if f == "00008_credit_expiry.sql" {
 			if _, err := pool.Exec(ctx, `DELETE FROM credit_ledger WHERE kind = 'expire'`); err != nil {
 				t.Fatal(err)
@@ -605,4 +607,5 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 	execMigration(t, pool, "00008_credit_expiry.sql")
 	execMigration(t, pool, "00009_billing_v2.sql")
 	execMigration(t, pool, "00010_plan_unification.sql")
+	execMigration(t, pool, "00011_indexes_and_metering.sql")
 }

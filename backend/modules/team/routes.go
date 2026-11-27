@@ -410,13 +410,36 @@ func (t *Teams) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/teams/{team_id}/members", "list_team_members"), api.Authenticated,
-		func(ctx context.Context, r *api.Request, in *TeamPath) (*api.Body[[]MemberOut], error) {
+		func(ctx context.Context, r *api.Request, in *struct {
+			TeamPath
+			Limit        int32 `query:"limit" default:"100" minimum:"1" maximum:"500"`
+			Offset       int32 `query:"offset" default:"0" minimum:"0" maximum:"100000"`
+			IncludeUsage bool  `query:"include_usage" default:"true" doc:"Include per-member resource usage."`
+		},
+		) (*api.Body[[]MemberOut], error) {
 			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Viewer); err != nil {
 				return nil, err
 			}
-			rows, err := store.New(r.Tx).ListMembers(ctx, in.TeamID)
+			rows, err := store.New(r.Tx).ListMembers(ctx, store.ListMembersParams{
+				TeamID: in.TeamID, Lim: in.Limit, Off: in.Offset,
+			})
 			if err != nil {
 				return nil, err
+			}
+			// Query team-wide usage once so empty teams or teams whose resources
+			// are already accounted for skip per-member aggregation queries.
+			var remaining map[string]int64
+			if in.IncludeUsage && len(rows) > 0 && t.d.Ownership != nil {
+				teamUsed, err := t.d.Ownership.Usage(ctx, r.Tx, in.TeamID, nil)
+				if err != nil {
+					return nil, err
+				}
+				remaining = make(map[string]int64, len(teamUsed))
+				for dim, n := range teamUsed {
+					if n > 0 {
+						remaining[dim] = n
+					}
+				}
 			}
 			out := make([]MemberOut, len(rows))
 			for i, row := range rows {
@@ -427,9 +450,24 @@ func (t *Teams) routes(a *api.API) {
 				if out[i].Quota, err = limitsOf(row.Quota); err != nil {
 					return nil, err
 				}
-				used, err := t.d.Ownership.Usage(ctx, r.Tx, in.TeamID, &row.UserID)
-				if err != nil {
-					return nil, err
+				var used map[string]int64
+				if len(remaining) > 0 {
+					used, err = t.d.Ownership.Usage(ctx, r.Tx, in.TeamID, &row.UserID)
+					if err != nil {
+						return nil, err
+					}
+					for dim, n := range used {
+						if n <= 0 {
+							continue
+						}
+						if left, ok := remaining[dim]; ok {
+							if left <= n {
+								delete(remaining, dim)
+							} else {
+								remaining[dim] = left - n
+							}
+						}
+					}
 				}
 				out[i].Used = quotaOf(used)
 			}

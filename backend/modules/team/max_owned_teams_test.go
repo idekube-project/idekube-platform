@@ -177,6 +177,7 @@ func TestMaxOwnedTeamsMigrationAndQueries(t *testing.T) {
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
 		"00010_plan_unification.sql",
+		"00011_indexes_and_metering.sql",
 	} {
 		execMigration(t, pool, f)
 	}

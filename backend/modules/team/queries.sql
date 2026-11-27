@@ -49,7 +49,8 @@ WHERE t.status = 'active'
 SELECT m.*, u.username, u.display_name, u.email
 FROM team_members m JOIN users u ON u.id = m.user_id
 WHERE m.team_id = $1
-ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, lower(u.username);
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, lower(u.username), m.user_id
+LIMIT @lim OFFSET @off;
 
 -- name: MemberRole :one
 SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2;
@@ -165,15 +166,47 @@ LIMIT @lim OFFSET @off;
 -- name: CountLedger :one
 SELECT count(*) FROM credit_ledger WHERE team_id = $1;
 
--- name: ClaimMetering :many
-SELECT * FROM teams
-WHERE metered_at <= now() - make_interval(secs => @every::float8)
+-- name: ListDueMetering :many
+(
+    SELECT id, metered_at FROM teams
+    WHERE NOT metered_idle AND metered_at <= @active_before::timestamptz
+    ORDER BY metered_at
+    LIMIT @lim
+)
+UNION ALL
+(
+    SELECT id, metered_at FROM teams
+    WHERE metered_idle AND metered_at <= @idle_before::timestamptz
+    ORDER BY metered_at
+    LIMIT @lim
+)
 ORDER BY metered_at
-LIMIT @lim
+LIMIT @lim;
+
+-- name: LockTeamsForMetering :many
+SELECT * FROM teams
+WHERE id = ANY(@ids::uuid[])
+  AND (
+    (NOT metered_idle AND metered_at <= @active_before::timestamptz)
+    OR (metered_idle AND metered_at <= @idle_before::timestamptz)
+  )
+ORDER BY id
 FOR UPDATE SKIP LOCKED;
 
+-- name: LockActiveTeams :many
+SELECT * FROM teams
+WHERE id = ANY(@ids::uuid[]) AND status = 'active'
+ORDER BY id
+FOR UPDATE;
+
 -- name: SetMetered :exec
-UPDATE teams SET metered_at = @metered_at WHERE id = ANY(@ids::uuid[]);
+UPDATE teams SET metered_at = @metered_at, metered_idle = @idle WHERE id = ANY(@ids::uuid[]);
+
+-- name: WakeTeamMetering :exec
+UPDATE teams SET metered_idle = false, metered_at = @metered_at WHERE id = @id AND metered_idle;
+
+-- name: ClearTeamMeterIdle :exec
+UPDATE teams SET metered_idle = false WHERE id = @id AND metered_idle;
 
 -- name: ActiveTeamsAfter :many
 SELECT t.id, t.personal_user_id, t.credit_policy,
@@ -259,7 +292,43 @@ WHERE (i.id = sqlc.narg(id) OR i.token_hash = sqlc.narg(token_hash)) AND i.expir
 DELETE FROM team_invitations WHERE id = $1;
 
 -- name: PruneInvitations :execrows
-DELETE FROM team_invitations WHERE expires_at < now();
+DELETE FROM team_invitations
+WHERE id IN (
+    SELECT id FROM team_invitations
+    WHERE expires_at < now()
+    ORDER BY id
+    LIMIT @lim
+);
+
+-- name: PruneQuotaOverrides :execrows
+DELETE FROM team_quota_overrides
+WHERE id IN (
+    SELECT id FROM team_quota_overrides
+    WHERE status <> 'active'
+      AND coalesce(ended_at, expires_at) < @before::timestamptz
+    ORDER BY id
+    LIMIT @lim
+);
+
+-- name: PrunePlanOverrides :execrows
+DELETE FROM team_plan_overrides
+WHERE id IN (
+    SELECT id FROM team_plan_overrides
+    WHERE status <> 'active'
+      AND coalesce(ended_at, expires_at) < @before::timestamptz
+    ORDER BY id
+    LIMIT @lim
+);
+
+-- name: PruneRequests :execrows
+DELETE FROM team_requests
+WHERE id IN (
+    SELECT id FROM team_requests
+    WHERE status <> 'pending'
+      AND coalesce(decided_at, created_at) < @before::timestamptz
+    ORDER BY id
+    LIMIT @lim
+);
 
 -- name: SetMembersQuota :execrows
 UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2;
@@ -268,18 +337,29 @@ UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2;
 SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2;
 
 -- name: ListPlans :many
-SELECT p.*, (
-    SELECT count(DISTINCT t.id)
+WITH plan_teams AS (
+    SELECT t.plan_id, t.id AS team_id
     FROM teams t
-    LEFT JOIN team_plan_overrides po
-      ON po.team_id = t.id
-     AND po.status = 'active'
-     AND po.starts_at <= @at::timestamptz
-     AND po.expires_at > @at::timestamptz
+    WHERE t.status = 'active' AND t.plan_id IS NOT NULL
+    UNION
+    SELECT po.plan_id, po.team_id
+    FROM team_plan_overrides po
+    JOIN teams t ON t.id = po.team_id
     WHERE t.status = 'active'
-      AND (t.plan_id = p.id OR po.plan_id = p.id)
-) AS teams
-FROM team_plans p ORDER BY p.name;
+      AND po.status = 'active'
+      AND po.starts_at <= @at::timestamptz
+      AND po.expires_at > @at::timestamptz
+      AND po.plan_id IS NOT NULL
+),
+counts AS (
+    SELECT plan_id, count(*)::bigint AS teams
+    FROM plan_teams
+    GROUP BY plan_id
+)
+SELECT p.*, coalesce(c.teams, 0)::bigint AS teams
+FROM team_plans p
+LEFT JOIN counts c ON c.plan_id = p.id
+ORDER BY p.name;
 
 -- name: GetPlan :one
 SELECT * FROM team_plans WHERE id = $1;
@@ -291,15 +371,21 @@ SELECT * FROM team_plans WHERE id = $1 FOR UPDATE;
 SELECT * FROM team_plans WHERE id = $1 FOR SHARE;
 
 -- name: CountPlanTeams :one
-SELECT count(DISTINCT t.id)
-FROM teams t
-LEFT JOIN team_plan_overrides po
-  ON po.team_id = t.id
- AND po.status = 'active'
- AND po.starts_at <= @at::timestamptz
- AND po.expires_at > @at::timestamptz
-WHERE t.status = 'active'
-  AND (t.plan_id = @plan_id OR po.plan_id = @plan_id);
+SELECT count(*)::bigint
+FROM (
+    SELECT t.id AS team_id
+    FROM teams t
+    WHERE t.status = 'active' AND t.plan_id = @plan_id
+    UNION
+    SELECT po.team_id
+    FROM team_plan_overrides po
+    JOIN teams t ON t.id = po.team_id
+    WHERE t.status = 'active'
+      AND po.status = 'active'
+      AND po.starts_at <= @at::timestamptz
+      AND po.expires_at > @at::timestamptz
+      AND po.plan_id = @plan_id
+) matched;
 
 -- name: CountActivePlanOverridesForPlan :one
 SELECT count(*)
@@ -510,26 +596,70 @@ UPDATE credit_schedules
 SET last_error = @last_error
 WHERE id = @id;
 
+-- name: ActivePlanOverridesForTeams :many
+SELECT DISTINCT ON (team_id) team_id, plan_id
+FROM team_plan_overrides
+WHERE team_id = ANY(@ids::uuid[])
+  AND status = 'active'
+  AND starts_at <= @at::timestamptz
+  AND expires_at > @at::timestamptz
+  AND plan_id IS NOT NULL
+ORDER BY team_id, created_at DESC;
+
 -- name: ActiveTeamIDsByPlanAfter :many
-WITH eff AS (
-    SELECT t.id, t.personal_user_id,
-           coalesce(po.plan_id, t.plan_id) AS effective_plan_id
-    FROM teams t
-    LEFT JOIN team_plan_overrides po
-      ON po.team_id = t.id
-     AND po.status = 'active'
-     AND po.starts_at <= @at::timestamptz
-     AND po.expires_at > @at::timestamptz
-    WHERE t.status = 'active'
-      AND t.id > @after
-)
-SELECT eff.id
-FROM eff
-JOIN team_plans p ON p.id = @plan_id
-WHERE (
-    eff.effective_plan_id = p.id
-    OR (eff.effective_plan_id IS NULL AND p.default_for = 'personal' AND eff.personal_user_id IS NOT NULL)
-    OR (eff.effective_plan_id IS NULL AND p.default_for = 'shared' AND eff.personal_user_id IS NULL)
-)
-ORDER BY eff.id
+SELECT id FROM (
+    (
+        SELECT t.id
+        FROM teams t
+        WHERE t.status = 'active'
+          AND t.plan_id = @plan_id::uuid
+          AND t.id > @after
+          AND NOT EXISTS (
+              SELECT 1 FROM team_plan_overrides po
+              WHERE po.team_id = t.id
+                AND po.status = 'active'
+                AND po.starts_at <= @at::timestamptz
+                AND po.expires_at > @at::timestamptz
+                AND po.plan_id IS NOT NULL
+                AND po.plan_id <> @plan_id::uuid
+          )
+        ORDER BY t.id
+        LIMIT @lim
+    )
+    UNION
+    (
+        SELECT po.team_id AS id
+        FROM team_plan_overrides po
+        JOIN teams t ON t.id = po.team_id
+        WHERE po.status = 'active'
+          AND po.plan_id = @plan_id::uuid
+          AND po.starts_at <= @at::timestamptz
+          AND po.expires_at > @at::timestamptz
+          AND po.team_id > @after
+          AND t.status = 'active'
+        ORDER BY po.team_id
+        LIMIT @lim
+    )
+    UNION
+    (
+        SELECT t.id
+        FROM teams t
+        WHERE @default_for::text <> ''
+          AND t.status = 'active'
+          AND t.plan_id IS NULL
+          AND t.id > @after
+          AND (t.personal_user_id IS NOT NULL) = (@default_for::text = 'personal')
+          AND NOT EXISTS (
+              SELECT 1 FROM team_plan_overrides po
+              WHERE po.team_id = t.id
+                AND po.status = 'active'
+                AND po.starts_at <= @at::timestamptz
+                AND po.expires_at > @at::timestamptz
+                AND po.plan_id IS NOT NULL
+          )
+        ORDER BY t.id
+        LIMIT @lim
+    )
+) matched
+ORDER BY id
 LIMIT @lim;

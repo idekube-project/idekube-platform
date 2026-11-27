@@ -2,6 +2,9 @@ package team
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -110,7 +113,9 @@ func (t *Teams) invite(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		if err != nil {
 			return InvitationOut{}, err
 		}
-		detail["address"], detail["token"], detail["locale"] = email, token, inviter.Locale
+		detail["address"] = email
+		detail["token_sealed"] = base64.StdEncoding.EncodeToString(t.d.Signer.Seal([]byte(token)))
+		detail["locale"] = inviter.Locale
 	default:
 		return InvitationOut{}, apierr.Invalid("invite either an account or an address")
 	}
@@ -150,27 +155,46 @@ func whomName(i store.TeamInvitation, name string) string {
 
 // invited tells whom an invitation is for: the account in the app and by
 // email as they choose, or the address by email with the link to join.
-func invited(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, error) {
+func (t *Teams) invited(_ context.Context, _ db.DBTX, e events.Event) (*notice.Notice, error) {
 	text := func(key string) string { v, _ := e.Detail[key].(string); return v }
 	n := &notice.Notice{Params: map[string]string{"name": text("name"), "role": text("role"), "inviter": text("inviter")}}
 	if id, err := uuid.Parse(text("user")); err == nil {
 		n.To, n.Link = []uuid.UUID{id}, "/invitations"
 		return n, nil
 	}
+	var token string
+	if sealed := text("token_sealed"); sealed != "" {
+		raw, err := base64.StdEncoding.DecodeString(sealed)
+		if err != nil {
+			return nil, apierr.Permanent(fmt.Errorf("decode sealed invitation token: %w", err))
+		}
+		plain, err := t.d.Signer.Open(raw)
+		if err != nil {
+			return nil, apierr.Permanent(fmt.Errorf("open sealed invitation token: %w", err))
+		}
+		token = string(plain)
+	} else if legacy := text("token"); legacy != "" {
+		// Rolling-upgrade fallback for invitation events queued before token sealing.
+		token = legacy
+	} else {
+		return nil, apierr.Permanent(errors.New("invitation event missing token"))
+	}
 	n.Addresses, n.Locale = []string{text("address")}, text("locale")
-	n.Link = "/invitations#" + text("token")
+	n.Link = "/invitations#" + token
 	return n, nil
 }
 
 // invitedKind is the notice of an invitation, sent by email to an address.
 const invitedKind = "team.invited"
 
-var invitationNotices = []notice.Kind{
-	{Name: invitedKind, Email: true, On: "team.invited", Tell: invited, Texts: map[string]notice.Text{
-		"en": {Subject: "{inviter} invites you to the team {name}", Body: "{inviter} invites you to join the team {name} as {role}. The invitation lasts seven days."},
-		"zh": {Subject: "{inviter} 邀请你加入团队 {name}", Body: "{inviter} 邀请你以 {role} 身份加入团队 {name}。邀请 7 天内有效。"},
-		"fr": {Subject: "{inviter} vous invite dans l'équipe {name}", Body: "{inviter} vous invite à rejoindre l'équipe {name} en tant que {role}. L'invitation vaut sept jours."},
-	}},
+func (t *Teams) invitationNotices() []notice.Kind {
+	return []notice.Kind{
+		{Name: invitedKind, Email: true, On: "team.invited", Tell: t.invited, Texts: map[string]notice.Text{
+			"en": {Subject: "{inviter} invites you to the team {name}", Body: "{inviter} invites you to join the team {name} as {role}. The invitation lasts seven days."},
+			"zh": {Subject: "{inviter} 邀请你加入团队 {name}", Body: "{inviter} 邀请你以 {role} 身份加入团队 {name}。邀请 7 天内有效。"},
+			"fr": {Subject: "{inviter} vous invite dans l'équipe {name}", Body: "{inviter} vous invite à rejoindre l'équipe {name} en tant que {role}. L'invitation vaut sept jours."},
+		}},
+	}
 }
 
 // open finds an invitation still open, by id or by token.
@@ -203,8 +227,12 @@ func (t *Teams) accept(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err != nil {
 		return err
 	}
-	if _, err := store.New(tx).DeleteInvitation(ctx, i.ID); err != nil {
+	deleted, err := store.New(tx).DeleteInvitation(ctx, i.ID)
+	if err != nil {
 		return err
+	}
+	if deleted == 0 {
+		return apierr.NotFound("invitation_gone", "invitation is no longer valid")
 	}
 	level, err := LevelIn(ctx, tx, team.ID, actor.ID)
 	if err != nil || level != None {
@@ -222,9 +250,18 @@ func invitedOut(i store.InvitationRow) Invited {
 }
 
 func (t *Teams) pruneInvitations(ctx context.Context, job *jobs.Job) error {
-	pruned, err := store.New(t.d.Pool).PruneInvitations(ctx)
-	job.Result = map[string]int64{"pruned": pruned}
-	return err
+	q := store.New(t.d.Pool)
+	var total int64
+	for {
+		n, err := q.PruneInvitations(ctx, pruneBatch)
+		total += n
+		if job != nil {
+			job.Result = map[string]int64{"pruned": total}
+		}
+		if err != nil || n < pruneBatch {
+			return err
+		}
+	}
 }
 
 func (t *Teams) invitationRoutes(a *api.API) {
@@ -295,8 +332,12 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := store.New(r.Tx).DeleteInvitation(ctx, found.ID); err != nil {
+			deleted, err := store.New(r.Tx).DeleteInvitation(ctx, found.ID)
+			if err != nil {
 				return nil, err
+			}
+			if deleted == 0 {
+				return nil, apierr.NotFound("invitation_gone", "the invitation was withdrawn, used or has expired")
 			}
 			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.invitation_withdraw", team.ID.String(),
 				audit.Detail{"name": team.Name})
@@ -350,8 +391,12 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := store.New(r.Tx).DeleteInvitation(ctx, found.ID); err != nil {
+			deleted, err := store.New(r.Tx).DeleteInvitation(ctx, found.ID)
+			if err != nil {
 				return nil, err
+			}
+			if deleted == 0 {
+				return nil, apierr.NotFound("invitation_gone", "the invitation was withdrawn, used or has expired")
 			}
 			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.invitation_decline", found.TeamID.String(),
 				audit.Detail{"name": found.TeamName})
