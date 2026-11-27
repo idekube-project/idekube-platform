@@ -236,8 +236,21 @@ export const pages: RouteRecordRaw[] = [
   ...moduleRoutes,
 ]
 
+const hasControlOrBackslash = (s: string) => {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) return true
+  }
+  return false
+}
+
 export const safeNext = (next: unknown) =>
-  typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') ? next : '/'
+  typeof next === 'string' &&
+  next.startsWith('/') &&
+  !next.startsWith('//') &&
+  !hasControlOrBackslash(next)
+    ? next
+    : '/'
 
 export const router = createRouter({
   history: createWebHistory(),
