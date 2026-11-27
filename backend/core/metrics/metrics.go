@@ -94,9 +94,22 @@ func New() *Metrics {
 // Registerer is where the rest of the process registers its metrics.
 func (m *Metrics) Registerer() prometheus.Registerer { return m.registry }
 
-// Observe records a finished request. route is the template, never the
-// path, so that label values stay bounded.
+// NormalizeMethod maps method to a bounded allowlist so arbitrary HTTP method
+// tokens cannot cause unbounded Prometheus label cardinality.
+func NormalizeMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
+// Observe records a finished request. method is normalized to a fixed allowlist
+// and route is the template, never the path, so that label values stay bounded.
 func (m *Metrics) Observe(method, route string, status int, took time.Duration) {
+	method = NormalizeMethod(method)
 	m.requests.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
 	m.duration.WithLabelValues(method, route).Observe(took.Seconds())
 }

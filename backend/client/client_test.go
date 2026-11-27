@@ -208,3 +208,36 @@ func TestGrantTeamCreditsWithExpiryAndLedger(t *testing.T) {
 		t.Fatalf("unexpected ledger entry: %+v", page.Items[0])
 	}
 }
+
+func TestNewInProcessDisablesSidecarRedirects(t *testing.T) {
+	t.Parallel()
+	var internalHits atomic.Int32
+	internalTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(internalTarget.Close)
+
+	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internalTarget.URL+"/secret", http.StatusFound)
+	}))
+	t.Cleanup(sidecarSrv.Close)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/workspaces/ws1/token", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(WorkspaceToken{
+			Token:     "ws-jwt",
+			URL:       sidecarSrv.URL,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+		})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "mcp-test")
+	_, err := c.Sidecar("ws1").ListFiles(t.Context(), "/")
+	if err == nil {
+		t.Fatal("expected redirect response to fail rather than follow")
+	}
+	if internalHits.Load() != 0 {
+		t.Fatalf("redirect target received %d requests, want 0", internalHits.Load())
+	}
+}

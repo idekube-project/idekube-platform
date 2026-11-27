@@ -259,12 +259,15 @@ func clientIP(r *http.Request, cfg Settings) string {
 	return clientIPWith(r, cfg, parsePrefixes(cfg.TrustedProxies))
 }
 
-func isTrustedAddr(addr string, trusted []netip.Prefix) bool {
-	ip, err := netip.ParseAddr(strings.TrimSpace(addr))
+func parseValidIP(raw string) (netip.Addr, bool) {
+	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
 	if err != nil {
-		return false
+		return netip.Addr{}, false
 	}
-	ip = ip.Unmap()
+	return ip.Unmap(), true
+}
+
+func isTrustedIP(ip netip.Addr, trusted []netip.Prefix) bool {
 	for _, prefix := range trusted {
 		if prefix.Contains(ip) {
 			return true
@@ -289,31 +292,43 @@ func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string 
 	if err != nil {
 		peer = r.RemoteAddr
 	}
-	if !isTrustedAddr(peer, trusted) {
+	peerIP, ok := parseValidIP(peer)
+	if !ok {
 		return peer
 	}
+	if !isTrustedIP(peerIP, trusted) {
+		return peerIP.String()
+	}
 	if header := effectiveClientIPHeader(cfg); header != "" {
-		if client := strings.TrimSpace(r.Header.Get(header)); client != "" {
-			return client
+		if ip, ok := parseValidIP(r.Header.Get(header)); ok {
+			return ip.String()
 		}
 	}
 	values := r.Header.Values("X-Forwarded-For")
-	client := peer
-	for i := len(values) - 1; i >= 0 && isTrustedAddr(client, trusted); i-- {
+	client := peerIP
+	for i := len(values) - 1; i >= 0 && isTrustedIP(client, trusted); i-- {
 		rest := values[i]
-		for rest != "" && isTrustedAddr(client, trusted) {
+		for rest != "" && isTrustedIP(client, trusted) {
 			var part string
 			if comma := strings.LastIndexByte(rest, ','); comma >= 0 {
 				part, rest = rest[comma+1:], rest[:comma]
 			} else {
 				part, rest = rest, ""
 			}
-			if hop := strings.TrimSpace(part); hop != "" {
-				client = hop
+			hop := strings.TrimSpace(part)
+			if hop == "" {
+				continue
 			}
+			ip, ok := parseValidIP(hop)
+			if !ok {
+				// Stop walking on malformed hops so arbitrary strings never
+				// enter Valkey rate-limit keys or audit logs.
+				return client.String()
+			}
+			client = ip
 		}
 	}
-	return client
+	return client.String()
 }
 
 // CaptchaVerifier checks a solved human-verification response for one provider.

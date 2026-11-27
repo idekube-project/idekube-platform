@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/valkey-io/valkey-go"
@@ -17,17 +18,26 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 )
 
+const maxPendingTopics = 1024
+
 type Handler func(context.Context) error
 
 type Bus struct {
 	Client    valkey.Client
 	namespace string
 	handlers  map[string][]Handler
-	// Topics PublishAfter hands to the publisher, so that nothing waits for
-	// Valkey to hear a hint.
-	outbox chan string
-	done   chan struct{}
-	log    *slog.Logger
+
+	// Pending topics coalesced by name so a burst of hints on one topic
+	// (e.g. reconcile or jobs) never crowds out other topics such as settings
+	// or user.authz.
+	outMu   sync.Mutex
+	pending map[string]struct{}
+	order   []string
+	closed  bool
+	wake    chan struct{}
+	done    chan struct{}
+	publish func(context.Context, string) error
+	log     *slog.Logger
 }
 
 // Open connects to Valkey. Every key and channel of the bus is under
@@ -41,24 +51,88 @@ func Open(url, namespace string) (*Bus, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bus{
-		Client: client, namespace: namespace, handlers: map[string][]Handler{},
-		outbox: make(chan string, 256), done: make(chan struct{}), log: logging.For("bus"),
-	}
-	go b.publish()
+	b := newBus(client, namespace)
+	go b.runPublisher()
 	return b, nil
 }
 
-// publish sends what PublishAfter queued, each with a short deadline: a
+func newBus(client valkey.Client, namespace string) *Bus {
+	b := &Bus{
+		Client: client, namespace: namespace, handlers: map[string][]Handler{},
+		pending: map[string]struct{}{}, wake: make(chan struct{}, 1), done: make(chan struct{}),
+		log: logging.For("bus"),
+	}
+	b.publish = b.Publish
+	return b
+}
+
+func (b *Bus) enqueue(topic string) {
+	b.outMu.Lock()
+	if b.closed {
+		b.outMu.Unlock()
+		return
+	}
+	if _, dup := b.pending[topic]; dup {
+		b.outMu.Unlock()
+		return
+	}
+	if len(b.pending) >= maxPendingTopics {
+		b.outMu.Unlock()
+		b.log.Warn("too many distinct hints queued; one is dropped", "topic", topic)
+		return
+	}
+	b.pending[topic] = struct{}{}
+	b.order = append(b.order, topic)
+	b.outMu.Unlock()
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *Bus) nextTopic() (string, bool) {
+	b.outMu.Lock()
+	defer b.outMu.Unlock()
+	if len(b.order) == 0 {
+		return "", false
+	}
+	topic := b.order[0]
+	b.order[0] = ""
+	b.order = b.order[1:]
+	if len(b.order) == 0 {
+		b.order = nil
+	}
+	delete(b.pending, topic)
+	return topic, true
+}
+
+// runPublisher sends what PublishAfter queued, each with a short deadline: a
 // Valkey that does not answer costs the hints, not the requests.
-func (b *Bus) publish() {
+func (b *Bus) runPublisher() {
 	defer close(b.done)
-	for topic := range b.outbox {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if err := b.Publish(ctx, topic); err != nil {
-			b.log.Warn("publish failed", "topic", topic, "error", err)
+	for {
+		for {
+			topic, ok := b.nextTopic()
+			if !ok {
+				break
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if err := b.publish(ctx, topic); err != nil {
+				b.log.Warn("publish failed", "topic", topic, "error", err)
+			}
+			cancel()
 		}
-		cancel()
+		b.outMu.Lock()
+		if len(b.order) > 0 {
+			b.outMu.Unlock()
+			continue
+		}
+		if b.closed {
+			b.outMu.Unlock()
+			return
+		}
+		b.outMu.Unlock()
+		<-b.wake
 	}
 }
 
@@ -68,9 +142,21 @@ func (b *Bus) Key(parts ...string) string {
 }
 
 func (b *Bus) Close() {
-	close(b.outbox)
+	b.outMu.Lock()
+	already := b.closed
+	b.closed = true
+	b.outMu.Unlock()
+	if already {
+		return
+	}
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
 	<-b.done
-	b.Client.Close()
+	if b.Client != nil {
+		b.Client.Close()
+	}
 }
 
 // Subscribe registers handler for topic; call it before Listen.
@@ -79,19 +165,21 @@ func (b *Bus) Subscribe(topic string, handler Handler) {
 }
 
 func (b *Bus) Publish(ctx context.Context, topic string) error {
+	if b == nil || b.Client == nil {
+		return ErrUnavailable
+	}
 	return b.Client.Do(ctx, b.Client.B().Publish().Channel(b.Key("bus", topic)).Message("").Build()).Error()
 }
 
 // PublishAfter publishes once a transaction commits, without waiting for
-// Valkey; a hint that is lost, or dropped while many are queued, only costs
-// latency.
+// Valkey; duplicate pending topics coalesce so a burst on one topic never
+// drops another.
 func (b *Bus) PublishAfter(topic string) func(context.Context) {
 	return func(context.Context) {
-		select {
-		case b.outbox <- topic:
-		default:
-			b.log.Warn("too many hints queued; one is dropped", "topic", topic)
+		if b == nil {
+			return
 		}
+		b.enqueue(topic)
 	}
 }
 

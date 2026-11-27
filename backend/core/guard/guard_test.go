@@ -30,6 +30,9 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 		"true-client-ip preset": {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "true_client_ip", headerName: "True-Client-IP", headerValue: "203.0.113.9", want: "203.0.113.9"},
 		"custom header":         {peer: "10.0.0.5:4000", forwarded: "198.51.100.1", source: "custom", header: "Fly-Client-IP", headerName: "Fly-Client-IP", headerValue: "203.0.113.10", want: "203.0.113.10"},
 		"a header not believed": {peer: "203.0.113.9:4000", source: "cf_connecting_ip", headerName: "CF-Connecting-IP", headerValue: "1.1.1.1", want: "203.0.113.9"},
+		"malformed xff alone":   {peer: "10.0.0.5:4000", forwarded: "not-an-ip", want: "10.0.0.5"},
+		"malformed xff middle":  {peer: "10.0.0.5:4000", forwarded: "203.0.113.7, bogus-hop, 192.168.1.2", want: "192.168.1.2"},
+		"malformed header":      {peer: "10.0.0.5:4000", forwarded: "203.0.113.7", source: "cf_connecting_ip", headerName: "CF-Connecting-IP", headerValue: "evil-not-ip", want: "203.0.113.7"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := cfg

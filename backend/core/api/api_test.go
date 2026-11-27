@@ -323,6 +323,143 @@ func TestRequireAnyAllowsAnyListedPermission(t *testing.T) {
 	}
 }
 
+func TestDeclarativeScopedAccessPrecedence(t *testing.T) {
+	authz.DeclareScopes(
+		authz.DomainScope{Name: "tickets:read"},
+		authz.DomainScope{Name: "tickets:write"},
+	)
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "test")
+
+	base := authz.NewPrincipal(uuid.New(), "alice", []string{authz.Default}, nil)
+	imp := base.Clone()
+	imp.Impersonator = &authz.Impersonator{ID: uuid.New(), Username: "admin"}
+
+	a.Authenticate(func(_ context.Context, _ db.DBTX, token string) (*authz.Principal, error) {
+		switch token {
+		case "tickets-read":
+			return base.WithToken("idk_tr", []string{"tickets:read"}), nil
+		case "tickets-write":
+			return base.WithToken("idk_tw", []string{"tickets:write"}), nil
+		case "ws-read":
+			return base.WithToken("idk_wr", []string{"workspaces:read"}), nil
+		case "impersonated":
+			return imp, nil
+		default:
+			return nil, apierr.Unauthorized("unauthorized", "bad token")
+		}
+	})
+
+	// Novel route outside MayAccessRoute legacy prefixes succeeds via declarative Scoped.
+	Register(a, Operation(http.MethodGet, "/v1/tickets", "list_tickets", "tickets"), Scoped("tickets:read"),
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+	// Route under a legacy prefix overridden with stricter declarative scope via Personal.WithScope.
+	Register(a, Operation(http.MethodPost, "/v1/workspaces/secret-action", "secret_action", "workspaces"),
+		Personal.WithScope("tickets:write"),
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/tickets", "tickets-read"); rec.Code != http.StatusOK {
+		t.Fatalf("tickets-read GET /v1/tickets = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/tickets", "tickets-write"); rec.Code != http.StatusOK {
+		t.Fatalf("tickets-write GET /v1/tickets = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/tickets", "ws-read"); rec.Code != http.StatusForbidden {
+		t.Fatalf("ws-read GET /v1/tickets = %d, want 403", rec.Code)
+	}
+	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/workspaces/secret-action", "tickets-write"); rec.Code != http.StatusOK {
+		t.Fatalf("tickets-write POST override = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/workspaces/secret-action", "impersonated"); rec.Code != http.StatusForbidden {
+		t.Fatalf("impersonated Personal.WithScope = %d, want 403", rec.Code)
+	}
+	if got := a.Scoped(); !slices.Equal(got, []string{"tickets:read", "tickets:write"}) {
+		t.Fatalf("a.Scoped() = %v, want [tickets:read tickets:write]", got)
+	}
+}
+
+func TestOpenAPIMetadataAndOffsetCap(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "v0.1.0")
+	info := a.OpenAPI().Info
+	if info.Description == "" {
+		t.Fatal("OpenAPI info.Description must be set")
+	}
+	if info.License == nil || info.License.Identifier != "Apache-2.0" {
+		t.Fatalf("OpenAPI info.License = %+v, want Apache-2.0", info.License)
+	}
+	if info.Contact == nil || info.Contact.URL == "" {
+		t.Fatalf("OpenAPI info.Contact = %+v, want populated contact", info.Contact)
+	}
+
+	Register(a, Operation(http.MethodGet, "/v1/items", "list_items", "test"), Public,
+		func(_ context.Context, _ *Request, in *Paging) (*Body[map[string]int32], error) {
+			return Reply(map[string]int32{"offset": in.Offset}), nil
+		})
+	if rec := doReq(t, a.Mux, http.MethodGet, fmt.Sprintf("/v1/items?offset=%d", MaxOffset), ""); rec.Code != http.StatusOK {
+		t.Fatalf("offset at MaxOffset status = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, a.Mux, http.MethodGet, fmt.Sprintf("/v1/items?offset=%d", MaxOffset+1), ""); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("offset above MaxOffset status = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStickyWritesHardCap(t *testing.T) {
+	var sw stickyWrites
+	for range maxStickyWrites + 500 {
+		sw.mark(uuid.New(), time.Minute)
+	}
+	if got := len(sw.entries); got > maxStickyWrites {
+		t.Fatalf("stickyWrites grew to %d, want <= %d", got, maxStickyWrites)
+	}
+}
+
+func TestHandlerNormalizesMethodsAndRedactsPaths(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	if err := store.Register(Logging); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Register(guard.Section); err != nil {
+		t.Fatal(err)
+	}
+	protect, err := guard.New(nil, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(nil, store, apierr.NewErrors(), "test")
+	var observed []string
+	h := a.Handler(func(method, _ string, _ int, _ time.Duration) {
+		observed = append(observed, method)
+	}, protect)
+
+	doReq(t, h, http.MethodGet, "/v1/nope", "")
+	doReq(t, h, "ARBITRARY_FLOOD_METHOD", "/v1/nope", "")
+	if !slices.Equal(observed, []string{"GET", "OTHER"}) {
+		t.Fatalf("observed methods = %v, want [GET OTHER]", observed)
+	}
+
+	for in, want := range map[string]string{
+		"/v1/canvas/deep-links/secret-token-123":                                   "/v1/canvas/deep-links/[REDACTED]",
+		"/v1/canvas/deep-links/aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9d/submit": "/v1/canvas/deep-links/[REDACTED]/submit",
+		"/v1/tickets/abc123/redeem":                                                "/v1/tickets/[REDACTED]/redeem",
+		"/v1/tokens/idk_abcdefghijklmnopqrstuvwxyz012345":                          "/v1/tokens/[REDACTED]",
+		"/v1/jwt/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature":                   "/v1/jwt/[REDACTED]",
+		"/v1/opaque/aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW":                              "/v1/opaque/[REDACTED]",
+		"/v1/hex/0123456789abcdef0123456789abcdef":                                 "/v1/hex/[REDACTED]",
+		"/v1/workspaces/550e8400-e29b-41d4-a716-446655440000":                      "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000",
+		"/v1/workspaces/a1b2c3d4e5/variables/DATABASE_CONNECTION_POOL_MAX_SIZE":    "/v1/workspaces/a1b2c3d4e5/variables/DATABASE_CONNECTION_POOL_MAX_SIZE",
+		"/v1/templates/my-very-long-template-name-for-course-2026":                 "/v1/templates/my-very-long-template-name-for-course-2026",
+	} {
+		if got := redactPath(in); got != want {
+			t.Errorf("redactPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestReadPoolRoutingAndReadAfterWriteStickiness(t *testing.T) {
 	if testing.Short() {
 		t.Skip("extended test")

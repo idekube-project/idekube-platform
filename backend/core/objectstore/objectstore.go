@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ import (
 const (
 	// Maximum keys accepted by a single S3 DeleteObjects request.
 	deleteBatchSize = 1000
+	// Maximum cached per-endpoint S3 clients kept in memory at once.
+	maxClients = 64
 	// Consecutive transport or 5xx failures before the circuit opens.
 	breakerThreshold = 3
 	// How long the circuit stays open before allowing a single half-open probe.
@@ -120,12 +123,13 @@ type Store struct {
 	cooldown  time.Duration
 	now       func() time.Time
 
-	mu        sync.Mutex
-	cached    Settings
-	clients   map[string]*s3.Client
-	failures  int
-	openUntil time.Time
-	probing   bool
+	mu          sync.Mutex
+	cached      Settings
+	clients     map[string]*s3.Client
+	clientOrder []string
+	failures    int
+	openUntil   time.Time
+	probing     bool
 }
 
 func New(store *settings.Store) *Store {
@@ -145,18 +149,55 @@ func (o *Store) syncLocked(s Settings) {
 	}
 	o.cached = s
 	o.clients = map[string]*s3.Client{}
+	o.clientOrder = nil
 	o.failures = 0
 	o.openUntil = time.Time{}
 	o.probing = false
 }
 
+func (o *Store) touchOrderLocked(endpoint string) {
+	if idx := slices.Index(o.clientOrder, endpoint); idx >= 0 {
+		o.clientOrder = append(o.clientOrder[:idx], o.clientOrder[idx+1:]...)
+	}
+	o.clientOrder = append(o.clientOrder, endpoint)
+}
+
 func (o *Store) clientLocked(s Settings, endpoint string) *s3.Client {
 	if c, ok := o.clients[endpoint]; ok {
+		if endpoint != s.Endpoint {
+			o.touchOrderLocked(endpoint)
+		}
 		return c
+	}
+	if endpoint != s.Endpoint {
+		for len(o.clients) >= maxClients && len(o.clientOrder) > 0 {
+			victim := o.clientOrder[0]
+			o.clientOrder[0] = ""
+			o.clientOrder = o.clientOrder[1:]
+			delete(o.clients, victim)
+		}
+		o.clientOrder = append(o.clientOrder, endpoint)
 	}
 	c := s.client(endpoint, o.http)
 	o.clients[endpoint] = c
 	return c
+}
+
+// EvictEndpoint drops a cached per-worker override endpoint client, e.g. when
+// a worker's object storage endpoint changes or the worker is removed.
+func (o *Store) EvictEndpoint(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if endpoint == o.cached.Endpoint {
+		return
+	}
+	delete(o.clients, endpoint)
+	if idx := slices.Index(o.clientOrder, endpoint); idx >= 0 {
+		o.clientOrder = append(o.clientOrder[:idx], o.clientOrder[idx+1:]...)
+	}
 }
 
 func (o *Store) clientFor(endpoint string) (Settings, *s3.Client, error) {
@@ -353,6 +394,61 @@ func (o *Store) PresignPut(ctx context.Context, name string, ttl time.Duration, 
 		return "", err
 	}
 	return signed.URL, nil
+}
+
+// Object describes one object stored in the object store.
+type Object struct {
+	// Name is the logical key with the configured store Prefix stripped,
+	// matching what Put, Open, and Delete accept.
+	Name         string
+	Size         int64
+	LastModified time.Time
+}
+
+// WalkPrefix streams every object whose logical name starts with prefix to fn.
+// Returning a non-nil error from fn stops traversal and returns that error
+// without tripping the circuit breaker.
+func (o *Store) WalkPrefix(ctx context.Context, prefix string, fn func(Object) error) error {
+	s, c, probe, err := o.begin()
+	if err != nil {
+		return err
+	}
+	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return o.finish(ctx, s, probe, err)
+		}
+		for _, object := range page.Contents {
+			item := Object{
+				Name:         strings.TrimPrefix(aws.ToString(object.Key), s.Prefix),
+				Size:         aws.ToInt64(object.Size),
+				LastModified: aws.ToTime(object.LastModified),
+			}
+			if err := fn(item); err != nil {
+				o.recordSuccess(s)
+				return err
+			}
+		}
+	}
+	o.recordSuccess(s)
+	return nil
+}
+
+// ListPrefix returns all objects whose logical names start with prefix.
+func (o *Store) ListPrefix(ctx context.Context, prefix string) ([]Object, error) {
+	var out []Object
+	err := o.WalkPrefix(ctx, prefix, func(obj Object) error {
+		out = append(out, obj)
+		return nil
+	})
+	return out, err
+}
+
+// DeletePrefix removes all objects whose logical names start with prefix;
+// it is no error that nothing matches.
+func (o *Store) DeletePrefix(ctx context.Context, prefix string) error {
+	return o.DeleteAll(ctx, prefix)
 }
 
 // Size is how much is stored under names that start with prefix.

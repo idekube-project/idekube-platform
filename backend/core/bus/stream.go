@@ -1,0 +1,143 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+)
+
+// ErrUnavailable is returned when a bus or its Valkey client is not configured.
+var ErrUnavailable = errors.New("valkey bus unavailable")
+
+// StreamEntry is one entry read from a Valkey Stream.
+type StreamEntry struct {
+	ID     string
+	Values map[string]string
+}
+
+// StreamKey returns the namespaced Valkey key for stream.
+func (b *Bus) StreamKey(stream string) string {
+	return b.Key("stream", stream)
+}
+
+// IsNoGroup reports whether err indicates the stream or consumer group does
+// not exist (e.g. after a Valkey restart or flush), so callers can recreate it.
+func IsNoGroup(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "NOGROUP")
+}
+
+// StreamAdd appends values to stream and returns the generated entry ID.
+// When maxLen > 0, the stream is approximately trimmed (MAXLEN ~) on write so
+// an unconsumed stream never grows unboundedly.
+func (b *Bus) StreamAdd(ctx context.Context, stream string, maxLen int64, values map[string]string) (string, error) {
+	if b == nil || b.Client == nil {
+		return "", ErrUnavailable
+	}
+	if len(values) == 0 {
+		return "", errors.New("stream entry must have at least one field")
+	}
+	key := b.StreamKey(stream)
+	if maxLen > 0 {
+		fv := b.Client.B().Xadd().Key(key).Maxlen().Almost().Threshold(strconv.FormatInt(maxLen, 10)).Id("*").FieldValue()
+		for k, v := range values {
+			fv = fv.FieldValue(k, v)
+		}
+		return b.Client.Do(ctx, fv.Build()).ToString()
+	}
+	fv := b.Client.B().Xadd().Key(key).Id("*").FieldValue()
+	for k, v := range values {
+		fv = fv.FieldValue(k, v)
+	}
+	return b.Client.Do(ctx, fv.Build()).ToString()
+}
+
+// StreamGroupCreate ensures consumer group exists on stream starting at startID
+// (defaulting to "0" when empty; pass "$" for new entries only). If the stream
+// does not yet exist it is created (MKSTREAM); if the group already exists
+// (BUSYGROUP) the call succeeds idempotently.
+func (b *Bus) StreamGroupCreate(ctx context.Context, stream, group, startID string) error {
+	if b == nil || b.Client == nil {
+		return ErrUnavailable
+	}
+	if startID == "" {
+		startID = "0"
+	}
+	cmd := b.Client.B().XgroupCreate().Key(b.StreamKey(stream)).Group(group).Id(startID).Mkstream().Build()
+	err := b.Client.Do(ctx, cmd).Error()
+	if err != nil && strings.Contains(err.Error(), "BUSYGROUP") {
+		return nil
+	}
+	return err
+}
+
+// StreamReadGroup reads up to count entries for consumer in group from stream.
+// Pass ">" (or empty) as id to read new undelivered entries, or "0" to inspect
+// pending entries owned by consumer. When block > 0, Valkey waits up to block
+// for entries; a timeout returns (nil, nil).
+func (b *Bus) StreamReadGroup(ctx context.Context, stream, group, consumer, id string, count int64, block time.Duration) ([]StreamEntry, error) {
+	if b == nil || b.Client == nil {
+		return nil, ErrUnavailable
+	}
+	if id == "" {
+		id = ">"
+	}
+	key := b.StreamKey(stream)
+	g := b.Client.B().Xreadgroup().Group(group, consumer)
+	var cmd valkey.Completed
+	switch {
+	case count > 0 && block > 0:
+		cmd = g.Count(count).Block(max(int64(1), block.Milliseconds())).Streams().Key(key).Id(id).Build()
+	case count > 0:
+		cmd = g.Count(count).Streams().Key(key).Id(id).Build()
+	case block > 0:
+		cmd = g.Block(max(int64(1), block.Milliseconds())).Streams().Key(key).Id(id).Build()
+	default:
+		cmd = g.Streams().Key(key).Id(id).Build()
+	}
+	res, err := b.Client.Do(ctx, cmd).AsXRead()
+	if err != nil {
+		if valkey.IsValkeyNil(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	raw := res[key]
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	entries := make([]StreamEntry, len(raw))
+	for i, e := range raw {
+		entries[i] = StreamEntry{ID: e.ID, Values: e.FieldValues}
+	}
+	return entries, nil
+}
+
+// StreamAck acknowledges processed entry IDs in group on stream and returns the
+// number of entries acknowledged.
+func (b *Bus) StreamAck(ctx context.Context, stream, group string, ids ...string) (int64, error) {
+	if b == nil || b.Client == nil {
+		return 0, ErrUnavailable
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	cmd := b.Client.B().Xack().Key(b.StreamKey(stream)).Group(group).Id(ids...).Build()
+	return b.Client.Do(ctx, cmd).AsInt64()
+}
+
+// StreamTrimMaxLen approximately trims stream to at most maxLen entries
+// (XTRIM ... MAXLEN ~) and returns the number of entries removed.
+func (b *Bus) StreamTrimMaxLen(ctx context.Context, stream string, maxLen int64) (int64, error) {
+	if b == nil || b.Client == nil {
+		return 0, ErrUnavailable
+	}
+	if maxLen < 0 {
+		maxLen = 0
+	}
+	cmd := b.Client.B().Xtrim().Key(b.StreamKey(stream)).Maxlen().Almost().Threshold(strconv.FormatInt(maxLen, 10)).Build()
+	return b.Client.Do(ctx, cmd).AsInt64()
+}

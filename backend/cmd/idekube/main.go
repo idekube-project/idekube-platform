@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,6 +35,8 @@ commands:
   serve     Run the API server.
   migrate   Bring the database schema up to date and create the first
             administrator. Safe to run concurrently.
+  reseal    Re-encrypt database secrets sealed with a previous secret key
+            under the current IDEKUBE_SECRET_KEY.
   openapi   Print the OpenAPI document.
   restore <backup>
             Replace what the database holds with a backup: a file, - for
@@ -63,6 +66,8 @@ func main() {
 		err = serve(ctx, cfg)
 	case "migrate":
 		err = migrate(ctx, cfg)
+	case "reseal":
+		err = reseal(ctx, cfg)
 	case "openapi":
 		err = openapi(cfg)
 	case "restore":
@@ -168,7 +173,36 @@ func restore(ctx context.Context, cfg config.Config, from string) error {
 	return nil
 }
 
+func reseal(ctx context.Context, cfg config.Config) error {
+	pool, b, err := app.Connect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	a, err := app.Assemble(cfg, pool, b, build)
+	if err != nil {
+		b.Close()
+		pool.Close()
+		return err
+	}
+	defer a.Close()
+	results, err := a.Reseal(ctx)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, r := range results {
+		total += r.Count
+		fmt.Printf("%s: %d\n", r.Module, r.Count)
+	}
+	fmt.Printf("total: %d\n", total)
+	return nil
+}
+
 func openapi(cfg config.Config) error {
+	// openapi performs no I/O and signs nothing; allow running a release binary without a secret key.
+	if cfg.ValidateSecretKey() != nil {
+		cfg.SecretKey = strings.Repeat("0", config.MinSecretKeyLen)
+	}
 	a, err := app.Assemble(cfg, nil, nil, build)
 	if err != nil {
 		return err

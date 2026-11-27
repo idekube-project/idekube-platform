@@ -48,6 +48,8 @@ type Module struct {
 	Settings   []settings.Entry
 	// The permissions this module checks.
 	Permissions []authz.Permission
+	// Resource capability scopes API tokens may restrict themselves to for this module's routes.
+	DomainScopes []authz.DomainScope
 	// What a client is told when it breaks one of the module's constraints,
 	// by constraint name. Breaking any other is the server's fault.
 	Constraints map[string]*apierr.Error
@@ -56,6 +58,9 @@ type Module struct {
 	Reconcilers []*reconcile.Reconciler
 	// Runs in `idekube migrate` once the schema is up to date, e.g. to seed data.
 	Setup func(ctx context.Context) error
+	// Runs in `idekube reseal` inside a transaction to re-encrypt rows sealed
+	// with a previous secret key under the current key, returning the count updated.
+	Reseal func(ctx context.Context, tx *db.Tx) (int, error)
 	// Called once the replica serves no more requests and runs no more
 	// work, to end what the module holds beyond them, e.g. the links of
 	// agents; it returns once that has ended, or ctx has.

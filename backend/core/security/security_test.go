@@ -133,3 +133,64 @@ func TestAReplacedKeyStillReadsWhatItWrote(t *testing.T) {
 		t.Error("a dropped key's token was accepted")
 	}
 }
+
+func TestSignerStaleAndReseal(t *testing.T) {
+	old := NewSigner("old-secret")
+	oldSealed := old.Seal([]byte("secret-value"))
+	legacy := old.keys[0].aead.Seal(nil, make([]byte, 12), []byte("legacy-value"), nil)
+	legacy = append(make([]byte, 12), legacy...)
+
+	rotated := NewSigner("new-secret", "old-secret")
+	currentSealed := rotated.Seal([]byte("fresh-value"))
+
+	if rotated.Stale(currentSealed) {
+		t.Fatal("value sealed with current key must not be stale")
+	}
+	if !rotated.Stale(oldSealed) {
+		t.Fatal("value sealed with previous key must be stale")
+	}
+	if !rotated.Stale(legacy) {
+		t.Fatal("legacy unversioned value must be stale")
+	}
+	if rotated.Stale(nil) || rotated.Stale([]byte{}) {
+		t.Fatal("empty value must not be stale")
+	}
+	tampered := append([]byte(nil), oldSealed...)
+	tampered[len(tampered)-1] ^= 1
+	if rotated.Stale(tampered) {
+		t.Fatal("tampered ciphertext must not be reported as stale")
+	}
+	unknown := NewSigner("unrelated-key").Seal([]byte("x"))
+	if rotated.Stale(unknown) {
+		t.Fatal("ciphertext from unknown key must not be reported as stale")
+	}
+
+	// Reseal is a no-op on current and empty values, and upgrades stale/legacy ones.
+	got, changed, err := rotated.Reseal(currentSealed)
+	if err != nil || changed || string(got) != string(currentSealed) {
+		t.Fatalf("Reseal(current) = (%v, %v, %v)", got, changed, err)
+	}
+	if _, changed, err := rotated.Reseal(nil); err != nil || changed {
+		t.Fatalf("Reseal(nil) = (%v, %v)", changed, err)
+	}
+	resealed, changed, err := rotated.Reseal(oldSealed)
+	if err != nil || !changed {
+		t.Fatalf("Reseal(old) = (%v, %v)", changed, err)
+	}
+	if rotated.Stale(resealed) {
+		t.Fatal("resealed value must no longer be stale")
+	}
+	// After dropping the old key, the resealed value still opens.
+	onlyNew := NewSigner("new-secret")
+	plain, err := onlyNew.Open(resealed)
+	if err != nil || string(plain) != "secret-value" {
+		t.Fatalf("onlyNew.Open(resealed) = (%q, %v)", plain, err)
+	}
+	resealedLegacy, changed, err := rotated.Reseal(legacy)
+	if err != nil || !changed || rotated.Stale(resealedLegacy) {
+		t.Fatalf("Reseal(legacy) failed: changed=%v err=%v stale=%v", changed, err, rotated.Stale(resealedLegacy))
+	}
+	if _, _, err := rotated.Reseal(tampered); err == nil {
+		t.Fatal("Reseal(tampered) must return an error")
+	}
+}

@@ -25,10 +25,11 @@ type DBTX interface {
 }
 
 // Timeouts are what Open sets on every connection unless its URL does.
+// PostgreSQL formats 60s as "1min" in current_setting()/SHOW.
 var Timeouts = map[string]string{
 	"lock_timeout":                        "30s",
-	"idle_in_transaction_session_timeout": "5min",
-	"statement_timeout":                   "5min",
+	"idle_in_transaction_session_timeout": "1min",
+	"statement_timeout":                   "1min",
 }
 
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {

@@ -5,9 +5,19 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"strings"
 
 	"github.com/caarlos0/env/v11"
+)
+
+const (
+	// DefaultSecretKey is the fallback secret used only in local dev builds.
+	DefaultSecretKey = "insecure-development-key-change-me"
+	// MinSecretKeyLen is the minimum byte length required for SecretKey in release builds.
+	MinSecretKeyLen = 32
 )
 
 // Version is set at build time with -ldflags "-X .../core/config.Version=...".
@@ -47,4 +57,20 @@ func Load() (Config, error) {
 		cfg.Replica, _ = os.Hostname()
 	}
 	return cfg, nil
+}
+
+// ValidateSecretKey refuses startup in release builds (Version != "dev") when
+// IDEKUBE_SECRET_KEY is still the development default or shorter than 32 bytes.
+func (c Config) ValidateSecretKey() error {
+	if Version == "dev" {
+		return nil
+	}
+	key := strings.TrimSpace(c.SecretKey)
+	if key == DefaultSecretKey {
+		return errors.New("IDEKUBE_SECRET_KEY must not be the development default in release builds")
+	}
+	if len(key) < MinSecretKeyLen {
+		return fmt.Errorf("IDEKUBE_SECRET_KEY must be at least %d bytes in release builds (got %d)", MinSecretKeyLen, len(key))
+	}
+	return nil
 }

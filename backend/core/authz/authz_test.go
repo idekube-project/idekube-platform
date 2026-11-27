@@ -2,6 +2,7 @@ package authz
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -205,5 +206,51 @@ func TestMayAccessRouteBillingScopedTokens(t *testing.T) {
 				t.Fatalf("MayAccessRoute(%s, %s, %q) = %v, want %v", tc.method, tc.path, tc.req, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDeclarativeDomainScopesAndAllowsAnyScope(t *testing.T) {
+	DeclareScopes(
+		DomainScope{Name: "tickets:read", Description: "Read support tickets."},
+		DomainScope{Name: "tickets:write", Description: "Create and update support tickets."},
+	)
+	if !IsDomainScope("tickets:read") || !IsDomainScope("tickets:write") {
+		t.Fatal("declared domain scopes not recognized by IsDomainScope")
+	}
+	if !slices.Contains(AllDomainScopes(), "tickets:read") {
+		t.Fatalf("AllDomainScopes missing tickets:read: %v", AllDomainScopes())
+	}
+
+	user := NewPrincipal(uuid.New(), "alice", []string{"custom"}, map[string][]string{"custom": {"workspace:maintain"}})
+	// Unrestricted session passes any scope check.
+	if !user.AllowsAnyScope("tickets:write") {
+		t.Fatal("unrestricted session should satisfy AllowsAnyScope")
+	}
+
+	readTok := user.WithToken("idk_r", []string{"tickets:read"})
+	if !readTok.AllowsAnyScope("tickets:read") {
+		t.Fatal("tickets:read token must satisfy tickets:read")
+	}
+	if readTok.AllowsAnyScope("tickets:write") {
+		t.Fatal("tickets:read token must not satisfy tickets:write")
+	}
+	if !readTok.AllowsAnyScope(AnyScope) {
+		t.Fatal("AnyScope must accept any scoped token")
+	}
+
+	writeTok := user.WithToken("idk_w", []string{"tickets:write"})
+	if !writeTok.AllowsAnyScope("tickets:read") || !writeTok.AllowsAnyScope("tickets:write") {
+		t.Fatal("tickets:write must imply tickets:read")
+	}
+
+	// Permission-based declarative scope honors user permission revocation.
+	maintTok := user.WithToken("idk_m", []string{"workspace:maintain"})
+	if !maintTok.AllowsAnyScope("workspaces:write", "workspace:maintain") {
+		t.Fatal("token with active workspace:maintain permission should pass")
+	}
+	revokedUser := NewPrincipal(uuid.New(), "alice", []string{Default}, nil)
+	revokedTok := revokedUser.WithToken("idk_m", []string{"workspace:maintain"})
+	if revokedTok.AllowsAnyScope("workspaces:write", "workspace:maintain") {
+		t.Fatal("revoked permission must not pass AllowsAnyScope even if listed in token scopes")
 	}
 }

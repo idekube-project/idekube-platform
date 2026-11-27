@@ -11,9 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
@@ -119,7 +122,7 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 			if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 				aborted = true
 			} else if caught := safe.Catch("http", recovered); caught != nil {
-				a.log.ErrorContext(r.Context(), "request panicked", "error", caught, "path", r.URL.Path)
+				a.log.ErrorContext(r.Context(), "request panicked", "error", caught, "path", redactPath(r.URL.Path))
 				// Once the response began, its status is sent: cut it short instead.
 				aborted = rec.wrote
 				if !aborted {
@@ -131,7 +134,7 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 				route = path
 			}
 			took := time.Since(started)
-			observe(r.Method, route, rec.status, took)
+			observe(metrics.NormalizeMethod(r.Method), route, rec.status, took)
 			a.access(r, route, client, rec.status, took)
 			if aborted {
 				panic(http.ErrAbortHandler)
@@ -150,7 +153,8 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 }
 
 // access logs a finished request as the logging settings ask. The path is
-// logged without its query, which may carry codes and tickets.
+// logged without its query and with bearer-like path segments redacted so
+// capability tokens never land in log sinks.
 func (a *API) access(r *http.Request, route, client string, status int, took time.Duration) {
 	cfg := Logging.Of(a.settings)
 	slow := cfg.SlowRequestMS > 0 && took >= time.Duration(cfg.SlowRequestMS)*time.Millisecond
@@ -164,8 +168,91 @@ func (a *API) access(r *http.Request, route, client string, status int, took tim
 	if cfg.AccessLog == "off" || cfg.AccessLog == "errors" && level == slog.LevelInfo {
 		return
 	}
-	a.requests.Log(r.Context(), level, "request", "method", r.Method, "route", route, "path", r.URL.Path,
+	a.requests.Log(r.Context(), level, "request", "method", r.Method, "route", route, "path", redactPath(r.URL.Path),
 		"status", status, "duration_ms", took.Milliseconds(), "client", client, "slow", slow)
+}
+
+// redactPath masks bearer/capability token segments in URL paths (such as
+// /v1/canvas/deep-links/<token>, JWTs, API tokens, or high-entropy opaque
+// tokens) while preserving ordinary route segments, short IDs and UUIDs.
+func redactPath(path string) string {
+	if path == "" || path == "/" {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	changed := false
+	redactNext := false
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if redactNext {
+			parts[i] = "[REDACTED]"
+			changed = true
+			redactNext = false
+			continue
+		}
+		switch seg {
+		case "deep-links", "tickets", "magic-links":
+			redactNext = true
+			continue
+		}
+		if looksLikeToken(seg) {
+			parts[i] = "[REDACTED]"
+			changed = true
+		}
+	}
+	if !changed {
+		return path
+	}
+	return strings.Join(parts, "/")
+}
+
+func looksLikeToken(seg string) bool {
+	if strings.HasPrefix(seg, "idk_") {
+		return true
+	}
+	// JWT: three non-empty dot-separated base64url segments starting with "eyJ".
+	if len(seg) >= 20 && strings.HasPrefix(seg, "eyJ") && strings.Count(seg, ".") == 2 {
+		return true
+	}
+	if len(seg) < 24 {
+		return false
+	}
+	// Preserve canonical 36-character hyphenated UUIDs; unhyphenated 32-char
+	// hex strings are treated as opaque tokens and redacted.
+	if len(seg) == 36 && seg[8] == '-' {
+		if _, err := uuid.Parse(seg); err == nil {
+			return false
+		}
+	}
+	var hasLower, hasUpper, hasDigit, allHex bool
+	allHex = true
+	for i := range len(seg) {
+		c := seg[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+			if c > 'f' {
+				allHex = false
+			}
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+			if c > 'F' {
+				allHex = false
+			}
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '-' || c == '_':
+			allHex = false
+		default:
+			return false
+		}
+	}
+	if allHex && len(seg) >= 32 {
+		return true
+	}
+	return hasLower && hasUpper && hasDigit
 }
 
 // unmatched answers like the mux would, 404 or 405, but with an error body.

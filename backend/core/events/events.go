@@ -40,8 +40,9 @@ type Event struct {
 
 // Handler acts on the events of one type.
 type Handler struct {
-	On  string
-	Run func(ctx context.Context, e Event) error
+	On       string
+	Priority int
+	Run      func(ctx context.Context, e Event) error
 }
 
 type Dispatcher struct {
@@ -93,7 +94,7 @@ func (d *Dispatcher) Check() error {
 // Subscribe makes a module's handler the job kind <module>.on.<type>, which
 // the caller registers; called at assembly only.
 func (d *Dispatcher) Subscribe(module string, h Handler) jobs.Kind {
-	kind := jobs.Kind{Name: module + ".on." + h.On, Run: func(ctx context.Context, job *jobs.Job) error {
+	kind := jobs.Kind{Name: module + ".on." + h.On, Priority: h.Priority, Run: func(ctx context.Context, job *jobs.Job) error {
 		e, err := jobs.Decode[Event](job)
 		if err != nil {
 			return err
@@ -142,9 +143,26 @@ func (d *Dispatcher) Publish(ctx context.Context, tx *db.Tx, e Event) error {
 	return nil
 }
 
-// Prune forgets the events published longer ago than Remembered.
+// PruneBatchSize is the maximum number of rows removed per prune batch.
+const PruneBatchSize = 5000
+
+// PruneBatch deletes at most PruneBatchSize events older than Remembered.
+func (d *Dispatcher) PruneBatch(ctx context.Context, q db.DBTX) (int64, error) {
+	tag, err := q.Exec(ctx, `
+		DELETE FROM events WHERE id IN (
+			SELECT id FROM events
+			WHERE published_at < now() - make_interval(secs => $1)
+			LIMIT $2
+		)`, Remembered.Seconds(), PruneBatchSize)
+	return tag.RowsAffected(), err
+}
+
+// Prune forgets the events published longer ago than Remembered in bounded batches.
 func (d *Dispatcher) Prune(ctx context.Context, tx *db.Tx) error {
-	_, err := tx.Exec(ctx, "DELETE FROM events WHERE published_at < now() - make_interval(secs => $1)",
-		Remembered.Seconds())
-	return err
+	for {
+		deleted, err := d.PruneBatch(ctx, tx)
+		if err != nil || deleted < PruneBatchSize {
+			return err
+		}
+	}
 }

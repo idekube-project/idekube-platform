@@ -129,12 +129,19 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // NewInProcess constructs a Client that dispatches control-plane requests directly
 // to handler in memory without a network hop, preserving transactions, rate limits,
-// scoped-token enforcement and audit client IPs.
+// scoped-token enforcement and audit client IPs. Outbound sidecar HTTP calls never
+// follow redirects automatically to prevent SSRF pivots.
 func NewInProcess(handler http.Handler, token, clientIP, userAgent string) *Client {
 	hc := &http.Client{
-		Transport: handlerTransport{handler: handler, clientIP: clientIP, userAgent: userAgent},
+		Transport:     handlerTransport{handler: handler, clientIP: clientIP, userAgent: userAgent},
+		CheckRedirect: noRedirect,
+		Timeout:       60 * time.Second,
 	}
 	return New("http://idekube.local", token, WithHTTPClient(hc), WithUserAgent(userAgent))
 }

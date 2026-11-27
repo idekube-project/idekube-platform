@@ -45,7 +45,7 @@ const (
 	settingsRefresh = 30 * time.Second
 	// How long a replica that stops still serves while load balancers
 	// notice that it is not ready.
-	settle       = 5 * time.Second
+	settle       = 10 * time.Second
 	drainTimeout = 25 * time.Second
 	// How long the modules may take to end what they hold.
 	stopTimeout = 5 * time.Second
@@ -71,6 +71,9 @@ type App struct {
 
 // Connect opens the database pool and the Valkey client.
 func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, error) {
+	if err := cfg.ValidateSecretKey(); err != nil {
+		return nil, nil, err
+	}
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, nil, err
@@ -86,6 +89,9 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 // Assemble builds the modules and wires what they contribute. It does no
 // I/O, so it also serves to describe the API without any backing service.
 func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
+	if err := cfg.ValidateSecretKey(); err != nil {
+		return nil, err
+	}
 	app := &App{Config: cfg, ReadPool: pool, metrics: metrics.New(), log: logging.For("app")}
 	store := settings.NewStore(pool, cfg.SettingsFile)
 	var publishSettings func(context.Context)
@@ -124,9 +130,22 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		}
 	}
 	store.OnUpdate(plugins.Section.Name(), plugins.Changed)
-	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Run: app.Jobs.Prune})
-	app.Jobs.Register(jobs.Kind{Name: "events.prune", Every: time.Hour, Run: func(ctx context.Context, _ *jobs.Job) error {
-		return db.In(ctx, pool, func(tx *db.Tx) error { return app.Deps.Events.Prune(ctx, tx) })
+	app.Jobs.Register(jobs.Kind{Name: "jobs.prune", Every: time.Hour, Priority: jobs.PriorityLow, Run: app.Jobs.Prune})
+	app.Jobs.Register(jobs.Kind{Name: "events.prune", Every: time.Hour, Priority: jobs.PriorityLow, Run: func(ctx context.Context, job *jobs.Job) error {
+		var total int64
+		for {
+			var deleted int64
+			err := db.In(ctx, pool, func(tx *db.Tx) error {
+				var err error
+				deleted, err = app.Deps.Events.PruneBatch(ctx, tx)
+				return err
+			})
+			total += deleted
+			job.Result = map[string]int64{"deleted": total}
+			if err != nil || deleted < events.PruneBatchSize {
+				return err
+			}
+		}
 	}})
 	// The plugin each job kind belongs to; built-in kinds belong to none.
 	owners := map[string]string{}
@@ -156,6 +175,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			}
 		}
 		authz.Declare(m.Permissions...)
+		authz.DeclareScopes(m.DomainScopes...)
 		if err := errs.Declare(m.Constraints); err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name, err)
 		}
@@ -256,8 +276,9 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 		permissions = append(permissions, p.Name)
 	}
 	app.API.Enum("PermissionName", "A permission some module declares.", permissions)
-	tokenScopes := slices.Concat(authz.DomainScopes, permissions)
+	tokenScopes := slices.Concat(authz.AllDomainScopes(), permissions)
 	slices.Sort(tokenScopes)
+	tokenScopes = slices.Compact(tokenScopes)
 	app.API.Enum("TokenScope", "A capability an API token may restrict itself to.", tokenScopes)
 	app.probes()
 	app.meta()
@@ -266,13 +287,18 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			return nil, fmt.Errorf("permission %q is granted or required but no module declares it", permission)
 		}
 	}
+	for _, scope := range app.API.Scoped() {
+		if scope != authz.AnyScope && !authz.IsDomainScope(scope) && !authz.Known(scope) {
+			return nil, fmt.Errorf("scope %q is required by a route but no module declares it", scope)
+		}
+	}
 	return app, nil
 }
 
 // ownsItsNames checks that what a plugin adds is named after it, so that
 // plugins cannot collide and an administrator tells whose a name is: its job
 // kinds <plugin>.*, its settings sections <plugin> or <plugin>_*, its
-// permissions <plugin>:*.
+// permissions and domain scopes <plugin>:*.
 func ownsItsNames(m *module.Module) error {
 	for _, kind := range m.Jobs {
 		if !strings.HasPrefix(kind.Name, m.Name+".") {
@@ -287,6 +313,11 @@ func ownsItsNames(m *module.Module) error {
 	for _, permission := range m.Permissions {
 		if !strings.HasPrefix(permission.Name, m.Name+":") {
 			return fmt.Errorf("plugin %s has permission %q, not named %s:*", m.Name, permission.Name, m.Name)
+		}
+	}
+	for _, scope := range m.DomainScopes {
+		if !strings.HasPrefix(scope.Name, m.Name+":") {
+			return fmt.Errorf("plugin %s has domain scope %q, not named %s:*", m.Name, scope.Name, m.Name)
 		}
 	}
 	for _, event := range slices.Concat(m.Actions, m.Events) {
@@ -352,6 +383,9 @@ func (app *App) Handler() http.Handler {
 // modules end what they hold, e.g. agents' links, which the work needed
 // until then; and last stops listening to the bus.
 func (app *App) Serve(ctx context.Context) error {
+	if err := app.Config.ValidateSecretKey(); err != nil {
+		return err
+	}
 	store, b := app.Deps.Settings, app.Deps.Bus
 	logging.Follow(func() string { return api.Logging.Of(store).Level })
 	if err := store.Reload(ctx); err != nil {
@@ -467,6 +501,34 @@ func (app *App) Setup(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ResealResult records how many sealed rows one module re-encrypted.
+type ResealResult struct {
+	Module string
+	Count  int
+}
+
+// Reseal runs every module's Reseal hook inside its own database transaction,
+// re-encrypting rows sealed with previous secret keys under the current key.
+func (app *App) Reseal(ctx context.Context) ([]ResealResult, error) {
+	var results []ResealResult
+	for _, m := range app.Modules {
+		if m.Reseal == nil {
+			continue
+		}
+		var n int
+		err := db.In(ctx, app.Deps.Pool, func(tx *db.Tx) error {
+			var err error
+			n, err = m.Reseal(ctx, tx)
+			return err
+		})
+		if err != nil {
+			return results, fmt.Errorf("resealing %s: %w", m.Name, err)
+		}
+		results = append(results, ResealResult{Module: m.Name, Count: n})
+	}
+	return results, nil
 }
 
 func (app *App) Close() {

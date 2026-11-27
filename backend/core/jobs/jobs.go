@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -46,7 +47,14 @@ const (
 	Poll       = 10 * time.Second
 	Lease      = 30 * time.Second
 
+	// Priority lanes for Kind.Priority and Options.Priority; higher runs first.
+	PriorityLow      = -10
+	PriorityDefault  = 0
+	PriorityHigh     = 10
+	PriorityCritical = 20
+
 	pruneInterval   = time.Minute
+	pruneBatch      = 5000
 	defaultAttempts = 5
 	defaultTimeout  = 10 * time.Minute
 	firstBackoff    = 10 * time.Second
@@ -63,6 +71,8 @@ type Kind struct {
 	Every       time.Duration
 	MaxAttempts int
 	Timeout     time.Duration
+	// Priority orders queued work: higher runs first (see Priority* constants).
+	Priority int
 	// People holding job:manage may enqueue it by hand with any payload.
 	Manual bool
 }
@@ -119,6 +129,8 @@ type Options struct {
 	Key   string
 	RunAt time.Time
 	Actor *authz.Principal
+	// Optional priority override for this job; nil uses Kind.Priority.
+	Priority *int
 }
 
 // Runner draws jobs from the queue and keeps the schedules.
@@ -254,13 +266,19 @@ func (r *Runner) Enqueue(ctx context.Context, tx *db.Tx, kind string, payload an
 	if opts.Actor != nil {
 		creator, creatorName = &opts.Actor.ID, opts.Actor.Username
 	}
+	priority := k.Priority
+	if opts.Priority != nil {
+		priority = *opts.Priority
+	}
+	clampedPriority := int16(min(max(priority, math.MinInt16), math.MaxInt16))
 	var id int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO jobs (kind, payload, key, max_attempts, run_at, created_by, created_by_name)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO jobs (kind, payload, key, max_attempts, priority, run_at, created_by, created_by_name)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (key) WHERE status = 'queued'
-		DO UPDATE SET run_at = least(jobs.run_at, excluded.run_at)
-		RETURNING id`, kind, raw, key, k.Attempts(), runAt, creator, creatorName).Scan(&id)
+		DO UPDATE SET run_at = least(jobs.run_at, excluded.run_at),
+		              priority = greatest(jobs.priority, excluded.priority)
+		RETURNING id`, kind, raw, key, k.Attempts(), clampedPriority, runAt, creator, creatorName).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -377,7 +395,7 @@ func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 					AND (j.key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs r WHERE r.key = j.key AND r.status = 'running')))
 				OR (j.status = 'running' AND j.lease_until < now())
 			)
-			ORDER BY j.run_at LIMIT $2 FOR UPDATE SKIP LOCKED
+			ORDER BY j.priority DESC, j.run_at ASC LIMIT $2 FOR UPDATE SKIP LOCKED
 		)
 		RETURNING id, kind, payload, attempts, max_attempts`, names, n, r.worker, Lease.Seconds())
 	if err != nil {
@@ -554,10 +572,22 @@ func (r *Runner) Count(ctx context.Context) (map[string]int64, error) {
 	return counts, err
 }
 
-// Prune deletes finished jobs past retention; it is itself a scheduled job.
+// Prune deletes finished jobs past retention in bounded batches; it is itself a scheduled job.
 func (r *Runner) Prune(ctx context.Context, job *Job) error {
-	tag, err := r.pool.Exec(ctx, `
-		DELETE FROM jobs WHERE finished_at < now() - make_interval(days => $1)`, Section.Of(r.store).RetentionDays)
-	job.Result = map[string]int64{"deleted": tag.RowsAffected()}
-	return err
+	days := Section.Of(r.store).RetentionDays
+	var total int64
+	for {
+		tag, err := r.pool.Exec(ctx, `
+			DELETE FROM jobs WHERE id IN (
+				SELECT id FROM jobs
+				WHERE finished_at < now() - make_interval(days => $1)
+				ORDER BY id
+				LIMIT $2
+			)`, days, pruneBatch)
+		total += tag.RowsAffected()
+		job.Result = map[string]int64{"deleted": total}
+		if err != nil || tag.RowsAffected() < pruneBatch {
+			return err
+		}
+	}
 }

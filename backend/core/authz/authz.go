@@ -22,10 +22,21 @@ const (
 	SuperAdmin = "super_admin"
 	// Every account holds it.
 	Default = "user"
+	// AnyScope marks a route as accessible to any valid scoped API token.
+	AnyScope = "*"
 )
 
-// DomainScopes are the resource capability scopes an API token may restrict
-// itself to, orthogonal to the cross-team administrative permissions in Catalog.
+// DomainScope is a resource capability scope an API token may restrict itself
+// to, declared by the module or plugin that owns the resource.
+type DomainScope struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// DomainScopes are the built-in resource capability scopes an API token may
+// restrict itself to, orthogonal to the cross-team administrative permissions
+// in Catalog. Modules and plugins may declare additional scopes via
+// DeclareScopes (wired through module.Module.DomainScopes).
 var DomainScopes = []string{
 	"workspaces:read", "workspaces:write",
 	"volumes:read", "volumes:write",
@@ -35,8 +46,65 @@ var DomainScopes = []string{
 	"account:read", "account:write",
 }
 
+func init() {
+	for _, s := range DomainScopes {
+		domainScopes[s] = DomainScope{Name: s}
+	}
+}
+
+// DeclareScopes adds resource capability scopes to the registry; at assembly only.
+func DeclareScopes(scopes ...DomainScope) {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, s := range scopes {
+		if s.Name == "" {
+			continue
+		}
+		domainScopes[s.Name] = s
+	}
+}
+
+// AllDomainScopes returns every built-in and module-declared domain scope name, sorted.
+func AllDomainScopes() []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	seen := make(map[string]bool, len(domainScopes)+len(DomainScopes))
+	out := make([]string, 0, len(domainScopes)+len(DomainScopes))
+	for _, name := range DomainScopes {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	for name := range domainScopes {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// DomainScopeCatalog lists every declared domain scope by name.
+func DomainScopeCatalog() []DomainScope {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := make([]DomainScope, 0, len(domainScopes))
+	for _, name := range slices.Sorted(maps.Keys(domainScopes)) {
+		out = append(out, domainScopes[name])
+	}
+	return out
+}
+
 func IsDomainScope(scope string) bool {
-	return slices.Contains(DomainScopes, scope)
+	if slices.Contains(DomainScopes, scope) {
+		return true
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	_, ok := domainScopes[scope]
+	return ok
 }
 
 // Builtin are the roles that ship with the platform, in the order they are listed.
@@ -49,9 +117,10 @@ type Permission struct {
 }
 
 var (
-	mu      sync.RWMutex
-	catalog = map[string]Permission{}
-	grants  = map[string]map[string]bool{SuperAdmin: {All: true}}
+	mu           sync.RWMutex
+	catalog      = map[string]Permission{}
+	grants       = map[string]map[string]bool{SuperAdmin: {All: true}}
+	domainScopes = map[string]DomainScope{}
 )
 
 // Declare adds permissions to the catalog; at assembly only.
@@ -230,8 +299,37 @@ func (p *Principal) HasScope(scope string) bool {
 	return false
 }
 
+// AllowsAnyScope reports whether a scoped API token satisfies at least one of
+// the declaratively bound route scopes or permissions. Unrestricted principals
+// (sessions or tokens without explicit scopes) are always allowed.
+//
+// Domain scopes are checked via HasScope (:write implies :read). Administrative
+// permissions are checked via Can, ensuring role revocations take effect even
+// for previously issued tokens.
+func (p *Principal) AllowsAnyScope(scopes ...string) bool {
+	if len(p.scopes) == 0 || p.scopes[All] {
+		return true
+	}
+	for _, s := range scopes {
+		if s == AnyScope {
+			return true
+		}
+		if IsDomainScope(s) {
+			if p.HasScope(s) {
+				return true
+			}
+		} else if p.Can(s) {
+			return true
+		}
+	}
+	return false
+}
+
 // MayAccessRoute reports whether a scoped token allows calling method on path.
 // Operations guarded by an explicit permission are already checked via Can.
+//
+// Legacy URL-prefix fallback for routes not yet migrated to declarative scope
+// binding (api.Scoped / Access.WithScope + module.Module.DomainScopes).
 func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool {
 	if len(p.scopes) == 0 || p.scopes[All] || requiredPermission != "" {
 		return true

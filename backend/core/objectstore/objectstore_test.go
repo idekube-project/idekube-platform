@@ -513,6 +513,91 @@ func TestCancelledAndLocalReaderErrorsDoNotTripBreaker(t *testing.T) {
 	}
 }
 
+func TestClientCacheBoundedAndEvictEndpoint(t *testing.T) {
+	srv := newFakeS3(t, "idekube")
+	o, _, _ := newTestStore(t, settingsFor(srv.URL))
+
+	// Seed default client first.
+	_, defClient, err := o.clientFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxClients + 20 {
+		ep := fmt.Sprintf("http://worker-%03d.local:8333", i)
+		if _, _, err := o.clientFor(ep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(o.clients); got > maxClients {
+		t.Fatalf("clients map grew to %d, want <= %d", got, maxClients)
+	}
+	// Default endpoint must never be evicted.
+	_, defAgain, err := o.clientFor("")
+	if err != nil || defAgain != defClient {
+		t.Fatal("default endpoint client was evicted")
+	}
+
+	// EvictEndpoint removes a specific override client without touching the default.
+	target := fmt.Sprintf("http://worker-%03d.local:8333", maxClients+19)
+	_, before, _ := o.clientFor(target)
+	o.EvictEndpoint(target)
+	_, after, _ := o.clientFor(target)
+	if after == before {
+		t.Fatal("EvictEndpoint did not evict override client")
+	}
+	o.EvictEndpoint(srv.URL)
+	_, defStill, _ := o.clientFor("")
+	if defStill != defClient {
+		t.Fatal("EvictEndpoint must not evict default endpoint client")
+	}
+}
+
+func TestListWalkAndDeletePrefix(t *testing.T) {
+	srv := newFakeS3(t, "idekube")
+	o, _, _ := newTestStore(t, settingsFor(srv.URL))
+
+	for _, name := range []string{"archives/v1/a.bin", "archives/v1/b.bin", "archives/v2/c.bin", "backups/keep.zst"} {
+		if err := o.Put(t.Context(), name, strings.NewReader("hello")); err != nil {
+			t.Fatalf("Put %s: %v", name, err)
+		}
+	}
+
+	objs, err := o.ListPrefix(t.Context(), "archives/")
+	if err != nil {
+		t.Fatalf("ListPrefix: %v", err)
+	}
+	if len(objs) != 3 {
+		t.Fatalf("ListPrefix got %d objects (%+v), want 3", len(objs), objs)
+	}
+	for _, obj := range objs {
+		if !strings.HasPrefix(obj.Name, "archives/") || obj.Size != 5 {
+			t.Fatalf("unexpected object metadata (prefix should be stripped): %+v", obj)
+		}
+	}
+
+	// Early stop from WalkPrefix returns the callback error without tripping the breaker.
+	stopErr := errors.New("stop")
+	var seen int
+	err = o.WalkPrefix(t.Context(), "archives/", func(Object) error {
+		seen++
+		return stopErr
+	})
+	if !errors.Is(err, stopErr) || seen != 1 {
+		t.Fatalf("WalkPrefix early stop = (%v, seen=%d)", err, seen)
+	}
+	if !o.Available() {
+		t.Fatal("WalkPrefix callback error must not trip circuit breaker")
+	}
+
+	if err := o.DeletePrefix(t.Context(), "archives/v1/"); err != nil {
+		t.Fatalf("DeletePrefix: %v", err)
+	}
+	remaining, err := o.ListPrefix(t.Context(), "archives/")
+	if err != nil || len(remaining) != 1 || remaining[0].Name != "archives/v2/c.bin" {
+		t.Fatalf("remaining after DeletePrefix = (%+v, %v)", remaining, err)
+	}
+}
+
 type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }

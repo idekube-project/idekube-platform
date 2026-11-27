@@ -222,3 +222,31 @@ func TestHandlerEmptySnapshotCached(t *testing.T) {
 		t.Fatalf("expected 200 serving stale empty snapshot within 2m, got %d", rec.Code)
 	}
 }
+
+func TestNormalizeMethodBoundsCardinality(t *testing.T) {
+	for _, allowed := range []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	} {
+		if got := NormalizeMethod(allowed); got != allowed {
+			t.Errorf("NormalizeMethod(%q) = %q, want %q", allowed, got, allowed)
+		}
+	}
+	for _, bogus := range []string{"", "PROPFIND", "BREW", "get", "RANDOM-12345"} {
+		if got := NormalizeMethod(bogus); got != "OTHER" {
+			t.Errorf("NormalizeMethod(%q) = %q, want OTHER", bogus, got)
+		}
+	}
+
+	m := New()
+	h := m.Handler(func(context.Context) ([]Count, error) { return nil, nil })
+	m.Observe("SCANNER_1", "unmatched", http.StatusMethodNotAllowed, time.Millisecond)
+	m.Observe("SCANNER_2", "unmatched", http.StatusMethodNotAllowed, time.Millisecond)
+	body := scrape(t, h).Body.String()
+	if strings.Contains(body, "SCANNER_1") || strings.Contains(body, "SCANNER_2") {
+		t.Fatalf("unnormalized method leaked into /metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `idekube_http_requests_total{method="OTHER",route="unmatched",status="405"} 2`) {
+		t.Fatalf("expected aggregated OTHER counter in /metrics:\n%s", body)
+	}
+}

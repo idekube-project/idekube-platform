@@ -201,19 +201,53 @@ func (s *Signer) Seal(plaintext []byte) []byte {
 // Open reverses Seal, with whichever key sealed; it fails on anything Seal
 // did not produce. A value sealed before keys had ids opens with any key.
 func (s *Signer) Open(sealed []byte) ([]byte, error) {
+	plain, _, err := s.openWith(sealed)
+	return plain, err
+}
+
+// Stale reports whether sealed is a valid ciphertext that was encrypted with a
+// previous key (or in the legacy unversioned format) rather than the current key.
+func (s *Signer) Stale(sealed []byte) bool {
+	if len(sealed) == 0 {
+		return false
+	}
+	_, current, err := s.openWith(sealed)
+	return err == nil && !current
+}
+
+// Reseal re-encrypts sealed under the current key when it is stale. When sealed
+// is empty or already encrypted with the current key, it returns (sealed, false, nil).
+func (s *Signer) Reseal(sealed []byte) ([]byte, bool, error) {
+	if len(sealed) == 0 {
+		return sealed, false, nil
+	}
+	plain, current, err := s.openWith(sealed)
+	if err != nil {
+		return nil, false, err
+	}
+	if current {
+		return sealed, false, nil
+	}
+	return s.Seal(plain), true, nil
+}
+
+func (s *Signer) openWith(sealed []byte) (plain []byte, current bool, err error) {
 	if len(sealed) > 1+sealedID && sealed[0] == sealedVersion {
-		if k, ok := s.byID(string(sealed[1 : 1+sealedID])); ok {
-			if plain, err := open(k, sealed[1+sealedID:]); err == nil {
-				return plain, nil
+		id := string(sealed[1 : 1+sealedID])
+		for i, k := range s.keys {
+			if k.id == id {
+				if plain, err := open(k, sealed[1+sealedID:]); err == nil {
+					return plain, i == 0, nil
+				}
 			}
 		}
 	}
 	for _, k := range s.keys {
 		if plain, err := open(k, sealed); err == nil {
-			return plain, nil
+			return plain, false, nil
 		}
 	}
-	return nil, errors.New("no key opens the sealed value")
+	return nil, false, errors.New("no key opens the sealed value")
 }
 
 func open(k key, sealed []byte) ([]byte, error) {

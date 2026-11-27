@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -28,7 +29,7 @@ type Set struct {
 
 // Up brings the schema up to date: the server's own migrations, then those
 // of each module. Concurrent runs, e.g. replicas starting together,
-// serialize on a PostgreSQL advisory lock.
+// serialize on one PostgreSQL session advisory lock spanning the entire loop.
 func Up(ctx context.Context, pool *pgxpool.Pool, modules ...Set) error {
 	// A migration may rewrite a large table: it runs as long as it takes,
 	// though it still waits for no lock longer than the pool's connections.
@@ -36,17 +37,35 @@ func Up(ctx context.Context, pool *pgxpool.Pool, modules ...Set) error {
 	cfg.RuntimeParams["statement_timeout"] = "0"
 	db := stdlib.OpenDB(*cfg)
 	defer func() { _ = db.Close() }()
+
+	// Hold one session advisory lock from before the first tables() snapshot
+	// through the final confined() check, using goose's default lock ID so
+	// concurrent replicas (including older releases) serialize completely and
+	// wake immediately when the holder finishes.
+	lockConn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lockConn.Close() }()
+	if _, err := lockConn.ExecContext(ctx, "SET lock_timeout = '0'"); err != nil {
+		return err
+	}
+	if _, err := lockConn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lock.DefaultLockID); err != nil {
+		return err
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = lockConn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lock.DefaultLockID)
+	}()
+
 	sets := append([]Set{{FS: FS}}, modules...)
 	for _, set := range sets {
 		before, err := tables(ctx, db)
 		if err != nil {
 			return err
 		}
-		locker, err := lock.NewPostgresSessionLocker()
-		if err != nil {
-			return err
-		}
-		options := []goose.ProviderOption{goose.WithSessionLocker(locker)}
+		var options []goose.ProviderOption
 		if set.Name != "" {
 			options = append(options, goose.WithTableName("goose_"+set.Name))
 		}
@@ -101,9 +120,16 @@ func confined(ctx context.Context, db *sql.DB, plugin string, before map[string]
 		}
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT conrelid::regclass::text, conname FROM pg_constraint
-		WHERE contype = 'f' AND confdeltype NOT IN ('c', 'n')
-			AND starts_with(conrelid::regclass::text, $1) AND NOT starts_with(confrelid::regclass::text, $1)`, prefix)
+		SELECT src.relname, c.conname
+		FROM pg_constraint c
+		JOIN pg_class src ON src.oid = c.conrelid
+		JOIN pg_namespace ns ON ns.oid = src.relnamespace
+		JOIN pg_class dst ON dst.oid = c.confrelid
+		WHERE c.contype = 'f'
+			AND c.confdeltype NOT IN ('c', 'n')
+			AND ns.nspname = current_schema()
+			AND starts_with(src.relname, $1)
+			AND NOT starts_with(dst.relname, $1)`, prefix)
 	if err != nil {
 		return err
 	}

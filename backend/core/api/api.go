@@ -77,6 +77,7 @@ func newError(status int, msg string, errs ...error) huma.StatusError {
 type Access struct {
 	authenticated bool
 	permissions   []string
+	scopes        []string
 	personal      bool
 }
 
@@ -95,6 +96,26 @@ func Require(permission string) Access {
 // RequireAny allows any caller holding at least one of permissions.
 func RequireAny(permissions ...string) Access {
 	return Access{authenticated: true, permissions: slices.Clone(permissions)}
+}
+
+// Scoped allows any authenticated caller and binds the API token scopes or
+// permissions accepted for this operation (e.g. "workspaces:read",
+// "workspace:maintain", or authz.AnyScope).
+func Scoped(scopes ...string) Access {
+	return Access{authenticated: true, scopes: slices.Clone(scopes)}
+}
+
+// WithScope returns a copy of a with declarative API token scopes attached,
+// e.g. api.Personal.WithScope("account:write").
+func (a Access) WithScope(scopes ...string) Access {
+	a.authenticated = true
+	a.scopes = append(slices.Clone(a.scopes), scopes...)
+	return a
+}
+
+// Scopes returns a copy of the declarative API token scopes bound to a.
+func (a Access) Scopes() []string {
+	return slices.Clone(a.scopes)
 }
 
 func (a Access) primaryPermission() string {
@@ -136,9 +157,10 @@ type shared struct {
 	sticky   stickyWrites
 	settings *settings.Store
 	errors   *apierr.Errors
-	// The permissions operations require, for assembly to check that some
-	// module declares each.
+	// The permissions and token scopes operations declare, for assembly to
+	// check that some module declares each.
 	required     map[string]bool
+	scoped       map[string]bool
 	authenticate Authenticator
 	afterCommit  []func(context.Context)
 	log          *slog.Logger
@@ -147,13 +169,23 @@ type shared struct {
 
 func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, version string) *API {
 	config := huma.DefaultConfig("IDEKube Platform", version)
+	config.Info.Description = "Control plane API for IDEKube Platform: browser-accessible Kubernetes workspaces, volumes, teams, templates, and worker clusters."
+	config.Info.License = &huma.License{
+		Name:       "Apache-2.0",
+		Identifier: "Apache-2.0",
+	}
+	config.Info.Contact = &huma.Contact{
+		Name: "IDEKube Project",
+		URL:  "https://idekube.io",
+	}
 	// No $schema property or Link header in responses.
 	config.CreateHooks = nil
 	config.OpenAPIPath = "/openapi"
 	config.SchemasPath = ""
 	mux := http.NewServeMux()
 	s := &shared{
-		pool: pool, rawTTL: readAfterWriteTTL, settings: store, errors: errs, required: map[string]bool{},
+		pool: pool, rawTTL: readAfterWriteTTL, settings: store, errors: errs,
+		required: map[string]bool{}, scoped: map[string]bool{},
 		log: logging.For("api"), requests: logging.For("access"),
 	}
 	s.readPool.Store(pool)
@@ -226,6 +258,11 @@ func (a *API) Required() []string {
 	return slices.Sorted(maps.Keys(a.required))
 }
 
+// Scoped lists the API token scopes declared on registered operations.
+func (a *API) Scoped() []string {
+	return slices.Sorted(maps.Keys(a.scoped))
+}
+
 // Authenticate sets how bearer tokens are resolved; the user module owns accounts.
 func (a *API) Authenticate(authenticator Authenticator) {
 	a.authenticate = authenticator
@@ -251,6 +288,11 @@ func Register[I, O any](a *API, op Op, access Access,
 			a.required[p] = true
 		}
 	}
+	for _, s := range access.scopes {
+		if s != "" {
+			a.scoped[s] = true
+		}
+	}
 	isRead := op.Method == http.MethodGet || op.Method == http.MethodHead
 	gate := a.gate
 	onMutate := slices.Clone(a.onMutate)
@@ -265,8 +307,16 @@ func Register[I, O any](a *API, op Op, access Access,
 		if access.authenticated {
 			var err error
 			actor, err = a.principal(ctx.Context(), ctx.Header("Authorization"), access)
-			if err == nil && !actor.MayAccessRoute(op.Method, op.Path, access.primaryPermission()) {
-				err = apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", op.Method, op.Path)
+			if err == nil {
+				var allowed bool
+				if len(access.scopes) > 0 {
+					allowed = actor.AllowsAnyScope(access.scopes...)
+				} else {
+					allowed = actor.MayAccessRoute(op.Method, op.Path, access.primaryPermission())
+				}
+				if !allowed {
+					err = apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", op.Method, op.Path)
+				}
 			}
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
@@ -356,9 +406,17 @@ func (a *API) recentlyWrote(ctx context.Context, actorID uuid.UUID) bool {
 	return n > 0
 }
 
+const (
+	stickyPruneThreshold = 1024
+	maxStickyWrites      = 10000
+	// MaxOffset caps list pagination offsets to prevent deep-offset full-table scans.
+	MaxOffset = 100000
+)
+
 type stickyWrites struct {
-	mu      sync.Mutex
-	entries map[uuid.UUID]time.Time
+	mu        sync.Mutex
+	entries   map[uuid.UUID]time.Time
+	lastSweep time.Time
 }
 
 func (s *stickyWrites) mark(id uuid.UUID, ttl time.Duration) {
@@ -367,10 +425,21 @@ func (s *stickyWrites) mark(id uuid.UUID, ttl time.Duration) {
 	defer s.mu.Unlock()
 	if s.entries == nil {
 		s.entries = map[uuid.UUID]time.Time{}
-	} else if len(s.entries) > 1024 {
+	}
+	if len(s.entries) > stickyPruneThreshold && (now.Sub(s.lastSweep) >= ttl/2 || (len(s.entries) >= maxStickyWrites && s.lastSweep.IsZero())) {
 		for k, exp := range s.entries {
 			if !now.Before(exp) {
 				delete(s.entries, k)
+			}
+		}
+		s.lastSweep = now
+	}
+	if _, exists := s.entries[id]; !exists && len(s.entries) >= maxStickyWrites {
+		// Hard cap during a Valkey outage so active entries never grow unboundedly.
+		for k := range s.entries {
+			delete(s.entries, k)
+			if len(s.entries) < maxStickyWrites {
+				break
 			}
 		}
 	}
@@ -443,7 +512,7 @@ type Page[T any] struct {
 // Paging is embedded in the input of list operations.
 type Paging struct {
 	Limit  int32 `query:"limit" default:"50" minimum:"1" maximum:"500"`
-	Offset int32 `query:"offset" default:"0" minimum:"0"`
+	Offset int32 `query:"offset" default:"0" minimum:"0" maximum:"100000"`
 }
 
 // Body wraps an output body, for operations that return one.
