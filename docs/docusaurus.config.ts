@@ -9,10 +9,10 @@ const config: Config = {
   tagline: 'Browser-based development workspaces on Kubernetes',
   favicon: 'img/logo.svg',
 
-  url: 'https://idekube-project.github.io',
-  baseUrl: '/idekube-platform/',
-  organizationName: 'idekube-project',
-  projectName: 'idekube-platform',
+  url: 'https://docs.idekube.io',
+  baseUrl: '/',
+  // Pages are folders with an index.html, which Cloudflare serves at /page/.
+  trailingSlash: true,
 
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',

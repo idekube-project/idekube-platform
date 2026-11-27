@@ -5,10 +5,11 @@ person or agent. The repository's AGENTS.md applies here too.
 
 ## The site
 
-`docs/docs` is the Docusaurus site: what is there is published, and
-`sidebars.ts` places every page. A page links others by relative `.md` path;
-the build fails on a broken link, anchor or image, or on a picture no page
-shows (`scripts/pictures.mjs`), so `make docs` is the check.
+`docs/docs` is the Docusaurus site at docs.idekube.io: what is there is
+published (development/release.md says how), and `sidebars.ts` places every
+page. A page links others by relative `.md` path; the build fails on a broken
+link, anchor or image, or on a picture no page shows (`scripts/pictures.mjs`),
+so `make docs` is the check.
 
 | Page or directory | Who reads it | What it says |
 |---|---|---|

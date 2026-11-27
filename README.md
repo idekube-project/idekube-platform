@@ -56,7 +56,7 @@ helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
 ```
 
 You need an ingress controller (the defaults assume ingress-nginx) and a
-wildcard DNS record for the workspace domain, pointing at it. The [documentation](https://idekube-project.github.io/idekube-platform/)
+wildcard DNS record for the workspace domain, pointing at it. The [documentation](https://docs.idekube.io)
 covers TLS, single sign-on, high availability and air-gapped clusters.
 
 ## Develop
