@@ -117,6 +117,7 @@ func setupTeamTestDB(t *testing.T) *pgxpool.Pool {
 		"00007_max_owned_teams.sql",
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
+		"00010_plan_unification.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -325,7 +326,7 @@ func TestQuotaOverridesLifecycleAdmitAndExpiry(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, gotQuotaExp, err = teams.grantRequest(ctx, tx, actor, locked, req, "granted 14d", ExpirySpec{ExpiresIn: "14d"})
+		_, gotQuotaExp, _, err = teams.grantRequest(ctx, tx, actor, locked, req, "granted 14d", ExpirySpec{ExpiresIn: "14d"})
 		if err != nil {
 			return err
 		}
@@ -380,12 +381,27 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 		defer clockMu.Unlock()
 		return curTime
 	}
+	setTime := func(ts time.Time) {
+		clockMu.Lock()
+		curTime = ts
+		clockMu.Unlock()
+	}
 
 	runner := jobs.New(pool, st, nil, "test")
+	ev := events.New(runner)
+	if err := ev.Declare("team", nil, []string{planOverrideExpiredEvent}); err != nil {
+		t.Fatal(err)
+	}
+	runner.Register(ev.Subscribe("test", events.Handler{
+		On:  planOverrideExpiredEvent,
+		Run: func(context.Context, events.Event) error { return nil },
+	}))
+
 	teams := &Teams{
 		d: &module.Deps{
 			Pool:     pool,
 			Settings: st,
+			Events:   ev,
 			Jobs:     runner,
 		},
 		clock: getTime,
@@ -401,21 +417,62 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 	if err := pool.QueryRow(ctx, `INSERT INTO users (username) VALUES ('u2') RETURNING id`).Scan(&u2); err != nil {
 		t.Fatal(err)
 	}
+	actor := &authz.Principal{ID: u1, Username: "admin"}
+
 	personalKind := "personal"
-	planDefault, err := q.CreatePlan(ctx, store.CreatePlanParams{Name: "starter", DefaultFor: &personalKind})
+	sharedKind := "shared"
+	starterQuota := DefaultQuota()
+	starterQuota.Workspaces = 5
+	starterQuotaRaw, _ := json.Marshal(starterQuota)
+	proQuota := DefaultQuota()
+	proQuota.Workspaces = 30
+	proQuotaRaw, _ := json.Marshal(proQuota)
+
+	planDefault, err := q.CreatePlan(ctx, store.CreatePlanParams{
+		Name: "starter", DefaultFor: &personalKind, Quota: starterQuotaRaw, MaxOwnedTeams: new(int32(2)),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	planPro, err := q.CreatePlan(ctx, store.CreatePlanParams{Name: "pro"})
+	planPro, err := q.CreatePlan(ctx, store.CreatePlanParams{
+		Name: "pro", Quota: proQuotaRaw, MaxOwnedTeams: new(int32(8)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planShared, err := q.CreatePlan(ctx, store.CreatePlanParams{
+		Name: "shared-default", DefaultFor: &sharedKind,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tPersonal1, _ := q.CreateTeam(ctx, store.CreateTeamParams{Name: "u1", PersonalUserID: &u1}) // inherits starter
-	tPersonal2, _ := q.CreateTeam(ctx, store.CreateTeamParams{Name: "u2", PersonalUserID: &u2})
-	if err := q.SetTeamPlan(ctx, store.SetTeamPlanParams{ID: tPersonal2.ID, PlanID: &planPro.ID}); err != nil {
-		t.Fatal(err)
+	tPersonal2, _ := q.CreateTeam(ctx, store.CreateTeamParams{Name: "u2", PersonalUserID: &u2}) // inherits starter, temporarily upgraded to pro
+	tShared, _ := q.CreateTeam(ctx, store.CreateTeamParams{Name: "lab"})                        // inherits shared-default
+
+	// Give tPersonal2 a 7-day temporary upgrade to planPro (baseline remains NULL -> starter).
+	tempExp := getTime().AddDate(0, 0, 7)
+	var tempOv store.TeamPlanOverride
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, tPersonal2.ID)
+		if err != nil {
+			return err
+		}
+		tempOv, err = teams.setPlanOverride(ctx, tx, actor, locked, planPro.ID, "7d trial", tempExp, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("setPlanOverride: %v", err)
 	}
-	tShared, _ := q.CreateTeam(ctx, store.CreateTeamParams{Name: "lab"})
+
+	// Verify effective quota and max_owned_teams reflect temporary planPro while baseline stays starter.
+	gotQ, src, err := teams.quotaWithSource(ctx, pool, tPersonal2)
+	if err != nil || src != "plan" || gotQ.Workspaces != 30 {
+		t.Fatalf("tPersonal2 temp quota = (%d, %q, %v), want (30, plan, nil)", gotQ.Workspaces, src, err)
+	}
+	gotLim, limSrc, err := teams.maxOwnedTeamsOf(ctx, pool, tPersonal2)
+	if err != nil || limSrc != "plan" || gotLim != 8 {
+		t.Fatalf("tPersonal2 temp max_owned_teams = (%d, %q, %v), want (8, plan, nil)", gotLim, limSrc, err)
+	}
 
 	// Seed a debt on tPersonal1 to verify scheduled expiring credits pay debt first.
 	if _, err := q.AddCredit(ctx, store.AddCreditParams{
@@ -424,66 +481,70 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create 3 due schedules:
-	// 1) target=plan (starter default plan) with 7d expiry -> hits tPersonal1 only (not tPersonal2 on pro, not tShared)
-	// 2) target=all_shared permanent -> hits tShared
-	// 3) disabled schedule -> must not dispatch
+	// Create 4 plan-owned schedules:
+	// 1) planDefault (starter): +10 (7d) -> hits tPersonal1 ONLY (tPersonal2 is temporarily on planPro!)
+	// 2) planPro: +50 (30d) -> hits tPersonal2 ONLY (via active temporary override!)
+	// 3) planShared: +25 permanent -> hits tShared ONLY
+	// 4) planDefault disabled -> must NOT dispatch
 	dueSlot := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-	schedPlan, err := q.CreateCreditSchedule(ctx, store.CreateCreditScheduleParams{
-		Name: "starter-monthly", Enabled: true, TargetKind: "plan", TargetPlanID: &planDefault.ID,
+	schedStarter, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "starter-monthly", Enabled: true, TargetPlanID: &planDefault.ID,
 		CronExpr: "0 0 1 * *", Timezone: "UTC", Credits: millis(10), ValiditySpec: "7d",
 		Note: "monthly starter", NextRunAt: &dueSlot, CreatedName: "admin",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedShared, err := q.CreateCreditSchedule(ctx, store.CreateCreditScheduleParams{
-		Name: "shared-weekly", Enabled: true, TargetKind: "all_shared",
+	schedPro, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "pro-monthly", Enabled: true, TargetPlanID: &planPro.ID,
+		CronExpr: "0 0 1 * *", Timezone: "UTC", Credits: millis(50), ValiditySpec: "30d",
+		Note: "monthly pro", NextRunAt: &dueSlot, CreatedName: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedShared, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "shared-weekly", Enabled: true, TargetPlanID: &planShared.ID,
 		CronExpr: "@weekly", Timezone: "UTC", Credits: millis(25), ValiditySpec: "",
 		Note: "weekly lab", NextRunAt: &dueSlot, CreatedName: "admin",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.CreateCreditSchedule(ctx, store.CreateCreditScheduleParams{
-		Name: "disabled-one", Enabled: false, TargetKind: "all_teams",
+	if _, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "disabled-one", Enabled: false, TargetPlanID: &planDefault.ID,
 		CronExpr: "@daily", Timezone: "UTC", Credits: millis(100), NextRunAt: &dueSlot, CreatedName: "admin",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Deleting planDefault while targeted by schedPlan must fail FK restriction.
-	if _, err := q.DeletePlan(ctx, planDefault.ID); err == nil {
-		t.Fatal("expected FK violation when deleting plan referenced by credit schedule")
-	}
-
-	// Dispatch due schedules.
+	// Dispatch due schedules (3 enabled, 1 disabled).
 	dispJob := &jobs.Job{}
 	if err := teams.DispatchCreditSchedules(ctx, dispJob); err != nil {
 		t.Fatalf("DispatchCreditSchedules: %v", err)
 	}
-	if dispJob.Result.(map[string]int)["dispatched"] != 2 {
-		t.Fatalf("dispatched = %+v, want 2", dispJob.Result)
+	if dispJob.Result.(map[string]int)["dispatched"] != 3 {
+		t.Fatalf("dispatched = %+v, want 3", dispJob.Result)
 	}
 
 	// Verify next_run_at advanced past now (2026-09-01 00:00 UTC for monthly).
-	gotPlanSched, err := q.GetCreditSchedule(ctx, schedPlan.ID)
+	gotStarterSched, err := q.GetCreditSchedule(ctx, schedStarter.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantNext := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-	if gotPlanSched.NextRunAt == nil || !gotPlanSched.NextRunAt.Equal(wantNext) {
-		t.Fatalf("next_run_at = %v, want %v", gotPlanSched.NextRunAt, wantNext)
+	if gotStarterSched.NextRunAt == nil || !gotStarterSched.NextRunAt.Equal(wantNext) {
+		t.Fatalf("next_run_at = %v, want %v", gotStarterSched.NextRunAt, wantNext)
 	}
 
 	// Run queued team.credit_schedule_run jobs via Runner.RunOnce.
 	claimed, err := runner.RunOnce(ctx)
-	if err != nil || claimed != 2 {
-		t.Fatalf("RunOnce = (%d, %v), want (2, nil)", claimed, err)
+	if err != nil || claimed != 3 {
+		t.Fatalf("RunOnce = (%d, %v), want (3, nil)", claimed, err)
 	}
 
-	// Check balances:
-	// tPersonal1: -4 + 10 = 6, with 6 expiring credits (expires grantAt + 7d, where grantAt = max(slot, now)).
+	// Check balances (ZERO double-grant across baseline vs temporary plan!):
+	// tPersonal1 (starter): -4 + 10 = 6, expiring at grantAt + 7d.
 	c1, err := teams.credit(ctx, pool, tPersonal1)
 	if err != nil {
 		t.Fatal(err)
@@ -492,11 +553,16 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 	if c1.Balance != 6 || c1.ExpiringCredits != 6 || c1.NextExpiresAt == nil || !c1.NextExpiresAt.Equal(wantExp) {
 		t.Fatalf("tPersonal1 credit = %+v; want balance=6 expiring=6 next=%v", c1, wantExp)
 	}
-	// tPersonal2 (on Pro plan): untouched (0).
-	if bal2, _ := q.Balance(ctx, tPersonal2.ID); bal2 != 0 {
-		t.Fatalf("tPersonal2 balance = %d, want 0", bal2)
+	// tPersonal2 (temporarily on planPro): +50 ONLY (NOT +10 from baseline starter!).
+	c2, err := teams.credit(ctx, pool, tPersonal2)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// tShared: +25 permanent (0 expiring).
+	wantExpPro := getTime().AddDate(0, 0, 30)
+	if c2.Balance != 50 || c2.ExpiringCredits != 50 || c2.NextExpiresAt == nil || !c2.NextExpiresAt.Equal(wantExpPro) {
+		t.Fatalf("tPersonal2 credit = %+v; want balance=50 expiring=50 next=%v", c2, wantExpPro)
+	}
+	// tShared: +25 permanent.
 	cShared, err := teams.credit(ctx, pool, tShared)
 	if err != nil {
 		t.Fatal(err)
@@ -506,7 +572,7 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 	}
 
 	// Idempotency: re-running RunCreditSchedule for the exact same slot grants 0 extra credits!
-	rawPayload, _ := json.Marshal(creditScheduleRunPayload{ScheduleID: schedPlan.ID, SlotAt: dueSlot, GrantAt: getTime()})
+	rawPayload, _ := json.Marshal(creditScheduleRunPayload{ScheduleID: schedStarter.ID, SlotAt: dueSlot, GrantAt: getTime()})
 	replayJob := &jobs.Job{Kind: creditScheduleRunJob, Payload: rawPayload}
 	if err := teams.RunCreditSchedule(ctx, replayJob); err != nil {
 		t.Fatalf("replay RunCreditSchedule: %v", err)
@@ -517,22 +583,104 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 	if bal1, _ := q.Balance(ctx, tPersonal1.ID); bal1 != 6000 {
 		t.Fatalf("tPersonal1 balance after replay = %d, want 6000", bal1)
 	}
-
-	// Cleanup verify schedShared recorded last_granted_teams = 1.
+	gotProSched, err := q.GetCreditSchedule(ctx, schedPro.ID)
+	if err != nil || gotProSched.LastGrantedTeams != 1 || gotProSched.LastRunAt == nil {
+		t.Fatalf("schedPro run state = (%+v, %v)", gotProSched, err)
+	}
 	gotSharedSched, err := q.GetCreditSchedule(ctx, schedShared.ID)
 	if err != nil || gotSharedSched.LastGrantedTeams != 1 || gotSharedSched.LastRunAt == nil {
 		t.Fatalf("schedShared run state = (%+v, %v)", gotSharedSched, err)
 	}
 
-	// Outage recovery: a 24h validity schedule whose next_run_at fell 48h behind
+	// syncPlanSchedules: editing credits/note preserves next_run_at & run state;
+	// changing cron_expr recomputes next_run_at; omitting schedules deletes them;
+	// whitespace-only names are rejected.
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		_, err := teams.syncPlanSchedules(ctx, tx, actor, planPro.ID, []PlanCreditScheduleIn{{
+			Name: "   ", CronExpr: "0 0 * * *", Timezone: "UTC", Credits: 1,
+		}})
+		return err
+	}); err == nil {
+		t.Fatal("expected whitespace-only schedule name to be rejected")
+	}
+	if err := q.RecordCreditScheduleError(ctx, store.RecordCreditScheduleErrorParams{
+		ID: schedPro.ID, LastError: "transient error",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var synced []PlanCreditScheduleOut
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		var err error
+		synced, err = teams.syncPlanSchedules(ctx, tx, actor, planPro.ID, []PlanCreditScheduleIn{{
+			ID: &schedPro.ID, Name: "pro-monthly-renamed", CronExpr: "0 0 1 * *", Timezone: "UTC",
+			Credits: 75, ValiditySpec: "30d", Note: "updated note",
+		}})
+		return err
+	}); err != nil {
+		t.Fatalf("syncPlanSchedules preserve: %v", err)
+	}
+	if len(synced) != 1 || synced[0].ID != schedPro.ID || synced[0].LastError != "" ||
+		synced[0].NextRunAt == nil || !synced[0].NextRunAt.Equal(*gotProSched.NextRunAt) ||
+		synced[0].LastGrantedTeams != 1 {
+		t.Fatalf("syncPlanSchedules did not preserve run state/next_run_at: %+v", synced)
+	}
+
+	// Advance clock past tempExp: BEFORE ExpirePlanOverrides runs, tPersonal2 ALREADY
+	// reverts live to baseline starter (workspaces=5, max_owned_teams=2), and planPro
+	// schedule no longer matches tPersonal2!
+	setTime(tempExp.Add(time.Minute))
+	gotQ, src, err = teams.quotaWithSource(ctx, pool, tPersonal2)
+	if err != nil || src != "plan" || gotQ.Workspaces != 5 {
+		t.Fatalf("post-expiry quota = (%d, %q, %v), want (5, plan, nil)", gotQ.Workspaces, src, err)
+	}
+	gotLim, limSrc, err = teams.maxOwnedTeamsOf(ctx, pool, tPersonal2)
+	if err != nil || limSrc != "plan" || gotLim != 2 {
+		t.Fatalf("post-expiry max_owned_teams = (%d, %q, %v), want (2, plan, nil)", gotLim, limSrc, err)
+	}
+
+	// ExpirePlanOverrides marks override expired idempotently and publishes event once.
+	expJob := &jobs.Job{}
+	if err := teams.ExpirePlanOverrides(ctx, expJob); err != nil {
+		t.Fatalf("ExpirePlanOverrides #1: %v", err)
+	}
+	if expJob.Result.(map[string]int)["expired"] != 1 {
+		t.Fatalf("ExpirePlanOverrides #1 result = %+v, want expired=1", expJob.Result)
+	}
+	var evCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE id = $1`, planOverrideExpiredEvent+":"+tempOv.ID.String()).Scan(&evCount); err != nil || evCount != 1 {
+		t.Fatalf("plan_override_expired events = %d (err=%v), want 1", evCount, err)
+	}
+	expJob2 := &jobs.Job{}
+	if err := teams.ExpirePlanOverrides(ctx, expJob2); err != nil {
+		t.Fatalf("ExpirePlanOverrides #2: %v", err)
+	}
+	if expJob2.Result.(map[string]int)["expired"] != 0 {
+		t.Fatalf("ExpirePlanOverrides #2 result = %+v, want expired=0", expJob2.Result)
+	}
+	// Drain the queued plan_override_expired event job and advance past any earlier schedules
+	// so the outage test below isolates only the newly created outage schedule.
+	if _, err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("drain event jobs: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE credit_schedules SET enabled = false`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Outage recovery: a 24h validity plan schedule whose next_run_at fell 48h behind
 	// grants with At=now and expires_at=now+24h (not already expired), keyed by slot.
 	outageSlot := getTime().Add(-48 * time.Hour)
-	schedOutage, err := q.CreateCreditSchedule(ctx, store.CreateCreditScheduleParams{
-		Name: "daily-after-outage", Enabled: true, TargetKind: "team", TargetTeamID: &tPersonal2.ID,
+	planOutage, err := q.CreatePlan(ctx, store.CreatePlanParams{Name: "outage-plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SetTeamPlan(ctx, store.SetTeamPlanParams{ID: tPersonal2.ID, PlanID: &planOutage.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "daily-after-outage", Enabled: true, TargetPlanID: &planOutage.ID,
 		CronExpr: "0 0 * * *", Timezone: "UTC", Credits: 5000, ValiditySpec: "24h",
 		NextRunAt: &outageSlot, CreatedName: "admin",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := teams.DispatchCreditSchedules(ctx, &jobs.Job{}); err != nil {
@@ -541,41 +689,32 @@ func TestCreditSchedulesDispatchTargetsAndIdempotency(t *testing.T) {
 	if claimed, err := runner.RunOnce(ctx); err != nil || claimed != 1 {
 		t.Fatalf("outage RunOnce = (%d, %v), want (1, nil)", claimed, err)
 	}
-	c2, err := teams.credit(ctx, pool, tPersonal2)
+	tPersonal2, _ = q.GetTeam(ctx, tPersonal2.ID)
+	c2After, err := teams.credit(ctx, pool, tPersonal2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantOutageExp := getTime().Add(24 * time.Hour)
-	if c2.Balance != 5 || c2.ExpiringCredits != 5 || c2.NextExpiresAt == nil || !c2.NextExpiresAt.Equal(wantOutageExp) {
-		t.Fatalf("tPersonal2 after outage = %+v, want balance=5 expiring=5 next=%v", c2, wantOutageExp)
-	}
-	entries, err := q.ListLedger(ctx, store.ListLedgerParams{TeamID: tPersonal2.ID, Lim: 5, Off: 0})
-	if err != nil || len(entries) != 1 || !entries[0].At.Equal(getTime()) {
-		t.Fatalf("tPersonal2 ledger = %+v (err=%v), want 1 entry at %v", entries, err, getTime())
+	if c2After.Balance != 55 || c2After.NextExpiresAt == nil || !c2After.NextExpiresAt.Equal(wantOutageExp) {
+		t.Fatalf("tPersonal2 after outage = %+v, want balance=55 next=%v", c2After, wantOutageExp)
 	}
 
-	// Whitespace-only name is rejected, and UpdateCreditSchedule clears last_error.
-	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		_, err := teams.validateSchedule(ctx, tx, CreditScheduleIn{
-			Name: "   ", TargetKind: "all_teams", CronExpr: "0 0 * * *", Timezone: "UTC", Credits: 1,
-		})
-		return err
-	}); err == nil {
-		t.Fatal("expected whitespace-only schedule name to be rejected")
-	}
-	if err := q.RecordCreditScheduleError(ctx, store.RecordCreditScheduleErrorParams{
-		ID: schedOutage.ID, LastError: "transient error",
-	}); err != nil {
+	// Deleting an unused plan cascades its credit_schedules cleanly (ON DELETE CASCADE).
+	planUnused, err := q.CreatePlan(ctx, store.CreatePlanParams{Name: "disposable"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	updatedOutage, err := q.UpdateCreditSchedule(ctx, store.UpdateCreditScheduleParams{
-		ID: schedOutage.ID, Name: "daily-fixed", Enabled: true, TargetKind: "team", TargetTeamID: &tPersonal2.ID,
-		CronExpr: "0 0 * * *", Timezone: "UTC", Credits: 5000, ValiditySpec: "24h", NextRunAt: gotSharedSched.NextRunAt,
+	dispSched, err := q.CreatePlanCreditSchedule(ctx, store.CreatePlanCreditScheduleParams{
+		Name: "disp-rule", Enabled: true, TargetPlanID: &planUnused.ID,
+		CronExpr: "@daily", Timezone: "UTC", Credits: 1000, NextRunAt: &wantNext, CreatedName: "admin",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updatedOutage.LastError != "" {
-		t.Fatalf("UpdateCreditSchedule did not clear last_error: %q", updatedOutage.LastError)
+	if _, err := q.DeletePlan(ctx, planUnused.ID); err != nil {
+		t.Fatalf("DeletePlan with schedules should cascade: %v", err)
+	}
+	if _, err := q.GetCreditSchedule(ctx, dispSched.ID); !db.IsNotFound(err) {
+		t.Fatalf("expected schedule to be cascade-deleted with plan, got err=%v", err)
 	}
 }

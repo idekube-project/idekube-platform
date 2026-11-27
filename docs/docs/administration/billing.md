@@ -3,7 +3,7 @@ title: Credits and billing
 sidebar_label: Billing
 ---
 
-The platform meters what every [team](teams.md) holds and charges it in **credits** (consumption currency, distinct from concurrent resource [quotas](quotas.md)). It is not connected to a payment system: credits are granted by administrators, periodic plan allowances, or recurring cron schedules, and spending can be capped per period.
+The platform meters what every [team](teams.md) holds and charges it in **credits** (consumption currency, distinct from concurrent resource [quotas](quotas.md)). It is not connected to a payment system: credits are granted by administrators, plan-owned cron credit schedules, or legacy policy allowances, and spending can be capped per period.
 
 ## Permissions
 
@@ -11,10 +11,10 @@ Billing and quota capabilities are separated by permission rather than bundled i
 
 | Permission | Grants |
 |---|---|
-| `billing:read` | Inspect plans, pending and historical requests, credit schedules, and every team’s billing view (`GET /v1/teams?all=true`, `GET /v1/teams/{team_id}`, `GET /v1/teams/{team_id}/ledger`). |
-| `billing:credit` | Manually grant or claw back credits on any team (`POST /v1/teams/{team_id}/credits`) and create, edit or delete cron credit schedules (`/v1/billing/schedules`). |
+| `billing:read` | Inspect plans (and their scheduled credit grants), pending and historical requests, and every team’s billing view (`GET /v1/teams?all=true`, `GET /v1/teams/{team_id}`, `GET /v1/teams/{team_id}/ledger`). |
+| `billing:credit` | Manually grant or claw back credits on any team (`POST /v1/teams/{team_id}/credits`). |
 | `billing:quota` | Directly set or clear a team’s baseline quota, `max_owned_teams`, and credit policy (`PATCH /v1/teams/{team_id}`), and manage temporary quota overrides (`PUT`/`DELETE /v1/teams/{team_id}/quota-override`), without gaining `team:manage` workspace or membership control. |
-| `billing:manage` | Create, update and delete plans, assign plans to teams, and approve or reject team requests. |
+| `billing:manage` | Create, update and delete plans (including embedded recurring cron credit grant rules), assign plans permanently or temporarily to teams, and approve or reject team requests. |
 
 The built-in `billing_admin` and `admin` roles hold all four billing permissions; custom roles may grant any subset.
 
@@ -67,53 +67,58 @@ Allowances and limits form the **credit policy**. `billing.personal_policy` and 
 {"credit_policy": {"allowances": [{"period": "week", "credits": 50}], "limits": [{"period": "day", "credits": 20}]}}
 ```
 
-## Scheduled credit grants
-
-In addition to per-team credit policies, holders of `billing:credit` can create unlimited cron-scheduled credit grant rules on the **Billing → Schedules** tab or via `/v1/billing/schedules`:
-
-- **Targets:** a specific team (`team`), every team on a plan (`plan`, including teams inheriting that plan as their kind's default), `all_personal`, `all_shared`, or `all_teams`.
-- **Cadence & timezone:** any standard 5-field cron expression (or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`; `@every` is rejected) evaluated in an IANA timezone such as `UTC` or `Asia/Shanghai`. `GET /v1/billing/schedules/preview` returns the next scheduled run timestamps before saving.
-- **Per-lot expiration:** each schedule may grant permanent credits or attach a relative `validity_spec` (such as `7d`, `30d`, `3m`) to every lot it creates.
-- **Multi-replica idempotency:** `team.credit_schedules` runs every minute, claims due rules with `FOR UPDATE SKIP LOCKED`, advances `next_run_at` past the current time (skipping missed slots after an outage rather than backfilling), and enqueues `team.credit_schedule_run` keyed per `(schedule_id, slot)`. Each ledger insert carries key `sched:<schedule_id>:<slot_unix>` with `ON CONFLICT DO NOTHING`, so retries never double-grant.
-
-| Endpoint | |
-|---|---|
-| `GET /v1/billing/schedules` | List all credit schedules (`billing:read`, `billing:credit`, or `billing:manage`). |
-| `GET /v1/billing/schedules/preview` | Validate a cron expression and timezone and preview upcoming runs. |
-| `POST /v1/billing/schedules`, `PUT`, `DELETE /v1/billing/schedules/{schedule_id}` | Create, edit and delete credit schedules (`billing:credit`). |
-
-Schedule changes are audited as `team.credit_schedule_create`, `team.credit_schedule_update`, and `team.credit_schedule_delete`. A plan referenced by a credit schedule cannot be deleted (`plan_in_schedule`) until those schedules are retargeted or deleted.
-
 ## Plans
 
-A plan is a preset of a [quota](quotas.md), a credit policy and (for personal or general plans) an optional limit on how many shared teams an account may own (`max_owned_teams`), which billing administrators (`billing:manage`) make on the **Billing** page. A plan that leaves any of these unset inherits the default for the team's kind.
+A plan is a unified preset of a [quota](quotas.md) (including per-class GPU limits), spending limits (`credit_policy.limits`), unlimited recurring cron **scheduled credit grants** (`credit_schedules`), and (for personal or general plans) an optional limit on how many shared teams an account may own (`max_owned_teams`). Billing administrators (`billing:manage`) create and edit plans on dedicated full-page forms under **Billing → Plans** (`/billing/plans/new` and `/billing/plans/:id/edit`). A plan that leaves quota or spending limits unset inherits the default for the team's kind.
 
-A team's effective quota is resolved in order: any active [temporary quota override](quotas.md#temporary-quota-overrides); its own permanent baseline quota (`billing:quota` or `team:manage`); that of the plan it was given; that of the plan that is the default of its kind, personal or shared; and finally `teams.personal_quota` or `teams.team_quota`. Credit policies follow the same baseline precedence (own policy, assigned plan, default plan, `billing.personal_policy`/`billing.team_policy`), and `max_owned_teams` follows active temporary override, own baseline override, assigned plan, default `personal` plan, and `teams.max_owned_teams`. One plan at most is the default of each kind. Changing a plan changes what every team that inherits from it has at once.
+### Plan scheduled credit grants
 
-Billing administrators give a team a plan on its **Quota & Plan** tab, or with `PUT /v1/teams/{team_id}/plan`. A plan given to teams cannot be deleted until they have another.
+Each plan may define any number of recurring cron credit grant rules directly in its `credit_schedules` list:
+
+- **Automatic effective-plan targeting:** every active team whose effective plan is this plan — whether permanently assigned, on an active temporary plan override, or inheriting it via `default_for` (`personal` or `shared`) — receives the grant. While a team holds a temporary plan override, it receives only the temporary plan's schedules (never double-granted by its baseline plan).
+- **Cadence & timezone:** any standard 5-field cron expression (or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`; `@every` is rejected) evaluated in an IANA timezone such as `UTC` or `Asia/Shanghai`. `GET /v1/billing/schedules/preview` validates an expression and returns upcoming runs.
+- **Per-lot expiration:** each rule grants permanent credits or attaches a relative `validity_spec` (such as `24h`, `7d`, `30d`, `3m`, `1y`) to every lot it creates.
+- **Multi-replica idempotency:** `team.credit_schedules` runs every minute, claims due rules with `FOR UPDATE SKIP LOCKED`, advances `next_run_at` past the current time (skipping missed slots after an outage rather than backfilling), and enqueues `team.credit_schedule_run` keyed per `(schedule_id, slot)`. Each team grant re-verifies the team's effective plan under the team lock and writes ledger key `sched:<schedule_id>:<slot_unix>` with `ON CONFLICT DO NOTHING`, so retries or plan switches never double-grant.
+- **Lifecycle:** editing a plan's non-schedule fields or a rule's note/amount preserves the rule's ID, `next_run_at`, and run history; deleting an unused plan cascades and removes its credit schedules automatically.
+
+### Precedence and temporary plan assignment
+
+A team's **effective plan** is resolved in order: any active temporary plan override (`team_plan_overrides`), its permanently assigned baseline plan (`teams.plan_id`), or the default plan of its kind (`personal` or `shared`). One plan at most is the default of each kind. Changing a plan changes what every team inheriting from it has at once.
+
+A team's effective quota is resolved in order: any active [temporary quota override](quotas.md#temporary-quota-overrides); its own permanent baseline quota (`billing:quota` or `team:manage`); that of its effective plan; and finally `teams.personal_quota` or `teams.team_quota`. Credit policies follow the same precedence (own policy, effective plan, `billing.personal_policy`/`billing.team_policy`), and `max_owned_teams` follows active temporary quota override, own baseline override, effective plan, default `personal` plan, and `teams.max_owned_teams`.
+
+Billing administrators assign a plan on the team's **Quota & Plan** tab, or with `PUT /v1/teams/{team_id}/plan`:
+
+- **Permanent assignment:** omit `expires_in` and `expires_at` (pass `plan_id: null` to return to the kind's default). Any active temporary plan override is revoked so the new baseline plan takes effect immediately.
+- **Temporary assignment:** specify a non-null `plan_id` together with `expires_in` or `expires_at` (and optional `note`). The team's permanent baseline plan stays intact; the temporary plan governs quota, `max_owned_teams`, credit policy, and plan cron credit schedules until `expires_at`.
+- **Reverting & expiry:** `DELETE /v1/teams/{team_id}/plan-override` revokes an active temporary plan immediately. Expiration is enforced live, and the periodic `team.expire_plan_overrides` job runs every minute to mark due overrides expired and notify the team's owners (`team.plan_override_expired`). Existing workspaces, volumes, and owned teams are never stopped or deleted on revert.
+
+A plan assigned to any team (permanently or via an active temporary override) cannot be deleted (`plan_in_use`) until those teams have another.
 
 ## Requests
 
-Admins of a team submit requests from its **Quota & Plan** tab (or click **Request credits** on the **Credits** tab): another plan, a larger quota (including a higher `max_owned_teams` limit on a personal team), or credits, saying why. Requesters do **not** pick credit validity — only the approver sets expiration when approving. A team has one request waiting at a time.
+Admins of a team submit requests from its **Quota & Plan** tab (or click **Request credits** on the **Credits** tab): another plan, a larger quota (including a higher `max_owned_teams` limit on a personal team), or credits, saying why. Requesters do **not** pick validity — only the approver sets expiration when approving. A team has one request waiting at a time.
 
 Billing administrators decide on **Billing → Requests**:
 
 - **Credit requests:** leave expiration as Permanent, or pick any preset/custom duration (`expires_in`) or exact timestamp (`expires_at`).
 - **Quota requests:** leave expiration as Permanent to update the team's permanent baseline quota, or pick an expiration (`expires_in` or `expires_at`) to approve it as a [temporary quota override](quotas.md#temporary-quota-overrides) that automatically reverts when it expires.
-- **Plan requests:** assigns the requested plan immediately.
+- **Plan requests:** leave expiration as Permanent to change the team's permanent baseline plan, or pick an expiration (`expires_in` or `expires_at`) to grant the plan temporarily and revert automatically to the baseline plan when it expires.
 
 Whoever asked, or an admin of the team, may withdraw a request still waiting.
 
 | Endpoint | |
 |---|---|
-| `GET /v1/plans` | The plans, for everyone to see what to ask for. |
-| `POST /v1/plans`, `PUT`, `DELETE /v1/plans/{plan_id}` | Make, change and delete plans (`billing:manage`). |
+| `GET /v1/plans`, `GET /v1/plans/{plan_id}` | List or inspect plans and their recurring credit schedules. |
+| `POST /v1/plans`, `PUT`, `DELETE /v1/plans/{plan_id}` | Create, update (including embedded `credit_schedules`), and delete plans (`billing:manage`). |
+| `GET /v1/billing/schedules/preview` | Validate a cron expression and timezone and preview upcoming runs (`billing:read`, `billing:manage`, or `billing:credit`). |
+| `PUT /v1/teams/{team_id}/plan`, `DELETE /v1/teams/{team_id}/plan-override` | Assign a permanent or temporary plan, or revoke an active temporary plan (`billing:manage`). |
 | `POST /v1/teams/{team_id}/requests` | Ask, as an admin of the team. |
 | `GET /v1/requests?status=pending` | What waits for a decision (`billing:read` or `billing:manage`). |
 | `POST /v1/requests/{request_id}/approve`, `.../reject` | Decide (`billing:manage`). |
 | `POST /v1/requests/{request_id}/withdraw` | Withdraw. |
 
-Plans and requests are audited as `team.plan_*` and `team.request*`.
+Plans, temporary plan overrides, and requests are audited as `team.plan_*`, `team.plan_override_*`, and `team.request*`.
 
 ## Enforcement
 

@@ -140,6 +140,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		"00007_max_owned_teams.sql",
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
+		"00010_plan_unification.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -509,7 +510,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqRelative, "ok", ExpirySpec{ExpiresIn: "14d"})
+		gotCreditExp, _, _, err = teams.grantRequest(ctx, tx, actor, locked, reqRelative, "ok", ExpirySpec{ExpiresIn: "14d"})
 		if err != nil {
 			return err
 		}
@@ -538,7 +539,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqExact, "exact", ExpirySpec{ExpiresAt: &exactExp})
+		gotCreditExp, _, _, err = teams.grantRequest(ctx, tx, actor, locked, reqExact, "exact", ExpirySpec{ExpiresAt: &exactExp})
 		if err != nil {
 			return err
 		}
@@ -566,7 +567,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		gotCreditExp, _, err = teams.grantRequest(ctx, tx, actor, locked, reqPermanent, "permanent", ExpirySpec{})
+		gotCreditExp, _, _, err = teams.grantRequest(ctx, tx, actor, locked, reqPermanent, "permanent", ExpirySpec{})
 		if err != nil {
 			return err
 		}
@@ -582,8 +583,8 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		t.Fatalf("approve permanent = %v, want nil", gotCreditExp)
 	}
 
-	// 8. Verify Down + Up migration symmetry for 00009_billing_v2.sql and 00008_credit_expiry.sql.
-	for _, f := range []string{"00009_billing_v2.sql", "00008_credit_expiry.sql"} {
+	// 8. Verify Down + Up migration symmetry for 00010, 00009 and 00008.
+	for _, f := range []string{"00010_plan_unification.sql", "00009_billing_v2.sql", "00008_credit_expiry.sql"} {
 		if f == "00008_credit_expiry.sql" {
 			if _, err := pool.Exec(ctx, `DELETE FROM credit_ledger WHERE kind = 'expire'`); err != nil {
 				t.Fatal(err)
@@ -603,4 +604,5 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 	}
 	execMigration(t, pool, "00008_credit_expiry.sql")
 	execMigration(t, pool, "00009_billing_v2.sql")
+	execMigration(t, pool, "00010_plan_unification.sql")
 }

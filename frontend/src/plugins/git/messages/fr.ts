@@ -122,7 +122,7 @@ export default {
     provider_failed: 'L’hôte Git n’a pas répondu comme prévu. Réessayez plus tard.',
     not_listable: 'Seuls les comptes connectés via un fournisseur listent leurs dépôts.',
     git_url_userinfo:
-      'Les URL Git ne doivent pas contenir d’identifiants intégrés (user:password@).',
+      "Les URL Git ne doivent pas contenir d’identifiants intégrés (user:password{'@'}).",
     git_insecure_url:
       'Les URL Git en http:// en clair sont désactivées. Utilisez https:// ou demandez à un administrateur d’activer HTTP non sécurisé.',
     git_revoke_failed:

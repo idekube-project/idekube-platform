@@ -120,7 +120,7 @@ export default {
     connection_expired: 'The connection expired. Start again.',
     provider_failed: 'The Git host did not answer as expected. Try again later.',
     not_listable: 'Only accounts connected through a provider list their repositories.',
-    git_url_userinfo: 'Git URLs must not contain embedded credentials (user:password@).',
+    git_url_userinfo: "Git URLs must not contain embedded credentials (user:password{'@'}).",
     git_insecure_url:
       'Plain http:// Git URLs are disabled. Use https:// or ask an administrator to enable insecure HTTP.',
     git_revoke_failed:

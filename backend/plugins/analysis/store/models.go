@@ -219,6 +219,25 @@ type TeamPlan struct {
 	MaxOwnedTeams *int32
 }
 
+type TeamPlanOverride struct {
+	ID          uuid.UUID
+	TeamID      uuid.UUID
+	PlanID      *uuid.UUID
+	PlanName    string
+	Note        string
+	StartsAt    time.Time
+	ExpiresAt   time.Time
+	Status      string
+	CreatedBy   *uuid.UUID
+	CreatedName string
+	EndedBy     *uuid.UUID
+	EndedName   string
+	EndedAt     *time.Time
+	RequestID   *uuid.UUID
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type TeamQuotaOverride struct {
 	ID            uuid.UUID
 	TeamID        uuid.UUID
@@ -258,6 +277,7 @@ type TeamRequest struct {
 	CreditValidity  *string
 	CreditExpiresAt *time.Time
 	QuotaExpiresAt  *time.Time
+	PlanExpiresAt   *time.Time
 }
 
 type Template struct {

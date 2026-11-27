@@ -31,8 +31,8 @@ Authorization is by permission: routes never check a role. Every module declares
 | `role:read`, `role:write` | See roles; create, change and delete custom roles. |
 | `team:create` | Create shared teams, up to `teams.max_owned_teams`. |
 | `team:read`, `team:manage` | See every team; act as an owner of every team and set quotas and credit policies. |
-| `billing:read`, `billing:credit` | See every team's spending; grant or take back credits. |
-| `billing:manage` | Make [plans](billing.md#plans), give them to teams and decide what teams ask for. |
+| `billing:read`, `billing:credit`, `billing:quota` | See every team's spending; grant or take back credits; directly set team quotas, credit policies, owned-team limits and temporary quota overrides. |
+| `billing:manage` | Make [plans](billing.md#plans) (with recurring scheduled credit grants), assign them permanently or temporarily to teams, and decide what teams ask for. |
 | `workspace:read`, `workspace:maintain`, `workspace:manage` | See every team's workspaces; start, stop and delete them without opening them or changing their configuration; or create, change, open and delete them. |
 | `storage:read`, `storage:maintain`, `storage:manage` | See every team's volumes; archive, restore and delete them without cloning, sharing or resizing them; or create, change and delete them. |
 | `template:author` | Write templates in one's teams and submit them for review. |
@@ -60,7 +60,7 @@ A role is a named set of permissions, and an account may hold several. Nine role
 | `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, templates, workers, jobs and settings. |
 | `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`, `notification:send`. |
 | `template_reviewer` | Reviewing what people write, keeping harmful templates out. | `template:review`, `template:read`. |
-| `billing_admin` | Billing. | `billing:manage`, `billing:credit`, `billing:read`, `team:read`. |
+| `billing_admin` | Billing. | `billing:manage`, `billing:quota`, `billing:credit`, `billing:read`, `team:read`. |
 | `auditor` | Compliance. | `audit:read`, `user:read`, `role:read`, `team:read`, `billing:read`, `workspace:read`, `storage:read`, `template:read`. |
 | `user` | Everyone. | `template:author`, `team:create`. |
 

@@ -77,7 +77,6 @@ export const errorCodes = [
   'personal_team',
   'plan_default_taken',
   'plan_exists',
-  'plan_in_schedule',
   'plan_in_use',
   'plan_not_found',
   'plugin_disabled',

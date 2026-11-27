@@ -22,9 +22,8 @@ A team's effective resource quota is resolved in this order:
 
 1. An active [temporary quota override](#temporary-quota-overrides), if set and not yet expired.
 2. The team's own permanent baseline quota (`PATCH /v1/teams/{team_id}`).
-3. Its assigned [plan](billing.md#plans).
-4. The default plan for its kind (`personal` or `shared`).
-5. `teams.personal_quota` or `teams.team_quota` in the [runtime settings](settings.md).
+3. Its effective [plan](billing.md#plans) (active temporary plan override, permanently assigned plan, or default plan for its kind `personal` / `shared`).
+4. `teams.personal_quota` or `teams.team_quota` in the [runtime settings](settings.md).
 
 A team's own quota replaces the inherited baseline entirely. Fields left out take the built-in defaults: 10 workspaces, 8000 millicores, 16384 MiB memory, 51200 MiB storage, 0 GPUs, 512000 MiB of archives, 10000 Mbit/s. Setting it to `null` returns the team to its plan or platform default.
 
@@ -82,4 +81,4 @@ A request that would exceed a limit fails with `422` and the code `quota_exceede
 
 Only additions are checked. Lowering a quota, expiring a temporary override, or lowering an account's `max_owned_teams` limit below current usage stops or deletes nothing; it only blocks further growth or creating new teams.
 
-`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`, its permanent `baseline_quota`, `quota_source` (`override`, `custom`, `plan`, or `default`), any active `quota_override`, and for personal teams returns `team_limit` with the account's owned shared teams count, effective limit, source (`override`, `custom`, `plan`, or `default`) and custom override.
+`GET /v1/teams/{team_id}` returns the team's effective quota and current usage under `usage`, its permanent `baseline_quota`, `quota_source` (`override`, `custom`, `plan`, or `default`), any active `quota_override`, its effective `plan`, `baseline_plan`, active `plan_override`, active `plan_schedules`, and for personal teams returns `team_limit` with the account's owned shared teams count, effective limit, source (`override`, `custom`, `plan`, or `default`) and custom override.

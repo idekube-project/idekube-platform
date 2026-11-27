@@ -22,7 +22,7 @@ func ownersAt(suffix string) func(context.Context, db.DBTX, events.Event) (*noti
 			return nil, err
 		}
 		params := map[string]string{}
-		for _, key := range []string{"name", "balance", "hours", "days"} {
+		for _, key := range []string{"name", "balance", "hours", "days", "plan"} {
 			params[key], _ = e.Detail[key].(string)
 		}
 		return &notice.Notice{To: to, Link: "/teams/" + e.Target + suffix, Params: params}, nil
@@ -49,5 +49,10 @@ var notices = []notice.Kind{
 		"en": {Subject: "Temporary quota for the team {name} has expired", Body: "The temporary resource quota override for the team {name} has expired and reverted to its baseline quota. Existing workspaces, volumes and teams are not interrupted, but new usage above the baseline quota is blocked."},
 		"zh": {Subject: "团队 {name} 的临时资源配额已到期", Body: "团队 {name} 的临时资源配额已到期并恢复为基础配额。已有的工作空间、存储卷和共享团队不受影响，但超出基础配额的新增或扩容将被拒绝。"},
 		"fr": {Subject: "Le quota temporaire de l'équipe {name} a expiré", Body: "Le dépassement temporaire de quota de l'équipe {name} a expiré et est revenu à son quota de base. Les espaces de travail, volumes et équipes existants restent actifs, mais tout nouvel usage dépassant le quota de base est bloqué."},
+	}},
+	{Name: "team.plan_override_expired", Email: true, On: "team.plan_override_expired", Tell: ownersAt("?tab=quota"), Texts: map[string]notice.Text{
+		"en": {Subject: "Temporary plan for the team {name} has expired", Body: "The temporary plan {plan} for the team {name} has expired and reverted to its baseline plan. Existing workspaces, volumes and teams are not interrupted, but new usage is checked against the baseline plan."},
+		"zh": {Subject: "团队 {name} 的临时套餐已到期", Body: "团队 {name} 的临时套餐 {plan} 已到期并恢复为基础套餐。已有的工作空间、存储卷和共享团队不受影响，但后续新增或扩容将按基础套餐检查。"},
+		"fr": {Subject: "L'offre temporaire de l'équipe {name} a expiré", Body: "L'offre temporaire {plan} de l'équipe {name} a expiré et est revenue à son offre de base. Les espaces de travail, volumes et équipes existants restent actifs, mais tout nouvel usage est vérifié selon l'offre de base."},
 	}},
 }

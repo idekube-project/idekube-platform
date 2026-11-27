@@ -130,20 +130,19 @@ export default {
   },
   billing: {
     plans: 'Offres',
-    schedules: 'Planifications',
     requests: 'Demandes',
     plansHint:
-      'Des quotas et des politiques de crédit prédéfinis que les équipes ont ou demandent.',
+      'Des quotas, plafonds de dépenses et octrois cron récurrents prédéfinis que les équipes ont ou demandent.',
     newPlan: 'Nouvelle offre',
     editPlan: 'Modifier {name}',
     planSaved: 'Offre enregistrée.',
     planDeleted: 'Offre supprimée.',
     deletePlan: 'Supprimer {name} ?',
     deletePlanBody:
-      'Les équipes qui l’ont par défaut reprennent celle de la plateforme ; une offre donnée à des équipes ne peut être supprimée.',
+      'Les équipes qui l’ont par défaut reprennent celle de la plateforme et ses octrois planifiés sont supprimés ; une offre donnée à des équipes ne peut être supprimée.',
     noPlans: 'Aucune offre',
     noPlansBody:
-      'Créez des offres pour donner d’un coup un quota et du crédit aux équipes, et leur permettre d’en demander une.',
+      'Créez des offres pour donner d’un coup un quota, des plafonds et des crédits planifiés aux équipes, et leur permettre d’en demander une.',
     gives: 'Donne',
     teams: 'Équipes qui l’ont reçue',
     defaultFor: 'Par défaut pour',
@@ -172,10 +171,48 @@ export default {
       week: 'au plus {n} par semaine',
       month: 'au plus {n} par mois',
     },
+    periods: { day: 'Par jour', week: 'Par semaine', month: 'Par mois' },
+    planEdit: {
+      basics: 'Informations de base',
+      basicsHint:
+        'Nom, description, type d’équipe par défaut et limite d’équipes partagées possédées.',
+      quota: 'Quota de ressources',
+      quotaHint:
+        'Désactivé, hérite du quota par défaut de la plateforme ; activé, définit les limites de calcul, stockage et GPU par classe.',
+      spendingLimits: 'Plafonds de dépenses',
+      spendingLimitsHint:
+        'Plafonds facultatifs sur les crédits consommables par jour, semaine ou mois, quel que soit le solde.',
+      setsLimits: 'Fixe les plafonds de dépenses',
+      period: 'Période',
+      addLimit: 'Ajouter un plafond',
+      legacyAllowancesTitle: 'Anciennes allocations périodiques présentes sur cette offre',
+      legacyAllowancesHint:
+        'Ces allocations UTC fixes sont conservées par compatibilité. Préférez les octrois planifiés ci-dessous pour les expressions cron, fuseaux horaires et crédits temporaires.',
+      clearLegacyAllowances: 'Supprimer les anciennes allocations',
+      schedules: 'Octrois de crédits planifiés',
+      schedulesHint:
+        'Règles cron accordées automatiquement à chaque équipe utilisant cette offre (attribution permanente, temporaire ou par défaut).',
+      summary: 'Résumé de l’offre',
+      schedulesCount: '{n} octroi planifié | {n} octrois planifiés',
+    },
+    planOverride: {
+      activeBadge: 'Temporaire jusqu’au {when}',
+      revertsTo: 'Revient à {baseline}',
+      dialogHint:
+        'Laissez Permanent pour modifier l’offre de base, ou choisissez une expiration pour accorder une offre temporaire qui revient automatiquement à la base.',
+      expiryHint:
+        'Permanent met à jour l’offre de base (et révoque tout dépassement temporaire actif) ; une expiration applique une offre temporaire sans modifier la base.',
+      saved: 'Offre temporaire attribuée.',
+      revoke: 'Révoquer l’offre temporaire',
+      revokeTitle: 'Révoquer l’offre temporaire ?',
+      revokeBody:
+        'L’équipe revient immédiatement à son offre de base. Les ressources existantes restent actives, tandis que les futurs usages et octrois planifiés suivent l’offre de base.',
+      revoked: 'Offre temporaire révoquée.',
+    },
     planIs: 'Offre {name}',
     noPlan: 'Aucune offre',
     byDefault: 'celle de son type par défaut',
-    givePlan: 'Donner une offre',
+    givePlan: 'Attribuer une offre',
     defaultOfKind: 'Celle de son type par défaut',
     planGiven: 'Offre changée.',
     ask: 'Nouvelle demande',
@@ -205,36 +242,21 @@ export default {
     validityApproveHint: 'Choisissez la durée de validité avant l’expiration du solde inutilisé.',
     quotaOverrideApproveHint:
       'Laissez Permanent pour modifier le quota de base, ou choisissez une expiration pour appliquer un dépassement temporaire qui revient automatiquement à la base.',
+    planOverrideApproveHint:
+      'Laissez Permanent pour modifier l’offre de base, ou choisissez une expiration pour accorder cette offre temporairement avant de revenir automatiquement à l’offre de base.',
     expiresAt: 'Expire le {when}',
     expiredAt: 'Expiré le {when}',
     schedule: {
-      hint: 'Règles cron récurrentes accordant automatiquement des crédits aux équipes ou offres.',
-      new: 'Nouvelle planification',
-      editTitle: 'Modifier {name}',
-      saved: 'Planification enregistrée.',
-      deleted: 'Planification supprimée.',
-      deleteTitle: 'Supprimer {name} ?',
-      deleteBody:
-        'Les octrois futurs de cette règle s’arrêteront. Les crédits déjà accordés restent au journal de chaque équipe.',
+      add: 'Ajouter un octroi planifié',
+      ruleIndex: 'Règle {n}',
+      planEmpty:
+        'Aucun octroi planifié pour cette offre. Ajoutez une ou plusieurs règles cron pour accorder automatiquement des crédits permanents ou temporaires.',
       enabled: 'Activée',
       active: 'Active',
       paused: 'En pause',
-      target: 'Cible',
-      targets: {
-        team: 'Équipe spécifique',
-        plan: 'Équipes d’une offre',
-        all_personal: 'Toutes les équipes personnelles',
-        all_shared: 'Toutes les équipes partagées',
-        all_teams: 'Toutes les équipes',
-      },
-      targetTeamValue: 'Équipe · {name}',
-      targetPlanValue: 'Offre · {name}',
-      pickTeam: 'Choisir une équipe',
-      grant: 'Octroi',
-      cadence: 'Fréquence',
       cron: 'Expression cron',
       cronHint:
-        'Cron standard à 5 champs (minute heure jour mois jour-semaine), ou @daily / @weekly / @monthly.',
+        "Cron standard à 5 champs (minute heure jour mois jour-semaine), ou {'@'}daily / {'@'}weekly / {'@'}monthly.",
       presets: { daily: 'Quotidien', weekly: 'Hebdomadaire', monthly: 'Mensuel', yearly: 'Annuel' },
       timezone: 'Fuseau horaire',
       timezoneHint: 'Nom de fuseau IANA (ex. UTC, Europe/Paris, America/New_York).',
@@ -242,9 +264,6 @@ export default {
       validityHint: 'Optionnel : validité relative appliquée à chaque lot accordé par cette règle.',
       nextRun: 'Prochaine : {when}',
       lastRun: 'Dernière : {when} ({n} équipes)',
-      empty: 'Aucune planification de crédit',
-      emptyBody:
-        'Créez des planifications cron pour accorder automatiquement des crédits permanents ou temporaires.',
     },
     plan: 'Offre',
     pickPlan: 'Choisir une offre',
@@ -845,6 +864,8 @@ export default {
         credit: 'Crédits accordés',
         quota_override_set: 'A défini un dépassement temporaire de quota',
         quota_override_revoke: 'A révoqué un dépassement temporaire de quota',
+        plan_override_set: 'A attribué une offre temporaire',
+        plan_override_revoke: 'A révoqué une offre temporaire',
         credit_schedule_create: 'A créé une planification de crédit',
         credit_schedule_update: 'A modifié une planification de crédit',
         credit_schedule_delete: 'A supprimé une planification de crédit',
@@ -2014,8 +2035,6 @@ export default {
     last_owner: "Une équipe doit avoir un propriétaire. Nommez-en un autre d'abord.",
     plan_exists: 'Une offre de ce nom existe.',
     plan_in_use: 'Des équipes ont reçu cette offre : donnez-leur-en une autre d’abord.',
-    plan_in_schedule:
-      'Des planifications de crédit ciblent cette offre : modifiez-les ou supprimez-les d’abord.',
     plan_not_found: 'L’offre n’existe plus.',
     plan_default_taken:
       'Une autre offre vient de devenir celle par défaut de ce type d’équipe. Réessayez.',
@@ -2223,6 +2242,11 @@ export default {
         label: 'Le quota temporaire d’une équipe a expiré',
         title: 'Le quota temporaire de l’équipe {name} a expiré',
         body: 'Le dépassement temporaire de quota de l’équipe {name} a expiré et est revenu à son quota de base. Les espaces de travail, volumes et équipes existants restent actifs, mais tout nouvel usage dépassant le quota de base est bloqué.',
+      },
+      plan_override_expired: {
+        label: 'L’offre temporaire d’une équipe a expiré',
+        title: 'L’offre temporaire de l’équipe {name} a expiré',
+        body: 'L’offre temporaire {plan} de l’équipe {name} a expiré et est revenue à son offre de base. Les espaces de travail, volumes et équipes existants restent actifs, mais tout nouvel usage est vérifié selon l’offre de base.',
       },
     },
     worker: {

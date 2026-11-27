@@ -62,11 +62,17 @@ const deciding = reactive({
   expiry: emptyExpiry() as ExpiryValue,
   note: '',
 })
-const supportsExpiry = computed(
-  () =>
-    deciding.verdict === 'approve' &&
-    (deciding.request?.kind === 'credits' || deciding.request?.kind === 'quota'),
-)
+const supportsExpiry = computed(() => deciding.verdict === 'approve')
+const approveExpiryHint = computed(() => {
+  switch (deciding.request?.kind) {
+    case 'quota':
+      return t('billing.quotaOverrideApproveHint')
+    case 'plan':
+      return t('billing.planOverrideApproveHint')
+    default:
+      return t('billing.validityApproveHint')
+  }
+})
 const decide = useAction(
   () =>
     unwrap(
@@ -84,7 +90,7 @@ const decide = useAction(
           }),
     ),
   {
-    invalidate: ['requests', 'teams'],
+    invalidate: ['requests', 'teams', 'plans'],
     success: () => t(deciding.verdict === 'approve' ? 'billing.approved' : 'billing.rejected'),
     done: () => (deciding.open = false),
   },
@@ -145,10 +151,7 @@ function open(r: Request, verdict: 'approve' | 'reject') {
             : t('billing.expiresAt', { when: dateTime(row.expires_at, locale) })
         }}
       </p>
-      <p
-        v-else-if="row.status === 'approved' && (row.kind === 'credits' || row.kind === 'quota')"
-        class="text-muted-foreground text-xs"
-      >
+      <p v-else-if="row.status === 'approved'" class="text-muted-foreground text-xs">
         {{ t('billing.validity.permanent') }}
       </p>
       <p class="text-muted-foreground line-clamp-2 text-xs whitespace-pre-line">{{ row.reason }}</p>
@@ -201,17 +204,7 @@ function open(r: Request, verdict: 'approve' | 'reject') {
     <p v-if="deciding.request" class="text-muted-foreground">
       {{ deciding.request.team_name }} · {{ asked(deciding.request) }}
     </p>
-    <FormField
-      v-if="supportsExpiry"
-      :label="t('billing.validityLabel')"
-      :hint="
-        t(
-          deciding.request?.kind === 'quota'
-            ? 'billing.quotaOverrideApproveHint'
-            : 'billing.validityApproveHint',
-        )
-      "
-    >
+    <FormField v-if="supportsExpiry" :label="t('billing.validityLabel')" :hint="approveExpiryHint">
       <ExpiryPicker v-model="deciding.expiry" />
     </FormField>
     <FormField :label="t('billing.note')" :hint="t('billing.noteHint')">

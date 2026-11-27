@@ -39,6 +39,36 @@ test('every locale translates every message, the modules’ too', () => {
   }
 })
 
+// Every message parses cleanly under vue-i18n (catches unescaped '@', broken
+// braces, etc. that only throw at render time).
+test('every message has valid vue-i18n syntax', async () => {
+  const { createI18n } = await import('vue-i18n')
+  const errors: string[] = []
+  for (const [locale, messages] of Object.entries({ en, zh, fr })) {
+    const i18n = createI18n({
+      legacy: false,
+      locale,
+      messages: {
+        [locale]: {
+          ...messages,
+          modules: Object.fromEntries(Object.entries(modules).map(([n, l]) => [n, l[locale]])),
+        },
+      },
+      missingWarn: false,
+      fallbackWarn: false,
+      warnHtmlMessage: false,
+    })
+    for (const key of keys(i18n.global.getLocaleMessage(locale))) {
+      try {
+        i18n.global.t(key)
+      } catch (err) {
+        errors.push(`${locale}:${key}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+  }
+  expect(errors).toEqual([])
+})
+
 // What the sources ask for by a literal key exists. Keys built at run time
 // are not seen here.
 test('every message the sources name exists', () => {

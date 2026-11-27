@@ -4,7 +4,7 @@ title: Teams
 
 Workspaces and volumes belong to a **team**, not to a person. Every account has a **personal team** that only it belongs to; anyone holding `team:create` may also create **shared teams** up to their effective `max_owned_teams` limit and invite others. The team pays for what it holds and is the unit of [quota](quotas.md) and [credit](billing.md).
 
-An account's shared-team limit is anchored to its personal team and resolved in order: any active [temporary quota override](quotas.md#temporary-quota-overrides) (`billing:quota`), the personal team's own baseline `max_owned_teams` override (`billing:quota` or `team:manage`), its assigned [plan](billing.md#plans), the default `personal` plan, and finally the platform setting `teams.max_owned_teams`. Holders of `team:manage` are not limited. Lowering the limit keeps existing teams intact and only prevents creating new ones; accounts can request a higher limit from their personal team's **Quota & Plan** tab.
+An account's shared-team limit is anchored to its personal team and resolved in order: any active [temporary quota override](quotas.md#temporary-quota-overrides) (`billing:quota`), the personal team's own baseline `max_owned_teams` override (`billing:quota` or `team:manage`), its effective [plan](billing.md#plans) (active temporary plan override, assigned plan, or default `personal` plan), and finally the platform setting `teams.max_owned_teams`. Holders of `team:manage` are not limited. Lowering the limit keeps existing teams intact and only prevents creating new ones; accounts can request a higher limit from their personal team's **Quota & Plan** tab.
 
 The searchable team switcher at the top of the sidebar picks the team the Workspaces and Volumes pages work in. A new workspace or volume goes to that team unless another one is chosen in the form. The **Teams** page in the sidebar lists the teams you belong to (with a toggle to view all teams for administrators holding `team:read` or any `billing:*` permission) and lets you create teams and open pending invitations.
 
@@ -57,6 +57,7 @@ Deleting a shared team deletes every workspace and volume in it. The team disapp
 | `POST /v1/teams` | Create a shared team; the caller becomes its owner. |
 | `GET`, `PATCH`, `DELETE /v1/teams/{team_id}` | A team with its usage, baseline quota, active override and credit; rename it; set its baseline quota, `max_owned_teams`, and credit policy (`billing:quota` or `team:manage`); delete it. |
 | `PUT`, `DELETE /v1/teams/{team_id}/quota-override` | Set or revoke a temporary quota override (`billing:quota`). |
+| `PUT /v1/teams/{team_id}/plan`, `DELETE /v1/teams/{team_id}/plan-override` | Assign a permanent or temporary plan, or revoke an active temporary plan (`billing:manage`). |
 | `GET`, `PUT /v1/teams/{team_id}/idle` | Read or update the team's workspace idle limits, strict interactive idle mode (`strict_idle`), disconnect timeout (`disconnect_timeout_s`), and maximum runtime (`max_runtime_s`). |
 | `/v1/teams/{team_id}/members` | List members with what each made, change and remove them; add one at once (`team:manage`). `PUT …/members/{user_id}/quota` gives one member limits of their own. |
 | `GET /v1/teams/{team_id}/candidates?q=` | Accounts the team's admins may invite. |

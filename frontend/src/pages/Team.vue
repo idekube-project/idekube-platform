@@ -476,6 +476,15 @@ const breakdown = (detail: Record<string, number>) =>
                 }}
               </li>
             </ul>
+            <ul v-if="team.plan_schedules.length" class="text-muted-foreground space-y-1 text-xs">
+              <li v-for="sched in team.plan_schedules" :key="sched.id">
+                <span class="text-foreground font-medium"
+                  >+{{ credits(sched.credits, locale) }}</span
+                >
+                · {{ sched.name }} (<code class="font-mono">{{ sched.cron_expr }}</code>
+                {{ sched.timezone }})
+              </li>
+            </ul>
           </section>
         </div>
       </template>

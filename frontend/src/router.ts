@@ -175,6 +175,18 @@ export const pages: RouteRecordRaw[] = [
     },
   },
   {
+    path: 'billing/plans/new',
+    name: 'plan-new',
+    component: () => import('./pages/PlanEdit.vue'),
+    meta: { permission: 'billing:manage', nav: 'billing' },
+  },
+  {
+    path: 'billing/plans/:id/edit',
+    name: 'plan-edit',
+    component: () => import('./pages/PlanEdit.vue'),
+    meta: { permission: 'billing:manage', nav: 'billing' },
+  },
+  {
     path: 'audit',
     name: 'audit',
     component: () => import('./pages/Audit.vue'),

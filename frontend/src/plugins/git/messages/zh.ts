@@ -111,7 +111,7 @@ export default {
     connection_expired: '连接已过期，请重新开始。',
     provider_failed: 'Git 主机没有按预期应答，请稍后再试。',
     not_listable: '只有通过平台连接的账号才能列出仓库。',
-    git_url_userinfo: 'Git 地址中不能包含内嵌凭据（user:password@）。',
+    git_url_userinfo: "Git 地址中不能包含内嵌凭据（user:password{'@'}）。",
     git_insecure_url:
       '已禁用明文 http:// Git 地址。请改用 https://，或由管理员开启不安全 HTTP 选项。',
     git_revoke_failed: '无法在上游 Git 平台吊销令牌，请重试或确认强制本地断开。',

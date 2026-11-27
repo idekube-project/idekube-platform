@@ -176,6 +176,7 @@ func TestMaxOwnedTeamsMigrationAndQueries(t *testing.T) {
 		"00007_max_owned_teams.sql",
 		"00008_credit_expiry.sql",
 		"00009_billing_v2.sql",
+		"00010_plan_unification.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -231,7 +232,7 @@ func TestMaxOwnedTeamsMigrationAndQueries(t *testing.T) {
 
 	// Approving the quota request sets personal team's custom override.
 	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		_, _, err := teams.grantRequest(ctx, tx, nil, personal, reqRow, "", ExpirySpec{})
+		_, _, _, err := teams.grantRequest(ctx, tx, nil, personal, reqRow, "", ExpirySpec{})
 		return err
 	}); err != nil {
 		t.Fatalf("grantRequest: %v", err)

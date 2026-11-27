@@ -176,9 +176,16 @@ FOR UPDATE SKIP LOCKED;
 UPDATE teams SET metered_at = @metered_at WHERE id = ANY(@ids::uuid[]);
 
 -- name: ActiveTeamsAfter :many
-SELECT id, personal_user_id, credit_policy, plan_id FROM teams
-WHERE status = 'active' AND id > @after
-ORDER BY id
+SELECT t.id, t.personal_user_id, t.credit_policy,
+       coalesce(po.plan_id, t.plan_id) AS plan_id
+FROM teams t
+LEFT JOIN team_plan_overrides po
+  ON po.team_id = t.id
+ AND po.status = 'active'
+ AND po.starts_at <= @at::timestamptz
+ AND po.expires_at > @at::timestamptz
+WHERE t.status = 'active' AND t.id > @after
+ORDER BY t.id
 LIMIT @lim;
 
 -- name: JoinTeam :exec
@@ -261,11 +268,47 @@ UPDATE team_members SET quota = $3 WHERE team_id = $1 AND user_id = $2;
 SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2;
 
 -- name: ListPlans :many
-SELECT p.*, (SELECT count(*) FROM teams t WHERE t.plan_id = p.id AND t.status = 'active') AS teams
+SELECT p.*, (
+    SELECT count(DISTINCT t.id)
+    FROM teams t
+    LEFT JOIN team_plan_overrides po
+      ON po.team_id = t.id
+     AND po.status = 'active'
+     AND po.starts_at <= @at::timestamptz
+     AND po.expires_at > @at::timestamptz
+    WHERE t.status = 'active'
+      AND (t.plan_id = p.id OR po.plan_id = p.id)
+) AS teams
 FROM team_plans p ORDER BY p.name;
 
 -- name: GetPlan :one
 SELECT * FROM team_plans WHERE id = $1;
+
+-- name: LockPlanForUpdate :one
+SELECT * FROM team_plans WHERE id = $1 FOR UPDATE;
+
+-- name: LockPlanForShare :one
+SELECT * FROM team_plans WHERE id = $1 FOR SHARE;
+
+-- name: CountPlanTeams :one
+SELECT count(DISTINCT t.id)
+FROM teams t
+LEFT JOIN team_plan_overrides po
+  ON po.team_id = t.id
+ AND po.status = 'active'
+ AND po.starts_at <= @at::timestamptz
+ AND po.expires_at > @at::timestamptz
+WHERE t.status = 'active'
+  AND (t.plan_id = @plan_id OR po.plan_id = @plan_id);
+
+-- name: CountActivePlanOverridesForPlan :one
+SELECT count(*)
+FROM team_plan_overrides po
+JOIN teams t ON t.id = po.team_id
+WHERE po.plan_id = @plan_id
+  AND po.status = 'active'
+  AND po.expires_at > @at::timestamptz
+  AND t.status = 'active';
 
 -- name: PlanByName :one
 SELECT * FROM team_plans WHERE name = $1;
@@ -313,7 +356,8 @@ SELECT * FROM team_requests WHERE id = $1 FOR UPDATE;
 UPDATE team_requests
 SET status = @status, decided_by = @decided_by, decided_by_name = @decided_by_name, note = @note, decided_at = now(),
     credit_expires_at = coalesce(sqlc.narg('credit_expires_at')::timestamptz, credit_expires_at),
-    quota_expires_at = coalesce(sqlc.narg('quota_expires_at')::timestamptz, quota_expires_at)
+    quota_expires_at = coalesce(sqlc.narg('quota_expires_at')::timestamptz, quota_expires_at),
+    plan_expires_at = coalesce(sqlc.narg('plan_expires_at')::timestamptz, plan_expires_at)
 WHERE id = @id AND status = 'pending'
 RETURNING *;
 
@@ -359,41 +403,94 @@ WHERE team_id = @team_id
   AND expires_at <= @at::timestamptz
 RETURNING *;
 
--- name: ListCreditSchedules :many
-SELECT s.*, t.name AS target_team_name, p.name AS target_plan_name
-FROM credit_schedules s
-LEFT JOIN teams t ON t.id = s.target_team_id
-LEFT JOIN team_plans p ON p.id = s.target_plan_id
-ORDER BY lower(s.name), s.id;
+-- name: ActivePlanOverride :one
+SELECT * FROM team_plan_overrides
+WHERE team_id = @team_id
+  AND status = 'active'
+  AND starts_at <= @at::timestamptz
+  AND expires_at > @at::timestamptz
+  AND plan_id IS NOT NULL
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: RevokeActivePlanOverride :many
+UPDATE team_plan_overrides
+SET status = 'revoked', ended_by = sqlc.narg('ended_by'), ended_name = @ended_name, ended_at = @at::timestamptz
+WHERE team_id = @team_id AND status = 'active'
+RETURNING *;
+
+-- name: CreatePlanOverride :one
+INSERT INTO team_plan_overrides (team_id, plan_id, plan_name, note, starts_at, expires_at, created_by, created_name, request_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING *;
+
+-- name: TeamsWithExpiredPlanOverrides :many
+SELECT DISTINCT o.team_id
+FROM team_plan_overrides o
+JOIN teams t ON t.id = o.team_id
+WHERE t.status = 'active'
+  AND o.status = 'active'
+  AND o.expires_at <= @at::timestamptz
+  AND o.team_id > @after
+ORDER BY o.team_id
+LIMIT @lim;
+
+-- name: ExpireDuePlanOverrides :many
+UPDATE team_plan_overrides
+SET status = 'expired', ended_name = 'system', ended_at = @at::timestamptz
+WHERE team_id = @team_id
+  AND status = 'active'
+  AND expires_at <= @at::timestamptz
+RETURNING *;
+
+-- name: ListAllPlanCreditSchedules :many
+SELECT * FROM credit_schedules
+WHERE target_kind = 'plan' AND target_plan_id IS NOT NULL
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListPlanCreditSchedules :many
+SELECT * FROM credit_schedules
+WHERE target_kind = 'plan' AND target_plan_id = $1
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListPlanCreditSchedulesForUpdate :many
+SELECT * FROM credit_schedules
+WHERE target_kind = 'plan' AND target_plan_id = $1
+ORDER BY created_at ASC, id ASC
+FOR UPDATE;
 
 -- name: GetCreditSchedule :one
-SELECT s.*, t.name AS target_team_name, p.name AS target_plan_name
-FROM credit_schedules s
-LEFT JOIN teams t ON t.id = s.target_team_id
-LEFT JOIN team_plans p ON p.id = s.target_plan_id
-WHERE s.id = $1;
+SELECT * FROM credit_schedules WHERE id = $1;
 
--- name: CreateCreditSchedule :one
+-- name: CreatePlanCreditSchedule :one
 INSERT INTO credit_schedules (
     name, description, enabled, target_kind, target_team_id, target_plan_id,
     cron_expr, timezone, credits, validity_spec, note, next_run_at, created_by, created_name
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+VALUES ($1, $2, $3, 'plan', NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING *;
 
--- name: UpdateCreditSchedule :one
+-- name: UpdatePlanCreditSchedule :one
 UPDATE credit_schedules
-SET name = $2, description = $3, enabled = $4, target_kind = $5, target_team_id = $6, target_plan_id = $7,
-    cron_expr = $8, timezone = $9, credits = $10, validity_spec = $11, note = $12, next_run_at = $13, last_error = ''
-WHERE id = $1
+SET name = $2, description = $3, enabled = $4,
+    cron_expr = $5, timezone = $6, credits = $7, validity_spec = $8, note = $9,
+    next_run_at = $10, last_error = ''
+WHERE id = $1 AND target_kind = 'plan' AND target_plan_id = $11
 RETURNING *;
 
--- name: DeleteCreditSchedule :execrows
-DELETE FROM credit_schedules WHERE id = $1;
+-- name: DeletePlanCreditSchedulesExcept :exec
+DELETE FROM credit_schedules
+WHERE target_kind = 'plan'
+  AND target_plan_id = @plan_id
+  AND NOT (id = ANY(@keep_ids::uuid[]));
 
 -- name: ClaimDueCreditSchedules :many
 SELECT * FROM credit_schedules
-WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= @at::timestamptz
+WHERE enabled
+  AND target_kind = 'plan'
+  AND target_plan_id IS NOT NULL
+  AND next_run_at IS NOT NULL
+  AND next_run_at <= @at::timestamptz
 ORDER BY next_run_at, id
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
@@ -413,26 +510,26 @@ UPDATE credit_schedules
 SET last_error = @last_error
 WHERE id = @id;
 
--- name: ActiveTeamIDsByKindAfter :many
-SELECT id FROM teams
-WHERE status = 'active'
-  AND (@kind::text = 'all_teams'
-       OR (@kind = 'all_personal' AND personal_user_id IS NOT NULL)
-       OR (@kind = 'all_shared' AND personal_user_id IS NULL))
-  AND id > @after
-ORDER BY id
-LIMIT @lim;
-
 -- name: ActiveTeamIDsByPlanAfter :many
-SELECT t.id
-FROM teams t
+WITH eff AS (
+    SELECT t.id, t.personal_user_id,
+           coalesce(po.plan_id, t.plan_id) AS effective_plan_id
+    FROM teams t
+    LEFT JOIN team_plan_overrides po
+      ON po.team_id = t.id
+     AND po.status = 'active'
+     AND po.starts_at <= @at::timestamptz
+     AND po.expires_at > @at::timestamptz
+    WHERE t.status = 'active'
+      AND t.id > @after
+)
+SELECT eff.id
+FROM eff
 JOIN team_plans p ON p.id = @plan_id
-WHERE t.status = 'active'
-  AND (
-      t.plan_id = p.id
-      OR (t.plan_id IS NULL AND p.default_for = 'personal' AND t.personal_user_id IS NOT NULL)
-      OR (t.plan_id IS NULL AND p.default_for = 'shared' AND t.personal_user_id IS NULL)
-  )
-  AND t.id > @after
-ORDER BY t.id
+WHERE (
+    eff.effective_plan_id = p.id
+    OR (eff.effective_plan_id IS NULL AND p.default_for = 'personal' AND eff.personal_user_id IS NOT NULL)
+    OR (eff.effective_plan_id IS NULL AND p.default_for = 'shared' AND eff.personal_user_id IS NULL)
+)
+ORDER BY eff.id
 LIMIT @lim;

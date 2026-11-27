@@ -31,7 +31,7 @@ const props = defineProps<{
   initialKind?: Kind
 }>()
 const { t } = useI18n()
-const { quota: quotaText, teamLimit: teamLimitText, policy } = useBillingText()
+const { quota: quotaText, teamLimit: teamLimitText, policy, schedulesSummary } = useBillingText()
 
 const { data: plans } = useQuery({ ...apiQuery('/v1/plans'), enabled: open })
 const form = reactive({
@@ -146,6 +146,9 @@ const chosen = () => plans.value?.find((p) => p.id === form.plan_id)
         }}<template v-if="chosen()!.max_owned_teams != null">
           · {{ teamLimitText(chosen()!.max_owned_teams) }}</template
         ><br />{{ policy(chosen()!.credit_policy) }}
+        <template v-if="chosen()!.credit_schedules.length">
+          <br />{{ schedulesSummary(chosen()!.credit_schedules) }}
+        </template>
       </p>
     </template>
     <FormField :label="t('billing.reason')">

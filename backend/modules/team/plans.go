@@ -165,10 +165,11 @@ type PlanIn struct {
 	Name        string `json:"name" minLength:"1" maxLength:"64"`
 	Description string `json:"description" required:"false" maxLength:"1024"`
 	// Null leaves it to the platform's default for the team's kind.
-	Quota         *Quota  `json:"quota,omitempty" required:"false" doc:"Left out, leaves the quota to the platform's default for the team's kind."`
-	CreditPolicy  *Policy `json:"credit_policy,omitempty" required:"false" doc:"Left out, leaves the credit policy to the platform's default."`
-	MaxOwnedTeams *int    `json:"max_owned_teams,omitempty" required:"false" nullable:"true" minimum:"0" doc:"Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting."`
-	DefaultFor    string  `json:"default_for,omitempty" required:"false" enum:"personal,shared," doc:"The kind of team that has it unless given another plan; it takes that place from any other plan."`
+	Quota           *Quota                 `json:"quota,omitempty" required:"false" doc:"Left out, leaves the quota to the platform's default for the team's kind."`
+	CreditPolicy    *Policy                `json:"credit_policy,omitempty" required:"false" doc:"Left out, leaves the credit policy to the platform's default."`
+	MaxOwnedTeams   *int                   `json:"max_owned_teams,omitempty" required:"false" nullable:"true" minimum:"0" doc:"Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting."`
+	DefaultFor      string                 `json:"default_for,omitempty" required:"false" enum:"personal,shared," doc:"The kind of team that has it unless given another plan; it takes that place from any other plan."`
+	CreditSchedules []PlanCreditScheduleIn `json:"credit_schedules,omitempty" required:"false" doc:"Recurring cron-based credit grant rules granted to teams on this plan."`
 }
 
 func (in PlanIn) defaultFor() *string {
@@ -186,15 +187,19 @@ type PlanOut struct {
 	CreditPolicy  *Policy   `json:"credit_policy"`
 	MaxOwnedTeams *int      `json:"max_owned_teams" nullable:"true" doc:"Shared teams an account on this plan may own (personal teams); null inherits the default personal plan or platform setting."`
 	DefaultFor    string    `json:"default_for" enum:"personal,shared," doc:"The kind of team that has it unless given another plan."`
-	// Teams given it; those that have it by default are not counted.
-	Teams     int64     `json:"teams" doc:"Teams given it; those that have it as the default of their kind are not counted."`
-	CreatedAt time.Time `json:"created_at"`
+	// Teams given it (permanently or via active temporary override); those that have it only by default are not counted.
+	Teams           int64                   `json:"teams" doc:"Teams given it (permanently or via an active temporary override); those that have it as the default of their kind are not counted."`
+	CreditSchedules []PlanCreditScheduleOut `json:"credit_schedules" doc:"Recurring cron-based credit grant rules granted to teams on this plan."`
+	CreatedAt       time.Time               `json:"created_at"`
 }
 
-func planOut(p store.TeamPlan, teams int64) (PlanOut, error) {
+func planOut(p store.TeamPlan, teams int64, schedules []PlanCreditScheduleOut) (PlanOut, error) {
+	if schedules == nil {
+		schedules = []PlanCreditScheduleOut{}
+	}
 	out := PlanOut{
 		ID: p.ID, Name: p.Name, Description: p.Description,
-		MaxOwnedTeams: toIntPtr(p.MaxOwnedTeams), Teams: teams, CreatedAt: p.CreatedAt,
+		MaxOwnedTeams: toIntPtr(p.MaxOwnedTeams), Teams: teams, CreditSchedules: schedules, CreatedAt: p.CreatedAt,
 	}
 	if p.DefaultFor != nil {
 		out.DefaultFor = *p.DefaultFor
@@ -223,13 +228,34 @@ type PlanRef struct {
 	Default bool `json:"default" doc:"Whether the team has it as the default of its kind rather than given."`
 }
 
-func (t *Teams) planRef(ctx context.Context, q db.DBTX, team store.Team) (*PlanRef, error) {
+// planRefs resolves a team's effective plan, its permanent baseline plan, any
+// active temporary plan override, and the effective plan's UUID.
+func (t *Teams) planRefs(ctx context.Context, q db.DBTX, team store.Team) (effective, baseline *PlanRef, override *PlanOverrideOut, effPlanID *uuid.UUID, err error) {
 	book, err := t.plans(ctx, q)
-	p := book.of(t, team.PlanID, team.PersonalUserID != nil)
-	if err != nil || p == nil {
-		return nil, err
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
-	return &PlanRef{ID: p.ID, Name: p.Name, Default: team.PlanID == nil}, nil
+	if bp := book.of(t, team.PlanID, team.PersonalUserID != nil); bp != nil {
+		baseline = &PlanRef{ID: bp.ID, Name: bp.Name, Default: team.PlanID == nil}
+	}
+	ov, err := t.activePlanOverride(ctx, q, team.ID)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if ov != nil && ov.PlanID != nil {
+		if ep := book.byID[*ov.PlanID]; ep != nil {
+			effective = &PlanRef{ID: ep.ID, Name: ep.Name, Default: false}
+			override = planOverrideOut(*ov, ep.Name)
+			effPlanID = &ep.ID
+			return effective, baseline, override, effPlanID, nil
+		}
+	}
+	effective = baseline
+	if baseline != nil {
+		id := baseline.ID
+		effPlanID = &id
+	}
+	return effective, baseline, nil, effPlanID, nil
 }
 
 func jsonOrNull[T any](v *T) []byte {
@@ -248,12 +274,23 @@ func (t *Teams) planRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "billing") }
 
 	list := op(http.MethodGet, "/v1/plans", "list_plans")
-	list.Description = "The plans teams may have or ask for."
+	list.Description = "The plans teams may have or ask for, including their recurring credit grant schedules."
 	api.Register(a, list, api.Authenticated,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]PlanOut], error) {
-			rows, err := store.New(r.Tx).ListPlans(ctx)
+			q := store.New(r.Tx)
+			rows, err := q.ListPlans(ctx, t.now().UTC())
 			if err != nil {
 				return nil, err
+			}
+			allScheds, err := q.ListAllPlanCreditSchedules(ctx)
+			if err != nil {
+				return nil, err
+			}
+			byPlan := make(map[uuid.UUID][]PlanCreditScheduleOut, len(rows))
+			for _, s := range allScheds {
+				if s.TargetPlanID != nil {
+					byPlan[*s.TargetPlanID] = append(byPlan[*s.TargetPlanID], planScheduleOut(s))
+				}
 			}
 			out := make([]PlanOut, len(rows))
 			for i, row := range rows {
@@ -261,11 +298,42 @@ func (t *Teams) planRoutes(a *api.API) {
 					ID: row.ID, Name: row.Name, Description: row.Description, Quota: row.Quota,
 					CreditPolicy: row.CreditPolicy, DefaultFor: row.DefaultFor,
 					MaxOwnedTeams: row.MaxOwnedTeams, CreatedAt: row.CreatedAt,
-				}, row.Teams); err != nil {
+				}, row.Teams, byPlan[row.ID]); err != nil {
 					return nil, err
 				}
 			}
 			return api.Reply(out), nil
+		})
+
+	getOp := op(http.MethodGet, "/v1/plans/{plan_id}", "get_plan")
+	getOp.Description = "Get one billing plan with its recurring credit grant schedules."
+	api.Register(a, getOp, api.Authenticated,
+		func(ctx context.Context, r *api.Request, in *PlanPath) (*api.Body[PlanOut], error) {
+			q := store.New(r.Tx)
+			row, err := q.GetPlan(ctx, in.PlanID)
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "plan not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			teamsCount, err := q.CountPlanTeams(ctx, store.CountPlanTeamsParams{
+				At:     t.now().UTC(),
+				PlanID: &row.ID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			schedRows, err := q.ListPlanCreditSchedules(ctx, &row.ID)
+			if err != nil {
+				return nil, err
+			}
+			scheds := make([]PlanCreditScheduleOut, len(schedRows))
+			for i, s := range schedRows {
+				scheds[i] = planScheduleOut(s)
+			}
+			out, err := planOut(row, teamsCount, scheds)
+			return api.Reply(out), err
 		})
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/plans", "create_plan")), api.Require(BillingManage),
@@ -284,16 +352,23 @@ func (t *Teams) planRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_create", row.ID.String(), audit.Detail{"name": row.Name}); err != nil {
+			scheds, err := t.syncPlanSchedules(ctx, r.Tx, r.Actor, row.ID, in.Body.CreditSchedules)
+			if err != nil {
+				return nil, err
+			}
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_create", row.ID.String(), audit.Detail{
+				"name":      row.Name,
+				"schedules": len(scheds),
+			}); err != nil {
 				return nil, err
 			}
 			t.invalidatePlansOnCommit(r.Tx)
-			out, err := planOut(row, 0)
+			out, err := planOut(row, 0, scheds)
 			return api.Reply(out), err
 		})
 
 	update := op(http.MethodPut, "/v1/plans/{plan_id}", "update_plan")
-	update.Description = "Change a plan: every team that has it has what it says at once."
+	update.Description = "Change a plan and its recurring credit grant schedules: every team that has it has what it says at once."
 	api.Register(a, update, api.Require(BillingManage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			PlanPath
@@ -317,25 +392,49 @@ func (t *Teams) planRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_update", row.ID.String(), audit.Detail{"name": row.Name}); err != nil {
+			scheds, err := t.syncPlanSchedules(ctx, r.Tx, r.Actor, row.ID, in.Body.CreditSchedules)
+			if err != nil {
+				return nil, err
+			}
+			teamsCount, err := q.CountPlanTeams(ctx, store.CountPlanTeamsParams{
+				At:     t.now().UTC(),
+				PlanID: &row.ID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_update", row.ID.String(), audit.Detail{
+				"name":      row.Name,
+				"schedules": len(scheds),
+			}); err != nil {
 				return nil, err
 			}
 			t.invalidatePlansOnCommit(r.Tx)
-			out, err := planOut(row, 0)
+			out, err := planOut(row, teamsCount, scheds)
 			return api.Reply(out), err
 		})
 
 	remove := op(http.MethodDelete, "/v1/plans/{plan_id}", "delete_plan")
-	remove.Description = "Delete a plan no team was given."
+	remove.Description = "Delete a plan no team was given; its embedded credit schedules are removed with it."
 	api.Register(a, remove, api.Require(BillingManage),
 		func(ctx context.Context, r *api.Request, in *PlanPath) (*struct{}, error) {
 			q := store.New(r.Tx)
-			plan, err := q.GetPlan(ctx, in.PlanID)
+			plan, err := q.LockPlanForUpdate(ctx, in.PlanID)
 			if db.IsNotFound(err) {
 				return nil, apierr.NotFound("not_found", "plan not found")
 			}
 			if err != nil {
 				return nil, err
+			}
+			activeOverrides, err := q.CountActivePlanOverridesForPlan(ctx, store.CountActivePlanOverridesForPlanParams{
+				PlanID: &in.PlanID,
+				At:     t.now().UTC(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			if activeOverrides > 0 {
+				return nil, apierr.Conflict("plan_in_use", "teams were given this plan: give them another first")
 			}
 			if _, err := q.DeletePlan(ctx, in.PlanID); err != nil {
 				return nil, err
@@ -348,12 +447,14 @@ func (t *Teams) planRoutes(a *api.API) {
 		})
 
 	assign := op(http.MethodPut, "/v1/teams/{team_id}/plan", "set_team_plan")
-	assign.Description = "Give a team a plan, or with null the default plan of its kind."
+	assign.Description = "Give a team a plan permanently (or with null the default plan of its kind), or temporarily with expires_in / expires_at to revert automatically to its baseline plan."
 	api.Register(a, assign, api.Require(BillingManage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			TeamPath
 			Body struct {
 				PlanID *uuid.UUID `json:"plan_id" nullable:"true"`
+				Note   string     `json:"note" required:"false" maxLength:"512"`
+				ExpirySpec
 			}
 		},
 		) (*api.Body[TeamDetail], error) {
@@ -361,7 +462,34 @@ func (t *Teams) planRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			if !in.Body.IsZero() {
+				if in.Body.PlanID == nil {
+					return nil, apierr.Invalid("plan_id: a temporary plan assignment must name a plan")
+				}
+				exp, err := in.Body.ResolveRequired(t.now())
+				if err != nil {
+					return nil, err
+				}
+				row, err := t.setPlanOverride(ctx, r.Tx, r.Actor, team, *in.Body.PlanID, in.Body.Note, exp, nil)
+				if err != nil {
+					return nil, err
+				}
+				if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_override_set", team.ID.String(), audit.Detail{
+					"name":        team.Name,
+					"plan":        row.PlanID,
+					"plan_name":   row.PlanName,
+					"override_id": row.ID.String(),
+					"expires_at":  row.ExpiresAt.UTC().Format(time.RFC3339),
+					"note":        row.Note,
+				}); err != nil {
+					return nil, err
+				}
+				return t.detail(ctx, r.Tx, r.Actor, team)
+			}
 			if err := t.setPlan(ctx, r.Tx, team.ID, in.Body.PlanID); err != nil {
+				return nil, err
+			}
+			if _, err := t.revokeActivePlanOverride(ctx, r.Tx, r.Actor, team.ID); err != nil {
 				return nil, err
 			}
 			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_assign", team.ID.String(),
@@ -373,11 +501,12 @@ func (t *Teams) planRoutes(a *api.API) {
 		})
 }
 
-// setPlan gives a team a plan, or the default of its kind with nil.
+// setPlan gives a team a baseline plan, or the default of its kind with nil.
+// Locks the plan FOR SHARE so concurrent DeletePlan serializes cleanly.
 func (t *Teams) setPlan(ctx context.Context, tx *db.Tx, team uuid.UUID, plan *uuid.UUID) error {
 	q := store.New(tx)
 	if plan != nil {
-		if _, err := q.GetPlan(ctx, *plan); db.IsNotFound(err) {
+		if _, err := q.LockPlanForShare(ctx, *plan); db.IsNotFound(err) {
 			return apierr.NotFound("plan_not_found", "plan not found")
 		} else if err != nil {
 			return err

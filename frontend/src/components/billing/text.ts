@@ -8,6 +8,14 @@ export type ExpiryPreset = (typeof EXPIRY_PRESETS)[number]
 export const EXPIRY_UNITS = ['h', 'd', 'w', 'm', 'y'] as const
 export type ExpiryUnit = (typeof EXPIRY_UNITS)[number]
 
+export const browserTimezone = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+})()
+
 export interface ExpiryValue {
   expires_in?: string
   expires_at?: string | null
@@ -33,7 +41,7 @@ export function parseRelativeSpec(spec: string | null | undefined): {
   return { amount: Number(match[1]), unit: match[2] as ExpiryUnit }
 }
 
-// How a quota, credit policy, expiry duration and schedule target read in a line.
+// How a quota, credit policy, expiry duration and plan credit schedule read in a line.
 export function useBillingText() {
   const { t, locale } = useI18n()
   const durationText = (spec: string | null | undefined) => {
@@ -65,12 +73,20 @@ export function useBillingText() {
           ),
         ].join(' · ') || t('billing.noAllowance')
       : t('billing.platformDefault')
-  const targetText = (s: Schemas['CreditScheduleOut']) => {
-    if (s.target_kind === 'team')
-      return t('billing.schedule.targetTeamValue', { name: s.target_team_name ?? '—' })
-    if (s.target_kind === 'plan')
-      return t('billing.schedule.targetPlanValue', { name: s.target_plan_name ?? '—' })
-    return t(`billing.schedule.targets.${s.target_kind}`)
+  const scheduleLine = (
+    s: Pick<
+      Schemas['PlanCreditScheduleOut'],
+      'credits' | 'cron_expr' | 'validity_spec' | 'enabled'
+    >,
+  ) => {
+    const parts = [`+${credits(s.credits, locale.value)}`, s.cron_expr]
+    if (s.validity_spec) parts.push(durationText(s.validity_spec))
+    if (!s.enabled) parts.push(t('billing.schedule.paused'))
+    return parts.join(' · ')
+  }
+  const schedulesSummary = (list: Schemas['PlanCreditScheduleOut'][] | null | undefined) => {
+    if (!list?.length) return ''
+    return list.map((s) => `${s.name}: ${scheduleLine(s)}`).join(' · ')
   }
   const asked = (r: Schemas['RequestOut']) => {
     if (r.kind === 'plan') return t('billing.askedPlan', { plan: r.plan_name ?? '—' })
@@ -83,5 +99,5 @@ export function useBillingText() {
     if (r.max_owned_teams != null) return t('billing.askedMaxTeams', { n: r.max_owned_teams })
     return t('billing.askedQuota', { quota: quota(r.quota) })
   }
-  return { quota, teamLimit, policy, asked, durationText, targetText }
+  return { quota, teamLimit, policy, asked, durationText, scheduleLine, schedulesSummary }
 }

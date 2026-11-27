@@ -290,18 +290,23 @@ func canManageQuota(actor *authz.Principal) bool {
 	return actor.Can(BillingQuota) || actor.Can(Manage)
 }
 
-// baselineQuota is a team's quota without any active temporary override: its
-// own permanent quota, its plan's, or the platform's for its kind.
+// baselineQuota is a team's quota without any active temporary quota override:
+// its own permanent quota, its effective plan's (temporary plan override,
+// assigned baseline plan, or kind default), or the platform's for its kind.
 func (t *Teams) baselineQuota(ctx context.Context, q db.DBTX, team store.Team) (Quota, string, error) {
 	raw := team.Quota
 	source := "custom"
 	if !set(raw) {
 		source = "plan"
+		effPlanID, _, err := t.effectivePlanID(ctx, q, team)
+		if err != nil {
+			return Quota{}, "", err
+		}
 		book, err := t.plans(ctx, q)
 		if err != nil {
 			return Quota{}, "", err
 		}
-		if p := book.of(t, team.PlanID, team.PersonalUserID != nil); p != nil {
+		if p := book.of(t, effPlanID, team.PersonalUserID != nil); p != nil {
 			raw = p.Quota
 		}
 	}
@@ -390,11 +395,15 @@ func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.T
 	if ov != nil && ov.MaxOwnedTeams != nil {
 		return int(*ov.MaxOwnedTeams), "override", nil
 	}
+	effPlanID, _, err := t.effectivePlanID(ctx, q, personal)
+	if err != nil {
+		return 0, "", err
+	}
 	book, err := t.plans(ctx, q)
 	if err != nil {
 		return 0, "", err
 	}
-	limit, source := resolveMaxOwnedTeams(book, personal.MaxOwnedTeams, personal.PlanID, Section.Of(t.d.Settings).MaxOwnedTeams)
+	limit, source := resolveMaxOwnedTeams(book, personal.MaxOwnedTeams, effPlanID, Section.Of(t.d.Settings).MaxOwnedTeams)
 	return limit, source, nil
 }
 
@@ -636,10 +645,10 @@ var permissions = []authz.Permission{
 	{Name: Create, Description: "Create shared teams, up to the configured number."},
 	{Name: Read, Description: "See every team, its members and what it holds."},
 	{Name: Manage, Description: "Act as an owner of every team, and manage team membership and deletion."},
-	{Name: BillingRead, Description: "See the credits, spending, plans, schedules and requests of every team."},
-	{Name: BillingCredit, Description: "Grant credits to a team, take them back, and manage recurring credit schedules."},
+	{Name: BillingRead, Description: "See the credits, spending, plans and requests of every team."},
+	{Name: BillingCredit, Description: "Grant credits to a team or take them back."},
 	{Name: BillingQuota, Description: "Set team resource quotas, credit policies, owned-team limits and temporary quota overrides."},
-	{Name: BillingManage, Description: "Make plans, give them to teams and decide what teams ask for."},
+	{Name: BillingManage, Description: "Make plans with scheduled credit grants, give them to teams permanently or temporarily, and decide what teams ask for."},
 }
 
 func (t *Teams) Module() *module.Module {
@@ -650,12 +659,12 @@ func (t *Teams) Module() *module.Module {
 			"team.create", "team.update", "team.delete", "team.member_add", "team.member_update", "team.member_remove",
 			"team.credit", "team.member_quota", "team.invite", "team.invitation_withdraw", "team.invitation_accept",
 			"team.invitation_decline", "team.plan_create", "team.plan_update", "team.plan_delete", "team.plan_assign",
+			"team.plan_override_set", "team.plan_override_revoke",
 			"team.request", "team.request_withdraw", "team.request_approve", "team.request_reject",
 			"team.quota_override_set", "team.quota_override_revoke",
-			"team.credit_schedule_create", "team.credit_schedule_update", "team.credit_schedule_delete",
 		},
 		Routes:   t.routes,
-		Events:   []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", quotaOverrideExpiredEvent, "team.invited", requested, approved, rejected},
+		Events:   []string{"team.credit_low", "team.credit_exhausted", "team.credit_frozen", quotaOverrideExpiredEvent, planOverrideExpiredEvent, "team.invited", requested, approved, rejected},
 		Notices:  append(append(notices, invitationNotices...), requestNotices...),
 		Settings: []settings.Entry{Section, BillingSection},
 		Public: module.Tells(func(context.Context, db.DBTX) (Public, error) {
@@ -667,11 +676,10 @@ func (t *Teams) Module() *module.Module {
 		}),
 		Permissions: permissions,
 		Constraints: map[string]*apierr.Error{
-			"uq_team_plans_name":                            apierr.Conflict("plan_exists", "a plan of this name exists"),
-			"fk_teams_plan_id_team_plans":                   apierr.Conflict("plan_in_use", "teams were given this plan: give them another first"),
-			"fk_credit_schedules_target_plan_id_team_plans": apierr.Conflict("plan_in_schedule", "credit schedules target this plan: change or delete them first"),
-			"uq_team_requests_pending":                      apierr.Conflict("request_pending", "the team has a request waiting already"),
-			"uq_team_plans_default_for":                     apierr.Conflict("plan_default_taken", "another plan just became the default of this kind of team"),
+			"uq_team_plans_name":          apierr.Conflict("plan_exists", "a plan of this name exists"),
+			"fk_teams_plan_id_team_plans": apierr.Conflict("plan_in_use", "teams were given this plan: give them another first"),
+			"uq_team_requests_pending":    apierr.Conflict("request_pending", "the team has a request waiting already"),
+			"uq_team_plans_default_for":   apierr.Conflict("plan_default_taken", "another plan just became the default of this kind of team"),
 		},
 		Grants: map[string][]string{
 			authz.Default:   {Create},
@@ -688,6 +696,7 @@ func (t *Teams) Module() *module.Module {
 			{Name: "team.allowances", Every: 10 * time.Minute, Run: t.Allowances},
 			{Name: "team.expire_credits", Every: time.Minute, Run: t.ExpireCredits},
 			{Name: "team.expire_quota_overrides", Every: time.Minute, Run: t.ExpireQuotaOverrides},
+			{Name: "team.expire_plan_overrides", Every: time.Minute, Run: t.ExpirePlanOverrides},
 			{Name: creditSchedulesJob, Every: time.Minute, Run: t.DispatchCreditSchedules},
 			{Name: creditScheduleRunJob, Run: t.RunCreditSchedule},
 			{Name: "team.prune_invitations", Every: 24 * time.Hour, Run: t.pruneInvitations},

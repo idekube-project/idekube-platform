@@ -495,24 +495,39 @@ func (c *Client) RevokeTeamQuotaOverride(ctx context.Context, id uuid.UUID) (Tea
 	return DoJSON[TeamDetail](ctx, c, http.MethodDelete, "/v1/teams/"+id.String()+"/quota-override", nil, nil)
 }
 
-// ListCreditSchedules lists recurring cron credit schedules (requires billing:read, billing:credit or billing:manage).
-func (c *Client) ListCreditSchedules(ctx context.Context) ([]CreditSchedule, error) {
-	return GetJSON[[]CreditSchedule](ctx, c, "/v1/billing/schedules", nil)
+// ListPlans lists all billing plans.
+func (c *Client) ListPlans(ctx context.Context) ([]Plan, error) {
+	return GetJSON[[]Plan](ctx, c, "/v1/plans", nil)
 }
 
-// CreateCreditSchedule creates a recurring cron credit schedule (requires billing:credit).
-func (c *Client) CreateCreditSchedule(ctx context.Context, in CreditScheduleInput) (CreditSchedule, error) {
-	return DoJSON[CreditSchedule](ctx, c, http.MethodPost, "/v1/billing/schedules", nil, in)
+// GetPlan fetches one billing plan by ID.
+func (c *Client) GetPlan(ctx context.Context, id uuid.UUID) (Plan, error) {
+	return GetJSON[Plan](ctx, c, "/v1/plans/"+id.String(), nil)
 }
 
-// UpdateCreditSchedule updates a recurring cron credit schedule (requires billing:credit).
-func (c *Client) UpdateCreditSchedule(ctx context.Context, id uuid.UUID, in CreditScheduleInput) (CreditSchedule, error) {
-	return DoJSON[CreditSchedule](ctx, c, http.MethodPut, "/v1/billing/schedules/"+id.String(), nil, in)
+// CreatePlan creates a billing plan with optional embedded credit schedules (requires billing:manage).
+func (c *Client) CreatePlan(ctx context.Context, in PlanInput) (Plan, error) {
+	return DoJSON[Plan](ctx, c, http.MethodPost, "/v1/plans", nil, in)
 }
 
-// DeleteCreditSchedule deletes a recurring cron credit schedule (requires billing:credit).
-func (c *Client) DeleteCreditSchedule(ctx context.Context, id uuid.UUID) error {
-	return DoNoContent(ctx, c, http.MethodDelete, "/v1/billing/schedules/"+id.String(), nil, nil)
+// UpdatePlan updates a billing plan and reconciles its embedded credit schedules (requires billing:manage).
+func (c *Client) UpdatePlan(ctx context.Context, id uuid.UUID, in PlanInput) (Plan, error) {
+	return DoJSON[Plan](ctx, c, http.MethodPut, "/v1/plans/"+id.String(), nil, in)
+}
+
+// DeletePlan deletes an unused billing plan and its schedules (requires billing:manage).
+func (c *Client) DeletePlan(ctx context.Context, id uuid.UUID) error {
+	return DoNoContent(ctx, c, http.MethodDelete, "/v1/plans/"+id.String(), nil, nil)
+}
+
+// SetTeamPlan assigns a permanent or temporary plan to a team (requires billing:manage).
+func (c *Client) SetTeamPlan(ctx context.Context, id uuid.UUID, in AssignPlanInput) (TeamDetail, error) {
+	return DoJSON[TeamDetail](ctx, c, http.MethodPut, "/v1/teams/"+id.String()+"/plan", nil, in)
+}
+
+// RevokeTeamPlanOverride revokes a team's active temporary plan override (requires billing:manage).
+func (c *Client) RevokeTeamPlanOverride(ctx context.Context, id uuid.UUID) (TeamDetail, error) {
+	return DoJSON[TeamDetail](ctx, c, http.MethodDelete, "/v1/teams/"+id.String()+"/plan-override", nil, nil)
 }
 
 // PreviewCreditSchedule validates a cron expression and returns its upcoming run times.

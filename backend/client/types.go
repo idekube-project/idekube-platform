@@ -573,17 +573,12 @@ type QuotaOverrideInput struct {
 	CreditExpiry
 }
 
-// CreditSchedule describes a recurring cron-based credit grant schedule.
-type CreditSchedule struct {
+// PlanCreditSchedule describes a recurring cron credit grant rule owned by a plan.
+type PlanCreditSchedule struct {
 	ID               uuid.UUID  `json:"id"`
 	Name             string     `json:"name"`
 	Description      string     `json:"description"`
 	Enabled          bool       `json:"enabled"`
-	TargetKind       string     `json:"target_kind"`
-	TargetTeamID     *uuid.UUID `json:"target_team_id"`
-	TargetTeamName   *string    `json:"target_team_name"`
-	TargetPlanID     *uuid.UUID `json:"target_plan_id"`
-	TargetPlanName   *string    `json:"target_plan_name"`
 	CronExpr         string     `json:"cron_expr"`
 	Timezone         string     `json:"timezone"`
 	Credits          float64    `json:"credits"`
@@ -594,24 +589,84 @@ type CreditSchedule struct {
 	LastRunAt        *time.Time `json:"last_run_at"`
 	LastGrantedTeams int32      `json:"last_granted_teams"`
 	LastError        string     `json:"last_error"`
-	CreatedByName    string     `json:"created_by_name"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
-// CreditScheduleInput creates or updates a recurring credit grant schedule.
-type CreditScheduleInput struct {
+// PlanCreditScheduleInput defines a recurring cron credit grant rule on a plan.
+type PlanCreditScheduleInput struct {
+	ID           *uuid.UUID `json:"id,omitempty"`
 	Name         string     `json:"name"`
 	Description  string     `json:"description,omitempty"`
 	Enabled      *bool      `json:"enabled,omitempty"`
-	TargetKind   string     `json:"target_kind"`
-	TargetTeamID *uuid.UUID `json:"target_team_id,omitempty"`
-	TargetPlanID *uuid.UUID `json:"target_plan_id,omitempty"`
 	CronExpr     string     `json:"cron_expr"`
 	Timezone     string     `json:"timezone,omitempty"`
 	Credits      float64    `json:"credits"`
 	ValiditySpec string     `json:"validity_spec,omitempty"`
 	Note         string     `json:"note,omitempty"`
+}
+
+// PlanPolicy holds periodic allowances and spending limits on a plan.
+type PlanPolicy struct {
+	Allowances []struct {
+		Period  string  `json:"period"`
+		Credits float64 `json:"credits"`
+	} `json:"allowances"`
+	Limits []struct {
+		Period  string  `json:"period"`
+		Credits float64 `json:"credits"`
+	} `json:"limits"`
+}
+
+// Plan describes a billing plan preset.
+type Plan struct {
+	ID              uuid.UUID            `json:"id"`
+	Name            string               `json:"name"`
+	Description     string               `json:"description"`
+	Quota           *Quota               `json:"quota"`
+	CreditPolicy    *PlanPolicy          `json:"credit_policy"`
+	MaxOwnedTeams   *int                 `json:"max_owned_teams"`
+	DefaultFor      string               `json:"default_for"`
+	Teams           int64                `json:"teams"`
+	CreditSchedules []PlanCreditSchedule `json:"credit_schedules"`
+	CreatedAt       time.Time            `json:"created_at"`
+}
+
+// PlanInput creates or updates a billing plan.
+type PlanInput struct {
+	Name            string                    `json:"name"`
+	Description     string                    `json:"description,omitempty"`
+	Quota           *Quota                    `json:"quota,omitempty"`
+	CreditPolicy    *PlanPolicy               `json:"credit_policy,omitempty"`
+	MaxOwnedTeams   *int                      `json:"max_owned_teams,omitempty"`
+	DefaultFor      string                    `json:"default_for,omitempty"`
+	CreditSchedules []PlanCreditScheduleInput `json:"credit_schedules,omitempty"`
+}
+
+// PlanRef identifies a plan assigned to or inherited by a team.
+type PlanRef struct {
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Default bool      `json:"default"`
+}
+
+// PlanOverride describes an active temporary plan override on a team.
+type PlanOverride struct {
+	ID            uuid.UUID `json:"id"`
+	PlanID        uuid.UUID `json:"plan_id"`
+	PlanName      string    `json:"plan_name"`
+	Note          string    `json:"note"`
+	StartsAt      time.Time `json:"starts_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	CreatedByName string    `json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// AssignPlanInput assigns a permanent or temporary plan to a team.
+type AssignPlanInput struct {
+	PlanID *uuid.UUID `json:"plan_id"`
+	Note   string     `json:"note,omitempty"`
+	CreditExpiry
 }
 
 // CreditSchedulePreview holds upcoming run times of a cron expression.
@@ -624,16 +679,16 @@ type CreditSchedulePreview struct {
 // TeamDetail includes quota, usage and credit details of a team.
 type TeamDetail struct {
 	Team
-	Usage         TeamUsage      `json:"usage"`
-	BaselineQuota Quota          `json:"baseline_quota"`
-	QuotaSource   string         `json:"quota_source"`
-	QuotaOverride *QuotaOverride `json:"quota_override"`
-	Credit        TeamCredit     `json:"credit"`
-	CustomQuota   bool           `json:"custom_quota"`
-	Plan          *struct {
-		ID   uuid.UUID `json:"id"`
-		Name string    `json:"name"`
-	} `json:"plan"`
+	Usage         TeamUsage            `json:"usage"`
+	BaselineQuota Quota                `json:"baseline_quota"`
+	QuotaSource   string               `json:"quota_source"`
+	QuotaOverride *QuotaOverride       `json:"quota_override"`
+	Credit        TeamCredit           `json:"credit"`
+	CustomQuota   bool                 `json:"custom_quota"`
+	Plan          *PlanRef             `json:"plan"`
+	BaselinePlan  *PlanRef             `json:"baseline_plan"`
+	PlanOverride  *PlanOverride        `json:"plan_override"`
+	PlanSchedules []PlanCreditSchedule `json:"plan_schedules"`
 }
 
 // Member describes a member of a team.

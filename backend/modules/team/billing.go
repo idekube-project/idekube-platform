@@ -178,7 +178,11 @@ func (t *Teams) credit(ctx context.Context, tx db.DBTX, team store.Team) (Credit
 
 func (t *Teams) creditWith(ctx context.Context, tx db.DBTX, book plans, team store.Team) (Credit, error) {
 	q := store.New(tx)
-	policy, err := t.policyOf(book, team.PersonalUserID, team.PlanID, team.CreditPolicy)
+	effPlanID, _, err := t.effectivePlanID(ctx, tx, team)
+	if err != nil {
+		return Credit{}, err
+	}
+	policy, err := t.policyOf(book, team.PersonalUserID, effPlanID, team.CreditPolicy)
 	if err != nil {
 		return Credit{}, err
 	}
@@ -574,7 +578,7 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 			if err != nil {
 				return err
 			}
-			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{After: after, Lim: pageSize}); err != nil {
+			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{At: now, After: after, Lim: pageSize}); err != nil {
 				return err
 			}
 			for _, team := range page {

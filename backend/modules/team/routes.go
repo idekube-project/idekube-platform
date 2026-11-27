@@ -37,8 +37,11 @@ type TeamDetail struct {
 	QuotaOverride *QuotaOverrideOut `json:"quota_override" doc:"Active temporary quota override, if any; automatically reverts to baseline when expires_at is reached."`
 	Credit        Credit            `json:"credit"`
 	CustomQuota   bool              `json:"custom_quota" doc:"Whether the team has its own permanent quota rather than inheriting its plan or the platform default."`
-	// Its plan, given or the default of its kind; null when it has none.
-	Plan *PlanRef `json:"plan" doc:"The team's plan: the one it was given, or the default of its kind; null when it has none."`
+	// Effective plan (active temporary override, assigned baseline plan, or kind default); null when none.
+	Plan          *PlanRef                `json:"plan" doc:"The team's effective plan: active temporary override, assigned baseline plan, or default of its kind; null when none."`
+	BaselinePlan  *PlanRef                `json:"baseline_plan" doc:"The team's permanent baseline plan (assigned or default of its kind) that it reverts to when a temporary plan expires."`
+	PlanOverride  *PlanOverrideOut        `json:"plan_override" doc:"Active temporary plan override, if any; automatically reverts to baseline_plan when expires_at is reached."`
+	PlanSchedules []PlanCreditScheduleOut `json:"plan_schedules" doc:"Active recurring cron credit grant rules from the team's effective plan."`
 	// What each member may make unless they have limits of their own.
 	MemberQuota *Limits `json:"member_quota" doc:"What each member who is not an admin may make, unless they have limits of their own; null limits nobody."`
 	// For personal teams: how many shared teams its owner has and may create.
@@ -192,9 +195,21 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err != nil {
 		return nil, err
 	}
-	plan, err := t.planRef(ctx, tx, team)
+	plan, baselinePlan, planOverride, effPlanID, err := t.planRefs(ctx, tx, team)
 	if err != nil {
 		return nil, err
+	}
+	planSchedules := []PlanCreditScheduleOut{}
+	if effPlanID != nil {
+		schedRows, err := q.ListPlanCreditSchedules(ctx, effPlanID)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range schedRows {
+			if s.Enabled {
+				planSchedules = append(planSchedules, planScheduleOut(s))
+			}
+		}
 	}
 	var teamLimit *TeamLimit
 	if team.PersonalUserID != nil {
@@ -216,7 +231,9 @@ func (t *Teams) detail(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	return api.Reply(TeamDetail{
 		TeamOut: teamOut(team, role, members), Usage: usage, BaselineQuota: baseline,
 		QuotaSource: quotaSource, QuotaOverride: activeOverride, Credit: credit,
-		CustomQuota: set(team.Quota), MemberQuota: limits, Plan: plan, TeamLimit: teamLimit,
+		CustomQuota: set(team.Quota), MemberQuota: limits,
+		Plan: plan, BaselinePlan: baselinePlan, PlanOverride: planOverride, PlanSchedules: planSchedules,
+		TeamLimit: teamLimit,
 	}), nil
 }
 
@@ -224,6 +241,7 @@ func (t *Teams) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "teams") }
 	t.invitationRoutes(a)
 	t.planRoutes(a)
+	t.planOverrideRoutes(a)
 	t.requestRoutes(a)
 	t.quotaOverrideRoutes(a)
 	t.scheduleRoutes(a)

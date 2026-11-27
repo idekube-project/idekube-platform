@@ -193,8 +193,9 @@ func TestMayAccessRouteBillingScopedTokens(t *testing.T) {
 		{"billing:credit allows GET team", []string{"billing:credit"}, http.MethodGet, "/v1/teams/123", "", true},
 		{"billing:read blocks PATCH team", []string{"billing:read"}, http.MethodPatch, "/v1/teams/123", "", false},
 		{"billing:credit blocks PATCH team", []string{"billing:credit"}, http.MethodPatch, "/v1/teams/123", "", false},
-		{"explicit required permission passes route scope gate", []string{"billing:credit"}, http.MethodPost, "/v1/billing/schedules", "billing:credit", true},
-		{"billing:read allows GET billing schedules", []string{"billing:read"}, http.MethodGet, "/v1/billing/schedules", "", true},
+		{"explicit required permission passes route scope gate", []string{"billing:manage"}, http.MethodPost, "/v1/plans", "billing:manage", true},
+		{"billing:manage allows DELETE plan-override via required permission", []string{"billing:manage"}, http.MethodDelete, "/v1/teams/123/plan-override", "billing:manage", true},
+		{"billing:read allows GET schedule preview", []string{"billing:read"}, http.MethodGet, "/v1/billing/schedules/preview", "", true},
 	}
 
 	for _, tc := range cases {

@@ -3,6 +3,7 @@ package tests
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -536,36 +537,139 @@ func TestTeams_BillingV2PermissionsQuotaOverridesAndSchedules(t *testing.T) {
 	expect(t, reverted.get("quota_override"), nil)
 	expect(t, e.GET("/v1/notifications", alice).get("items", 0, "kind"), any("team.quota_override_expired"))
 
-	// Cron credit schedules: preview, create, dispatch, execute, delete.
+	// Plan-owned cron credit schedules & temporary plan overrides.
 	prev := e.GET("/v1/billing/schedules/preview?cron=0+9+1+*+*&timezone=Asia/Shanghai&count=3", admin)
 	expect(t, prev.status, http.StatusOK, prev.body)
 	expect(t, len(prev.get("next_runs").([]any)), 3)
+	expect(t, e.GET("/v1/billing/schedules/preview?cron=0+9+1+*+*", qops).status, http.StatusForbidden)
 
-	expect(t, e.POST("/v1/billing/schedules", admin, map[string]any{
-		"name": "   ", "target_kind": "all_teams", "cron_expr": "0 0 * * *", "timezone": "UTC", "credits": 5,
+	// Reject whitespace-only schedule name on plan create.
+	expect(t, e.POST("/v1/plans", admin, map[string]any{
+		"name": "bad-plan",
+		"credit_schedules": []any{map[string]any{
+			"name": "   ", "cron_expr": "0 0 * * *", "timezone": "UTC", "credits": 5,
+		}},
 	}).status, http.StatusUnprocessableEntity)
 
-	created := e.POST("/v1/billing/schedules", admin, map[string]any{
-		"name":           "personal-boost",
-		"target_kind":    "team",
-		"target_team_id": personal,
-		"cron_expr":      "0 0 * * *",
-		"timezone":       "UTC",
-		"credits":        12.5,
-		"validity_spec":  "30d",
-		"note":           "daily scheduled grant",
-	})
-	expect(t, created.status, http.StatusCreated, created.body)
-	schedID := created.get("id").(string)
-	expect(t, e.GET("/v1/billing/schedules", qops).status, http.StatusForbidden)
-	expect(t, e.GET("/v1/billing/schedules", admin).status, http.StatusOK)
+	// Clear custom baseline quota on personal so plan quotas shine through.
+	expect(t, e.PATCH("/v1/teams/"+personal, qops, map[string]any{"quota": nil, "max_owned_teams": nil}).status, http.StatusOK)
 
-	e.exec(`UPDATE credit_schedules SET next_run_at = now() - interval '1 minute' WHERE id = $1`, schedID)
+	// Create baseline default personal plan ("starter") and a higher tier plan ("pro") with cron schedules.
+	starter := e.POST("/v1/plans", admin, map[string]any{
+		"name":            "starter",
+		"default_for":     "personal",
+		"quota":           map[string]any{"workspaces": 4},
+		"max_owned_teams": 1,
+		"credit_schedules": []any{map[string]any{
+			"name": "starter-daily", "cron_expr": "0 0 * * *", "timezone": "UTC",
+			"credits": 5, "validity_spec": "7d", "note": "starter daily grant",
+		}},
+	})
+	expect(t, starter.status, http.StatusCreated, starter.body)
+	starterID := starter.get("id").(string)
+	starterSchedID := starter.get("credit_schedules", 0, "id").(string)
+
+	pro := e.POST("/v1/plans", admin, map[string]any{
+		"name":            "pro",
+		"quota":           map[string]any{"workspaces": 25},
+		"max_owned_teams": 6,
+		"credit_schedules": []any{map[string]any{
+			"name": "pro-daily", "cron_expr": "0 0 * * *", "timezone": "UTC",
+			"credits": 12.5, "validity_spec": "30d", "note": "pro daily grant",
+		}},
+	})
+	expect(t, pro.status, http.StatusCreated, pro.body)
+	proID := pro.get("id").(string)
+	proSchedID := pro.get("credit_schedules", 0, "id").(string)
+
+	// GET /v1/plans/{plan_id} returns the plan with its embedded credit schedules.
+	gotPro := e.GET("/v1/plans/"+proID, alice)
+	expect(t, gotPro.status, http.StatusOK, gotPro.body)
+	expect(t, gotPro.get("credit_schedules", 0, "id"), any(proSchedID))
+
+	// PUT /v1/plans/{plan_id} updates schedule in place, preserving ID and next_run_at when cadence unchanged.
+	origNext := gotPro.get("credit_schedules", 0, "next_run_at").(string)
+	updatedPro := e.PUT("/v1/plans/"+proID, admin, map[string]any{
+		"name":            "pro",
+		"quota":           map[string]any{"workspaces": 25},
+		"max_owned_teams": 6,
+		"credit_schedules": []any{map[string]any{
+			"id": proSchedID, "name": "pro-daily", "cron_expr": "0 0 * * *", "timezone": "UTC",
+			"credits": 12.5, "validity_spec": "30d", "note": "pro daily grant v2",
+		}},
+	})
+	expect(t, updatedPro.status, http.StatusOK, updatedPro.body)
+	expect(t, updatedPro.get("credit_schedules", 0, "id"), any(proSchedID))
+	expect(t, updatedPro.get("credit_schedules", 0, "next_run_at"), any(origNext))
+
+	// Reject temporary null plan assignment.
+	expect(t, e.PUT("/v1/teams/"+personal+"/plan", admin, map[string]any{
+		"plan_id": nil, "expires_in": "7d",
+	}).status, http.StatusUnprocessableEntity)
+
+	// Assign temporary "pro" plan for 7d -> effective plan is pro, baseline stays starter (default).
+	tempAssigned := e.PUT("/v1/teams/"+personal+"/plan", admin, map[string]any{
+		"plan_id": proID, "expires_in": "7d", "note": "7d bootcamp",
+	})
+	expect(t, tempAssigned.status, http.StatusOK, tempAssigned.body)
+	expect(t, tempAssigned.get("plan", "name"), any("pro"))
+	expect(t, tempAssigned.get("baseline_plan", "name"), any("starter"))
+	expect(t, tempAssigned.get("baseline_plan", "default"), any(true))
+	expect(t, tempAssigned.get("plan_override", "plan_name"), any("pro"))
+	expect(t, num(tempAssigned.get("usage", "quota", "workspaces")), 25)
+	expect(t, num(tempAssigned.get("team_limit", "limit")), 6)
+	expect(t, len(tempAssigned.get("plan_schedules").([]any)), 1)
+	expect(t, tempAssigned.get("plan_schedules", 0, "id"), any(proSchedID))
+
+	// Active temporary plan counts in plan teams and blocks deleting pro (409 plan_in_use).
+	expect(t, num(e.GET("/v1/plans/"+proID, admin).get("teams")), 1)
+	delInUse := e.DELETE("/v1/plans/"+proID, admin)
+	expect(t, delInUse.status, http.StatusConflict, delInUse.body)
+	expect(t, delInUse.get("code"), any("plan_in_use"))
+
+	// Make BOTH starter and pro schedules due: alice gets ONLY pro's +12.5 (NOT starter's +5).
+	e.exec(`UPDATE credit_schedules SET next_run_at = now() - interval '1 minute' WHERE id IN ($1, $2)`, starterSchedID, proSchedID)
 	e.run("team.credit_schedules")
 	e.work()
 
 	afterSched := e.GET("/v1/teams/"+personal, alice)
 	expect(t, afterSched.get("credit", "balance").(json.Number).String(), "12.5")
 	expect(t, afterSched.get("credit", "expiring_credits").(json.Number).String(), "12.5")
-	expect(t, e.DELETE("/v1/billing/schedules/"+schedID, admin).status, http.StatusNoContent)
+
+	// Revoking temporary plan immediately reverts to baseline starter.
+	revokedPlan := e.DELETE("/v1/teams/"+personal+"/plan-override", admin)
+	expect(t, revokedPlan.status, http.StatusOK, revokedPlan.body)
+	expect(t, revokedPlan.get("plan", "name"), any("starter"))
+	expect(t, revokedPlan.get("plan_override"), nil)
+	expect(t, num(revokedPlan.get("usage", "quota", "workspaces")), 4)
+
+	// Approve a kind=plan request with expires_in -> temporary plan override, baseline untouched!
+	preq := e.POST("/v1/teams/"+personal+"/requests", alice, map[string]any{
+		"kind": "plan", "plan_id": proID, "reason": "finals week",
+	})
+	expect(t, preq.status, http.StatusCreated, preq.body)
+	papp := e.POST("/v1/requests/"+preq.get("id").(string)+"/approve", admin, map[string]any{
+		"note": "approved for 14d", "expires_in": "14d",
+	})
+	expect(t, papp.status, http.StatusOK, papp.body)
+	if papp.get("expires_at") == nil {
+		t.Fatalf("expected expires_at on temporary plan approval: %s", papp.body)
+	}
+	tempReqTeam := e.GET("/v1/teams/"+personal, alice)
+	expect(t, tempReqTeam.get("plan", "name"), any("pro"))
+	expect(t, tempReqTeam.get("baseline_plan", "name"), any("starter"))
+
+	// Expire the temporary plan via job -> reverts to starter and notifies owner.
+	e.work()
+	e.exec(`UPDATE team_plan_overrides SET starts_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE team_id = $1 AND status = 'active'`, personal)
+	e.run("team.expire_plan_overrides")
+	e.work()
+	revertedPlan := e.GET("/v1/teams/"+personal, alice)
+	expect(t, revertedPlan.get("plan", "name"), any("starter"))
+	expect(t, revertedPlan.get("plan_override"), nil)
+	expect(t, slices.Contains(e.kinds(alice), "team.plan_override_expired"), true, e.kinds(alice))
+
+	// Deleting unused pro plan cascades its embedded schedules cleanly.
+	expect(t, e.DELETE("/v1/plans/"+proID, admin).status, http.StatusNoContent)
+	expect(t, e.DELETE("/v1/plans/"+starterID, admin).status, http.StatusNoContent)
 }
