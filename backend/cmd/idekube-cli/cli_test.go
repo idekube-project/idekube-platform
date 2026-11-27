@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	"github.com/idekube-project/idekube-platform/backend/client"
@@ -234,5 +236,54 @@ func TestSSHInvocationForwardsTokenViaEnvAndPortForwardStopsWithActiveConn(t *te
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("servePortForwards hung waiting for active connection after context cancellation")
+	}
+}
+
+func TestSSHStdioTunnelsAnAddressWithoutSigningIn(t *testing.T) {
+	t.Parallel()
+	tunnel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ssh/" {
+			http.NotFound(w, r)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		conn := websocket.NetConn(r.Context(), ws, websocket.MessageBinary)
+		defer func() { _ = conn.Close() }()
+		_, _ = io.Copy(conn, conn)
+	}))
+	t.Cleanup(tunnel.Close)
+	address := "ws" + strings.TrimPrefix(tunnel.URL, "http") + "/ssh/"
+	noConfig := filepath.Join(t.TempDir(), "config.json")
+
+	stdin, feed := io.Pipe()
+	received, stdout := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(t.Context(), []string{"--config", noConfig, "ssh", "--stdio", address}, stdin, stdout, io.Discard)
+	}()
+	hello := []byte("SSH-2.0-OpenSSH_9.9\r\n")
+	if _, err := feed.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	echo := make([]byte, len(hello))
+	if _, err := io.ReadFull(received, echo); err != nil || !bytes.Equal(echo, hello) {
+		t.Fatalf("tunnel echoed %q, err=%v", echo, err)
+	}
+	_ = feed.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("idk ssh --stdio %s: %v", address, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("idk ssh --stdio did not end with its stdin")
+	}
+
+	err := run(t.Context(), []string{"--config", noConfig, "ssh", address}, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--stdio") {
+		t.Fatalf("idk ssh %s without --stdio: %v", address, err)
 	}
 }

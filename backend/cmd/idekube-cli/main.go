@@ -27,7 +27,7 @@ Core commands:
   whoami         Show the signed-in account, roles and token scopes
   context        Manage saved server contexts (ls, use, rm)
   ws             Manage workspaces (ls, get, create, edit, start, stop, restart, rm, wait, open, usage)
-  ssh            Connect to a workspace over SSH (built-in WebSocket tunnel, no websocat needed)
+  ssh            Connect to a workspace over SSH, or tunnel ssh to it as a ProxyCommand (--stdio)
   config-ssh     Configure ~/.ssh/config for VS Code, Cursor, JetBrains, scp and rsync
   port-forward   Forward local TCP ports into a workspace (alias: pf)
   ls             List volumes or directory entries in a workspace

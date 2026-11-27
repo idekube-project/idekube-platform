@@ -58,6 +58,8 @@ The workspace accepts the [SSH keys of your profile](account.md#ssh-keys). A sto
 
 `idk config-ssh` adds to `~/.ssh/config`, between `# --- BEGIN IDEKUBE ---` and `# --- END IDEKUBE ---`, a host `idekube.<name>` for each of your workspaces and `idekube.*` for the ones you make later, each with `idk` as its `ProxyCommand`. Running it again replaces that block; `--remove` takes it out, and `--dry-run` prints it instead.
 
+That `ProxyCommand` is `idk ssh --stdio <workspace>`, which carries ssh's connection through the workspace's tunnel. Given the tunnel's address instead, `wss://<id>.<workspace domain>/ssh/`, as in the block the [workspace page](workspaces.md#connect-over-ssh) shows, it works without `idk login`: it neither looks up nor starts the workspace, and your SSH key alone lets you in.
+
 `idk port-forward thesis 8888:8888` (`idk pf`) forwards a local port to one in the workspace, and `8080:db:5432` to a host the workspace reaches, until you stop it. It signs in with the keys of your SSH agent and of `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, or of the file `--identity` names instead of those three.
 
 ## Files

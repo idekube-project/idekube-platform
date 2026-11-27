@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/idekube-project/idekube-platform/backend/client"
+	"github.com/idekube-project/idekube-platform/backend/core/config"
 )
 
 const (
@@ -65,7 +69,7 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 		}
 	}
 	fs := newFlagSet(env, "idk ssh")
-	stdio := fs.Bool("stdio", false, "Bridge stdin/stdout directly to the workspace SSH WebSocket (ProxyCommand mode)")
+	stdio := fs.Bool("stdio", false, "Bridge stdin/stdout to the workspace's SSH tunnel (ProxyCommand mode); takes a workspace or the tunnel's wss:// address")
 	user := fs.String("user", "idekube", "SSH username inside the workspace")
 	identity := fs.String("identity", "", "Path to SSH private key")
 	noAutostart := fs.Bool("no-autostart", false, "Fail instead of starting a stopped workspace")
@@ -75,10 +79,21 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	pos := fs.Args()
 	if len(pos) == 0 {
-		return errors.New("usage: idk ssh [--stdio] [--user idekube] <workspace> [-- command...]")
+		return errors.New("usage: idk ssh [--stdio] [--user idekube] <workspace> [-- command...]\n       idk ssh --stdio wss://<id>.<workspace domain>/ssh/")
 	}
 	if len(remoteCmd) == 0 && len(pos) > 1 {
 		remoteCmd = pos[1:]
+	}
+
+	if isTunnelAddress(pos[0]) {
+		if !*stdio {
+			return fmt.Errorf("a tunnel address is for a ProxyCommand: idk ssh --stdio %s", pos[0])
+		}
+		conn, err := client.DialTunnel(ctx, nil, pos[0], http.Header{"User-Agent": {"idk/" + config.Version}})
+		if err != nil {
+			return err
+		}
+		return bridgeStdio(ctx, conn, env.stdin, env.stdout)
 	}
 
 	c, defaultTeam, err := env.apiClient(true)
@@ -122,6 +137,11 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 	proc.Stdout = env.stdout
 	proc.Stderr = env.stderr
 	return proc.Run()
+}
+
+func isTunnelAddress(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && u.Host != "" && slices.Contains([]string{"ws", "wss", "http", "https"}, u.Scheme)
 }
 
 func bridgeStdio(ctx context.Context, conn net.Conn, in io.Reader, out io.Writer) error {
