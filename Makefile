@@ -76,7 +76,7 @@ gen.check: gen ## Fail when generated files are stale
 
 ##@ Quality
 
-.PHONY: fmt lint test test.unit ci hooks
+.PHONY: fmt lint lint.chart chart.check test test.unit ci hooks
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
@@ -89,15 +89,42 @@ lint: lint.chart ## Lint all sources and the charts
 	cd frontend && pnpm lint && pnpm typecheck && pnpm format:check
 	cd e2e && pnpm install --frozen-lockfile && pnpm typecheck && pnpm format:check
 
-lint.chart: ## Lint the charts and render them with their defaults and with every option on
+lint.chart: chart.check ## Lint the charts and render them with their defaults and with every option on
 	helm lint $(CHART)
 	helm lint $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint
 	helm template idekube $(CHART) > /dev/null
 	helm template idekube $(CHART) --set prometheus.enabled=true --set filebeat.enabled=true \
-		--set worker.workspaces.domain=ws.idekube.example.org --set worker.workspaces.tlsSecret=tls > /dev/null
+		--set worker.workspaces.domain=ws.idekube.example.org --set worker.workspaces.tlsSecret=tls \
+		--set apiserver.autoscaling.enabled=true --set frontend.autoscaling.enabled=true \
+		--set externalDatabase.readUrl=postgresql://idekube:pass@replica:5432/idekube > /dev/null
+	helm template idekube $(CHART) --set global.existingSecret=idekube-ext \
+		--set externalDatabase.url=postgresql://idekube:pass@db:5432/idekube \
+		--set postgresql.enabled=false --set valkey.enabled=false \
+		--set externalValkey.url=valkey://valkey:6379/0 > /dev/null
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint > /dev/null
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
-		--set prometheus.enabled=true --set filebeat.enabled=true > /dev/null
+		--set prometheus.enabled=true --set filebeat.enabled=true \
+		--set gateway.ingress.enabled=true --set workspaces.domain=ws.idekube.example.org > /dev/null
+
+chart.check: ## Package charts into a temp dir and assert zero :dev tags or dev values
+	@set -euo pipefail; \
+	out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
+	$(MAKE) --no-print-directory chart VERSION=v0.0.1-check CHART_OUT="$$out" >/dev/null; \
+	if tar -tzf "$$out/idekube-platform-0.0.1-check.tgz" | grep -q 'values-minikube\.yaml'; then \
+		echo "packaged platform chart must not include values-minikube.yaml" >&2; exit 1; \
+	fi; \
+	rendered=$$(helm template idekube "$$out/idekube-platform-0.0.1-check.tgz"); \
+	if printf '%s\n' "$$rendered" | grep -E 'image:.*:dev([^[:alnum:]_.-]|$$)'; then \
+		echo "packaged platform chart references a :dev image tag" >&2; exit 1; \
+	fi; \
+	if printf '%s\n' "$$rendered" | grep -E 'app\.kubernetes\.io/version:[[:space:]]*"?dev"?$$|helm\.sh/chart:.*-0\.0\.0$$'; then \
+		echo "packaged platform chart contains unstamped dev/0.0.0 metadata" >&2; exit 1; \
+	fi; \
+	worker_rendered=$$(helm template w "$$out/idekube-worker-0.0.1-check.tgz" \
+		--set controlPlane.url=https://idekube.example.org --set token=idkw_lint); \
+	if printf '%s\n' "$$worker_rendered" | grep -E 'image:.*:dev([^[:alnum:]_.-]|$$)'; then \
+		echo "packaged worker chart references a :dev image tag" >&2; exit 1; \
+	fi
 
 # GROUP narrows test/test.unit/e2e to one or more subsystems (scripts/test/groups.json,
 # e.g. GROUP=auth or GROUP=auth,teams); TIER=extended includes extended tests (default: standard);
@@ -123,9 +150,11 @@ hooks: ## Check commit messages as CI does, before each commit
 
 ##@ Build
 
+CHART_OUT ?= dist
+
 .PHONY: cli images images.push chart docs
 cli: ## Build the idkctl client CLI into bin/idkctl
-	cd backend && CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/idekube-project/idekube-platform/backend/core/config.Version=$(VERSION)" -o ../bin/idkctl ./cmd/idekube-cli
+	cd backend && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/idekube-project/idekube-platform/backend/core/config.Version=$(VERSION)" -o ../bin/idkctl ./cmd/idkctl
 
 images: ## Build the images for this machine and load them into docker
 	docker buildx bake --load
@@ -133,9 +162,22 @@ images: ## Build the images for this machine and load them into docker
 images.push: ## Build multi-arch images and push them to $(REGISTRY)
 	PLATFORMS=linux/amd64,linux/arm64 docker buildx bake --push
 
-chart: ## Package the Helm charts into dist/
-	helm package $(CHART) --version $(VERSION:v%=%) --app-version $(VERSION) --destination dist
-	helm package $(WORKER_CHART) --version $(VERSION:v%=%) --app-version $(VERSION) --destination dist
+chart: ## Package the Helm charts into $(CHART_OUT)/
+	@set -euo pipefail; \
+	app_ver="$(VERSION)"; \
+	chart_ver="$${app_ver#v}"; \
+	stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	cp -R "$(CHART)" "$$stage/idekube-platform"; \
+	for f in "$$stage/idekube-platform/Chart.yaml" "$$stage/idekube-platform/charts/idekube-worker/Chart.yaml"; do \
+		sed -E \
+			-e "s|^version: .*|version: $$chart_ver|" \
+			-e "s|^appVersion: .*|appVersion: $$app_ver|" \
+			-e "s|^([[:space:]]*version:) 0\.0\.0$$|\1 $$chart_ver|" \
+			"$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f"; \
+	done; \
+	mkdir -p "$(CHART_OUT)"; \
+	helm package "$$stage/idekube-platform" --version "$$chart_ver" --app-version "$$app_ver" --destination "$(CHART_OUT)"; \
+	helm package "$$stage/idekube-platform/charts/idekube-worker" --version "$$chart_ver" --app-version "$$app_ver" --destination "$(CHART_OUT)"
 
 docs: ## Build the documentation site into docs/build
 	cd docs && pnpm install --frozen-lockfile && pnpm build

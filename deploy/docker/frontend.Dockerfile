@@ -2,7 +2,7 @@
 ARG NODE_IMAGE=node:22-alpine
 ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.27-alpine
 
-FROM ${NODE_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 ARG VERSION=dev
 ENV VITE_APP_VERSION=${VERSION}
 WORKDIR /app

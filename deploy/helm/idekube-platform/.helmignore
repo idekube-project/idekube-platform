@@ -1,0 +1,9 @@
+# Development overrides and build artifacts
+values-minikube.yaml
+*.tgz
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp

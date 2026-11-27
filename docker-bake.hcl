@@ -21,7 +21,7 @@ variable "LATEST" {
 
 # Base images, overridable for air-gapped builds.
 variable "GO_IMAGE" {
-  default = "golang:1.26-bookworm"
+  default = "golang:1.26.10-bookworm"
 }
 variable "RUNTIME_IMAGE" {
   default = "gcr.io/distroless/static-debian12:nonroot"
@@ -51,8 +51,9 @@ target "_common" {
     VERSION = VERSION
   }
   labels = {
-    "org.opencontainers.image.source"  = "https://github.com/idekube-project/idekube-platform"
-    "org.opencontainers.image.version" = VERSION
+    "org.opencontainers.image.source"   = "https://github.com/idekube-project/idekube-platform"
+    "org.opencontainers.image.version"  = VERSION
+    "org.opencontainers.image.licenses" = "Apache-2.0"
   }
 }
 

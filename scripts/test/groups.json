@@ -7,7 +7,7 @@
       "./archtest/...",
       "./core/...",
       "./client/...",
-      "./cmd/idekube-cli/...",
+      "./cmd/idkctl/...",
       "./mcp/...",
       "./modules/mcp/..."
     ],

@@ -1,0 +1,8 @@
+# Build artifacts and editor files
+*.tgz
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp

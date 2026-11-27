@@ -1,28 +1,75 @@
 name: release
 
-# Publishing a GitHub release for tag vX.Y.Z pushes the images and the chart.
+# Publishing a GitHub release for tag vX.Y.Z pushes the images, charts, CLI
+# binaries, and ensures the matching Go submodule tag backend/vX.Y.Z exists.
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish, e.g. v1.2.3
+        description: Release tag to publish, e.g. v0.1.0
         required: true
+        type: string
 
-permissions:
-  contents: write
-  packages: write
-
-env:
-  VERSION: ${{ github.event.release.tag_name || inputs.version }}
-  REGISTRY: ghcr.io/${{ github.repository_owner }}
+permissions: {}
 
 jobs:
-  cli:
+  validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      registry: ${{ steps.meta.outputs.registry }}
+      latest: ${{ steps.meta.outputs.latest }}
+    steps:
+      - id: meta
+        env:
+          RAW_VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          if ! printf '%s' "$RAW_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "invalid SemVer release tag: $RAW_VERSION (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          owner_lower=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          latest=false
+          if [ "$EVENT_NAME" = "release" ] && [ "$IS_PRERELEASE" != "true" ] && ! printf '%s' "$RAW_VERSION" | grep -q '-'; then
+            latest=true
+          fi
+          {
+            echo "version=$RAW_VERSION"
+            echo "registry=ghcr.io/$owner_lower"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+
+  cli:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.version }}
+          persist-credentials: false
+      - name: Ensure Go submodule tag backend/<version> exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/backend/${VERSION}" >/dev/null 2>&1; then
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/backend/${VERSION}" \
+              -f sha="$sha"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
@@ -35,11 +82,17 @@ jobs:
             ext=""
             [ "$os" = "windows" ] && ext=".exe"
             out="dist/cli/idkctl_${VERSION}_${os}_${arch}${ext}"
-            (cd backend && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build \
+            (cd backend && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X github.com/idekube-project/idekube-platform/backend/core/config.Version=${VERSION}" \
-              -o "../$out" ./cmd/idekube-cli)
+              -o "../$out" ./cmd/idkctl)
           done
           (cd dist/cli && sha256sum idkctl_* > checksums.txt)
+      - name: Upload CLI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: idkctl-${{ needs.validate.outputs.version }}
+          path: dist/cli/*
+          if-no-files-found: error
       - name: Attach CLI binaries to GitHub Release
         if: github.event_name == 'release'
         env:
@@ -47,9 +100,20 @@ jobs:
         run: gh release upload "$VERSION" dist/cli/* --clobber
 
   images:
+    needs: validate
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.version }}
+          persist-credentials: false
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -63,14 +127,41 @@ jobs:
           push: true
         env:
           PLATFORMS: linux/amd64,linux/arm64
-          LATEST: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+          LATEST: ${{ needs.validate.outputs.latest }}
 
   chart:
-    needs: images
+    needs: [validate, images]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.version }}
+          persist-credentials: false
       - uses: azure/setup-helm@v4
-      - run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
-      - run: make chart
-      - run: for chart in dist/idekube-*.tgz; do helm push "$chart" "oci://$REGISTRY/charts"; done
+      - name: Package and verify release charts
+        run: |
+          make chart
+          ver="${VERSION#v}"
+          if helm template idekube "dist/idekube-platform-${ver}.tgz" | grep -E 'image:.*:dev([^[:alnum:]_.-]|$)'; then
+            echo "packaged platform chart references a :dev image tag" >&2
+            exit 1
+          fi
+          if helm template w "dist/idekube-worker-${ver}.tgz" --set controlPlane.url=https://idekube.example.org --set token=idkw_lint | grep -E 'image:.*:dev([^[:alnum:]_.-]|$)'; then
+            echo "packaged worker chart references a :dev image tag" >&2
+            exit 1
+          fi
+      - name: Push charts to GHCR OCI registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          for chart in dist/idekube-*.tgz; do
+            helm push "$chart" "oci://$REGISTRY/charts"
+          done
