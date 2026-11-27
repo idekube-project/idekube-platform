@@ -1,4 +1,4 @@
-// Command idk is the IDEKube Platform command-line client for developers,
+// Command idkctl is the IDEKube Platform command-line client for developers,
 // operators and local Model Context Protocol (MCP) hosts.
 package main
 
@@ -16,10 +16,10 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 )
 
-const rootUsage = `idk — IDEKube Platform CLI
+const rootUsage = `idkctl — IDEKube Platform CLI
 
 Usage:
-  idk [global flags] <command> [subcommand] [arguments]
+  idkctl [global flags] <command> [subcommand] [arguments]
 
 Core commands:
   login          Authenticate with an IDEKube installation (browser device flow or --token)
@@ -47,7 +47,7 @@ Resources & GitOps:
 
 Administration & AI:
   admin          Platform administration (worker, user, role, permissions, settings, plugin, job, backup, audit, usage)
-  mcp            Run the local Model Context Protocol server over stdio (idk mcp serve)
+  mcp            Run the local Model Context Protocol server over stdio (idkctl mcp serve)
   completion     Print shell completion script (bash, zsh, fish)
   version        Print the CLI version
 
@@ -136,6 +136,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "completion":
 		return cmdCompletion(env, sub)
 	default:
-		return fmt.Errorf("unknown command %q (run 'idk help' for usage)", strings.TrimSpace(cmd))
+		return fmt.Errorf("unknown command %q (run 'idkctl help' for usage)", strings.TrimSpace(cmd))
 	}
 }

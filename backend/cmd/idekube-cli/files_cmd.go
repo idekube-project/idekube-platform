@@ -28,7 +28,7 @@ func parseRemotePath(spec string) (wsRef, remotePath string, isRemote bool) {
 
 func cmdFilesLS(ctx context.Context, env *cliEnv, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: idk ls <workspace>[:/path]")
+		return errors.New("usage: idkctl ls <workspace>[:/path]")
 	}
 	c, defaultTeam, err := env.apiClient(true)
 	if err != nil {
@@ -59,13 +59,13 @@ func cmdFilesLS(ctx context.Context, env *cliEnv, args []string) error {
 }
 
 func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
-	fs := newFlagSet(env, "idk cp")
+	fs := newFlagSet(env, "idkctl cp")
 	overwrite := fs.Bool("overwrite", false, "Overwrite destination file if it exists")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return errors.New("usage: idk cp [--overwrite] <ws:/remote/path | local/path> <local/path | ws:/remote/path>")
+		return errors.New("usage: idkctl cp [--overwrite] <ws:/remote/path | local/path> <local/path | ws:/remote/path>")
 	}
 	src, dst := fs.Arg(0), fs.Arg(1)
 	srcWS, srcRemote, srcIsRemote := parseRemotePath(src)
@@ -105,7 +105,7 @@ func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 			return err
 		}
-		tmpFile, err := os.CreateTemp(filepath.Dir(outPath), ".idk-cp-*")
+		tmpFile, err := os.CreateTemp(filepath.Dir(outPath), ".idkctl-cp-*")
 		if err != nil {
 			return err
 		}
@@ -161,7 +161,7 @@ func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 	}
 	if info.IsDir() {
-		return errors.New("uploading a directory directly is not supported; archive it or use 'idk config-ssh' with scp -r")
+		return errors.New("uploading a directory directly is not supported; archive it or use 'idkctl config-ssh' with scp -r")
 	}
 	if strings.HasSuffix(dstRemote, "/") {
 		dstRemote = path.Join(dstRemote, filepath.Base(src))
@@ -175,7 +175,7 @@ func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
 
 func cmdFilesMkdir(ctx context.Context, env *cliEnv, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: idk mkdir <workspace>:/absolute/path")
+		return errors.New("usage: idkctl mkdir <workspace>:/absolute/path")
 	}
 	wsRef, remotePath, ok := parseRemotePath(args[0])
 	if !ok {
@@ -194,7 +194,7 @@ func cmdFilesMkdir(ctx context.Context, env *cliEnv, args []string) error {
 
 func cmdFilesRM(ctx context.Context, env *cliEnv, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: idk rm-file <workspace>:/absolute/path")
+		return errors.New("usage: idkctl rm-file <workspace>:/absolute/path")
 	}
 	wsRef, remotePath, ok := parseRemotePath(args[0])
 	if !ok {
@@ -212,7 +212,7 @@ func cmdFilesRM(ctx context.Context, env *cliEnv, args []string) error {
 }
 
 func cmdTasks(ctx context.Context, env *cliEnv, args []string) error {
-	fs := newFlagSet(env, "idk tasks")
+	fs := newFlagSet(env, "idkctl tasks")
 	tailBytes := fs.Int64("tail", 0, "Tail bytes when inspecting a single task log (0 = all retained)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -263,7 +263,7 @@ func cmdVar(ctx context.Context, env *cliEnv, args []string) error {
 		sub = args[0]
 		args = args[1:]
 	}
-	fs := newFlagSet(env, "idk var "+sub)
+	fs := newFlagSet(env, "idkctl var "+sub)
 	wsRef := fs.String("workspace", "", "Target workspace (defaults to profile variables)")
 	clRef := fs.String("cluster", "", "Target cluster")
 	if err := fs.Parse(args); err != nil {
@@ -338,7 +338,7 @@ func cmdVar(ctx context.Context, env *cliEnv, args []string) error {
 		})
 	case "set":
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk var set [--workspace ws] KEY=VALUE [KEY=VALUE]")
+			return errors.New("usage: idkctl var set [--workspace ws] KEY=VALUE [KEY=VALUE]")
 		}
 		for _, pair := range fs.Args() {
 			k, v, ok := strings.Cut(pair, "=")
@@ -352,7 +352,7 @@ func cmdVar(ctx context.Context, env *cliEnv, args []string) error {
 		return nil
 	case "rm", "delete", "unset":
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk var rm [--workspace ws] KEY [KEY]")
+			return errors.New("usage: idkctl var rm [--workspace ws] KEY [KEY]")
 		}
 		for _, k := range fs.Args() {
 			if err := delVar(k); err != nil {
@@ -376,7 +376,7 @@ func cmdVar(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 	case "push":
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk var push [--workspace ws] <.env-file>")
+			return errors.New("usage: idkctl var push [--workspace ws] <.env-file>")
 		}
 		f, err := os.Open(fs.Arg(0))
 		if err != nil {

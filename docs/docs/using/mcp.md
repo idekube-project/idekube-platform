@@ -12,9 +12,9 @@ The agent is offered only the tools its token allows. A **Read-only** token gets
 
 ## On your machine
 
-`idk mcp serve` runs the same server on your machine, over standard input and output, as the context you signed in to with the [`idk` command line](cli.md). Configure the agent to start it as a command.
+`idkctl mcp serve` runs the same server on your machine, over standard input and output, as the context you signed in to with the [`idkctl` command line](cli.md). Configure the agent to start it as a command.
 
-- It adds `workspace_exec`, which runs a command in a running workspace over SSH, signing in with your keys as [`idk port-forward`](cli.md#ssh) does.
+- It adds `workspace_exec`, which runs a command in a running workspace over SSH, signing in with your keys as [`idkctl port-forward`](cli.md#ssh) does.
 - `--read-only` offers only the tools that read, `workspace_exec` not among them; `--no-exec` leaves out `workspace_exec` alone.
 - `--workspace <name>` is the workspace the tools act on when the agent names none.
 

@@ -478,7 +478,7 @@ export default {
       'Les espaces ne peuvent pas encore être ouverts : un administrateur doit définir le domaine des espaces dans les paramètres.',
     shm: 'Mémoire partagée',
     sshHint:
-      'SSH et VS Code Remote-SSH : installez la ligne de commande idk, ajoutez ceci à ~/.ssh/config, puis connectez-vous à l’hôte par son nom.',
+      'SSH et VS Code Remote-SSH : installez la ligne de commande idkctl, ajoutez ceci à ~/.ssh/config, puis connectez-vous à l’hôte par son nom.',
     emptyTitle: 'Aucun espace de travail',
     emptyBody: 'Un espace de travail est votre environnement de développement dans le navigateur.',
     tier: 'Gamme d’appareil',

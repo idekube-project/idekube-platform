@@ -70,7 +70,7 @@ func parseGlobalFlags(args []string, stdin io.Reader, stdout, stderr io.Writer) 
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		// Everything after "--" belongs verbatim to the subcommand (e.g. idk ssh box -- ls -la).
+		// Everything after "--" belongs verbatim to the subcommand (e.g. idkctl ssh box -- ls -la).
 		if arg == "--" {
 			rest = append(rest, args[i:]...)
 			break
@@ -189,12 +189,12 @@ func (e *cliEnv) apiClient(requireToken bool) (*client.Client, string, error) {
 		return nil, "", err
 	}
 	if baseURL == "" {
-		return nil, "", errors.New("no IDEKube server configured; run 'idk login <url>' or set IDEKUBE_URL")
+		return nil, "", errors.New("no IDEKube server configured; run 'idkctl login <url>' or set IDEKUBE_URL")
 	}
 	if requireToken && token == "" {
-		return nil, "", fmt.Errorf("not signed in to %s; run 'idk login %s' or set IDEKUBE_TOKEN", baseURL, baseURL)
+		return nil, "", fmt.Errorf("not signed in to %s; run 'idkctl login %s' or set IDEKUBE_TOKEN", baseURL, baseURL)
 	}
-	return client.New(baseURL, token, client.WithUserAgent("idk/"+config.Version)), team, nil
+	return client.New(baseURL, token, client.WithUserAgent("idkctl/"+config.Version)), team, nil
 }
 
 func (e *cliEnv) defaultWorkspace(args []string) (string, error) {

@@ -45,7 +45,7 @@ What gives another way into your account, or changes where its password can be r
 
 ## API tokens
 
-For scripts, the [`idk` command line](cli.md) and [AI agents](mcp.md), create a token on the **Developer** tab and send it as `Authorization: Bearer idk_…`. It is shown once, and works until you delete it or it expires: after 90 days unless you change **Expires in**, never when you empty it.
+For scripts, the [`idkctl` command line](cli.md) and [AI agents](mcp.md), create a token on the **Developer** tab and send it as `Authorization: Bearer idk_…`. It is shown once, and works until you delete it or it expires: after 90 days unless you change **Expires in**, never when you empty it.
 
 ```shell
 curl -H "Authorization: Bearer $IDEKUBE_TOKEN" https://idekube.example.org/v1/workspaces

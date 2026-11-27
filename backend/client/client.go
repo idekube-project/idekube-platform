@@ -91,7 +91,7 @@ func New(baseURL, token string, opts ...Option) *Client {
 		BaseURL:       strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		Token:         strings.TrimSpace(token),
 		HTTP:          &http.Client{Timeout: 60 * time.Second},
-		UserAgent:     "idk-client/1.0",
+		UserAgent:     "idekube-client/1.0",
 		sidecarTokens: map[string]WorkspaceToken{},
 	}
 	for _, opt := range opts {

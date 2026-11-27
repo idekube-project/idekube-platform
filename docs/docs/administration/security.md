@@ -58,7 +58,7 @@ settings:
 
 The API checks each token with the configured provider, bound to the action (`login`, `forgot`, or `device`). When the verifier cannot be reached, the attempt is refused with `503` and `captcha_unavailable`: a challenge that cannot be checked was not passed. Sign-in through identity providers never asks for one. For Turnstile, the sign-in page loads the widget from `challenges.cloudflare.com`, which browsers must be able to reach.
 
-With `always`, a command-line client that starts a [device sign-in](../using/cli.md#sign-in) (`POST /v1/auth/device`) is asked for one too, bound to the action `device`. `idk login` cannot answer it: its users sign in with an API token they made (`idk login --token`).
+With `always`, a command-line client that starts a [device sign-in](../using/cli.md#sign-in) (`POST /v1/auth/device`) is asked for one too, bound to the action `device`. `idkctl login` cannot answer it: its users sign in with an API token they made (`idkctl login --token`).
 
 ## Headers
 

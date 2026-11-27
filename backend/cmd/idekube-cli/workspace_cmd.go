@@ -47,7 +47,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk ws ls")
+		fs := newFlagSet(env, "idkctl ws ls")
 		phase := fs.String("phase", "", "Filter by phase (running, stopped, starting, failed)")
 		query := fs.String("search", "", "Search query")
 		all := fs.Bool("all", false, "List across all teams (requires workspace:read)")
@@ -114,7 +114,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "create", "new":
-		fs := newFlagSet(env, "idk ws create")
+		fs := newFlagSet(env, "idkctl ws create")
 		tplRef := fs.String("template", "", "Template UUID or name (required)")
 		desc := fs.String("description", "", "Description")
 		cpu := fs.Int64("cpu", 0, "CPU in millicores")
@@ -135,7 +135,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 || *tplRef == "" {
-			return errors.New("usage: idk ws create --template <template> [flags] <name>")
+			return errors.New("usage: idkctl ws create --template <template> [flags] <name>")
 		}
 		tpl, err := c.ResolveTemplate(ctx, *tplRef, defaultTeam)
 		if err != nil {
@@ -212,7 +212,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "edit", "update":
-		fs := newFlagSet(env, "idk ws edit")
+		fs := newFlagSet(env, "idkctl ws edit")
 		name := fs.String("name", "", "New name")
 		desc := fs.String("description", "", "New description")
 		cpu := fs.Int64("cpu", 0, "CPU in millicores")
@@ -262,14 +262,14 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "start", "stop":
-		fs := newFlagSet(env, "idk ws "+sub)
+		fs := newFlagSet(env, "idkctl ws "+sub)
 		wait := fs.Bool("wait", false, "Wait for convergence")
 		timeout := fs.Duration("timeout", 5*time.Minute, "Wait timeout")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf("usage: idk ws %s [--wait] <workspace...>", sub)
+			return fmt.Errorf("usage: idkctl ws %s [--wait] <workspace...>", sub)
 		}
 		for _, ref := range fs.Args() {
 			ws, err := c.ResolveWorkspace(ctx, ref, defaultTeam)
@@ -305,7 +305,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		return nil
 
 	case "restart":
-		fs := newFlagSet(env, "idk ws restart")
+		fs := newFlagSet(env, "idkctl ws restart")
 		timeout := fs.Duration("timeout", 5*time.Minute, "Restart timeout")
 		if err := fs.Parse(args); err != nil {
 			return err
@@ -340,7 +340,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk ws rm <workspace...>")
+			return errors.New("usage: idkctl ws rm <workspace...>")
 		}
 		for _, ref := range args {
 			ws, err := c.ResolveWorkspace(ctx, ref, defaultTeam)
@@ -359,7 +359,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		return nil
 
 	case "wait":
-		fs := newFlagSet(env, "idk ws wait")
+		fs := newFlagSet(env, "idkctl ws wait")
 		phase := fs.String("phase", "running", "Target phase")
 		timeout := fs.Duration("timeout", 5*time.Minute, "Timeout")
 		if err := fs.Parse(args); err != nil {
@@ -384,7 +384,7 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "open":
-		fs := newFlagSet(env, "idk ws open")
+		fs := newFlagSet(env, "idkctl ws open")
 		targetPath := fs.String("path", "/", "Path inside the workspace to open")
 		noBrowser := fs.Bool("no-browser", false, "Print signed URL without launching browser")
 		if err := fs.Parse(args); err != nil {

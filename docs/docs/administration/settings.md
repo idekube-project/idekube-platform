@@ -128,7 +128,7 @@ How people reach running workspaces. See [Workspace access](../architecture/work
 
 ### `mcp`
 
-The **MCP server** section: what [AI agents](../using/mcp.md) are offered at `/v1/mcp`. An agent is never offered more than its token and its permissions allow. These fields do not reach `idk mcp serve`, which runs on the person's own machine.
+The **MCP server** section: what [AI agents](../using/mcp.md) are offered at `/v1/mcp`. An agent is never offered more than its token and its permissions allow. These fields do not reach `idkctl mcp serve`, which runs on the person's own machine.
 
 | Field | Default | Meaning |
 |---|---|---|

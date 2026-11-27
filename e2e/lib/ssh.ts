@@ -1,5 +1,5 @@
 // SSH into workspaces as people do: through the WebSocket tunnel of their
-// SSH endpoint, carried by idk, with keys ssh-keygen made.
+// SSH endpoint, carried by idkctl, with keys ssh-keygen made.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,8 +9,8 @@ import type { Json } from './fixtures'
 
 export type Key = { path: string; public: string }
 
-// idk is the command line `make e2e` builds.
-const idk = process.env.IDK ?? fileURLToPath(new URL('../../bin/idk', import.meta.url))
+// idkctl is the command line `make e2e` builds.
+const idkctl = process.env.IDKCTL ?? fileURLToPath(new URL('../../bin/idkctl', import.meta.url))
 
 const keyDirs: string[] = []
 process.on('exit', () => {
@@ -39,7 +39,7 @@ export function ssh(workspace: Json, key: Key, command: string, user = 'idekube'
     [
       ...['-i', key.path, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null'],
       ...['-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR'],
-      ...['-o', `ProxyCommand="${idk}" ssh --stdio ${tunnel(workspace)}`],
+      ...['-o', `ProxyCommand="${idkctl}" ssh --stdio ${tunnel(workspace)}`],
       `${user}@idekube-${workspace.id}`,
       command,
     ],

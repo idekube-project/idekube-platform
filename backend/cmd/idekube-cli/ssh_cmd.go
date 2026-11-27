@@ -68,7 +68,7 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 			break
 		}
 	}
-	fs := newFlagSet(env, "idk ssh")
+	fs := newFlagSet(env, "idkctl ssh")
 	stdio := fs.Bool("stdio", false, "Bridge stdin/stdout to the workspace's SSH tunnel (ProxyCommand mode); takes a workspace or the tunnel's wss:// address")
 	user := fs.String("user", "idekube", "SSH username inside the workspace")
 	identity := fs.String("identity", "", "Path to SSH private key")
@@ -79,7 +79,7 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	pos := fs.Args()
 	if len(pos) == 0 {
-		return errors.New("usage: idk ssh [--stdio] [--user idekube] <workspace> [-- command...]\n       idk ssh --stdio wss://<id>.<workspace domain>/ssh/")
+		return errors.New("usage: idkctl ssh [--stdio] [--user idekube] <workspace> [-- command...]\n       idkctl ssh --stdio wss://<id>.<workspace domain>/ssh/")
 	}
 	if len(remoteCmd) == 0 && len(pos) > 1 {
 		remoteCmd = pos[1:]
@@ -87,9 +87,9 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 
 	if isTunnelAddress(pos[0]) {
 		if !*stdio {
-			return fmt.Errorf("a tunnel address is for a ProxyCommand: idk ssh --stdio %s", pos[0])
+			return fmt.Errorf("a tunnel address is for a ProxyCommand: idkctl ssh --stdio %s", pos[0])
 		}
-		conn, err := client.DialTunnel(ctx, nil, pos[0], http.Header{"User-Agent": {"idk/" + config.Version}})
+		conn, err := client.DialTunnel(ctx, nil, pos[0], http.Header{"User-Agent": {"idkctl/" + config.Version}})
 		if err != nil {
 			return err
 		}
@@ -207,7 +207,7 @@ func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client
 }
 
 func cmdConfigSSH(ctx context.Context, env *cliEnv, args []string) error {
-	fs := newFlagSet(env, "idk config-ssh")
+	fs := newFlagSet(env, "idkctl config-ssh")
 	user := fs.String("user", "idekube", "Default SSH user for workspaces")
 	sshConfigFile := fs.String("file", "", "SSH config file path (default ~/.ssh/config)")
 	remove := fs.Bool("remove", false, "Remove IDEKube managed entries from SSH config")
@@ -249,7 +249,7 @@ func cmdConfigSSH(ctx context.Context, env *cliEnv, args []string) error {
 
 	selfExe, err := os.Executable()
 	if err != nil {
-		selfExe = "idk"
+		selfExe = "idkctl"
 	}
 	baseProxy := proxyCommandPrefix(selfExe, env, env.configExplicit)
 
@@ -376,7 +376,7 @@ func dialWorkspaceSSHClient(ctx context.Context, c *client.Client, wsID, sshUser
 		if agentCloser != nil {
 			_ = agentCloser.Close()
 		}
-		return nil, nil, fmt.Errorf("SSH handshake with workspace %s failed (ensure your public key is added via 'idk ssh-key add'): %w", wsID, err)
+		return nil, nil, fmt.Errorf("SSH handshake with workspace %s failed (ensure your public key is added via 'idkctl ssh-key add'): %w", wsID, err)
 	}
 	return ssh.NewClient(sshConn, chans, reqs), agentCloser, nil
 }
@@ -411,7 +411,7 @@ func parseForwardSpec(bindAddr, raw string) (forwardSpec, error) {
 }
 
 func cmdPortForward(ctx context.Context, env *cliEnv, args []string) error {
-	fs := newFlagSet(env, "idk port-forward")
+	fs := newFlagSet(env, "idkctl port-forward")
 	bind := fs.String("address", "127.0.0.1", "Local listen address")
 	user := fs.String("user", "idekube", "SSH username")
 	identity := fs.String("identity", "", "SSH private key path")
@@ -420,7 +420,7 @@ func cmdPortForward(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 	}
 	if fs.NArg() < 2 {
-		return errors.New("usage: idk port-forward <workspace> <local_port>:<remote_port> [more_ports]")
+		return errors.New("usage: idkctl port-forward <workspace> <local_port>:<remote_port> [more_ports]")
 	}
 	c, defaultTeam, err := env.apiClient(true)
 	if err != nil {

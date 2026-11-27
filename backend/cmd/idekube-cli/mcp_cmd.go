@@ -16,11 +16,11 @@ func cmdMCP(ctx context.Context, env *cliEnv, args []string) error {
 		case "serve":
 			args = args[1:]
 		case "help", "-h", "--help":
-			_, err := fmt.Fprintln(env.stdout, "Usage: idk mcp [serve] [--workspace <name>] [--read-only] [--no-exec] [--ssh-user <user>] [--identity <path>]")
+			_, err := fmt.Fprintln(env.stdout, "Usage: idkctl mcp [serve] [--workspace <name>] [--read-only] [--no-exec] [--ssh-user <user>] [--identity <path>]")
 			return err
 		}
 	}
-	fs := newFlagSet(env, "idk mcp serve")
+	fs := newFlagSet(env, "idkctl mcp serve")
 	workspace := fs.String("workspace", "", "Default workspace name or ID")
 	readOnly := fs.Bool("read-only", false, "Expose only read-only tools")
 	noExec := fs.Bool("no-exec", false, "Disable local SSH workspace_exec tool")

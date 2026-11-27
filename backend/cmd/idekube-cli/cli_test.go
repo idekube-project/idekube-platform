@@ -155,7 +155,7 @@ func TestCLILoginWhoamiWorkspacesAndConfigSSH(t *testing.T) {
 func TestSSHInvocationForwardsTokenViaEnvAndPortForwardStopsWithActiveConn(t *testing.T) {
 	t.Parallel()
 	env := &cliEnv{
-		configPath:     "/tmp/custom-idk.json",
+		configPath:     "/tmp/custom-idkctl.json",
 		configExplicit: true,
 		urlFlag:        "https://idekube.example.org",
 		tokenFlag:      "idk_explicit_secret",
@@ -164,7 +164,7 @@ func TestSSHInvocationForwardsTokenViaEnvAndPortForwardStopsWithActiveConn(t *te
 	}
 	c := client.New("https://idekube.example.org", "idk_explicit_secret")
 	ws := client.Workspace{ID: "ws123", Name: "devbox"}
-	sshArgs, extraEnv := buildSSHInvocation("/usr/local/bin/idk", env, c, ws, "idekube", "", nil)
+	sshArgs, extraEnv := buildSSHInvocation("/usr/local/bin/idkctl", env, c, ws, "idekube", "", nil)
 	joinedArgs := strings.Join(sshArgs, " ")
 	if strings.Contains(joinedArgs, "idk_explicit_secret") {
 		t.Fatalf("ProxyCommand leaked secret token in argv: %s", joinedArgs)
@@ -276,14 +276,14 @@ func TestSSHStdioTunnelsAnAddressWithoutSigningIn(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("idk ssh --stdio %s: %v", address, err)
+			t.Fatalf("idkctl ssh --stdio %s: %v", address, err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("idk ssh --stdio did not end with its stdin")
+		t.Fatal("idkctl ssh --stdio did not end with its stdin")
 	}
 
 	err := run(t.Context(), []string{"--config", noConfig, "ssh", address}, strings.NewReader(""), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "--stdio") {
-		t.Fatalf("idk ssh %s without --stdio: %v", address, err)
+		t.Fatalf("idkctl ssh %s without --stdio: %v", address, err)
 	}
 }

@@ -28,9 +28,9 @@ backend/
   cmd/idekube/          the API server; lists the modules compiled in
   cmd/idekube-agent/    the agent of a worker
   cmd/idekube-sidecar/  what runs next to every workspace
-  cmd/idekube-cli/      idk, the command-line client
-  client/               the Go client of the API and of the sidecar, which idk and the MCP server use
-  mcp/                  the MCP server, served at /v1/mcp and by idk mcp serve
+  cmd/idekube-cli/      idkctl, the command-line client
+  client/               the Go client of the API and of the sidecar, which idkctl and the MCP server use
+  mcp/                  the MCP server, served at /v1/mcp and by idkctl mcp serve
   app/                  assembles the modules into the server and runs it
   core/                 what modules build on: api, db, bus (Valkey), settings, authz,
                         reconcile, jobs, work, events, notice, ownership, security, ...

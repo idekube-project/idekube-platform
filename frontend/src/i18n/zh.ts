@@ -451,7 +451,7 @@ export default {
     noDomain: '暂时无法打开工作空间：需要管理员先在系统设置中配置工作空间域名。',
     shm: '共享内存',
     sshHint:
-      'SSH 与 VS Code Remote-SSH：安装 idk 命令行，将以下内容加入 ~/.ssh/config，然后按主机名连接。',
+      'SSH 与 VS Code Remote-SSH：安装 idkctl 命令行，将以下内容加入 ~/.ssh/config，然后按主机名连接。',
     emptyTitle: '还没有工作空间',
     emptyBody: '工作空间是你在浏览器里的专属开发环境。',
     tier: '设备档位',

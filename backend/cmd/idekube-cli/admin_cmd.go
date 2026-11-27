@@ -17,7 +17,7 @@ import (
 
 func cmdAdmin(ctx context.Context, env *cliEnv, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: idk admin <worker|user|role|permissions|settings|plugin|job|backup|audit|usage>")
+		return errors.New("usage: idkctl admin <worker|user|role|permissions|settings|plugin|job|backup|audit|usage>")
 	}
 	c, _, err := env.apiClient(true)
 	if err != nil {
@@ -89,7 +89,7 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		})
 	case "get":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin worker get <worker>")
+			return errors.New("usage: idkctl admin worker get <worker>")
 		}
 		wk, err := c.ResolveWorker(ctx, args[0])
 		if err != nil {
@@ -98,7 +98,7 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		return env.render(wk, nil)
 	case "create", "enroll":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin worker create <name> [title]")
+			return errors.New("usage: idkctl admin worker create <name> [title]")
 		}
 		title := ""
 		if len(args) > 1 {
@@ -113,7 +113,7 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		})
 	case "cordon", "uncordon", "maintenance":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk admin worker %s <worker>", sub)
+			return fmt.Errorf("usage: idkctl admin worker %s <worker>", sub)
 		}
 		wk, err := c.ResolveWorker(ctx, args[0])
 		if err != nil {
@@ -128,7 +128,7 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		return err
 	case "resume":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin worker resume <worker>")
+			return errors.New("usage: idkctl admin worker resume <worker>")
 		}
 		wk, err := c.ResolveWorker(ctx, args[0])
 		if err != nil {
@@ -141,14 +141,14 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		_, err = fmt.Fprintf(env.stdout, "%s: %s\n", updated.Name, updated.State)
 		return err
 	case "logs":
-		fs := newFlagSet(env, "idk admin worker logs")
+		fs := newFlagSet(env, "idkctl admin worker logs")
 		limit := fs.Int("limit", 100, "Max log entries")
 		instance := fs.String("instance", "", "Agent instance filter")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk admin worker logs <worker>")
+			return errors.New("usage: idkctl admin worker logs <worker>")
 		}
 		wk, err := c.ResolveWorker(ctx, fs.Arg(0))
 		if err != nil {
@@ -165,13 +165,13 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 			}
 		})
 	case "rotate-token":
-		fs := newFlagSet(env, "idk admin worker rotate-token")
+		fs := newFlagSet(env, "idkctl admin worker rotate-token")
 		revoke := fs.Bool("revoke", false, "Disconnect current agents immediately")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk admin worker rotate-token [--revoke] <worker>")
+			return errors.New("usage: idkctl admin worker rotate-token [--revoke] <worker>")
 		}
 		wk, err := c.ResolveWorker(ctx, fs.Arg(0))
 		if err != nil {
@@ -211,7 +211,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk admin user ls")
+		fs := newFlagSet(env, "idkctl admin user ls")
 		query := fs.String("search", "", "Search query")
 		role := fs.String("role", "", "Filter by role")
 		status := fs.String("status", "", "Filter by status")
@@ -231,7 +231,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		})
 	case "get":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin user get <username-or-id>")
+			return errors.New("usage: idkctl admin user get <username-or-id>")
 		}
 		u, err := resolveUser(args[0])
 		if err != nil {
@@ -239,7 +239,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		}
 		return env.render(u, nil)
 	case "create":
-		fs := newFlagSet(env, "idk admin user create")
+		fs := newFlagSet(env, "idkctl admin user create")
 		password := fs.String("password", "", "Initial password")
 		email := fs.String("email", "", "Email address")
 		display := fs.String("display-name", "", "Display name")
@@ -248,7 +248,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk admin user create [--password ...] <username>")
+			return errors.New("usage: idkctl admin user create [--password ...] <username>")
 		}
 		in := client.UserCreate{Username: fs.Arg(0), DisplayName: *display}
 		if *password != "" {
@@ -268,7 +268,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		return err
 	case "enable", "disable":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk admin user %s <username-or-id>", sub)
+			return fmt.Errorf("usage: idkctl admin user %s <username-or-id>", sub)
 		}
 		u, err := resolveUser(args[0])
 		if err != nil {
@@ -286,7 +286,7 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		return err
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin user rm <username-or-id>")
+			return errors.New("usage: idkctl admin user rm <username-or-id>")
 		}
 		u, err := resolveUser(args[0])
 		if err != nil {
@@ -318,7 +318,7 @@ func adminSettings(ctx context.Context, env *cliEnv, c *client.Client, args []st
 		})
 	case "get":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin settings get <section>")
+			return errors.New("usage: idkctl admin settings get <section>")
 		}
 		sections, err := c.ListSettings(ctx)
 		if err != nil {
@@ -332,7 +332,7 @@ func adminSettings(ctx context.Context, env *cliEnv, c *client.Client, args []st
 		return fmt.Errorf("settings section %q not found", args[0])
 	case "set":
 		if len(args) < 2 {
-			return errors.New("usage: idk admin settings set <section> <json-patch-or-key=jsonValue...>")
+			return errors.New("usage: idkctl admin settings set <section> <json-patch-or-key=jsonValue...>")
 		}
 		patch := map[string]any{}
 		if len(args) == 2 && strings.HasPrefix(strings.TrimSpace(args[1]), "{") {
@@ -383,7 +383,7 @@ func adminPlugin(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		})
 	case "enable", "disable":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk admin plugin %s <name>", sub)
+			return fmt.Errorf("usage: idkctl admin plugin %s <name>", sub)
 		}
 		p, err := c.SetPluginEnabled(ctx, args[0], sub == "enable")
 		if err != nil {
@@ -404,7 +404,7 @@ func adminJob(ctx context.Context, env *cliEnv, c *client.Client, args []string)
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk admin job ls")
+		fs := newFlagSet(env, "idkctl admin job ls")
 		status := fs.String("status", "", "Status filter")
 		kind := fs.String("kind", "", "Job kind filter")
 		if err := fs.Parse(args); err != nil {
@@ -423,7 +423,7 @@ func adminJob(ctx context.Context, env *cliEnv, c *client.Client, args []string)
 		})
 	case "get":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin job get <id>")
+			return errors.New("usage: idkctl admin job get <id>")
 		}
 		id, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil {
@@ -452,7 +452,7 @@ func adminJob(ctx context.Context, env *cliEnv, c *client.Client, args []string)
 		})
 	case "run":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin job run <kind>")
+			return errors.New("usage: idkctl admin job run <kind>")
 		}
 		job, err := c.RunJobKind(ctx, args[0])
 		if err != nil {
@@ -462,7 +462,7 @@ func adminJob(ctx context.Context, env *cliEnv, c *client.Client, args []string)
 		return err
 	case "retry", "cancel":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk admin job %s <id>", sub)
+			return fmt.Errorf("usage: idkctl admin job %s <id>", sub)
 		}
 		id, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil {
@@ -512,7 +512,7 @@ func adminBackup(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 		return err
 	case "download":
 		if len(args) == 0 {
-			return errors.New("usage: idk admin backup download <backup-id>")
+			return errors.New("usage: idkctl admin backup download <backup-id>")
 		}
 		id, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil {
@@ -535,7 +535,7 @@ func adminAudit(ctx context.Context, env *cliEnv, c *client.Client, args []strin
 		sub = args[0]
 		args = args[1:]
 	}
-	fs := newFlagSet(env, "idk admin audit "+sub)
+	fs := newFlagSet(env, "idkctl admin audit "+sub)
 	action := fs.String("action", "", "Filter by audit action")
 	query := fs.String("search", "", "Search actor or target")
 	limit := fs.Int("limit", 100, "Max entries")
@@ -626,14 +626,14 @@ func cmdCompletion(env *cliEnv, args []string) error {
 	const cmds = "login logout whoami context token ssh-key ws ssh config-ssh port-forward ls cp mkdir rm-file tasks var vol cluster template team admin mcp completion version"
 	switch shell {
 	case "bash":
-		_, err := fmt.Fprintf(env.stdout, "complete -W %q idk\n", cmds)
+		_, err := fmt.Fprintf(env.stdout, "complete -W %q idkctl\n", cmds)
 		return err
 	case "zsh":
-		_, err := fmt.Fprintf(env.stdout, "#compdef idk\n_idk() { local -a commands=(%s); _describe 'command' commands; }\ncompdef _idk idk\n", cmds)
+		_, err := fmt.Fprintf(env.stdout, "#compdef idkctl\n_idkctl() { local -a commands=(%s); _describe 'command' commands; }\ncompdef _idkctl idkctl\n", cmds)
 		return err
 	case "fish":
 		for c := range strings.SplitSeq(cmds, " ") {
-			_, _ = fmt.Fprintf(env.stdout, "complete -c idk -f -n '__fish_use_subcommand' -a %s\n", c)
+			_, _ = fmt.Fprintf(env.stdout, "complete -c idkctl -f -n '__fish_use_subcommand' -a %s\n", c)
 		}
 		return nil
 	default:

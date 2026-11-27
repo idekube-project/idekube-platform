@@ -56,7 +56,7 @@ func openBrowser(ctx context.Context, targetURL string) error {
 }
 
 func cmdLogin(ctx context.Context, env *cliEnv, args []string) error {
-	fs := newFlagSet(env, "idk login")
+	fs := newFlagSet(env, "idkctl login")
 	token := fs.String("token", "", "Authenticate directly with an existing idk_ API token")
 	name := fs.String("name", "", "Name for the newly issued API token")
 	scopesRaw := fs.String("scopes", "", "Comma-separated token scopes (empty requests full access)")
@@ -85,7 +85,7 @@ func cmdLogin(ctx context.Context, env *cliEnv, args []string) error {
 		host, _ := os.Hostname()
 		tokenName := strings.TrimSpace(*name)
 		if tokenName == "" {
-			tokenName = "idk (" + cmp.Or(host, runtime.GOOS) + ")"
+			tokenName = "idkctl (" + cmp.Or(host, runtime.GOOS) + ")"
 		}
 		var scopes []string
 		if strings.TrimSpace(*scopesRaw) != "" {
@@ -265,7 +265,7 @@ func cmdContext(env *cliEnv, args []string) error {
 		})
 	case "use":
 		if len(args) == 0 {
-			return errors.New("usage: idk context use <name>")
+			return errors.New("usage: idkctl context use <name>")
 		}
 		if _, ok := cfg.Contexts[args[0]]; !ok {
 			return fmt.Errorf("context %q does not exist", args[0])
@@ -278,7 +278,7 @@ func cmdContext(env *cliEnv, args []string) error {
 		return err
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk context rm <name>")
+			return errors.New("usage: idkctl context rm <name>")
 		}
 		return cmdLogout(env, args[:1])
 	default:
@@ -324,7 +324,7 @@ func cmdToken(ctx context.Context, env *cliEnv, args []string) error {
 		})
 	case "rm", "delete", "revoke":
 		if len(args) == 0 {
-			return errors.New("usage: idk token rm <token_id>")
+			return errors.New("usage: idkctl token rm <token_id>")
 		}
 		id, err := uuid.Parse(args[0])
 		if err != nil {
@@ -359,13 +359,13 @@ func cmdSSHKey(ctx context.Context, env *cliEnv, args []string) error {
 			}
 		})
 	case "add":
-		fs := newFlagSet(env, "idk ssh-key add")
+		fs := newFlagSet(env, "idkctl ssh-key add")
 		name := fs.String("name", "", "Key label")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk ssh-key add [--name label] <path-to-pubkey-or-key-line>")
+			return errors.New("usage: idkctl ssh-key add [--name label] <path-to-pubkey-or-key-line>")
 		}
 		content := fs.Arg(0)
 		if raw, err := os.ReadFile(content); err == nil {
@@ -379,7 +379,7 @@ func cmdSSHKey(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk ssh-key rm <key_id>")
+			return errors.New("usage: idkctl ssh-key rm <key_id>")
 		}
 		id, err := uuid.Parse(args[0])
 		if err != nil {

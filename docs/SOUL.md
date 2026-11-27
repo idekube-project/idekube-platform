@@ -35,7 +35,7 @@ they differ, they win.
 One of:
 
 - a **range** of commits (`A..B`), or commits named by hash;
-- a **feature** or an area ("the idk CLI", "volume sharing");
+- a **feature** or an area ("the idkctl CLI", "volume sharing");
 - a **page** to bring up to date;
 - nothing: then the range starts at the commit `docs/.keeper` names, where
   the last run ended, and ends at `HEAD`. Without that file, ask for a range.

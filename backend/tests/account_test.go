@@ -272,7 +272,7 @@ func TestAuth_DeviceFlow(t *testing.T) {
 	alice := e.alice()
 
 	started := e.POST("/v1/auth/device", nil, map[string]any{
-		"name":   "idk on laptop",
+		"name":   "idkctl on laptop",
 		"scopes": []string{"workspaces:read"},
 	})
 	expect(t, started.status, http.StatusOK, started.body)
@@ -290,7 +290,7 @@ func TestAuth_DeviceFlow(t *testing.T) {
 	compact := strings.ToLower(strings.ReplaceAll(userCode, "-", ""))
 	prompt := e.GET("/v1/auth/device/"+compact, alice)
 	expect(t, prompt.status, http.StatusOK, prompt.body)
-	expect(t, prompt.get("name").(string), "idk on laptop")
+	expect(t, prompt.get("name").(string), "idkctl on laptop")
 
 	e.confirm(alice, "alice-password")
 	approved := e.POST("/v1/auth/device/"+compact+"/approve", alice, map[string]any{})

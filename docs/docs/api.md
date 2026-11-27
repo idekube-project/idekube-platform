@@ -54,7 +54,7 @@ curl -sS "$BASE/v1/workspaces" -H "Authorization: Bearer $IDEKUBE_TOKEN"
 
 An API token starts with `idk_` and lasts until it expires or is deleted. `POST /v1/users/me/tokens` makes one, from a session that [confirmed who it is](using/account.md#confirming-it-is-you); its `scopes` are those of [API tokens](using/account.md#api-tokens) and permissions the caller holds, and none, the default, is full access. A request beyond them is refused with `403` and `insufficient_scope`. `GET /v1/users/me` returns the token's `token_scopes`.
 
-A command-line client signs in without handling a password through the **device authorization flow** (RFC 8628), as [`idk login`](using/cli.md#sign-in) does:
+A command-line client signs in without handling a password through the **device authorization flow** (RFC 8628), as [`idkctl login`](using/cli.md#sign-in) does:
 
 1. `POST /v1/auth/device` with `{"name": "…"}`, the name of the token to make, and optionally `scopes` and `expires_in_days`, returns a `device_code`, a `user_code` of eight characters such as `ABCD-EFGH`, and `verification_uri_complete`, the platform's `/device?code=…` page. Both codes last `expires_in` seconds, 600.
 2. The person opens that page, signed in, and authorizes it after confirming who they are, or denies it.
@@ -128,4 +128,4 @@ Creating, starting, stopping or deleting a workspace or volume returns as soon a
 
 ## Clients
 
-The [`idk` command line](using/cli.md) and the [MCP server](using/mcp.md) for AI agents act through this API. Both are built on the Go package [`github.com/idekube-project/idekube-platform/backend/client`](https://github.com/idekube-project/idekube-platform/tree/main/backend/client), which other Go programs may import as well.
+The [`idkctl` command line](using/cli.md) and the [MCP server](using/mcp.md) for AI agents act through this API. Both are built on the Go package [`github.com/idekube-project/idekube-platform/backend/client`](https://github.com/idekube-project/idekube-platform/tree/main/backend/client), which other Go programs may import as well.

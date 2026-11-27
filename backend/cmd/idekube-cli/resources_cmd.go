@@ -26,7 +26,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk vol ls")
+		fs := newFlagSet(env, "idkctl vol ls")
 		query := fs.String("search", "", "Search query")
 		all := fs.Bool("all", false, "All teams")
 		if err := fs.Parse(args); err != nil {
@@ -63,7 +63,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "get", "inspect":
 		if len(args) == 0 {
-			return errors.New("usage: idk vol get <volume>")
+			return errors.New("usage: idkctl vol get <volume>")
 		}
 		vol, err := c.ResolveVolume(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -75,7 +75,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "create", "new":
-		fs := newFlagSet(env, "idk vol create")
+		fs := newFlagSet(env, "idkctl vol create")
 		size := fs.Int64("size", 1024, "Size in MiB")
 		class := fs.String("class", "", "Storage class")
 		shared := fs.Bool("shared", false, "Allow multiple simultaneous workspace mounts (RWX)")
@@ -84,7 +84,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk vol create [--size 1024] [--shared] <name>")
+			return errors.New("usage: idkctl vol create [--size 1024] [--shared] <name>")
 		}
 		in := client.VolumeCreate{Name: fs.Arg(0), SizeMB: *size, Class: *class, Shared: *shared}
 		if defaultTeam != "" {
@@ -115,7 +115,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "resize":
 		if len(args) != 2 {
-			return errors.New("usage: idk vol resize <volume> <new-size-mb>")
+			return errors.New("usage: idkctl vol resize <volume> <new-size-mb>")
 		}
 		size, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil {
@@ -133,13 +133,13 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 
 	case "clone":
-		fs := newFlagSet(env, "idk vol clone")
+		fs := newFlagSet(env, "idkctl vol clone")
 		size := fs.Int64("size", 0, "Size in MiB (defaults to source size)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() != 2 {
-			return errors.New("usage: idk vol clone <source-volume> <new-name>")
+			return errors.New("usage: idkctl vol clone <source-volume> <new-name>")
 		}
 		src, err := c.ResolveVolume(ctx, fs.Arg(0), defaultTeam)
 		if err != nil {
@@ -158,7 +158,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "archive", "restore":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk vol %s <volume>", sub)
+			return fmt.Errorf("usage: idkctl vol %s <volume>", sub)
 		}
 		vol, err := c.ResolveVolume(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -176,13 +176,13 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 		return err
 
 	case "share":
-		fs := newFlagSet(env, "idk vol share")
+		fs := newFlagSet(env, "idkctl vol share")
 		access := fs.String("access", "ro", "Share mode: ro or rw")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() != 2 {
-			return errors.New("usage: idk vol share [--access ro|rw] <volume> <target-team>")
+			return errors.New("usage: idkctl vol share [--access ro|rw] <volume> <target-team>")
 		}
 		vol, err := c.ResolveVolume(ctx, fs.Arg(0), defaultTeam)
 		if err != nil {
@@ -197,7 +197,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "unshare":
 		if len(args) != 2 {
-			return errors.New("usage: idk vol unshare <volume> <target-team>")
+			return errors.New("usage: idkctl vol unshare <volume> <target-team>")
 		}
 		vol, err := c.ResolveVolume(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -211,7 +211,7 @@ func cmdVolume(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk vol rm <volume...>")
+			return errors.New("usage: idkctl vol rm <volume...>")
 		}
 		for _, ref := range args {
 			vol, err := c.ResolveVolume(ctx, ref, defaultTeam)
@@ -242,7 +242,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk cluster ls")
+		fs := newFlagSet(env, "idkctl cluster ls")
 		query := fs.String("search", "", "Search query")
 		all := fs.Bool("all", false, "All teams")
 		if err := fs.Parse(args); err != nil {
@@ -273,7 +273,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "get", "inspect":
 		if len(args) == 0 {
-			return errors.New("usage: idk cluster get <cluster>")
+			return errors.New("usage: idkctl cluster get <cluster>")
 		}
 		cl, err := c.ResolveCluster(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -288,7 +288,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "create", "new":
-		fs := newFlagSet(env, "idk cluster create")
+		fs := newFlagSet(env, "idkctl cluster create")
 		tplRef := fs.String("template", "", "Template UUID or name (required)")
 		size := fs.Int64("size", 2, "Number of nodes (>= 2)")
 		cpu := fs.Int64("cpu", 0, "CPU per node (millicores)")
@@ -300,7 +300,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 || *tplRef == "" {
-			return errors.New("usage: idk cluster create --template <tpl> --size <N> <name>")
+			return errors.New("usage: idkctl cluster create --template <tpl> --size <N> <name>")
 		}
 		tpl, err := c.ResolveTemplate(ctx, *tplRef, defaultTeam)
 		if err != nil {
@@ -336,7 +336,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "scale":
 		if len(args) != 2 {
-			return errors.New("usage: idk cluster scale <cluster> <size>")
+			return errors.New("usage: idkctl cluster scale <cluster> <size>")
 		}
 		size, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil {
@@ -355,7 +355,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "start", "stop":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: idk cluster %s <cluster>", sub)
+			return fmt.Errorf("usage: idkctl cluster %s <cluster>", sub)
 		}
 		cl, err := c.ResolveCluster(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -374,7 +374,7 @@ func cmdCluster(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk cluster rm <cluster>")
+			return errors.New("usage: idkctl cluster rm <cluster>")
 		}
 		cl, err := c.ResolveCluster(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -408,7 +408,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk template ls")
+		fs := newFlagSet(env, "idkctl template ls")
 		query := fs.String("search", "", "Search query")
 		scope := fs.String("scope", "", "Filter scope (available, own, all)")
 		if err := fs.Parse(args); err != nil {
@@ -439,7 +439,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "get", "inspect":
 		if len(args) == 0 {
-			return errors.New("usage: idk template get <template>")
+			return errors.New("usage: idkctl template get <template>")
 		}
 		tpl, err := c.ResolveTemplate(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -449,7 +449,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "pull":
 		if len(args) == 0 {
-			return errors.New("usage: idk template pull <template> [output-file]")
+			return errors.New("usage: idkctl template pull <template> [output-file]")
 		}
 		tpl, err := c.ResolveTemplate(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -472,7 +472,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "check":
 		if len(args) == 0 {
-			return errors.New("usage: idk template check <file-or-->")
+			return errors.New("usage: idkctl template check <file-or-->")
 		}
 		src, err := readFileOrStdin(args[0])
 		if err != nil {
@@ -499,7 +499,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 		return nil
 
 	case "push":
-		fs := newFlagSet(env, "idk template push")
+		fs := newFlagSet(env, "idkctl template push")
 		templateRef := fs.String("template", "", "Existing template UUID or name to update draft (creates new when omitted)")
 		global := fs.Bool("global", false, "Create as a platform-wide template")
 		submit := fs.Bool("submit", false, "Submit the draft revision immediately")
@@ -507,7 +507,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk template push [--template existing] [--submit] <file-or-->")
+			return errors.New("usage: idkctl template push [--template existing] [--submit] <file-or-->")
 		}
 		src, err := readFileOrStdin(fs.Arg(0))
 		if err != nil {
@@ -548,7 +548,7 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "revisions":
 		if len(args) == 0 {
-			return errors.New("usage: idk template revisions <template>")
+			return errors.New("usage: idkctl template revisions <template>")
 		}
 		tpl, err := c.ResolveTemplate(ctx, args[0], defaultTeam)
 		if err != nil {
@@ -574,13 +574,13 @@ func cmdTemplate(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "submit", "approve", "reject":
-		fs := newFlagSet(env, "idk template "+sub)
+		fs := newFlagSet(env, "idkctl template "+sub)
 		note := fs.String("note", "", "Review note")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() != 2 {
-			return fmt.Errorf("usage: idk template %s <template> <revision-number>", sub)
+			return fmt.Errorf("usage: idkctl template %s <template> <revision-number>", sub)
 		}
 		tpl, err := c.ResolveTemplate(ctx, fs.Arg(0), defaultTeam)
 		if err != nil {
@@ -621,7 +621,7 @@ func cmdTeam(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	switch sub {
 	case "ls", "list":
-		fs := newFlagSet(env, "idk team ls")
+		fs := newFlagSet(env, "idkctl team ls")
 		all := fs.Bool("all", false, "All teams (requires team:read)")
 		query := fs.String("search", "", "Search query")
 		if err := fs.Parse(args); err != nil {
@@ -673,13 +673,13 @@ func cmdTeam(ctx context.Context, env *cliEnv, args []string) error {
 		})
 
 	case "create":
-		fs := newFlagSet(env, "idk team create")
+		fs := newFlagSet(env, "idkctl team create")
 		desc := fs.String("description", "", "Team description")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return errors.New("usage: idk team create [--description ...] <name>")
+			return errors.New("usage: idkctl team create [--description ...] <name>")
 		}
 		created, err := c.CreateTeam(ctx, fs.Arg(0), *desc)
 		if err != nil {
@@ -738,7 +738,7 @@ func cmdTeam(ctx context.Context, env *cliEnv, args []string) error {
 
 	case "rm", "delete":
 		if len(args) == 0 {
-			return errors.New("usage: idk team rm <team>")
+			return errors.New("usage: idkctl team rm <team>")
 		}
 		tid, err := c.ResolveTeam(ctx, args[0])
 		if err != nil {
