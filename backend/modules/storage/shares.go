@@ -174,10 +174,11 @@ func (v *Volumes) unmountFrom(ctx context.Context, tx *db.Tx, volume store.Volum
 
 func (v *Volumes) shareRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+	writeScope := api.Scoped("volumes:write", Manage)
 
 	share := op(http.MethodPut, "/v1/volumes/{volume_id}/shares/{team_id}", "share_volume")
 	share.Description = "Share a volume with its own team or another its sharer is in: read-only, read-write (for shared classes), or mount-by-clone."
-	api.Register(a, share, api.Authenticated,
+	api.Register(a, share, writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			SharePath
 			Body ShareIn
@@ -192,7 +193,7 @@ func (v *Volumes) shareRoutes(a *api.API) {
 
 	unshare := op(http.MethodDelete, "/v1/volumes/{volume_id}/shares/{team_id}", "unshare_volume")
 	unshare.Description = "Stop sharing a volume with a team; non-owner workspaces of that team that mount it directly no longer do."
-	api.Register(a, unshare, api.Authenticated,
+	api.Register(a, unshare, writeScope,
 		func(ctx context.Context, r *api.Request, in *SharePath) (*struct{}, error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
 			if err != nil {

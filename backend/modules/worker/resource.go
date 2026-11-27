@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,9 @@ type Resource struct {
 	// Nudge makes the rows of worker among ids due again, e.g. because their
 	// objects changed in the cluster.
 	Nudge func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) error
+	// NudgeAt schedules the rows of worker among ids due at a specific time,
+	// e.g. to stagger CA rollovers. Optional; callers fall back to Nudge.
+	NudgeAt func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string, at time.Time) error
 	// Diff compares what worker's cluster holds, by id, with the rows of
 	// worker.
 	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (Compared, error)

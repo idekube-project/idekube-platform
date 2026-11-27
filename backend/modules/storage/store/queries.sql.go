@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeArchiveTransfers = `-- name: ActiveArchiveTransfers :many
+SELECT transfer_id FROM volumes WHERE transfer_id = ANY($1::uuid[])
+`
+
+func (q *Queries) ActiveArchiveTransfers(ctx context.Context, transferIds []uuid.UUID) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, activeArchiveTransfers, transferIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*uuid.UUID
+	for rows.Next() {
+		var transfer_id *uuid.UUID
+		if err := rows.Scan(&transfer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, transfer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const archive = `-- name: Archive :one
 UPDATE volumes SET archive = 'out', transfer_id = $1, phase = 'archiving', generation = generation + 1,
     status_code = '', status_message = ''
@@ -446,17 +470,30 @@ func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) error 
 	return err
 }
 
-const deleteUnbound = `-- name: DeleteUnbound :execrows
+const deleteUnbound = `-- name: DeleteUnbound :many
 DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL
+RETURNING transfer_id
 `
 
 // A volume on no worker has nothing to remove from a cluster.
-func (q *Queries) DeleteUnbound(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteUnbound, id)
+func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteUnbound, id)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []*uuid.UUID
+	for rows.Next() {
+		var transfer_id *uuid.UUID
+		if err := rows.Scan(&transfer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, transfer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteVolume = `-- name: DeleteVolume :exec
@@ -485,10 +522,16 @@ const drainableOnWorker = `-- name: DrainableOnWorker :many
 SELECT id FROM volumes
 WHERE worker_id = $1 AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
 ORDER BY team_id, id
+LIMIT $2
 `
 
-func (q *Queries) DrainableOnWorker(ctx context.Context, workerID *uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, drainableOnWorker, workerID)
+type DrainableOnWorkerParams struct {
+	WorkerID *uuid.UUID
+	Lim      int32
+}
+
+func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, drainableOnWorker, arg.WorkerID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -719,6 +762,19 @@ func (q *Queries) IdleVolumes(ctx context.Context, arg IdleVolumesParams) ([]str
 		return nil, err
 	}
 	return items, nil
+}
+
+const inFlightArchivesOnWorker = `-- name: InFlightArchivesOnWorker :one
+SELECT count(*)::bigint FROM volumes
+WHERE worker_id = $1 AND deleted_at IS NULL
+  AND (archive = 'out' AND phase <> 'failed' OR archive = 'archived' AND phase <> 'archived')
+`
+
+func (q *Queries) InFlightArchivesOnWorker(ctx context.Context, workerID *uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, inFlightArchivesOnWorker, workerID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const inUse = `-- name: InUse :one
@@ -1058,13 +1114,29 @@ func (q *Queries) MarkUsed(ctx context.Context, workspaceIds []string) error {
 	return err
 }
 
-const markVolumeDeleted = `-- name: MarkVolumeDeleted :exec
+const markVolumeDeleted = `-- name: MarkVolumeDeleted :many
 UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1
+RETURNING transfer_id
 `
 
-func (q *Queries) MarkVolumeDeleted(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, markVolumeDeleted, id)
-	return err
+func (q *Queries) MarkVolumeDeleted(ctx context.Context, id string) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, markVolumeDeleted, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*uuid.UUID
+	for rows.Next() {
+		var transfer_id *uuid.UUID
+		if err := rows.Scan(&transfer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, transfer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const mountedBy = `-- name: MountedBy :many

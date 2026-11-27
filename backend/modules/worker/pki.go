@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
@@ -24,13 +27,39 @@ import (
 )
 
 const (
-	caValidity           = 10 * 365 * 24 * time.Hour
-	agentCertTTL         = 7 * 24 * time.Hour
-	agentCertRenewBefore = 24 * time.Hour
-	sidecarCertTTL       = 30 * 24 * time.Hour
+	caValidity             = 10 * 365 * 24 * time.Hour
+	agentCertTTL           = 7 * 24 * time.Hour
+	agentCertRenewBefore   = 24 * time.Hour
+	sidecarCertTTL         = 30 * 24 * time.Hour
+	sidecarCertRenewBefore = 7 * 24 * time.Hour
 	// Tolerate small clock skew between control plane and worker clusters.
 	certBackdate = 5 * time.Minute
+
+	caCacheTTL         = 5 * time.Minute
+	maxSidecarCerts    = 10000
+	caRotateBatchSize  = 25
+	caRotateBatchDelay = 5 * time.Second
 )
+
+type cachedCA struct {
+	cert      *x509.Certificate
+	key       any
+	caCert    string
+	prevCert  string
+	bundle    string
+	fetchedAt time.Time
+}
+
+type sidecarCacheKey struct {
+	worker    uuid.UUID
+	workspace string
+}
+
+type cachedSidecarCert struct {
+	tls      *workerv1.SidecarTLS
+	expires  time.Time
+	caBundle string
+}
 
 func randomSerial() (*big.Int, error) {
 	limit := new(big.Int).Lsh(big.NewInt(1), 127)
@@ -122,19 +151,23 @@ func certVerifiedByBundle(certPEM, caBundlePEM string, now time.Time) bool {
 	return err == nil
 }
 
-func mintLeaf(caCertPEM string, caKeyDER []byte, tmpl *x509.Certificate) (certPEM, keyPEM string, err error) {
+func parseCA(caCertPEM string, caKeyDER []byte) (*x509.Certificate, any, error) {
 	block, _ := pem.Decode([]byte(caCertPEM))
 	if block == nil {
-		return "", "", errors.New("decoding worker CA certificate PEM")
+		return nil, nil, errors.New("decoding worker CA certificate PEM")
 	}
 	caCert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "", "", fmt.Errorf("parsing worker CA certificate: %w", err)
+		return nil, nil, fmt.Errorf("parsing worker CA certificate: %w", err)
 	}
 	caKey, err := x509.ParsePKCS8PrivateKey(caKeyDER)
 	if err != nil {
-		return "", "", fmt.Errorf("parsing worker CA private key: %w", err)
+		return nil, nil, fmt.Errorf("parsing worker CA private key: %w", err)
 	}
+	return caCert, caKey, nil
+}
+
+func mintLeafWithCA(caCert *x509.Certificate, caKey any, tmpl *x509.Certificate) (certPEM, keyPEM string, err error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return "", "", fmt.Errorf("generating leaf key: %w", err)
@@ -157,6 +190,14 @@ func mintLeaf(caCertPEM string, caKeyDER []byte, tmpl *x509.Certificate) (certPE
 	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafKeyDER}))
 	return certPEM, keyPEM, nil
+}
+
+func mintLeaf(caCertPEM string, caKeyDER []byte, tmpl *x509.Certificate) (certPEM, keyPEM string, err error) {
+	caCert, caKey, err := parseCA(caCertPEM, caKeyDER)
+	if err != nil {
+		return "", "", err
+	}
+	return mintLeafWithCA(caCert, caKey, tmpl)
 }
 
 // mintAgentCert signs a short-lived client certificate for a worker agent.
@@ -185,30 +226,41 @@ func mintAgentCert(caCertPEM, prevCACertPEM string, caKeyDER []byte, workerID, i
 	}, expires, nil
 }
 
-// mintSidecarCert signs a server certificate bound to ws-<workspaceID>.idekube.internal.
-func mintSidecarCert(caCertPEM, prevCACertPEM string, caKeyDER []byte, workspaceID string, now time.Time) (*workerv1.SidecarTLS, error) {
+// mintSidecarCertWithCA signs a server certificate bound to ws-<workspaceID>.idekube.internal.
+func mintSidecarCertWithCA(caCert *x509.Certificate, caKey any, bundle, workspaceID string, now time.Time) (*workerv1.SidecarTLS, time.Time, error) {
 	if workspaceID == "" {
-		return nil, errors.New("workspace id is required to mint sidecar certificate")
+		return nil, time.Time{}, errors.New("workspace id is required to mint sidecar certificate")
 	}
 	name := worker.SidecarServerName(workspaceID)
-	certPEM, keyPEM, err := mintLeaf(caCertPEM, caKeyDER, &x509.Certificate{
+	expires := now.Add(sidecarCertTTL)
+	certPEM, keyPEM, err := mintLeafWithCA(caCert, caKey, &x509.Certificate{
 		Subject: pkix.Name{
 			CommonName:   name,
 			Organization: []string{"idekube"},
 		},
 		DNSNames:    []string{name},
 		NotBefore:   now.Add(-certBackdate),
-		NotAfter:    now.Add(sidecarCertTTL),
+		NotAfter:    expires,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	return &workerv1.SidecarTLS{
-		CaCert: caBundle(caCertPEM, prevCACertPEM),
+		CaCert: bundle,
 		Cert:   certPEM,
 		Key:    keyPEM,
-	}, nil
+	}, expires, nil
+}
+
+// mintSidecarCert signs a server certificate bound to ws-<workspaceID>.idekube.internal.
+func mintSidecarCert(caCertPEM, prevCACertPEM string, caKeyDER []byte, workspaceID string, now time.Time) (*workerv1.SidecarTLS, error) {
+	caCert, caKey, err := parseCA(caCertPEM, caKeyDER)
+	if err != nil {
+		return nil, err
+	}
+	tlsCfg, _, err := mintSidecarCertWithCA(caCert, caKey, caBundle(caCertPEM, prevCACertPEM), workspaceID, now)
+	return tlsCfg, err
 }
 
 // ensureCA returns the worker row with an active CA, lazily bootstrapping one
@@ -253,85 +305,256 @@ func (w *Workers) ensureCA(ctx context.Context, workerID uuid.UUID) (store.Worke
 	return row, err
 }
 
+// loadCA returns the parsed active CA of workerID from the short-TTL in-memory
+// cache, refreshing from PostgreSQL on miss or expiry.
+func (w *Workers) loadCA(ctx context.Context, workerID uuid.UUID, now time.Time) (cachedCA, error) {
+	w.pkiMu.Lock()
+	if c, ok := w.caCache[workerID]; ok && now.Sub(c.fetchedAt) < caCacheTTL {
+		w.pkiMu.Unlock()
+		return c, nil
+	}
+	w.pkiMu.Unlock()
+
+	row, err := w.ensureCA(ctx, workerID)
+	if err != nil {
+		return cachedCA{}, err
+	}
+	caKeyDER, err := w.d.Signer.Open(row.CaKey)
+	if err != nil {
+		return cachedCA{}, fmt.Errorf("opening worker CA key: %w", err)
+	}
+	cert, key, err := parseCA(row.CaCert, caKeyDER)
+	if err != nil {
+		return cachedCA{}, err
+	}
+	entry := cachedCA{
+		cert:      cert,
+		key:       key,
+		caCert:    row.CaCert,
+		prevCert:  row.PrevCaCert,
+		bundle:    caBundle(row.CaCert, row.PrevCaCert),
+		fetchedAt: now,
+	}
+	w.pkiMu.Lock()
+	if w.caCache == nil {
+		w.caCache = map[uuid.UUID]cachedCA{}
+	}
+	w.caCache[workerID] = entry
+	w.pkiMu.Unlock()
+	return entry, nil
+}
+
+// invalidatePKI clears cached CA and sidecar certificates for workerID, or for
+// all workers when workerID is uuid.Nil.
+func (w *Workers) invalidatePKI(workerID uuid.UUID) {
+	w.pkiMu.Lock()
+	defer w.pkiMu.Unlock()
+	if workerID == uuid.Nil {
+		clear(w.caCache)
+		clear(w.sidecarCache)
+		return
+	}
+	delete(w.caCache, workerID)
+	for k := range w.sidecarCache {
+		if k.worker == workerID {
+			delete(w.sidecarCache, k)
+		}
+	}
+}
+
+// ForgetSidecarTLS evicts a workspace's cached sidecar TLS certificate, e.g.
+// when the workspace stops or is deleted.
+func (w *Workers) ForgetSidecarTLS(workerID uuid.UUID, workspaceID string) {
+	w.pkiMu.Lock()
+	delete(w.sidecarCache, sidecarCacheKey{worker: workerID, workspace: workspaceID})
+	w.pkiMu.Unlock()
+}
+
+// staggerWorkspaceNudges schedules non-deleting workspaces on workerID in
+// bounded batches spaced by caRotateBatchDelay so CA rotation rolls out
+// smoothly instead of thundering-herding every pod at once.
+func (w *Workers) staggerWorkspaceNudges(ctx context.Context, q db.DBTX, workerID uuid.UUID, now time.Time) (int, error) {
+	r, ok := w.resource(worker.Workspace)
+	if !ok || r.Rows == nil || (r.NudgeAt == nil && r.Nudge == nil) {
+		return 0, nil
+	}
+	rows, err := r.Rows(ctx, q, workerID)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if !row.Deleting {
+			ids = append(ids, row.ID)
+		}
+	}
+	batchIdx := 0
+	for chunk := range slices.Chunk(ids, caRotateBatchSize) {
+		at := now.Add(time.Duration(batchIdx) * caRotateBatchDelay)
+		batchIdx++
+		if r.NudgeAt != nil {
+			if err := r.NudgeAt(ctx, q, workerID, chunk, at); err != nil {
+				return 0, err
+			}
+		} else if err := r.Nudge(ctx, q, workerID, chunk); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}
+
+// rotateCATx rotates workerID's CA inside tx, stages staggered workspace
+// rollover nudges, and schedules post-commit PKI cache invalidation and bus
+// notification.
+func (w *Workers) rotateCATx(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (name string, nudged int, err error) {
+	if w.d == nil || w.d.Signer == nil {
+		return "", 0, errors.New("worker PKI is not initialized")
+	}
+	q := store.New(tx)
+	locked, err := q.LockWorker(ctx, workerID)
+	if db.IsNotFound(err) {
+		return "", 0, apierr.NotFound("not_found", "worker not found")
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	now := time.Now()
+	certPEM, keyDER, err := generateCA(locked.Name, now)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := q.SetWorkerCA(ctx, store.SetWorkerCAParams{
+		ID:         workerID,
+		CaCert:     certPEM,
+		CaKey:      w.d.Signer.Seal(keyDER),
+		PrevCaCert: locked.CaCert,
+	}); err != nil {
+		return "", 0, err
+	}
+	nudged, err = w.staggerWorkspaceNudges(ctx, tx, workerID, now)
+	if err != nil {
+		return "", 0, err
+	}
+	tx.OnCommit(func(context.Context) { w.invalidatePKI(workerID) })
+	if w.d.Bus != nil {
+		tx.OnCommit(w.d.Bus.PublishAfter(topic))
+	}
+	return locked.Name, nudged, nil
+}
+
 // RotateCA replaces a worker's active CA while retaining the previous CA cert
 // in prev_ca_cert so existing sidecars and agents stay trusted during rollover,
-// and nudges workspaces on the worker to refresh their ws-<id>-tls Secrets.
+// and nudges workspaces on the worker in staggered batches to refresh their
+// ws-<id>-tls Secrets.
 func (w *Workers) RotateCA(ctx context.Context, workerID uuid.UUID) error {
 	if w.d == nil || w.d.Pool == nil || w.d.Signer == nil {
 		return errors.New("worker PKI is not initialized")
 	}
-	err := db.In(ctx, w.d.Pool, func(tx *db.Tx) error {
-		q := store.New(tx)
-		locked, err := q.LockWorker(ctx, workerID)
-		if err != nil {
-			return err
-		}
-		certPEM, keyDER, err := generateCA(locked.Name, time.Now())
-		if err != nil {
-			return err
-		}
-		_, err = q.SetWorkerCA(ctx, store.SetWorkerCAParams{
-			ID:         workerID,
-			CaCert:     certPEM,
-			CaKey:      w.d.Signer.Seal(keyDER),
-			PrevCaCert: locked.CaCert,
-		})
+	return db.In(ctx, w.d.Pool, func(tx *db.Tx) error {
+		_, _, err := w.rotateCATx(ctx, tx, workerID)
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	if r, ok := w.resource(worker.Workspace); ok && r.Rows != nil && r.Nudge != nil {
-		rows, err := r.Rows(ctx, w.d.Pool, workerID)
-		if err != nil {
-			return err
-		}
-		ids := make([]string, 0, len(rows))
-		for _, row := range rows {
-			if !row.Deleting {
-				ids = append(ids, row.ID)
-			}
-		}
-		if len(ids) > 0 {
-			if err := r.Nudge(ctx, w.d.Pool, workerID, ids); err != nil {
-				return err
-			}
-		}
-	}
-	if w.d.Bus != nil {
-		_ = w.d.Bus.Publish(ctx, topic)
-	}
-	return nil
 }
 
 // MintAgentTLS mints a short-lived client certificate and CA bundle for an
 // agent of workerID, lazily bootstrapping the worker's CA if needed.
 func (w *Workers) MintAgentTLS(ctx context.Context, workerID uuid.UUID, instance string) (*workerv1.SidecarAgentTLS, time.Time, string, error) {
-	row, err := w.ensureCA(ctx, workerID)
+	now := time.Now()
+	ca, err := w.loadCA(ctx, workerID, now)
 	if err != nil {
 		return nil, time.Time{}, "", err
 	}
-	caKeyDER, err := w.d.Signer.Open(row.CaKey)
-	if err != nil {
-		return nil, time.Time{}, "", fmt.Errorf("opening worker CA key: %w", err)
+	cn := "idekube-agent:" + workerID.String()
+	if instance != "" {
+		cn += ":" + instance
 	}
-	tlsCfg, expires, err := mintAgentCert(row.CaCert, row.PrevCaCert, caKeyDER, workerID.String(), instance, time.Now())
+	expires := now.Add(agentCertTTL)
+	certPEM, keyPEM, err := mintLeafWithCA(ca.cert, ca.key, &x509.Certificate{
+		Subject: pkix.Name{
+			CommonName:   cn,
+			Organization: []string{"idekube"},
+		},
+		NotBefore:   now.Add(-certBackdate),
+		NotAfter:    expires,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
 	if err != nil {
 		return nil, time.Time{}, "", err
 	}
-	return tlsCfg, expires, tlsCfg.CaCert, nil
+	return &workerv1.SidecarAgentTLS{
+		CaCert: ca.bundle,
+		Cert:   certPEM,
+		Key:    keyPEM,
+	}, expires, ca.bundle, nil
 }
 
-// MintSidecarTLS mints a per-workspace server certificate and CA bundle for a
-// workspace's sidecar on workerID, lazily bootstrapping the worker's CA if needed.
+// MintSidecarTLS returns a per-workspace server certificate and CA bundle for
+// a workspace's sidecar on workerID, reusing a cached certificate while it
+// matches the active CA bundle and is not nearing expiry.
 func (w *Workers) MintSidecarTLS(ctx context.Context, workerID uuid.UUID, workspaceID string) (*workerv1.SidecarTLS, error) {
-	row, err := w.ensureCA(ctx, workerID)
+	now := time.Now()
+	ca, err := w.loadCA(ctx, workerID, now)
 	if err != nil {
 		return nil, err
 	}
-	caKeyDER, err := w.d.Signer.Open(row.CaKey)
-	if err != nil {
-		return nil, fmt.Errorf("opening worker CA key: %w", err)
+	return w.mintSidecarTLSWithCA(ca, workerID, workspaceID, now)
+}
+
+func (w *Workers) mintSidecarTLSWithCA(ca cachedCA, workerID uuid.UUID, workspaceID string, now time.Time) (*workerv1.SidecarTLS, error) {
+	key := sidecarCacheKey{worker: workerID, workspace: workspaceID}
+	w.pkiMu.Lock()
+	if entry, ok := w.sidecarCache[key]; ok && entry.caBundle == ca.bundle && entry.expires.Sub(now) > sidecarCertRenewBefore {
+		cloned := proto.CloneOf(entry.tls)
+		w.pkiMu.Unlock()
+		return cloned, nil
 	}
-	return mintSidecarCert(row.CaCert, row.PrevCaCert, caKeyDER, workspaceID, time.Now())
+	w.pkiMu.Unlock()
+
+	minted, expires, err := mintSidecarCertWithCA(ca.cert, ca.key, ca.bundle, workspaceID, now)
+	if err != nil {
+		return nil, err
+	}
+	w.pkiMu.Lock()
+	if w.sidecarCache == nil {
+		w.sidecarCache = map[sidecarCacheKey]cachedSidecarCert{}
+	}
+	if len(w.sidecarCache) >= maxSidecarCerts {
+		for k, v := range w.sidecarCache {
+			if v.expires.Sub(now) <= sidecarCertRenewBefore {
+				delete(w.sidecarCache, k)
+			}
+		}
+		if len(w.sidecarCache) >= maxSidecarCerts {
+			for k := range w.sidecarCache {
+				delete(w.sidecarCache, k)
+				break
+			}
+		}
+	}
+	w.sidecarCache[key] = cachedSidecarCert{tls: proto.CloneOf(minted), expires: expires, caBundle: ca.bundle}
+	w.pkiMu.Unlock()
+	return minted, nil
+}
+
+func (w *Workers) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListWorkerCAKeys(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, row := range rows {
+		sealed, changed, err := w.d.Signer.Reseal(row.CaKey)
+		if err != nil {
+			return updated, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdateWorkerCAKey(ctx, store.UpdateWorkerCAKeyParams{ID: row.ID, CaKey: sealed}); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }

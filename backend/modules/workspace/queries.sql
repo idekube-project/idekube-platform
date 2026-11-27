@@ -22,6 +22,17 @@ FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w
 WHERE w.id = $1
 FOR UPDATE OF w;
 
+-- name: GetWorkspacesByIDs :many
+SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, sqlc.embed(k),
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
+WHERE w.id = ANY(@ids::text[])
+ORDER BY w.id;
+
 -- name: ListWorkspaces :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
@@ -37,6 +48,16 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
        OR u.username ILIKE '%' || @q || '%')
+  AND (NOT @sidecar_outdated::boolean OR (
+       w.desired = 'running' AND w.deleted_at IS NULL
+       AND EXISTS (
+           SELECT 1 FROM (
+               SELECT unnest(@expected_worker_ids::uuid[]) AS worker_id,
+                      unnest(@expected_sidecar_images::text[]) AS image
+           ) AS e
+           WHERE e.worker_id = w.worker_id AND w.sidecar_image <> e.image
+       )
+  ))
 ORDER BY w.created_at DESC, w.id
 LIMIT @lim OFFSET @off;
 
@@ -49,7 +70,17 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (sqlc.narg('template_id')::uuid IS NULL OR w.template_id = sqlc.narg('template_id'))
   AND (@phase::text = '' OR w.phase = @phase)
   AND (@q::text = '' OR w.name ILIKE '%' || @q || '%' OR w.id ILIKE '%' || @q || '%'
-       OR u.username ILIKE '%' || @q || '%');
+       OR u.username ILIKE '%' || @q || '%')
+  AND (NOT @sidecar_outdated::boolean OR (
+       w.desired = 'running' AND w.deleted_at IS NULL
+       AND EXISTS (
+           SELECT 1 FROM (
+               SELECT unnest(@expected_worker_ids::uuid[]) AS worker_id,
+                      unnest(@expected_sidecar_images::text[]) AS image
+           ) AS e
+           WHERE e.worker_id = w.worker_id AND w.sidecar_image <> e.image
+       )
+  ));
 
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
@@ -177,6 +208,8 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
     ELSE LEAST(NULLIF(l.idle_timeout_max_s, 0), NULLIF(@ceiling_s::int, 0)) END))
   -- Activity is only seen on workspaces a worker serves on a domain.
   AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+ORDER BY w.last_active_at
+LIMIT @lim
 FOR UPDATE OF w SKIP LOCKED;
 
 -- name: LockDisconnected :many
@@ -189,6 +222,8 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
   AND w.disconnected_at IS NOT NULL
   AND w.disconnected_at < now() - make_interval(secs => l.disconnect_timeout_s)
   AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+ORDER BY w.disconnected_at
+LIMIT @lim
 FOR UPDATE OF w SKIP LOCKED;
 
 -- name: LockMaxRuntime :many
@@ -199,6 +234,8 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
   AND l.max_runtime_s > 0
   AND w.started_at IS NOT NULL
   AND w.started_at < now() - make_interval(secs => l.max_runtime_s)
+ORDER BY w.started_at
+LIMIT @lim
 FOR UPDATE OF w SKIP LOCKED;
 
 -- name: IdleLimits :many
@@ -299,6 +336,7 @@ FROM workspaces WHERE worker_id = @worker_id AND desired = 'running' AND deleted
 SELECT id FROM workspaces
 WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < @since::timestamptz
 ORDER BY started_at
+LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
 -- name: RequireRevision :many
@@ -308,6 +346,10 @@ UPDATE workspaces SET required_revision = @revision
 WHERE template_id = @template_id AND deleted_at IS NULL
   AND (template_revision IS NULL OR template_revision < @revision)
 RETURNING id, name, desired;
+
+-- name: NudgeWorkspacesAt :exec
+UPDATE workspaces SET reconcile_at = @at::timestamptz
+WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
 
 -- name: VersionOn :one
 -- What of a worker's rows a snapshot of its cluster is compared with, in brief.
@@ -321,7 +363,8 @@ SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
 -- name: DrainableOnWorker :many
 SELECT id FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running'
-ORDER BY team_id, id;
+ORDER BY team_id, id
+LIMIT @lim;
 
 -- name: ActiveOnWorker :one
 SELECT count(*)::bigint FROM workspaces

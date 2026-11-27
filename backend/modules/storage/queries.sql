@@ -65,17 +65,19 @@ RETURNING *;
 UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
 RETURNING *;
 
--- name: DeleteUnbound :execrows
+-- name: DeleteUnbound :many
 -- A volume on no worker has nothing to remove from a cluster.
-DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL;
+DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL
+RETURNING transfer_id;
 
 -- name: UpdateVolume :one
 UPDATE volumes SET name = $2, size_mb = $3, auto_delete = $4
 WHERE id = $1
 RETURNING *;
 
--- name: MarkVolumeDeleted :exec
-UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1;
+-- name: MarkVolumeDeleted :many
+UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1
+RETURNING transfer_id;
 
 -- name: DeleteVolume :exec
 DELETE FROM volumes WHERE id = $1;
@@ -349,10 +351,19 @@ LIMIT @lim;
 -- name: Transferring :one
 SELECT id, worker_id, archive, transfer_id FROM volumes WHERE id = $1;
 
+-- name: ActiveArchiveTransfers :many
+SELECT transfer_id FROM volumes WHERE transfer_id = ANY(@transfer_ids::uuid[]);
+
 -- name: DrainableOnWorker :many
 SELECT id FROM volumes
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
-ORDER BY team_id, id;
+ORDER BY team_id, id
+LIMIT @lim;
+
+-- name: InFlightArchivesOnWorker :one
+SELECT count(*)::bigint FROM volumes
+WHERE worker_id = @worker_id AND deleted_at IS NULL
+  AND (archive = 'out' AND phase <> 'failed' OR archive = 'archived' AND phase <> 'archived');
 
 -- name: ArchivingOnWorker :one
 SELECT count(*)::bigint FROM volumes

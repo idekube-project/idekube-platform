@@ -6,11 +6,16 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
@@ -96,11 +101,32 @@ type Workspaces struct {
 	volumes    *storage.Volumes
 	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
+	api        atomic.Pointer[api.API]
 	// What plugins add to workspaces.
 	contributions []Contribution
 	mu            sync.Mutex
 	// The revisions of each worker's running workspaces as last read.
 	read map[uuid.UUID]revisionsRead
+	// Short-TTL relaxed-consistency cache of per-worker placement loads,
+	// updated with O(1) commit deltas on local mutations and refreshed from
+	// the read pool every placementCacheTTL.
+	loadMu    sync.Mutex
+	loadGroup singleflight.Group
+	loadMap   map[uuid.UUID]workers.Load
+	loadAt    time.Time
+	loadGen   uint64
+}
+
+const placementCacheTTL = 5 * time.Second
+
+func (s *Workspaces) readPool() *pgxpool.Pool {
+	if a := s.api.Load(); a != nil {
+		return a.ReadPool()
+	}
+	if s.d != nil {
+		return s.d.Pool
+	}
+	return nil
 }
 
 func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
@@ -110,6 +136,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 		Changed: w.changed, Recorded: w.recorded,
 	}
 	fleet.Registry.OnAttach(func() { _ = w.Reconciler.Wake(context.Background()) })
+	fleet.OnDelete(w.forgetWorker)
 	fleet.Resource(workers.Resource{
 		Kind: worker.Workspace,
 		Nudge: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string) error {
@@ -117,6 +144,24 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 				return err
 			}
 			return w.Reconciler.Wake(ctx)
+		},
+		NudgeAt: func(ctx context.Context, q db.DBTX, on uuid.UUID, ids []string, at time.Time) error {
+			if len(ids) == 0 {
+				return nil
+			}
+			if err := store.New(q).NudgeWorkspacesAt(ctx, store.NudgeWorkspacesAtParams{
+				At: at, Ids: ids, WorkerID: on,
+			}); err != nil {
+				return err
+			}
+			if !at.After(time.Now().Add(time.Second)) {
+				if tx, ok := q.(*db.Tx); ok && w.d != nil && w.d.Bus != nil {
+					tx.OnCommit(w.d.Bus.PublishAfter(reconcile.Topic))
+				} else {
+					_ = w.Reconciler.Wake(ctx)
+				}
+			}
+			return nil
 		},
 		Diff: w.diff,
 		Version: func(ctx context.Context, q db.DBTX, on uuid.UUID) (string, error) {
@@ -150,7 +195,7 @@ func (s *Workspaces) Module() *module.Module {
 	return &module.Module{
 		Name:       "workspace",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach", "workspace.set_idle_limits"},
+		Actions:    []string{"workspace.create", "workspace.update", "workspace.start", "workspace.stop", "workspace.restart", "workspace.delete", "workspace.forget", "workspace.require_revision", "workspace.attach", "workspace.detach", "workspace.set_idle_limits"},
 		Events:     []string{"workspace.running", "workspace.failed", "workspace.unreachable"},
 		Notices:    notices,
 		Handlers: []events.Handler{
@@ -201,14 +246,29 @@ type Public struct {
 	BandwidthMbps int32 `json:"bandwidth_mbps" doc:"What a new workspace may send and receive each way unless it asks for less; 0 limits none."`
 }
 
-// loads is what the workspaces of each worker hold, for placement.
-func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+func cloneLoad(l workers.Load) workers.Load {
+	l.Devices = maps.Clone(l.Devices)
+	if l.Devices == nil {
+		l.Devices = map[string]int64{}
+	}
+	return l
+}
+
+func cloneLoadMap(src map[uuid.UUID]workers.Load) map[uuid.UUID]workers.Load {
+	out := make(map[uuid.UUID]workers.Load, len(src))
+	for id, l := range src {
+		out[id] = cloneLoad(l)
+	}
+	return out
+}
+
+func fetchWorkerLoads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
 	q2 := store.New(q)
 	rows, err := q2.WorkerLoads(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[uuid.UUID]workers.Load{}
+	out := make(map[uuid.UUID]workers.Load, len(rows))
 	for _, row := range rows {
 		out[row.WorkerID] = workers.Load{
 			Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
@@ -217,25 +277,113 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 	devices, err := q2.WorkerDevices(ctx)
 	for _, row := range devices {
 		load := out[row.WorkerID]
+		if load.Devices == nil {
+			load.Devices = map[string]int64{}
+		}
 		load.Devices[row.Accelerator] = row.Devices
 		out[row.WorkerID] = load
 	}
 	return out, err
 }
 
+// adjustLoad applies an O(1) delta to the cached placement snapshot once tx
+// commits so bursty creates/starts/stops on the same replica see exact loads
+// without re-running full-table LATERAL scans on every request.
+func (s *Workspaces) adjustLoad(tx *db.Tx, workerID uuid.UUID, dCount, dRunning, dCPU, dMem int64, dDevices map[string]int64) {
+	if dCount == 0 && dRunning == 0 && dCPU == 0 && dMem == 0 && len(dDevices) == 0 {
+		return
+	}
+	devs := maps.Clone(dDevices)
+	apply := func(context.Context) {
+		s.loadMu.Lock()
+		defer s.loadMu.Unlock()
+		s.loadGen++
+		if s.loadAt.IsZero() {
+			return
+		}
+		l := s.loadMap[workerID]
+		if l.Devices == nil {
+			l.Devices = map[string]int64{}
+		}
+		l.Count = max(int64(0), l.Count+dCount)
+		l.Running = max(int64(0), l.Running+dRunning)
+		l.CPUm = max(int64(0), l.CPUm+dCPU)
+		l.MemoryMB = max(int64(0), l.MemoryMB+dMem)
+		for class, delta := range devs {
+			if next := l.Devices[class] + delta; next > 0 {
+				l.Devices[class] = next
+			} else {
+				delete(l.Devices, class)
+			}
+		}
+		s.loadMap[workerID] = l
+	}
+	if tx != nil {
+		tx.OnCommit(apply)
+		return
+	}
+	apply(context.Background())
+}
+
+// loads is what the workspaces of each worker hold, for placement. Cached for
+// placementCacheTTL on the read pool with O(1) local commit deltas.
+func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+	s.loadMu.Lock()
+	if !s.loadAt.IsZero() && time.Since(s.loadAt) < placementCacheTTL {
+		out := cloneLoadMap(s.loadMap)
+		s.loadMu.Unlock()
+		return out, nil
+	}
+	s.loadMu.Unlock()
+
+	src := q
+	if pool := s.readPool(); pool != nil {
+		src = pool
+	}
+	v, err, _ := s.loadGroup.Do("loads", func() (any, error) {
+		s.loadMu.Lock()
+		if !s.loadAt.IsZero() && time.Since(s.loadAt) < placementCacheTTL {
+			out := cloneLoadMap(s.loadMap)
+			s.loadMu.Unlock()
+			return out, nil
+		}
+		startGen := s.loadGen
+		s.loadMu.Unlock()
+
+		fetched, err := fetchWorkerLoads(ctx, src)
+		if err != nil {
+			return nil, err
+		}
+		s.loadMu.Lock()
+		if s.loadGen == startGen {
+			s.loadMap = fetched
+			s.loadAt = time.Now()
+		} else {
+			s.loadAt = time.Time{}
+		}
+		s.loadMu.Unlock()
+		return cloneLoadMap(fetched), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneLoadMap(v.(map[uuid.UUID]workers.Load)), nil
+}
+
 // loadOne is what the workspaces of a single worker hold.
 func (s *Workspaces) loadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
-	q2 := store.New(q)
-	row, err := q2.WorkerLoad(ctx, id)
+	all, err := s.loads(ctx, q)
 	if err != nil {
 		return workers.Load{}, err
 	}
-	out := workers.Load{
-		Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
-	}
-	devices, err := q2.WorkerDevicesOn(ctx, id)
-	for _, d := range devices {
-		out.Devices[d.Accelerator] = d.Devices
-	}
-	return out, err
+	return cloneLoad(all[id]), nil
+}
+
+func (s *Workspaces) forgetWorker(id uuid.UUID) {
+	s.mu.Lock()
+	delete(s.read, id)
+	s.mu.Unlock()
+	s.loadMu.Lock()
+	delete(s.loadMap, id)
+	s.loadMu.Unlock()
 }

@@ -105,6 +105,7 @@ type Job struct {
 	StartedAt     *time.Time
 	FinishedAt    *time.Time
 	UpdatedAt     time.Time
+	Priority      int16
 }
 
 type JobSchedule struct {
@@ -456,6 +457,7 @@ type WorkerState struct {
 	One            bool
 	InstallationID uuid.UUID
 	Epoch          int64
+	MaxAgentEpoch  int64
 }
 
 type Workspace struct {

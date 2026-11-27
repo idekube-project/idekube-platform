@@ -34,6 +34,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
@@ -74,16 +75,29 @@ type Workers struct {
 	// they tell them.
 	handlers map[protoreflect.FullName]handler
 	tellers  []func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)
-	// What agents ask of this replica at once, across their links: half the
-	// database's connections, the others left to the API.
-	asking chan struct{}
+	// What agents ask of this replica at once, split into a high-priority
+	// lane for gateway Authorize calls (never starved by background traffic)
+	// and a bounded lane for Usage/Activity/Sidecar/Blob/TransferTarget.
+	authAsking chan struct{}
+	bgAsking   chan struct{}
 	// Cached worker_state row to avoid querying it on every agent heartbeat.
 	stateMu    sync.Mutex
 	stateCache store.StateRow
 	stateAt    time.Time
+	// In-memory worker CA and per-workspace sidecar certificate cache to avoid
+	// repeated DB loads, key opens, and ECDSA signing on every reconcile tick.
+	pkiMu        sync.Mutex
+	caCache      map[uuid.UUID]cachedCA
+	sidecarCache map[sidecarCacheKey]cachedSidecarCert
+	// Listeners notified after a worker is deleted so modules can evict
+	// per-worker in-memory caches.
+	onDelete []func(uuid.UUID)
 }
 
-const stateTTL = 10 * time.Second
+const (
+	stateTTL      = 10 * time.Second
+	minAuthAskers = 64
+)
 
 func New(d *module.Deps) *Workers {
 	ctx, stop := context.WithCancel(context.Background())
@@ -98,13 +112,46 @@ func New(d *module.Deps) *Workers {
 		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
 		handlers: map[protoreflect.FullName]handler{},
 		observe:  link.Instrument(d.Metrics), agents: agents, refused: refused, log: logging.For("worker"),
-		asking: make(chan struct{}, askers(d)),
+		authAsking: make(chan struct{}, authAskers(d)),
+		bgAsking:   make(chan struct{}, bgAskers(d)),
 	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)
 		d.Bus.Subscribe(RevisionsTopic, w.nudgeRevisions)
 	}
 	return w
+}
+
+// OnDelete registers a callback invoked after a worker is removed; called at
+// assembly only.
+func (w *Workers) OnDelete(fn func(uuid.UUID)) {
+	w.onDelete = append(w.onDelete, fn)
+}
+
+func (w *Workers) fireDeleted(id uuid.UUID) {
+	for _, fn := range w.onDelete {
+		fn(id)
+	}
+}
+
+// ExpectedSidecarImages returns each worker's effective sidecar image as
+// parallel slices for SQL filtering.
+func (w *Workers) ExpectedSidecarImages(ctx context.Context, q db.DBTX) ([]uuid.UUID, []string, error) {
+	rows, err := store.New(q).ListWorkers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	images := make([]string, 0, len(rows))
+	for _, row := range rows {
+		cfg, err := w.Effective(row.Worker.Overrides)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids = append(ids, row.Worker.ID)
+		images = append(images, SidecarImage(cfg.Sidecar.Image))
+	}
+	return ids, images, nil
 }
 
 func (w *Workers) state(ctx context.Context) (store.StateRow, error) {
@@ -135,14 +182,30 @@ func (w *Workers) invalidateState() {
 	w.stateMu.Unlock()
 }
 
-// askers is how many requests of agents a replica serves at once: half its
-// database connections; one where there is no database, e.g. when only the
-// API is described.
-func askers(d *module.Deps) int32 {
-	if d.Pool == nil {
+// authAskers sizes the high-priority Authorize lane decoupled from DB pool
+// contention so gateway auth checks are never starved by usage or activity
+// bursts (cached principals and read-replica routing handle the bulk in-memory).
+func authAskers(d *module.Deps) int32 {
+	if d == nil || d.Pool == nil {
+		return 1
+	}
+	return max(d.Pool.Config().MaxConns*2, minAuthAskers)
+}
+
+// bgAskers is how many non-auth requests of agents a replica serves at once:
+// half its database connections, leaving the rest to the API.
+func bgAskers(d *module.Deps) int32 {
+	if d == nil || d.Pool == nil {
 		return 1
 	}
 	return max(d.Pool.Config().MaxConns/2, 1)
+}
+
+func (w *Workers) askLane(msg proto.Message) chan struct{} {
+	if _, ok := msg.(*workerv1.Authorize); ok {
+		return w.authAsking
+	}
+	return w.bgAsking
 }
 
 // Effective is a worker's settings: the defaults with its overrides.
@@ -639,17 +702,15 @@ func (w *Workers) Module() *module.Module {
 	return &module.Module{
 		Name:       "worker",
 		Migrations: module.Migrations(migrations),
-		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token", "worker.resume", "worker.drain"},
+		Actions:    []string{"worker.create", "worker.update", "worker.delete", "worker.rotate_token", "worker.rotate_ca", "worker.resume", "worker.drain"},
 		Jobs: []jobs.Kind{
 			// The installation's epoch grows while its database does, so
 			// that an agent tells a database gone back from its own; see
 			// the agent's maintenance.
-			{Name: "worker.advance_epoch", Every: time.Minute, Run: w.advanceEpoch},
-			{Name: "worker.trim_logs", Every: 10 * time.Minute, Run: func(ctx context.Context, _ *jobs.Job) error {
-				return store.New(w.d.Pool).TrimLogs(ctx)
-			}},
+			{Name: "worker.advance_epoch", Every: time.Minute, Priority: jobs.PriorityHigh, Run: w.advanceEpoch},
+			{Name: "worker.trim_logs", Every: 10 * time.Minute, Priority: jobs.PriorityLow, Run: w.trimLogs},
 			{Name: "worker.mark_offline", Every: time.Minute, Run: w.markOffline},
-			{Name: "worker.prune_agents", Every: time.Hour, Run: func(ctx context.Context, job *jobs.Job) error {
+			{Name: "worker.prune_agents", Every: time.Hour, Priority: jobs.PriorityLow, Run: func(ctx context.Context, job *jobs.Job) error {
 				pruned, err := store.New(w.d.Pool).PruneAllAgents(ctx)
 				job.Result = map[string]int64{"pruned": pruned}
 				return err
@@ -668,7 +729,25 @@ func (w *Workers) Module() *module.Module {
 		Grants: map[string][]string{"admin": {Read, Manage}, "operator": {Read}, "monitor": {Read}},
 		Setup:  w.setup,
 		Stop:   w.close,
+		Reseal: w.reseal,
 	}
+}
+
+func (w *Workers) trimLogs(ctx context.Context, _ *jobs.Job) error {
+	q := store.New(w.d.Pool)
+	if err := q.TrimOldLogs(ctx); err != nil {
+		return err
+	}
+	cutoffs, err := q.TrimAgentLogCutoffs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range cutoffs {
+		if err := q.TrimAgentLogsBefore(ctx, store.TrimAgentLogsBeforeParams(c)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *Workers) advanceEpoch(ctx context.Context, _ *jobs.Job) error {

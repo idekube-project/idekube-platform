@@ -382,3 +382,51 @@ func TestIDsLargeSets(t *testing.T) {
 		t.Fatalf("cofB.and(finA) = %+v, want %v", got, wantWithout)
 	}
 }
+
+func TestDefaultRulesBlockPrivateAndIMDSAndAllowPrependOverride(t *testing.T) {
+	defaults := defaultRules()
+	if err := (Settings{Isolation: true, Rules: defaults}).Validate(); err != nil {
+		t.Fatalf("default rules invalid: %v", err)
+	}
+	policy, err := compile(defaults, nil, "t1")
+	if err != nil {
+		t.Fatalf("compile default rules: %v", err)
+	}
+	allows := func(pol *workerv1.NetworkPolicy, address, proto string, port uint32) bool {
+		addr := netip.MustParseAddr(address)
+		return enforced(pol.Egress, packet{peer: address, protocol: proto, port: port}, func(np *workerv1.NetworkPeer) bool {
+			b := np.GetAddresses()
+			return netip.MustParsePrefix(b.Cidr).Contains(addr) &&
+				!slices.ContainsFunc(b.Except, func(e string) bool { return netip.MustParsePrefix(e).Contains(addr) })
+		})
+	}
+	for _, blocked := range []string{
+		"169.254.169.254", "169.254.0.1", "10.0.0.1", "10.96.0.1",
+		"172.16.0.1", "172.31.255.254", "192.168.1.1", "100.64.0.1",
+		"fc00::1", "fd00:ec2::254", "fe80::1",
+	} {
+		if allows(policy, blocked, "tcp", 443) || allows(policy, blocked, "tcp", 80) || allows(policy, blocked, "udp", 53) {
+			t.Errorf("default policy must block egress to %s", blocked)
+		}
+	}
+	for _, public := range []string{"8.8.8.8", "1.1.1.1", "2606:4700::1"} {
+		if !allows(policy, public, "tcp", 443) {
+			t.Errorf("default policy must allow public egress to %s", public)
+		}
+	}
+
+	// Prepending an allow rule lets admins poke an explicit hole for an internal service.
+	withOverride := append([]Rule{{
+		Direction: "egress", Action: "allow", Protocol: "tcp", Ports: "443", Peer: "10.10.0.5/32", Note: "Internal registry",
+	}}, defaults...)
+	overridePolicy, err := compile(withOverride, nil, "t1")
+	if err != nil {
+		t.Fatalf("compile override rules: %v", err)
+	}
+	if !allows(overridePolicy, "10.10.0.5", "tcp", 443) {
+		t.Error("prepended allow rule did not permit 10.10.0.5:443")
+	}
+	if allows(overridePolicy, "10.10.0.5", "tcp", 22) || allows(overridePolicy, "10.10.0.6", "tcp", 443) {
+		t.Error("prepended allow rule leaked outside its target host/port")
+	}
+}

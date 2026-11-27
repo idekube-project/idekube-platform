@@ -129,7 +129,8 @@ func (n *Network) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws
 func (n *Network) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "network") }
 
-	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}/network", "get_workspace_network"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}/network", "get_workspace_network"),
+		api.Scoped("workspaces:read", workspace.Read, workspace.Maintain, workspace.Manage),
 		func(ctx context.Context, r *api.Request, in *workspace.WorkspacePath) (*api.Body[NetworkOut], error) {
 			ws, err := n.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, false)
 			if err != nil {
@@ -140,7 +141,7 @@ func (n *Network) routes(a *api.API) {
 
 	put := op(http.MethodPut, "/v1/workspaces/{workspace_id}/network", "set_workspace_network")
 	put.Description = "Set who of its team reaches a workspace, besides what administrators allow. It applies within a minute, without a restart."
-	api.Register(a, put, api.Authenticated,
+	api.Register(a, put, api.Scoped("workspaces:write", workspace.Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			workspace.WorkspacePath
 			Body NetworkIn

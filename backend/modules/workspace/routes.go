@@ -202,7 +202,7 @@ func (in WorkspaceUpdate) fields() []string {
 
 type WorkspaceBatch struct {
 	IDs    []string `json:"ids" minItems:"1" maxItems:"500"`
-	Action string   `json:"action" enum:"start,stop,delete"`
+	Action string   `json:"action" enum:"start,stop,restart,delete"`
 }
 
 type Mounts struct {
@@ -232,13 +232,17 @@ type Required struct {
 }
 
 func (s *Workspaces) routes(a *api.API) {
+	s.api.Store(a)
 	a.Object("WorkspaceExtensionsAsked", "What to ask of plugins when a workspace is created, by their keys.", s.extensions(false))
 	a.Object("WorkspaceExtensions", "What plugins tell about a workspace, by their keys.", s.extensions(true))
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "workspaces") }
+	readScope := api.Scoped("workspaces:read", Read, Maintain, Manage)
+	writeScope := api.Scoped("workspaces:write", Manage)
+	maintainScope := api.Scoped("workspaces:write", Maintain, Manage)
 	s.idleRoutes(a)
 
 	api.Register(a, op(http.MethodPost, "/v1/templates/{template_id}/require", "require_template_revision"),
-		api.Authenticated,
+		api.Scoped("templates:write", "workspaces:write", template.Manage, Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			TemplateID uuid.UUID `path:"template_id"`
 			Body       struct {
@@ -250,7 +254,7 @@ func (s *Workspaces) routes(a *api.API) {
 			return api.Reply(done), err
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/workspaces", "list_workspaces"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q      string    `query:"q"`
@@ -258,7 +262,8 @@ func (s *Workspaces) routes(a *api.API) {
 			All    bool      `query:"all" doc:"Every team's workspaces instead of the caller's teams'; needs workspace:read, workspace:maintain or workspace:manage."`
 			TeamID uuid.UUID `query:"team_id"`
 			// Those made from a template, e.g. to tell what removing it would leave.
-			TemplateID uuid.UUID `query:"template_id"`
+			TemplateID      uuid.UUID `query:"template_id"`
+			SidecarOutdated bool      `query:"sidecar_outdated" doc:"Only running workspaces whose sidecar image differs from their worker's current sidecar image."`
 		},
 		) (*api.Body[api.Page[WorkspaceOut]], error) {
 			filter := store.ListWorkspacesParams{Phase: in.Phase, Q: in.Q, Lim: in.Limit, Off: in.Offset}
@@ -271,6 +276,15 @@ func (s *Workspaces) routes(a *api.API) {
 			if in.TeamID != uuid.Nil {
 				filter.TeamID = &in.TeamID
 			}
+			if in.SidecarOutdated {
+				workerIDs, sidecarImages, err := s.workers.ExpectedSidecarImages(ctx, r.Tx)
+				if err != nil {
+					return nil, err
+				}
+				filter.SidecarOutdated = true
+				filter.ExpectedWorkerIds = workerIDs
+				filter.ExpectedSidecarImages = sidecarImages
+			}
 			q := store.New(r.Tx)
 			rows, err := q.ListWorkspaces(ctx, filter)
 			if err != nil {
@@ -279,7 +293,11 @@ func (s *Workspaces) routes(a *api.API) {
 			total := int64(len(rows))
 			if in.Offset > 0 || int32(len(rows)) >= in.Limit {
 				total, err = q.CountWorkspaces(ctx, store.CountWorkspacesParams{
-					Member: filter.Member, TeamID: filter.TeamID, TemplateID: filter.TemplateID, Phase: filter.Phase, Q: filter.Q,
+					Member: filter.Member, TeamID: filter.TeamID, TemplateID: filter.TemplateID,
+					Phase: filter.Phase, Q: filter.Q,
+					SidecarOutdated:       filter.SidecarOutdated,
+					ExpectedWorkerIds:     filter.ExpectedWorkerIds,
+					ExpectedSidecarImages: filter.ExpectedSidecarImages,
 				})
 				if err != nil {
 					return nil, err
@@ -296,7 +314,7 @@ func (s *Workspaces) routes(a *api.API) {
 			return api.Reply(api.Page[WorkspaceOut]{Items: items, Total: total}), nil
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/workspaces", "create_workspace")), api.Authenticated,
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/workspaces", "create_workspace")), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceCreate }) (*api.Body[WorkspaceOut], error) {
 			teamID := in.Body.TeamID.Value
 			if !in.Body.TeamID.Valid {
@@ -312,12 +330,13 @@ func (s *Workspaces) routes(a *api.API) {
 			return s.reply(ctx, r.Tx, ws, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceBatch }) (*api.Body[api.BatchResult], error) {
 			action := map[string]func(*db.Tx, Workspace) error{
-				"start":  func(tx *db.Tx, ws Workspace) error { _, err := s.start(ctx, tx, r.Actor, ws); return err },
-				"stop":   func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
-				"delete": func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
+				"start":   func(tx *db.Tx, ws Workspace) error { _, err := s.start(ctx, tx, r.Actor, ws); return err },
+				"stop":    func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
+				"restart": func(tx *db.Tx, ws Workspace) error { _, err := s.restart(ctx, tx, r.Actor, ws); return err },
+				"delete":  func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
 			}[in.Body.Action]
 			// By team, as each locks its team: two batches never wait on each other in a cycle.
 			ids, err := store.New(r.Tx).ByTeam(ctx, in.Body.IDs)
@@ -336,13 +355,13 @@ func (s *Workspaces) routes(a *api.API) {
 			return api.Reply(result), err
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}", "get_workspace"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}", "get_workspace"), readScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
 			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, false)
 			return s.reply(ctx, r.Tx, ws, err)
 		})
 
-	api.Register(a, op(http.MethodPatch, "/v1/workspaces/{workspace_id}", "update_workspace"), api.Authenticated,
+	api.Register(a, op(http.MethodPatch, "/v1/workspaces/{workspace_id}", "update_workspace"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkspacePath
 			Body WorkspaceUpdate
@@ -361,7 +380,7 @@ func (s *Workspaces) routes(a *api.API) {
 			return s.reply(ctx, r.Tx, ws, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
 			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
@@ -371,7 +390,7 @@ func (s *Workspaces) routes(a *api.API) {
 			return s.reply(ctx, r.Tx, ws, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
 			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
@@ -381,7 +400,7 @@ func (s *Workspaces) routes(a *api.API) {
 			return s.reply(ctx, r.Tx, ws, err)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*struct{}, error) {
 			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
@@ -391,7 +410,7 @@ func (s *Workspaces) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/mounts", "set_workspace_mounts"),
-		api.Authenticated,
+		writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkspacePath
 			Body Mounts

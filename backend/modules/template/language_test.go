@@ -222,3 +222,22 @@ resources:
 		t.Error("the default class is one of the classes")
 	}
 }
+
+func TestHomeMountPathValidation(t *testing.T) {
+	for _, valid := range []string{"", "/home/idekube", "/workspace", "/data/work"} {
+		parsed := Parse("name: n\nimage: nginx\nhome: \""+valid+"\"\n", offers)
+		if err := parsed.Err(); err != nil {
+			t.Errorf("home=%q: unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"/", "/etc", "/etc/passwd", "/bin/sh", "/usr/local", "/proc/self",
+		"/sys/fs", "/dev/shm", "/run/secrets", "/var/run/docker.sock", "/boot", "/root",
+		"/home/idekube/", "/home/idekube/../etc", "/home/idekube,ro",
+	} {
+		parsed := Parse("name: n\nimage: nginx\nhome: \""+invalid+"\"\n", offers)
+		if parsed.Err() == nil {
+			t.Errorf("home=%q: expected validation error", invalid)
+		}
+	}
+}

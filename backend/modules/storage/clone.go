@@ -96,7 +96,7 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 func (v *Volumes) cloneRoutes(a *api.API) {
 	op := api.Created(api.Operation(http.MethodPost, "/v1/volumes/{volume_id}/clone", "clone_volume", "volumes"))
 	op.Description = "A new volume on the same worker, filled with a copy of this one: pending while it is copied."
-	api.Register(a, op, api.Authenticated,
+	api.Register(a, op, api.Scoped("volumes:write", Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			VolumePath
 			Body VolumeClone

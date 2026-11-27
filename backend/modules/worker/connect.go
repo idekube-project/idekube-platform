@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -71,6 +75,9 @@ type session struct {
 	// Whether the agent says it holds its cluster as it is, and whether the
 	// worker is in maintenance as the database has it: either holds it here.
 	agentHolds, workerHeld bool
+	agentMaint             string
+	agentEpoch             int64
+	removed                atomic.Bool
 	detach                 func()
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
@@ -143,7 +150,17 @@ func (s *session) run() {
 		s.mu.Unlock()
 		s.workers.mu.Lock()
 		delete(s.workers.sessions, s)
+		stillActive := false
+		for other := range s.workers.sessions {
+			if other.name == s.name {
+				stillActive = true
+				break
+			}
+		}
 		s.workers.mu.Unlock()
+		if !stillActive && s.removed.Load() {
+			s.workers.agents.DeleteLabelValues(s.name)
+		}
 	}()
 	go func() {
 		// A panic ends this link, not the replica: the agent dials again.
@@ -227,6 +244,7 @@ func (s *session) beat(ctx context.Context) error {
 	}
 	row, err := store.New(s.workers.d.Pool).Heartbeat(ctx, s.worker)
 	if db.IsNotFound(err) {
+		s.removed.Store(true)
 		s.conn.Close(websocket.StatusPolicyViolation, "the worker was removed")
 		return nil
 	}
@@ -261,17 +279,26 @@ func (s *session) beat(ctx context.Context) error {
 }
 
 // resume tells the agent that an administrator resumed the worker since the
-// link was accepted, once: it leaves maintenance at the epoch of now.
+// link was accepted, once: it leaves maintenance at the epoch of now. It also
+// recovers an agent that reconnected still holding maintenance from before the
+// last resume once the database epoch has advanced past what the agent saw.
 func (s *session) resume(ctx context.Context, row store.Worker) error {
 	s.mu.Lock()
-	due := row.ResumedAt != nil && row.ResumedAt.After(s.since) && row.ResumedAt.After(s.resumed)
+	resumedNew := row.ResumedAt != nil && row.ResumedAt.After(s.resumed)
+	due := resumedNew && row.ResumedAt.After(s.since)
+	agentHolds, agentEpoch, agentMaint := s.agentHolds, s.agentEpoch, s.agentMaint
 	s.mu.Unlock()
-	if !due {
+	reconnectRecover := resumedNew && !due && row.State != "maintenance" && agentHolds &&
+		(agentEpoch > 0 || agentMaint == worker.ManualMaintenance)
+	if !due && !reconnectRecover {
 		return nil
 	}
 	state, err := s.workers.freshState(ctx)
 	if err != nil {
 		return err
+	}
+	if reconnectRecover && agentEpoch > 0 && state.Epoch <= agentEpoch {
+		return nil
 	}
 	call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 	defer cancel()
@@ -430,20 +457,21 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 	}
 	// A request beyond what this replica serves at once is answered busy, for
 	// the agent to ask again; a notice, served one at a time per link, waits.
+	lane := s.workers.askLane(asked)
 	if in.Id != 0 {
 		select {
-		case s.workers.asking <- struct{}{}:
+		case lane <- struct{}{}:
 		default:
 			return nil, link.ErrBusy
 		}
 	} else {
 		select {
-		case s.workers.asking <- struct{}{}:
+		case lane <- struct{}{}:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	defer func() { <-s.workers.asking }()
+	defer func() { <-lane }()
 	reply, err := serve(ctx, s.worker, asked)
 	if err != nil {
 		return nil, err
@@ -516,6 +544,9 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 		return nil, fmt.Errorf("scheme %q is neither http nor https", scheme)
 	}
 	domain := strings.TrimSuffix(strings.ToLower(hello.Domain), ".")
+	if err := validateWorkerDomain(domain); err != nil {
+		return nil, link.Invalid(err)
+	}
 	q := store.New(s.workers.d.Pool)
 	err = q.Greet(ctx, store.GreetParams{ID: s.worker, Domain: domain, Scheme: scheme, AgentVersion: hello.Version})
 	if db.IsUniqueViolation(err) {
@@ -563,19 +594,76 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	return &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: configure}}, nil
 }
 
+var (
+	domainLabelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	agentEpochRe  = regexp.MustCompile(`older than this worker saw, of epoch (\d+)`)
+)
+
+// validateWorkerDomain enforces RFC 1035/1123 DNS hostname syntax so an agent
+// cannot smuggle URL userinfo, paths, ports, or IP literals into workspace URLs.
+func validateWorkerDomain(domain string) error {
+	if domain == "" {
+		return nil
+	}
+	if len(domain) > 253 {
+		return fmt.Errorf("domain %q exceeds 253 characters", domain)
+	}
+	if _, err := netip.ParseAddr(domain); err == nil {
+		return fmt.Errorf("domain %q must be a DNS name, not an IP address", domain)
+	}
+	for label := range strings.SplitSeq(domain, ".") {
+		if !domainLabelRe.MatchString(label) {
+			return fmt.Errorf("domain %q is not a valid DNS domain", domain)
+		}
+	}
+	return nil
+}
+
+func parseAgentEpoch(reason string) (int64, bool) {
+	m := agentEpochRe.FindStringSubmatch(reason)
+	if len(m) != 2 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	return n, err == nil && n > 0
+}
+
 // maintained records whether the agent holds its cluster as it is: while it
 // does, the worker's rows are not claimed here.
 func (s *session) maintained(ctx context.Context, reason string) error {
 	if reason != "" {
 		s.log.Warn("the agent holds its cluster as it is", "instance", s.instance, "reason", reason)
 	}
+	epoch, hasEpoch := parseAgentEpoch(reason)
 	s.mu.Lock()
 	s.agentHolds = reason != ""
+	s.agentMaint = reason
+	if hasEpoch {
+		s.agentEpoch = epoch
+	} else if reason == "" {
+		s.agentEpoch = 0
+	}
 	s.mu.Unlock()
 	s.hold()
-	return store.New(s.workers.d.Pool).ReportMaintenance(ctx, store.ReportMaintenanceParams{
+	q := store.New(s.workers.d.Pool)
+	if hasEpoch {
+		if err := q.ObserveAgentEpoch(ctx, epoch); err != nil {
+			return err
+		}
+		s.workers.invalidateState()
+	}
+	if err := q.ReportMaintenance(ctx, store.ReportMaintenanceParams{
 		WorkerID: s.worker, Instance: s.instance, Session: s.id, Maintenance: reason,
-	})
+	}); err != nil {
+		return err
+	}
+	if reason != "" {
+		select {
+		case s.check <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 // hold has the worker's rows claimed here only while neither the agent nor
@@ -760,6 +848,7 @@ func (s *session) digested(ctx context.Context, brief *workerv1.Digest) (*worker
 // recheck has every session look at its worker now; see topic.
 func (w *Workers) recheck(context.Context) error {
 	w.invalidateState()
+	w.invalidatePKI(uuid.Nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for s := range w.sessions {

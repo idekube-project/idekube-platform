@@ -140,14 +140,27 @@ WHERE ($1::uuid IS NULL
   AND ($4::text = '' OR w.phase = $4)
   AND ($5::text = '' OR w.name ILIKE '%' || $5 || '%' OR w.id ILIKE '%' || $5 || '%'
        OR u.username ILIKE '%' || $5 || '%')
+  AND (NOT $6::boolean OR (
+       w.desired = 'running' AND w.deleted_at IS NULL
+       AND EXISTS (
+           SELECT 1 FROM (
+               SELECT unnest($7::uuid[]) AS worker_id,
+                      unnest($8::text[]) AS image
+           ) AS e
+           WHERE e.worker_id = w.worker_id AND w.sidecar_image <> e.image
+       )
+  ))
 `
 
 type CountWorkspacesParams struct {
-	Member     *uuid.UUID
-	TeamID     *uuid.UUID
-	TemplateID *uuid.UUID
-	Phase      string
-	Q          string
+	Member                *uuid.UUID
+	TeamID                *uuid.UUID
+	TemplateID            *uuid.UUID
+	Phase                 string
+	Q                     string
+	SidecarOutdated       bool
+	ExpectedWorkerIds     []uuid.UUID
+	ExpectedSidecarImages []string
 }
 
 func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams) (int64, error) {
@@ -157,6 +170,9 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 		arg.TemplateID,
 		arg.Phase,
 		arg.Q,
+		arg.SidecarOutdated,
+		arg.ExpectedWorkerIds,
+		arg.ExpectedSidecarImages,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -284,10 +300,16 @@ const drainableOnWorker = `-- name: DrainableOnWorker :many
 SELECT id FROM workspaces
 WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'running'
 ORDER BY team_id, id
+LIMIT $2
 `
 
-func (q *Queries) DrainableOnWorker(ctx context.Context, workerID uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, drainableOnWorker, workerID)
+type DrainableOnWorkerParams struct {
+	WorkerID uuid.UUID
+	Lim      int32
+}
+
+func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, drainableOnWorker, arg.WorkerID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -422,6 +444,123 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.LatestRevision,
 	)
 	return i, err
+}
+
+const getWorkspacesByIDs = `-- name: GetWorkspacesByIDs :many
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+       (t.personal_user_id IS NOT NULL)::boolean AS personal,
+       coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert,
+       worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
+FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
+     JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
+WHERE w.id = ANY($1::text[])
+ORDER BY w.id
+`
+
+type GetWorkspacesByIDsRow struct {
+	Workspace      Workspace
+	CreatorName    string
+	TeamName       string
+	Personal       bool
+	CreatorsOwn    bool
+	CreatorActive  bool
+	Worker         Worker
+	WorkerOnline   bool
+	LatestRevision *int32
+}
+
+func (q *Queries) GetWorkspacesByIDs(ctx context.Context, ids []string) ([]GetWorkspacesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, getWorkspacesByIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetWorkspacesByIDsRow
+	for rows.Next() {
+		var i GetWorkspacesByIDsRow
+		if err := rows.Scan(
+			&i.Workspace.ID,
+			&i.Workspace.Name,
+			&i.Workspace.Description,
+			&i.Workspace.TemplateID,
+			&i.Workspace.Spec,
+			&i.Workspace.CPUm,
+			&i.Workspace.MemoryMB,
+			&i.Workspace.GPU,
+			&i.Workspace.Desired,
+			&i.Workspace.IdleTimeoutS,
+			&i.Workspace.LastActiveAt,
+			&i.Workspace.StartedAt,
+			&i.Workspace.CreatedAt,
+			&i.Workspace.UpdatedAt,
+			&i.Workspace.Generation,
+			&i.Workspace.ObservedGeneration,
+			&i.Workspace.ReconcileAt,
+			&i.Workspace.DeletedAt,
+			&i.Workspace.Phase,
+			&i.Workspace.StatusMessage,
+			&i.Workspace.TeamID,
+			&i.Workspace.CreatedBy,
+			&i.Workspace.TemplateRevision,
+			&i.Workspace.Accelerator,
+			&i.Workspace.ShmMB,
+			&i.Workspace.WorkerID,
+			&i.Workspace.AccessToken,
+			&i.Workspace.ConfigRevision,
+			&i.Workspace.SidecarImage,
+			&i.Workspace.LeaseUntil,
+			&i.Workspace.Claims,
+			&i.Workspace.Failures,
+			&i.Workspace.StatusCode,
+			&i.Workspace.SidecarToken,
+			&i.Workspace.AutoUpgrade,
+			&i.Workspace.RequiredRevision,
+			&i.Workspace.BandwidthMbps,
+			&i.Workspace.Accelerators,
+			&i.Workspace.DisconnectedAt,
+			&i.CreatorName,
+			&i.TeamName,
+			&i.Personal,
+			&i.CreatorsOwn,
+			&i.CreatorActive,
+			&i.Worker.ID,
+			&i.Worker.Name,
+			&i.Worker.Title,
+			&i.Worker.State,
+			&i.Worker.Weight,
+			&i.Worker.TokenDigest,
+			&i.Worker.TokenPrefix,
+			&i.Worker.Overrides,
+			&i.Worker.Domain,
+			&i.Worker.Scheme,
+			&i.Worker.AgentVersion,
+			&i.Worker.Inventory,
+			&i.Worker.SeenAt,
+			&i.Worker.CreatedAt,
+			&i.Worker.UpdatedAt,
+			&i.Worker.MaintenanceReason,
+			&i.Worker.ResumedAt,
+			&i.Worker.PreviousTokenDigest,
+			&i.Worker.PreviousTokenUntil,
+			&i.Worker.Strangers,
+			&i.Worker.OfflineToldAt,
+			&i.Worker.Shortfall,
+			&i.Worker.DrainStatus,
+			&i.Worker.CaCert,
+			&i.Worker.CaKey,
+			&i.Worker.PrevCaCert,
+			&i.WorkerOnline,
+			&i.LatestRevision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const heldBy = `-- name: HeldBy :many
@@ -591,18 +730,31 @@ WHERE ($1::uuid IS NULL
   AND ($4::text = '' OR w.phase = $4)
   AND ($5::text = '' OR w.name ILIKE '%' || $5 || '%' OR w.id ILIKE '%' || $5 || '%'
        OR u.username ILIKE '%' || $5 || '%')
+  AND (NOT $6::boolean OR (
+       w.desired = 'running' AND w.deleted_at IS NULL
+       AND EXISTS (
+           SELECT 1 FROM (
+               SELECT unnest($7::uuid[]) AS worker_id,
+                      unnest($8::text[]) AS image
+           ) AS e
+           WHERE e.worker_id = w.worker_id AND w.sidecar_image <> e.image
+       )
+  ))
 ORDER BY w.created_at DESC, w.id
-LIMIT $7 OFFSET $6
+LIMIT $10 OFFSET $9
 `
 
 type ListWorkspacesParams struct {
-	Member     *uuid.UUID
-	TeamID     *uuid.UUID
-	TemplateID *uuid.UUID
-	Phase      string
-	Q          string
-	Off        int32
-	Lim        int32
+	Member                *uuid.UUID
+	TeamID                *uuid.UUID
+	TemplateID            *uuid.UUID
+	Phase                 string
+	Q                     string
+	SidecarOutdated       bool
+	ExpectedWorkerIds     []uuid.UUID
+	ExpectedSidecarImages []string
+	Off                   int32
+	Lim                   int32
 }
 
 type ListWorkspacesRow struct {
@@ -624,6 +776,9 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 		arg.TemplateID,
 		arg.Phase,
 		arg.Q,
+		arg.SidecarOutdated,
+		arg.ExpectedWorkerIds,
+		arg.ExpectedSidecarImages,
 		arg.Off,
 		arg.Lim,
 	)
@@ -726,13 +881,15 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
   AND w.disconnected_at IS NOT NULL
   AND w.disconnected_at < now() - make_interval(secs => l.disconnect_timeout_s)
   AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+ORDER BY w.disconnected_at
+LIMIT $1
 FOR UPDATE OF w SKIP LOCKED
 `
 
 // Workspaces whose team enables strict idle with a disconnect timeout and
 // that have had zero active user connections for longer than that timeout.
-func (q *Queries) LockDisconnected(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, lockDisconnected)
+func (q *Queries) LockDisconnected(ctx context.Context, lim int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockDisconnected, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -761,19 +918,22 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
     ELSE LEAST(NULLIF(l.idle_timeout_max_s, 0), NULLIF($2::int, 0)) END))
   -- Activity is only seen on workspaces a worker serves on a domain.
   AND w.worker_id IN (SELECT id FROM workers WHERE domain <> '')
+ORDER BY w.last_active_at
+LIMIT $3
 FOR UPDATE OF w SKIP LOCKED
 `
 
 type LockIdleParams struct {
 	PlatformMaxS int32
 	CeilingS     int32
+	Lim          int32
 }
 
 // A workspace is stopped after its own idle timeout or its team's most,
 // whichever is shorter: the team's own within the ceiling, else the
 // platform's. 0 is never, which LEAST passes over as NULL.
 func (q *Queries) LockIdle(ctx context.Context, arg LockIdleParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, lockIdle, arg.PlatformMaxS, arg.CeilingS)
+	rows, err := q.db.Query(ctx, lockIdle, arg.PlatformMaxS, arg.CeilingS, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -799,12 +959,14 @@ WHERE w.desired = 'running' AND w.deleted_at IS NULL
   AND l.max_runtime_s > 0
   AND w.started_at IS NOT NULL
   AND w.started_at < now() - make_interval(secs => l.max_runtime_s)
+ORDER BY w.started_at
+LIMIT $1
 FOR UPDATE OF w SKIP LOCKED
 `
 
 // Workspaces that have been running continuously past their team's hard cap.
-func (q *Queries) LockMaxRuntime(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, lockMaxRuntime)
+func (q *Queries) LockMaxRuntime(ctx context.Context, lim int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockMaxRuntime, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -990,6 +1152,22 @@ func (q *Queries) MarkUnreachable(ctx context.Context, afterS float64) ([]MarkUn
 		return nil, err
 	}
 	return items, nil
+}
+
+const nudgeWorkspacesAt = `-- name: NudgeWorkspacesAt :exec
+UPDATE workspaces SET reconcile_at = $1::timestamptz
+WHERE id = ANY($2::text[]) AND worker_id = $3
+`
+
+type NudgeWorkspacesAtParams struct {
+	At       time.Time
+	Ids      []string
+	WorkerID uuid.UUID
+}
+
+func (q *Queries) NudgeWorkspacesAt(ctx context.Context, arg NudgeWorkspacesAtParams) error {
+	_, err := q.db.Exec(ctx, nudgeWorkspacesAt, arg.At, arg.Ids, arg.WorkerID)
+	return err
 }
 
 const onWorker = `-- name: OnWorker :many
@@ -1241,13 +1419,19 @@ const startingTooLong = `-- name: StartingTooLong :many
 SELECT id FROM workspaces
 WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < $1::timestamptz
 ORDER BY started_at
+LIMIT $2
 FOR UPDATE SKIP LOCKED
 `
 
+type StartingTooLongParams struct {
+	Since time.Time
+	Lim   int32
+}
+
 // Workspaces that were started before since and still do not run, e.g. for
 // want of room on their worker; locked, as each is stopped.
-func (q *Queries) StartingTooLong(ctx context.Context, since time.Time) ([]string, error) {
-	rows, err := q.db.Query(ctx, startingTooLong, since)
+func (q *Queries) StartingTooLong(ctx context.Context, arg StartingTooLongParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, startingTooLong, arg.Since, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

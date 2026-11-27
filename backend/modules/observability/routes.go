@@ -2,6 +2,7 @@ package observability
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -102,27 +103,36 @@ type UsageSeries struct {
 }
 
 // The series administrators may ask Prometheus for, by name: they choose
-// what is plotted, never the query.
+// what is plotted, never the query. Low-cardinality team aggregates are tried
+// first, falling back to legacy per-workspace/volume series across upgrades.
 var queries = map[string]string{
-	"cpu":        `sum by (worker) (max by (worker, node) (idekube_node_cpu_cores))`,
-	"memory":     `sum by (worker) (max by (worker, node) (idekube_node_memory_bytes))`,
-	"workspaces": `count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores))`,
-	"network": `sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second)` +
+	"cpu":    `sum by (worker) (max by (worker, node) (idekube_node_cpu_cores))`,
+	"memory": `sum by (worker) (max by (worker, node) (idekube_node_memory_bytes))`,
+	"workspaces": `sum by (worker) (max by (worker, team) (idekube_team_workspaces))` +
+		` or count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores))`,
+	"network": `sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second))` +
+		` or sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second)` +
 		` + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second))`,
 	"storage": `sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes))` +
+		` or sum by (worker) (max by (worker, team) (idekube_team_volume_used_bytes))` +
 		` or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes))`,
 	"gpu": `avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent))` +
 		` or avg by (worker) (max by (worker, gpu, Hostname) (DCGM_FI_DEV_GPU_UTIL))`,
 }
 
+const (
+	maxWorkerLabelLen = 63
+	maxNodeLabelLen   = 253
+)
+
 // safeLabel matches Kubernetes node and worker names to prevent PromQL injection.
 var safeLabel = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 func historyQuery(of, workerName, nodeName string) (string, error) {
-	if workerName != "" && !safeLabel.MatchString(workerName) {
+	if workerName != "" && (len(workerName) > maxWorkerLabelLen || !safeLabel.MatchString(workerName)) {
 		return "", apierr.Invalid("worker: invalid label value")
 	}
-	if nodeName != "" && !safeLabel.MatchString(nodeName) {
+	if nodeName != "" && (len(nodeName) > maxNodeLabelLen || !safeLabel.MatchString(nodeName)) {
 		return "", apierr.Invalid("node: invalid label value")
 	}
 	if nodeName == "" && workerName == "" {
@@ -160,11 +170,11 @@ func historyQuery(of, workerName, nodeName string) (string, error) {
 	case "memory":
 		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_memory_bytes%s))`, sel), nil
 	case "workspaces":
-		return fmt.Sprintf(`count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores%s))`, sel), nil
+		return fmt.Sprintf(`sum by (worker) (max by (worker, team) (idekube_team_workspaces%s)) or count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores%s))`, sel, sel), nil
 	case "network":
-		return fmt.Sprintf(`sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second%s) + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second%s))`, sel, sel), nil
+		return fmt.Sprintf(`sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second%s) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second%s)) or sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second%s) + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second%s))`, sel, sel, sel, sel), nil
 	case "storage":
-		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes%s)) or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes%s))`, sel, sel), nil
+		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes%s)) or sum by (worker) (max by (worker, team) (idekube_team_volume_used_bytes%s)) or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes%s))`, sel, sel, sel), nil
 	case "gpu":
 		return fmt.Sprintf(`avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent%s)) or avg by (worker) (max by (worker, gpu, Hostname) (DCGM_FI_DEV_GPU_UTIL%s))`, sel, sel), nil
 	}
@@ -177,6 +187,7 @@ const (
 	promHTTPTimeout  = 8 * time.Second
 	promFreshTTL     = 30 * time.Second
 	promStaleTTL     = 15 * time.Minute
+	promMaxEntries   = 256
 	breakerThreshold = 3
 	breakerCooldown  = 30 * time.Second
 )
@@ -186,6 +197,9 @@ var errCircuitOpen = errors.New("prometheus circuit breaker is open")
 func newPrometheusClient() *http.Client {
 	return &http.Client{
 		Timeout: promHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
@@ -208,8 +222,10 @@ type historyKey struct {
 }
 
 type historyEntry struct {
+	key    historyKey
 	series []UsageSeries
 	at     time.Time
+	elem   *list.Element
 }
 
 type breakerState int
@@ -311,26 +327,30 @@ func (b *promBreaker) releaseProbe(base string) {
 }
 
 type promHistory struct {
-	client  *http.Client
-	now     func() time.Time
-	mu      sync.RWMutex
-	entries map[historyKey]historyEntry
-	group   singleflight.Group
-	breaker promBreaker
+	client     *http.Client
+	now        func() time.Time
+	maxEntries int
+	mu         sync.Mutex
+	entries    map[historyKey]*historyEntry
+	order      *list.List
+	group      singleflight.Group
+	breaker    promBreaker
 }
 
 func newPromHistory() *promHistory {
 	return &promHistory{
-		client:  newPrometheusClient(),
-		now:     time.Now,
-		entries: map[historyKey]historyEntry{},
+		client:     newPrometheusClient(),
+		now:        time.Now,
+		maxEntries: promMaxEntries,
+		entries:    map[historyKey]*historyEntry{},
+		order:      list.New(),
 	}
 }
 
 func (p *promHistory) cached(key historyKey, now time.Time, maxAge time.Duration) ([]UsageSeries, time.Duration, bool) {
-	p.mu.RLock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	entry, ok := p.entries[key]
-	p.mu.RUnlock()
 	if !ok {
 		return nil, 0, false
 	}
@@ -338,13 +358,14 @@ func (p *promHistory) cached(key historyKey, now time.Time, maxAge time.Duration
 	if age >= maxAge {
 		return nil, age, false
 	}
+	p.order.MoveToFront(entry.elem)
 	return entry.series, age, true
 }
 
 func (p *promHistory) stale(key historyKey, now time.Time, maxAge time.Duration) ([]UsageSeries, time.Duration, bool) {
-	p.mu.RLock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	entry, ok := p.entries[key]
-	p.mu.RUnlock()
 	if !ok {
 		return nil, 0, false
 	}
@@ -352,6 +373,7 @@ func (p *promHistory) stale(key historyKey, now time.Time, maxAge time.Duration)
 	if age > maxAge {
 		return nil, age, false
 	}
+	p.order.MoveToFront(entry.elem)
 	return entry.series, age, true
 }
 
@@ -360,13 +382,36 @@ func (p *promHistory) store(key historyKey, series []UsageSeries, now time.Time)
 	defer p.mu.Unlock()
 	for k, v := range p.entries {
 		if k.base != key.base || now.Sub(v.at) > promStaleTTL {
+			p.order.Remove(v.elem)
 			delete(p.entries, k)
 		}
 	}
-	p.entries[key] = historyEntry{series: series, at: now}
+	if existing, ok := p.entries[key]; ok {
+		existing.series = series
+		existing.at = now
+		p.order.MoveToFront(existing.elem)
+		return
+	}
+	entry := &historyEntry{key: key, series: series, at: now}
+	entry.elem = p.order.PushFront(entry)
+	p.entries[key] = entry
+	limit := p.maxEntries
+	if limit <= 0 {
+		limit = promMaxEntries
+	}
+	for len(p.entries) > limit {
+		oldest := p.order.Back()
+		if oldest == nil {
+			break
+		}
+		evicted := oldest.Value.(*historyEntry)
+		p.order.Remove(oldest)
+		delete(p.entries, evicted.key)
+	}
 }
 
 func (o *Observability) routes(a *api.API) {
+	o.api.Store(a)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "observability") }
 
 	nodes := op(http.MethodGet, "/v1/usage/nodes", "list_node_usage")
@@ -438,7 +483,7 @@ func (o *Observability) routes(a *api.API) {
 
 	mine := op(http.MethodGet, "/v1/workspaces/{workspace_id}/usage", "get_workspace_usage")
 	mine.Description = "What a workspace uses now, for whoever may see it."
-	api.Register(a, mine, api.Authenticated,
+	api.Register(a, mine, api.Scoped("workspaces:read", workspace.Read, workspace.Maintain, workspace.Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkspaceID string `path:"workspace_id"`
 		},
@@ -482,8 +527,8 @@ func (o *Observability) routes(a *api.API) {
 		func(ctx context.Context, _ *api.Request, in *struct {
 			Of     string `query:"of" enum:"cpu,memory,workspaces,network,storage,gpu"`
 			Span   string `query:"span" enum:"1h,6h,24h,7d" default:"24h"`
-			Worker string `query:"worker" doc:"Optional worker name filter."`
-			Node   string `query:"node" doc:"Optional node name for per-node time series."`
+			Worker string `query:"worker" maxLength:"63" doc:"Optional worker name filter."`
+			Node   string `query:"node" maxLength:"253" doc:"Optional node name for per-node time series."`
 		},
 		) (*api.Body[[]UsageSeries], error) {
 			q, err := historyQuery(in.Of, in.Worker, in.Node)

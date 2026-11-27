@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -132,5 +135,91 @@ func TestComputeLifecycle(t *testing.T) {
 	)
 	if never.EffectiveIdleTimeoutS != 0 || never.IdleStopAt != nil {
 		t.Fatalf("expected no idle stop while connected with timeout 0: %+v", never)
+	}
+}
+
+func TestPendingRequeueBackoff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	if got := pendingRequeue(nil, now); got != 15*time.Second {
+		t.Fatalf("nil startedAt = %v, want 15s", got)
+	}
+	recent := now.Add(-10 * time.Second)
+	if got := pendingRequeue(&recent, now); got != 15*time.Second {
+		t.Fatalf("10s elapsed = %v, want 15s", got)
+	}
+	mid := now.Add(-45 * time.Second)
+	if got := pendingRequeue(&mid, now); got != 30*time.Second {
+		t.Fatalf("45s elapsed = %v, want 30s", got)
+	}
+	long := now.Add(-2 * time.Minute)
+	if got := pendingRequeue(&long, now); got != 60*time.Second {
+		t.Fatalf("2m elapsed = %v, want 60s", got)
+	}
+}
+
+func TestBandwidthCapValidation(t *testing.T) {
+	t.Parallel()
+	i64 := func(v int64) *int64 { return &v }
+
+	// Uncapped platform allows nil, 0, or arbitrary positive values.
+	if got, err := resolveBandwidth(0, nil); err != nil || got != 0 {
+		t.Fatalf("uncapped nil = (%d, %v), want (0, nil)", got, err)
+	}
+	if got, err := resolveBandwidth(0, i64(500)); err != nil || got != 500 {
+		t.Fatalf("uncapped 500 = (%d, %v), want (500, nil)", got, err)
+	}
+
+	// Platform cap applies as default and rejects 0 (unlimited) or values above cap.
+	if got, err := resolveBandwidth(100, nil); err != nil || got != 100 {
+		t.Fatalf("capped nil = (%d, %v), want (100, nil)", got, err)
+	}
+	if got, err := resolveBandwidth(100, i64(50)); err != nil || got != 50 {
+		t.Fatalf("capped 50 = (%d, %v), want (50, nil)", got, err)
+	}
+	if got, err := resolveBandwidth(100, i64(100)); err != nil || got != 100 {
+		t.Fatalf("capped 100 = (%d, %v), want (100, nil)", got, err)
+	}
+	if _, err := resolveBandwidth(100, i64(0)); err == nil {
+		t.Fatal("expected error when asking for 0 under platform cap")
+	}
+	if _, err := resolveBandwidth(100, i64(101)); err == nil {
+		t.Fatal("expected error when asking for 101 under platform cap 100")
+	}
+}
+
+func TestPlacementCacheAdjustAndEvict(t *testing.T) {
+	t.Parallel()
+	workerID := uuid.New()
+	s := &Workspaces{
+		read: map[uuid.UUID]revisionsRead{
+			workerID: {at: time.Now()},
+		},
+		loadMap: map[uuid.UUID]workers.Load{
+			workerID: {Count: 1, Running: 1, CPUm: 1000, MemoryMB: 2048, Devices: map[string]int64{"gpu": 1}},
+		},
+		loadAt: time.Now(),
+	}
+
+	s.adjustLoad(nil, workerID, 1, 1, 2000, 4096, map[string]int64{"gpu": 2})
+	got := s.loadMap[workerID]
+	if got.Count != 2 || got.Running != 2 || got.CPUm != 3000 || got.MemoryMB != 6144 || got.Devices["gpu"] != 3 {
+		t.Fatalf("unexpected load after positive delta: %+v", got)
+	}
+
+	// Negative deltas clamp at zero and delete drained device entries.
+	s.adjustLoad(nil, workerID, -5, -5, -9999, -9999, map[string]int64{"gpu": -5})
+	got = s.loadMap[workerID]
+	if got.Count != 0 || got.Running != 0 || got.CPUm != 0 || got.MemoryMB != 0 || len(got.Devices) != 0 {
+		t.Fatalf("unexpected load after negative delta clamp: %+v", got)
+	}
+
+	s.forgetWorker(workerID)
+	if _, ok := s.read[workerID]; ok {
+		t.Fatal("expected worker evicted from revisions read map")
+	}
+	if _, ok := s.loadMap[workerID]; ok {
+		t.Fatal("expected worker evicted from placement load cache")
 	}
 }

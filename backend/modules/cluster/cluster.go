@@ -82,7 +82,31 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 		Routes:     func(a *api.API) { c.routes(a); c.alikeRoutes(a) },
 		Settings:   []settings.Entry{Section},
 		Jobs:       []jobs.Kind{{Name: "cluster.watch", Every: time.Minute, Run: c.watch}},
+		Reseal:     c.reseal,
 	}
+}
+
+func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListClustersForReseal(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, row := range rows {
+		sealed, changed, err := c.d.Signer.Reseal(row.SshKey)
+		if err != nil {
+			return updated, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdateClusterSSHKey(ctx, store.UpdateClusterSSHKeyParams{ID: row.ID, SshKey: sealed}); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 // membership is the cluster a workspace is a node of, if any.

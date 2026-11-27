@@ -122,8 +122,26 @@ var running = map[workerv1.Phase]reconcile.Outcome{
 	// A running workspace is parked: a change in the cluster nudges it, and
 	// a link's snapshot catches up with what a link that was down missed.
 	workerv1.Phase_PHASE_READY:   {Phase: "running"},
-	workerv1.Phase_PHASE_PENDING: {Phase: "starting", Requeue: 2 * time.Second},
+	workerv1.Phase_PHASE_PENDING: {Phase: "starting"},
 	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 15 * time.Second},
+}
+
+// pendingRequeue backs off fallback polling for pending pods (15s -> 30s -> 60s)
+// because informer Frame_Changed notifications wake the reconciler immediately
+// on pod state transitions.
+func pendingRequeue(startedAt *time.Time, now time.Time) time.Duration {
+	if startedAt == nil {
+		return 15 * time.Second
+	}
+	elapsed := now.Sub(*startedAt)
+	switch {
+	case elapsed < 30*time.Second:
+		return 15 * time.Second
+	case elapsed < 90*time.Second:
+		return 30 * time.Second
+	default:
+		return 60 * time.Second
+	}
 }
 
 func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (reconcile.Outcome, error) {
@@ -140,7 +158,10 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
-		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 2 * time.Second,
+		if seen.Phase == workerv1.Phase_PHASE_ABSENT {
+			s.workers.ForgetSidecarTLS(ws.Workspace.WorkerID, ws.Workspace.ID)
+		}
+		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 5 * time.Second,
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
 	if ws.Workspace.Desired == "running" {
@@ -157,7 +178,7 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 				}
 			}
 			return reconcile.Outcome{
-				Phase: "starting", Message: fmt.Sprintf("waiting for volume %s to finish cloning", cloning[0].Name), Requeue: 2 * time.Second,
+				Phase: "starting", Message: fmt.Sprintf("waiting for volume %s to finish cloning", cloning[0].Name), Requeue: 5 * time.Second,
 			}, nil
 		}
 	}
@@ -176,13 +197,17 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		if !ok {
 			return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
 		}
+		if seen.Phase == workerv1.Phase_PHASE_PENDING {
+			outcome.Requeue = pendingRequeue(ws.Workspace.StartedAt, time.Now())
+		}
 		outcome.Message = seen.Message
 		return outcome, nil
 	}
 	if seen.Phase == workerv1.Phase_PHASE_STOPPED {
+		s.workers.ForgetSidecarTLS(ws.Workspace.WorkerID, ws.Workspace.ID)
 		return reconcile.Outcome{Phase: "stopped"}, nil
 	}
-	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 2 * time.Second}, nil
+	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 5 * time.Second}, nil
 }
 
 // changed publishes that a workspace runs, or failed to. Each happens once

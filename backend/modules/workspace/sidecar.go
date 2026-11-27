@@ -108,8 +108,14 @@ func (s *Workspaces) revisions(ctx context.Context, q db.DBTX, worker uuid.UUID)
 	for _, row := range rows {
 		told.Workspaces[row.ID] = row.ConfigRevision
 	}
+	now := time.Now()
 	s.mu.Lock()
-	s.read[worker] = revisionsRead{digest: digest, at: time.Now(), told: told}
+	for id, entry := range s.read {
+		if now.Sub(entry.at) > 2*rereadRevisions {
+			delete(s.read, id)
+		}
+	}
+	s.read[worker] = revisionsRead{digest: digest, at: now, told: told}
 	s.mu.Unlock()
 	return told, nil
 }

@@ -93,7 +93,20 @@ func (r Rule) check() error {
 	return nil
 }
 
-var Section = settings.New(Name, "Network", func() Settings { return Settings{Isolation: true, Rules: []Rule{}} })
+func defaultRules() []Rule {
+	return []Rule{
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "169.254.0.0/16", Note: "Block IPv4 link-local and cloud metadata (IMDS)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "fd00:ec2::254/128", Note: "Block AWS IPv6 instance metadata (IMDS)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "10.0.0.0/8", Note: "Block RFC 1918 private network (10/8)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "172.16.0.0/12", Note: "Block RFC 1918 private network (172.16/12)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "192.168.0.0/16", Note: "Block RFC 1918 private network (192.168/16)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "100.64.0.0/10", Note: "Block CGNAT and internal cluster ranges (100.64/10)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "fc00::/7", Note: "Block IPv6 unique local addresses (ULA)"},
+		{Direction: "egress", Action: "deny", Protocol: "any", Peer: "fe80::/10", Note: "Block IPv6 link-local addresses"},
+	}
+}
+
+var Section = settings.New(Name, "Network", func() Settings { return Settings{Isolation: true, Rules: defaultRules()} })
 
 func protocolPorts(protocol, ports string) error {
 	if protocol != "any" && protocol != "tcp" && protocol != "udp" {

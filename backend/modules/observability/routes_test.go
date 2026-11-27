@@ -451,4 +451,49 @@ func TestHistoryQueryBuilderAndValidation(t *testing.T) {
 	if _, err := historyQuery("cpu", "", `bad"}`); err == nil {
 		t.Fatal("expected error for unsafe node label")
 	}
+	if _, err := historyQuery("cpu", strings.Repeat("a", maxWorkerLabelLen+1), ""); err == nil {
+		t.Fatal("expected error for overlong worker label")
+	}
+	if _, err := historyQuery("cpu", "", strings.Repeat("n", maxNodeLabelLen+1)); err == nil {
+		t.Fatal("expected error for overlong node label")
+	}
+}
+
+func TestPromHistoryLRUCapAndNoRedirect(t *testing.T) {
+	// Client must refuse HTTP redirects to prevent SSRF hops.
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	p := newPromHistory()
+	if _, err := p.query(context.Background(), redirectSrv.URL, queries["cpu"], time.Hour); err == nil {
+		t.Fatal("expected redirect response to fail rather than follow redirect")
+	}
+
+	// LRU cap bounds entries and evicts the least-recently-used key.
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	capped := newPromHistory()
+	capped.maxEntries = 3
+	for i := range 3 {
+		k := historyKey{base: "http://prom", query: fmt.Sprintf("q%d", i), span: time.Hour}
+		capped.store(k, []UsageSeries{{Worker: fmt.Sprintf("w%d", i)}}, now)
+	}
+	// Touch q0 so q1 becomes the least recently used entry.
+	k0 := historyKey{base: "http://prom", query: "q0", span: time.Hour}
+	if _, _, ok := capped.cached(k0, now, promFreshTTL); !ok {
+		t.Fatal("expected q0 cache hit")
+	}
+	k3 := historyKey{base: "http://prom", query: "q3", span: time.Hour}
+	capped.store(k3, []UsageSeries{{Worker: "w3"}}, now)
+	if len(capped.entries) != 3 {
+		t.Fatalf("entries len = %d, want 3", len(capped.entries))
+	}
+	k1 := historyKey{base: "http://prom", query: "q1", span: time.Hour}
+	if _, ok := capped.entries[k1]; ok {
+		t.Fatal("expected least recently used entry q1 to be evicted")
+	}
+	if _, ok := capped.entries[k0]; !ok {
+		t.Fatal("expected recently touched entry q0 to remain cached")
+	}
 }

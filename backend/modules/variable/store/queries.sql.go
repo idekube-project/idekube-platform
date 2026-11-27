@@ -77,6 +77,35 @@ func (q *Queries) ListUserVariables(ctx context.Context, userID *uuid.UUID) ([]V
 	return items, nil
 }
 
+const listVariablesForReseal = `-- name: ListVariablesForReseal :many
+SELECT id, value FROM variables
+`
+
+type ListVariablesForResealRow struct {
+	ID    uuid.UUID
+	Value []byte
+}
+
+func (q *Queries) ListVariablesForReseal(ctx context.Context) ([]ListVariablesForResealRow, error) {
+	rows, err := q.db.Query(ctx, listVariablesForReseal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVariablesForResealRow
+	for rows.Next() {
+		var i ListVariablesForResealRow
+		if err := rows.Scan(&i.ID, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceVariables = `-- name: ListWorkspaceVariables :many
 SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE workspace_id = $1 ORDER BY name
 `
@@ -210,6 +239,20 @@ func (q *Queries) SidecarVariables(ctx context.Context, arg SidecarVariablesPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateVariableValue = `-- name: UpdateVariableValue :exec
+UPDATE variables SET value = $1 WHERE id = $2
+`
+
+type UpdateVariableValueParams struct {
+	Value []byte
+	ID    uuid.UUID
+}
+
+func (q *Queries) UpdateVariableValue(ctx context.Context, arg UpdateVariableValueParams) error {
+	_, err := q.db.Exec(ctx, updateVariableValue, arg.Value, arg.ID)
+	return err
 }
 
 const userVariablesBesides = `-- name: UserVariablesBesides :one

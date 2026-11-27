@@ -1,6 +1,7 @@
 package access
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -9,7 +10,10 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
+	wsstore "github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
 func TestDecideRejectsInvalidCredentialsWithoutDB(t *testing.T) {
@@ -115,5 +119,65 @@ func TestResolveActivityBatchConnectedBeatsDisconnected(t *testing.T) {
 	}
 	if !batch.Disconnected["gone"].Equal(time.Unix(1700000015, 0)) {
 		t.Fatalf("unexpected disconnected: %v", batch.Disconnected)
+	}
+}
+
+func TestAccessMetaEncodingAndSessionCookiePreservesBinding(t *testing.T) {
+	t.Parallel()
+	// Legacy empty session claim remains accepted for rolling upgrades.
+	legacy, ok := decodeAccessMeta("")
+	if !ok || legacy.hasVersion || legacy.sessionID != "" || legacy.ticketID != "" {
+		t.Fatalf("legacy decode = (%+v, %v)", legacy, ok)
+	}
+	// Malformed session claims are rejected.
+	for _, bad := range []string{"invalid", "vnotnum|sid", "v1", "v1|sid|jti|extra"} {
+		if _, ok := decodeAccessMeta(bad); ok {
+			t.Errorf("decodeAccessMeta(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	signer := security.NewSigner("test-secret")
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	a := &Access{d: &module.Deps{Signer: signer, Settings: st}}
+	account := uuid.New()
+	ticket := signer.EncodeClaims(Audience("ws-1"), security.Claims{
+		Subject: account.String(),
+		Session: encodeAccessMeta(7, "sess-abc", "jti-xyz"),
+	}, ticketTTL)
+
+	h, ok := a.holder("ws-1", ticket)
+	if !ok || h.account != account || !h.meta.hasVersion || h.meta.credVersion != 7 || h.meta.sessionID != "sess-abc" || h.meta.ticketID != "jti-xyz" {
+		t.Fatalf("holder(ticket) = (%+v, %v)", h, ok)
+	}
+
+	cookie := a.session(workspace.Workspace{Workspace: wsstore.Workspace{ID: "ws-1"}}, account, h.meta)
+	sessionHeld, ok := a.holder("ws-1", cookie.Value)
+	if !ok || !sessionHeld.meta.hasVersion || sessionHeld.meta.credVersion != 7 || sessionHeld.meta.sessionID != "sess-abc" || sessionHeld.meta.ticketID != "" {
+		t.Fatalf("holder(cookie) = (%+v, %v), want credVersion=7 sid=sess-abc jti=''", sessionHeld, ok)
+	}
+}
+
+func TestChunkForgetArgs(t *testing.T) {
+	t.Parallel()
+	seen := make(map[string]string, 1205)
+	for i := range 1205 {
+		seen[fmt.Sprintf("ws-%04d", i)] = "1700000000"
+	}
+	chunks := chunkForgetArgs(seen, 500)
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3", len(chunks))
+	}
+	totalArgs := 0
+	for _, c := range chunks {
+		if len(c) > 1000 || len(c)%2 != 0 {
+			t.Fatalf("invalid chunk length %d", len(c))
+		}
+		totalArgs += len(c)
+	}
+	if totalArgs != 2410 {
+		t.Fatalf("totalArgs = %d, want 2410", totalArgs)
 	}
 }

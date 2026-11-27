@@ -511,8 +511,11 @@ type ClusterPath struct {
 
 func (c *Clusters) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "clusters") }
+	readScope := api.Scoped("clusters:read", workspace.Read, workspace.Maintain, workspace.Manage)
+	writeScope := api.Scoped("clusters:write", workspace.Manage)
+	maintainScope := api.Scoped("clusters:write", workspace.Maintain, workspace.Manage)
 
-	api.Register(a, op(http.MethodGet, "/v1/clusters", "list_clusters"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/clusters", "list_clusters"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q      string    `query:"q"`
@@ -545,7 +548,7 @@ func (c *Clusters) routes(a *api.API) {
 			return api.Reply(api.Page[ClusterOut]{Items: items, Total: total}), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/clusters", "create_cluster")), api.Authenticated,
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/clusters", "create_cluster")), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body ClusterCreate }) (*api.Body[ClusterOut], error) {
 			teamID := in.Body.TeamID.Value
 			if !in.Body.TeamID.Valid {
@@ -558,13 +561,13 @@ func (c *Clusters) routes(a *api.API) {
 			return reply(ctx, r.Tx, cluster, err)
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}", "get_cluster"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}", "get_cluster"), readScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
 			cluster, err := c.get(ctx, r.Tx, r.Actor, in.ClusterID, false)
 			return reply(ctx, r.Tx, cluster, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/start", "start_cluster"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/start", "start_cluster"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
 			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
@@ -574,7 +577,7 @@ func (c *Clusters) routes(a *api.API) {
 			return reply(ctx, r.Tx, cluster, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/stop", "stop_cluster"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/clusters/{cluster_id}/stop", "stop_cluster"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[ClusterOut], error) {
 			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
@@ -584,7 +587,7 @@ func (c *Clusters) routes(a *api.API) {
 			return reply(ctx, r.Tx, cluster, err)
 		})
 
-	api.Register(a, op(http.MethodPatch, "/v1/clusters/{cluster_id}", "update_cluster"), api.Authenticated,
+	api.Register(a, op(http.MethodPatch, "/v1/clusters/{cluster_id}", "update_cluster"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ClusterPath
 			Body ClusterUpdate
@@ -598,7 +601,7 @@ func (c *Clusters) routes(a *api.API) {
 			return reply(ctx, r.Tx, cluster, err)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}", "delete_cluster"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}", "delete_cluster"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*struct{}, error) {
 			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {

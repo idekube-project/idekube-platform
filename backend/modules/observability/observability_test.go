@@ -90,7 +90,7 @@ func TestCollectorCachesAndCoalescesScrapes(t *testing.T) {
 			{Kind: "node", ID: "node-1", Worker: "w1", A: 1500, B: 4096, C: 4000, D: 8192, E: 20480, F: 102400, G: 2, H: 1, I: 65, J: 4096, K: 16384},
 			{Kind: "node", ID: "node-cpu", Worker: "w1", A: 500, B: 1024, C: 2000, D: 4096},
 		}, nil
-	})
+	}, func() bool { return true })
 	c.now = getNow
 
 	reg := prometheus.NewRegistry()
@@ -190,5 +190,41 @@ func TestCollectorCachesAndCoalescesScrapes(t *testing.T) {
 	gotMetrics = metricMap(t, reg)
 	if _, ok := gotMetrics["idekube_workspace_cpu_cores"]; ok {
 		t.Fatalf("expected no metrics after stale TTL expiry on DB error")
+	}
+}
+
+func TestCollectorDefaultAggregatesWithoutPerUUIDSeries(t *testing.T) {
+	c := newCollector(func(context.Context) ([]store.FreshRow, error) {
+		return []store.FreshRow{
+			{Kind: "workspace", ID: "ws-1", Worker: "w1", Team: "t1", A: 500, B: 256, C: 100, D: 200, E: 65, F: 1024},
+			{Kind: "workspace", ID: "ws-2", Worker: "w1", Team: "t1", A: 1500, B: 512, C: 300, D: 400, E: 0, F: 2048},
+			{Kind: "volume", ID: "vol-1", Worker: "w1", Team: "t1", A: 512, B: 1024},
+			{Kind: "volume", ID: "vol-2", Worker: "w1", Team: "t1", A: 256, B: 2048},
+			{Kind: "node", ID: "node-1", Worker: "w1", A: 2000, B: 4096, C: 4000, D: 8192},
+		}, nil
+	}, nil)
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c)
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findMetric(t, families, "idekube_workspace_cpu_cores", map[string]string{"worker": "w1", "workspace": "ws-1", "team": "t1"}); ok {
+		t.Fatal("default collector must not emit per-workspace UUID series")
+	}
+	if _, ok := findMetric(t, families, "idekube_volume_used_bytes", map[string]string{"worker": "w1", "volume": "vol-1", "team": "t1"}); ok {
+		t.Fatal("default collector must not emit per-volume UUID series")
+	}
+	if v, ok := findMetric(t, families, "idekube_team_workspaces", map[string]string{"worker": "w1", "team": "t1"}); !ok || v != 2 {
+		t.Fatalf("idekube_team_workspaces = (%v, %v), want (2, true)", v, ok)
+	}
+	if v, ok := findMetric(t, families, "idekube_team_cpu_cores", map[string]string{"worker": "w1", "team": "t1"}); !ok || v != 2.0 {
+		t.Fatalf("idekube_team_cpu_cores = (%v, %v), want (2, true)", v, ok)
+	}
+	if v, ok := findMetric(t, families, "idekube_team_volume_used_bytes", map[string]string{"worker": "w1", "team": "t1"}); !ok || v != 768*(1<<20) {
+		t.Fatalf("idekube_team_volume_used_bytes = (%v, %v), want (768MiB, true)", v, ok)
+	}
+	if v, ok := findMetric(t, families, "idekube_node_cpu_cores", map[string]string{"worker": "w1", "node": "node-1"}); !ok || v != 2.0 {
+		t.Fatalf("idekube_node_cpu_cores = (%v, %v), want (2, true)", v, ok)
 	}
 }

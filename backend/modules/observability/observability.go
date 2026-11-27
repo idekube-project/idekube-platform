@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -46,8 +48,9 @@ const (
 var migrations embed.FS
 
 type Settings struct {
-	PrometheusURL string `json:"prometheus_url" doc:"A Prometheus that scrapes the API servers, to show how use went over time, e.g. http://idekube-prometheus:9090; empty shows only what is used now."`
-	VolumeFull    int    `json:"volume_full_percent" minimum:"0" maximum:"100" doc:"Tell the people of a volume once it is this full, in percent; 0 tells nobody."`
+	PrometheusURL    string `json:"prometheus_url" doc:"A Prometheus that scrapes the API servers, to show how use went over time, e.g. http://idekube-prometheus:9090; empty shows only what is used now."`
+	VolumeFull       int    `json:"volume_full_percent" minimum:"0" maximum:"100" doc:"Tell the people of a volume once it is this full, in percent; 0 tells nobody."`
+	WorkspaceMetrics bool   `json:"workspace_metrics" advanced:"true" doc:"Emit per-workspace and per-volume UUID series on /metrics. Off by default to avoid high Prometheus cardinality at scale; worker, team and node aggregates are always emitted."`
 }
 
 func (s Settings) Validate() error {
@@ -69,14 +72,27 @@ var Section = settings.New(Name, "Observability", func() Settings { return Setti
 type Observability struct {
 	d    *module.Deps
 	prom *promHistory
+	api  atomic.Pointer[api.API]
+}
+
+func (o *Observability) readPool() *pgxpool.Pool {
+	if a := o.api.Load(); a != nil {
+		return a.ReadPool()
+	}
+	return o.d.Pool
 }
 
 func New(d *module.Deps, workers *worker.Workers) *module.Module {
 	o := &Observability{d: d, prom: newPromHistory()}
 	worker.Serve(workers, o.usage)
-	d.Metrics.MustRegister(newCollector(func(ctx context.Context) ([]store.FreshRow, error) {
-		return store.New(o.d.Pool).Fresh(ctx, fresh.Seconds())
-	}))
+	d.Metrics.MustRegister(newCollector(
+		func(ctx context.Context) ([]store.FreshRow, error) {
+			return store.New(o.readPool()).Fresh(ctx, fresh.Seconds())
+		},
+		func() bool {
+			return Section.Of(o.d.Settings).WorkspaceMetrics
+		},
+	))
 	return &module.Module{
 		Name:       Name,
 		Migrations: module.Migrations(migrations),
@@ -266,19 +282,38 @@ type freshSnapshot struct {
 // tells the same, so aggregate with max.
 type collector struct {
 	fetch    func(context.Context) ([]store.FreshRow, error)
+	detailed func() bool
 	now      func() time.Time
 	group    singleflight.Group
 	snapshot atomic.Pointer[freshSnapshot]
 }
 
-func newCollector(fetch func(context.Context) ([]store.FreshRow, error)) *collector {
-	return &collector{fetch: fetch, now: time.Now}
+func newCollector(fetch func(context.Context) ([]store.FreshRow, error), detailed func() bool) *collector {
+	if detailed == nil {
+		detailed = func() bool { return false }
+	}
+	return &collector{fetch: fetch, detailed: detailed, now: time.Now}
 }
 
 var (
+	teamLabels      = []string{"worker", "team"}
 	workspaceLabels = []string{"worker", "workspace", "team"}
 	nodeLabels      = []string{"worker", "node"}
 	descs           = map[string][]*prometheus.Desc{
+		"team_workspace": {
+			prometheus.NewDesc("idekube_team_workspaces", "Running workspaces measured for a team on a worker.", teamLabels, nil),
+			prometheus.NewDesc("idekube_team_cpu_cores", "Total CPU used by a team's workspaces on a worker.", teamLabels, nil),
+			prometheus.NewDesc("idekube_team_memory_bytes", "Total memory used by a team's workspaces on a worker.", teamLabels, nil),
+			prometheus.NewDesc("idekube_team_network_receive_bytes_per_second", "Total network receive rate of a team's workspaces on a worker.", teamLabels, nil),
+			prometheus.NewDesc("idekube_team_network_transmit_bytes_per_second", "Total network transmit rate of a team's workspaces on a worker.", teamLabels, nil),
+		},
+		"team_gpu": {
+			prometheus.NewDesc("idekube_team_gpu_memory_bytes", "Total GPU memory used by a team's workspaces on a worker.", teamLabels, nil),
+		},
+		"team_volume": {
+			prometheus.NewDesc("idekube_team_volume_used_bytes", "Total bytes used by a team's measured volumes on a worker.", teamLabels, nil),
+			prometheus.NewDesc("idekube_team_volume_capacity_bytes", "Total capacity of a team's measured volumes on a worker.", teamLabels, nil),
+		},
 		"workspace": {
 			prometheus.NewDesc("idekube_workspace_cpu_cores", "CPU a workspace uses.", workspaceLabels, nil),
 			prometheus.NewDesc("idekube_workspace_memory_bytes", "Memory a workspace uses that it cannot give back.", workspaceLabels, nil),
@@ -356,27 +391,57 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	const mb = 1 << 20
+	emitDetail := c.detailed()
+	type teamKey struct{ worker, team string }
+	type teamWS struct {
+		count, cpuM, memMB, rxBps, txBps, gpuMemMB int64
+	}
+	type teamVol struct {
+		usedMB, capMB int64
+	}
+	wsTotals := map[teamKey]teamWS{}
+	volTotals := map[teamKey]teamVol{}
+
 	for _, r := range rows {
-		labels := []string{r.Worker, r.ID, r.Team}
 		switch r.Kind {
 		case "workspace":
-			values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
-			for i, desc := range descs["workspace"] {
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
-			}
-			if r.E > 0 || r.F > 0 {
-				gpuVals := []float64{float64(r.E), float64(r.F) * mb}
-				for i, desc := range descs["workspace_gpu"] {
-					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], labels...)
+			tk := teamKey{r.Worker, r.Team}
+			agg := wsTotals[tk]
+			agg.count++
+			agg.cpuM += r.A
+			agg.memMB += r.B
+			agg.rxBps += r.C
+			agg.txBps += r.D
+			agg.gpuMemMB += r.F
+			wsTotals[tk] = agg
+			if emitDetail {
+				labels := []string{r.Worker, r.ID, r.Team}
+				values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
+				for i, desc := range descs["workspace"] {
+					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+				}
+				if r.E > 0 || r.F > 0 {
+					gpuVals := []float64{float64(r.E), float64(r.F) * mb}
+					for i, desc := range descs["workspace_gpu"] {
+						ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], labels...)
+					}
 				}
 			}
 		case "volume":
-			values := []float64{float64(r.A) * mb, float64(r.B) * mb}
-			for i, desc := range descs["volume"] {
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+			tk := teamKey{r.Worker, r.Team}
+			agg := volTotals[tk]
+			agg.usedMB += r.A
+			agg.capMB += r.B
+			volTotals[tk] = agg
+			if emitDetail {
+				labels := []string{r.Worker, r.ID, r.Team}
+				values := []float64{float64(r.A) * mb, float64(r.B) * mb}
+				for i, desc := range descs["volume"] {
+					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
+				}
 			}
 		case "node":
-			nl := labels[:2]
+			nl := []string{r.Worker, r.ID}
 			values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C) / 1000, float64(r.D) * mb}
 			for i, desc := range descs["node"] {
 				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], nl...)
@@ -393,6 +458,23 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], nl...)
 				}
 			}
+		}
+	}
+	for tk, agg := range wsTotals {
+		tl := []string{tk.worker, tk.team}
+		values := []float64{float64(agg.count), float64(agg.cpuM) / 1000, float64(agg.memMB) * mb, float64(agg.rxBps), float64(agg.txBps)}
+		for i, desc := range descs["team_workspace"] {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], tl...)
+		}
+		if agg.gpuMemMB > 0 {
+			ch <- prometheus.MustNewConstMetric(descs["team_gpu"][0], prometheus.GaugeValue, float64(agg.gpuMemMB)*mb, tl...)
+		}
+	}
+	for tk, agg := range volTotals {
+		tl := []string{tk.worker, tk.team}
+		values := []float64{float64(agg.usedMB) * mb, float64(agg.capMB) * mb}
+		for i, desc := range descs["team_volume"] {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], tl...)
 		}
 	}
 }

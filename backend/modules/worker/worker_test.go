@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -368,5 +371,100 @@ func TestResolveResumeState(t *testing.T) {
 				t.Fatalf("resolveResumeState(%+v) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateWorkerDomain(t *testing.T) {
+	for _, ok := range []string{"", "localhost", "ws.example.com", "a-1.b-2.example.test"} {
+		if err := validateWorkerDomain(ok); err != nil {
+			t.Errorf("validateWorkerDomain(%q) unexpected error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"attacker.com@internal.svc", "example.com/path", "example.com:8080",
+		"example.com?x=1", "example.com#frag", "169.254.169.254", "127.0.0.1",
+		"bad..example.com", "-bad.example.com", "bad-.example.com", "bad_label.example.com",
+		"has space.example.com", strings.Repeat("a", 64) + ".example.com",
+		strings.Repeat("a.", 127) + "com",
+	} {
+		if err := validateWorkerDomain(bad); err == nil {
+			t.Errorf("validateWorkerDomain(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestParseAgentEpoch(t *testing.T) {
+	reason := "the control plane's state, of epoch 5, is older than this worker saw, of epoch 42: its database may have been restored"
+	got, ok := parseAgentEpoch(reason)
+	if !ok || got != 42 {
+		t.Fatalf("parseAgentEpoch = (%d, %v), want (42, true)", got, ok)
+	}
+	if got, ok := parseAgentEpoch(worker.ManualMaintenance); ok || got != 0 {
+		t.Fatalf("manual maintenance should not parse an epoch: (%d, %v)", got, ok)
+	}
+}
+
+func TestAskLaneSeparatesAuthorizeFromBackground(t *testing.T) {
+	w := &Workers{
+		authAsking: make(chan struct{}, 64),
+		bgAsking:   make(chan struct{}, 4),
+	}
+	if lane := w.askLane(&workerv1.Authorize{}); lane != w.authAsking {
+		t.Fatal("Authorize must use dedicated authAsking lane")
+	}
+	for _, msg := range []any{&workerv1.Usage{}, &workerv1.Activity{}, &workerv1.Sidecar{}} {
+		switch m := msg.(type) {
+		case *workerv1.Usage:
+			if w.askLane(m) != w.bgAsking {
+				t.Fatal("Usage must use bgAsking lane")
+			}
+		case *workerv1.Activity:
+			if w.askLane(m) != w.bgAsking {
+				t.Fatal("Activity must use bgAsking lane")
+			}
+		case *workerv1.Sidecar:
+			if w.askLane(m) != w.bgAsking {
+				t.Fatal("Sidecar must use bgAsking lane")
+			}
+		}
+	}
+}
+
+func TestStaggerWorkspaceNudges(t *testing.T) {
+	workerID := uuid.New()
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	held := make([]Held, 61)
+	for i := range 60 {
+		held[i] = Held{Kind: worker.Workspace, ID: fmt.Sprintf("ws-%02d", i)}
+	}
+	held[60] = Held{Kind: worker.Workspace, ID: "ws-del", Deleting: true}
+
+	type scheduled struct {
+		count int
+		at    time.Time
+	}
+	var batches []scheduled
+	w := &Workers{}
+	w.Resource(Resource{
+		Kind: worker.Workspace,
+		Rows: func(context.Context, db.DBTX, uuid.UUID) ([]Held, error) { return held, nil },
+		NudgeAt: func(_ context.Context, _ db.DBTX, _ uuid.UUID, ids []string, at time.Time) error {
+			batches = append(batches, scheduled{count: len(ids), at: at})
+			return nil
+		},
+	})
+	n, err := w.staggerWorkspaceNudges(t.Context(), nil, workerID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 60 || len(batches) != 3 {
+		t.Fatalf("nudged=%d batches=%+v, want 60 across 3 batches", n, batches)
+	}
+	wantCounts := []int{25, 25, 10}
+	for i, want := range wantCounts {
+		wantAt := now.Add(time.Duration(i) * caRotateBatchDelay)
+		if batches[i].count != want || !batches[i].at.Equal(wantAt) {
+			t.Fatalf("batch %d = %+v, want count=%d at=%v", i, batches[i], want, wantAt)
+		}
 	}
 }

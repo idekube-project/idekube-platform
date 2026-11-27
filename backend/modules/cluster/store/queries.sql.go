@@ -236,6 +236,35 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 	return items, nil
 }
 
+const listClustersForReseal = `-- name: ListClustersForReseal :many
+SELECT id, ssh_key FROM cluster_clusters
+`
+
+type ListClustersForResealRow struct {
+	ID     string
+	SshKey []byte
+}
+
+func (q *Queries) ListClustersForReseal(ctx context.Context) ([]ListClustersForResealRow, error) {
+	rows, err := q.db.Query(ctx, listClustersForReseal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClustersForResealRow
+	for rows.Next() {
+		var i ListClustersForResealRow
+		if err := rows.Scan(&i.ID, &i.SshKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCluster = `-- name: LockCluster :one
 SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters WHERE id = $1 FOR UPDATE
 `
@@ -500,6 +529,20 @@ type SetSizeParams struct {
 
 func (q *Queries) SetSize(ctx context.Context, arg SetSizeParams) error {
 	_, err := q.db.Exec(ctx, setSize, arg.ID, arg.Size)
+	return err
+}
+
+const updateClusterSSHKey = `-- name: UpdateClusterSSHKey :exec
+UPDATE cluster_clusters SET ssh_key = $1 WHERE id = $2
+`
+
+type UpdateClusterSSHKeyParams struct {
+	SshKey []byte
+	ID     string
+}
+
+func (q *Queries) UpdateClusterSSHKey(ctx context.Context, arg UpdateClusterSSHKeyParams) error {
+	_, err := q.db.Exec(ctx, updateClusterSSHKey, arg.SshKey, arg.ID)
 	return err
 }
 

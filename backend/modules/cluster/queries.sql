@@ -92,3 +92,9 @@ JOIN volume_mounts v ON v.workspace_id = m.workspace_id
 JOIN volumes o ON o.id = v.volume_id
 WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND m.rank = 0 AND NOT o.auto_delete
 ORDER BY m.cluster_id, v.mount_path;
+
+-- name: ListClustersForReseal :many
+SELECT id, ssh_key FROM cluster_clusters;
+
+-- name: UpdateClusterSSHKey :exec
+UPDATE cluster_clusters SET ssh_key = @ssh_key WHERE id = @id;

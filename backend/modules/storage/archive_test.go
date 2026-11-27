@@ -1,9 +1,15 @@
 package storage
 
 import (
+	"context"
+	"encoding/xml"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +21,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage/store"
 )
 
@@ -133,5 +140,92 @@ func TestShareAccessValidation(t *testing.T) {
 	for _, access := range []string{accessRO, accessRW} {
 		err := v.share(t.Context(), nil, nil, rwo, uuid.New(), access)
 		assertAPIError(t, err, http.StatusUnprocessableEntity, "volume_not_shareable")
+	}
+}
+
+func TestMountPathValidationAndFailedRequeueZero(t *testing.T) {
+	if applied[workerv1.Phase_PHASE_FAILED].Requeue != 0 {
+		t.Fatalf("failed volume/clone rows must park with Requeue=0, got %v", applied[workerv1.Phase_PHASE_FAILED].Requeue)
+	}
+	v := newTestVolumes(t, objectstore.Settings{}, ArchiveSettings{})
+	for _, bad := range []string{"/", "/etc", "/etc/passwd", "/proc/self", "/var/run/docker.sock", "/data/../etc", "/data,ro", "/data/"} {
+		_, _, err := v.Remount(t.Context(), nil, Mounter{Workspace: "ws-1"}, []Mount{{VolumeID: "vol-1", MountPath: bad}})
+		assertAPIError(t, err, http.StatusUnprocessableEntity, "invalid")
+	}
+}
+
+func TestGCArchivesDeletesOnlyOldOrphans(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	activeID := uuid.New()
+	recentOrphanID := uuid.New()
+	oldOrphanID := uuid.New()
+
+	type s3Obj struct {
+		key string
+		mod time.Time
+	}
+	var mu sync.Mutex
+	objects := []s3Obj{
+		{key: "archives/vol-active/" + activeID.String() + "/manifest", mod: now.Add(-5 * time.Hour)},
+		{key: "archives/vol-recent/" + recentOrphanID.String() + "/part-00001", mod: now.Add(-30 * time.Minute)},
+		{key: "archives/vol-old/" + oldOrphanID.String() + "/manifest", mod: now.Add(-4 * time.Hour)},
+		{key: "archives/vol-old/" + oldOrphanID.String() + "/part-00001", mod: now.Add(-3 * time.Hour)},
+		{key: "archives/not-a-transfer.txt", mod: now.Add(-10 * time.Hour)},
+	}
+	var deleted []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Objects []struct {
+					Key string `xml:"Key"`
+				} `xml:"Object"`
+			}
+			_ = xml.Unmarshal(body, &req)
+			for _, o := range req.Objects {
+				deleted = append(deleted, o.Key)
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprint(w, `<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`)
+			return
+		}
+		pfx := r.URL.Query().Get("prefix")
+		var b strings.Builder
+		b.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`)
+		for _, o := range objects {
+			if strings.HasPrefix(o.key, pfx) {
+				fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>1024</Size><LastModified>%s</LastModified></Contents>`,
+					o.key, o.mod.Format(time.RFC3339))
+			}
+		}
+		b.WriteString(`</ListBucketResult>`)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = fmt.Fprint(w, b.String())
+	}))
+	defer srv.Close()
+
+	v := newTestVolumes(t, objectstore.Settings{
+		Endpoint: srv.URL, Region: "us-east-1", Bucket: "idekube",
+		AccessKey: "k", SecretKey: "s", PathStyle: true,
+	}, ArchiveSettings{})
+
+	job := &jobs.Job{Kind: gcArchive}
+	err := v.gcArchivesWith(t.Context(), job, now, func(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+		return map[uuid.UUID]struct{}{activeID: {}}, nil
+	})
+	if err != nil {
+		t.Fatalf("gcArchivesWith failed: %v", err)
+	}
+	wantPrefix := "archives/vol-old/" + oldOrphanID.String() + "/"
+	if len(deleted) != 2 {
+		t.Fatalf("deleted = %v, want 2 orphan objects under %s", deleted, wantPrefix)
+	}
+	for _, k := range deleted {
+		if !strings.HasPrefix(k, wantPrefix) {
+			t.Fatalf("unexpected deleted key %q, want prefix %q", k, wantPrefix)
+		}
 	}
 }

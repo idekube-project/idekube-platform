@@ -24,6 +24,17 @@ func (q *Queries) AdvanceEpoch(ctx context.Context) (int64, error) {
 	return epoch, err
 }
 
+const advanceEpochPastAgent = `-- name: AdvanceEpochPastAgent :one
+UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch
+`
+
+func (q *Queries) AdvanceEpochPastAgent(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, advanceEpochPastAgent)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
+}
+
 const agentFeatures = `-- name: AgentFeatures :many
 SELECT a.worker_id, coalesce(array_agg(DISTINCT f.feature) FILTER (WHERE f.feature IS NOT NULL), '{}')::text[] AS features
 FROM worker_agents a LEFT JOIN LATERAL unnest(a.features) AS f (feature) ON true
@@ -640,6 +651,35 @@ func (q *Queries) ListWorkerAgents(ctx context.Context, workerID uuid.UUID) ([]L
 	return items, nil
 }
 
+const listWorkerCAKeys = `-- name: ListWorkerCAKeys :many
+SELECT id, ca_key FROM workers WHERE ca_key IS NOT NULL
+`
+
+type ListWorkerCAKeysRow struct {
+	ID    uuid.UUID
+	CaKey []byte
+}
+
+func (q *Queries) ListWorkerCAKeys(ctx context.Context) ([]ListWorkerCAKeysRow, error) {
+	rows, err := q.db.Query(ctx, listWorkerCAKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkerCAKeysRow
+	for rows.Next() {
+		var i ListWorkerCAKeysRow
+		if err := rows.Scan(&i.ID, &i.CaKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkers = `-- name: ListWorkers :many
 SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, worker_online(w.seen_at) AS online
 FROM workers w
@@ -776,6 +816,15 @@ func (q *Queries) MarkOffline(ctx context.Context, afterS float64) ([]MarkOfflin
 		return nil, err
 	}
 	return items, nil
+}
+
+const observeAgentEpoch = `-- name: ObserveAgentEpoch :exec
+UPDATE worker_state SET max_agent_epoch = GREATEST(max_agent_epoch, $1::bigint)
+`
+
+func (q *Queries) ObserveAgentEpoch(ctx context.Context, epoch int64) error {
+	_, err := q.db.Exec(ctx, observeAgentEpoch, epoch)
+	return err
 }
 
 const pruneAgents = `-- name: PruneAgents :exec
@@ -1125,32 +1174,96 @@ func (q *Queries) StartDrain(ctx context.Context, arg StartDrainParams) (Worker,
 }
 
 const state = `-- name: State :one
-SELECT installation_id, epoch FROM worker_state
+SELECT installation_id, epoch, max_agent_epoch FROM worker_state
 `
 
 type StateRow struct {
 	InstallationID uuid.UUID
 	Epoch          int64
+	MaxAgentEpoch  int64
 }
 
 func (q *Queries) State(ctx context.Context) (StateRow, error) {
 	row := q.db.QueryRow(ctx, state)
 	var i StateRow
-	err := row.Scan(&i.InstallationID, &i.Epoch)
+	err := row.Scan(&i.InstallationID, &i.Epoch, &i.MaxAgentEpoch)
 	return i, err
 }
 
-const trimLogs = `-- name: TrimLogs :exec
-DELETE FROM worker_agent_logs l
-WHERE l.at < now() - interval '7 days'
-   OR l.id IN (SELECT id FROM (
-        SELECT id, row_number() OVER (PARTITION BY worker_id, instance ORDER BY at DESC, id DESC) AS n
-        FROM worker_agent_logs) ranked WHERE n > 1000)
+const trimAgentLogCutoffs = `-- name: TrimAgentLogCutoffs :many
+SELECT a.worker_id, a.instance, cutoff.at AS cutoff_at, cutoff.id AS cutoff_id
+FROM worker_agents a
+CROSS JOIN LATERAL (
+    SELECT l.at, l.id
+    FROM worker_agent_logs l
+    WHERE l.worker_id = a.worker_id AND l.instance = a.instance
+    ORDER BY l.at DESC, l.id DESC
+    OFFSET 1000 LIMIT 1
+) cutoff
 `
 
-// Each agent's last thousand lines of the last week are kept.
-func (q *Queries) TrimLogs(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, trimLogs)
+type TrimAgentLogCutoffsRow struct {
+	WorkerID uuid.UUID
+	Instance string
+	CutoffAt time.Time
+	CutoffID int64
+}
+
+// Finds the 1001st newest log entry per agent via ix_worker_agent_logs_worker_instance_at.
+func (q *Queries) TrimAgentLogCutoffs(ctx context.Context) ([]TrimAgentLogCutoffsRow, error) {
+	rows, err := q.db.Query(ctx, trimAgentLogCutoffs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TrimAgentLogCutoffsRow
+	for rows.Next() {
+		var i TrimAgentLogCutoffsRow
+		if err := rows.Scan(
+			&i.WorkerID,
+			&i.Instance,
+			&i.CutoffAt,
+			&i.CutoffID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const trimAgentLogsBefore = `-- name: TrimAgentLogsBefore :exec
+DELETE FROM worker_agent_logs
+WHERE worker_id = $1 AND instance = $2
+  AND (at, id) <= ($3::timestamptz, $4::bigint)
+`
+
+type TrimAgentLogsBeforeParams struct {
+	WorkerID uuid.UUID
+	Instance string
+	CutoffAt time.Time
+	CutoffID int64
+}
+
+func (q *Queries) TrimAgentLogsBefore(ctx context.Context, arg TrimAgentLogsBeforeParams) error {
+	_, err := q.db.Exec(ctx, trimAgentLogsBefore,
+		arg.WorkerID,
+		arg.Instance,
+		arg.CutoffAt,
+		arg.CutoffID,
+	)
+	return err
+}
+
+const trimOldLogs = `-- name: TrimOldLogs :exec
+DELETE FROM worker_agent_logs WHERE at < now() - interval '7 days'
+`
+
+func (q *Queries) TrimOldLogs(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, trimOldLogs)
 	return err
 }
 
@@ -1206,6 +1319,20 @@ func (q *Queries) UpdateWorker(ctx context.Context, arg UpdateWorkerParams) (Wor
 		&i.PrevCaCert,
 	)
 	return i, err
+}
+
+const updateWorkerCAKey = `-- name: UpdateWorkerCAKey :exec
+UPDATE workers SET ca_key = $1 WHERE id = $2
+`
+
+type UpdateWorkerCAKeyParams struct {
+	CaKey []byte
+	ID    uuid.UUID
+}
+
+func (q *Queries) UpdateWorkerCAKey(ctx context.Context, arg UpdateWorkerCAKeyParams) error {
+	_, err := q.db.Exec(ctx, updateWorkerCAKey, arg.CaKey, arg.ID)
+	return err
 }
 
 const workerAgentFeatures = `-- name: WorkerAgentFeatures :one

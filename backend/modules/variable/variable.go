@@ -102,8 +102,10 @@ func (v *Variables) out(rows []store.Variable) ([]VariableOut, error) {
 
 func (v *Variables) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Variables") }
+	personalWrite := api.Personal.WithScope("account:write")
+	workspaceWrite := api.Scoped("workspaces:write", workspace.Manage)
 
-	api.Register(a, op(http.MethodGet, "/v1/users/me/variables", "list_my_variables"), api.Personal,
+	api.Register(a, op(http.MethodGet, "/v1/users/me/variables", "list_my_variables"), personalWrite,
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]VariableOut], error) {
 			rows, err := store.New(r.Tx).ListUserVariables(ctx, &r.Actor.ID)
 			if err != nil {
@@ -113,7 +115,7 @@ func (v *Variables) routes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, op(http.MethodPut, "/v1/users/me/variables/{name}", "set_my_variable"), api.Personal,
+	api.Register(a, op(http.MethodPut, "/v1/users/me/variables/{name}", "set_my_variable"), personalWrite,
 		func(ctx context.Context, r *api.Request, in *struct {
 			VariablePath
 			Body VariableIn
@@ -142,7 +144,7 @@ func (v *Variables) routes(a *api.API) {
 			return api.Reply(VariableOut{Name: row.Name, Value: in.Body.Value, UpdatedAt: row.UpdatedAt}), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/variables/{name}", "delete_my_variable"), api.Personal,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/variables/{name}", "delete_my_variable"), personalWrite,
 		func(ctx context.Context, r *api.Request, in *VariablePath) (*struct{}, error) {
 			n, err := store.New(r.Tx).DeleteUserVariable(ctx, store.DeleteUserVariableParams{UserID: &r.Actor.ID, Name: in.Name})
 			if err == nil && n == 0 {
@@ -156,7 +158,7 @@ func (v *Variables) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}/variables", "list_workspace_variables"),
-		api.Authenticated,
+		workspaceWrite,
 		func(ctx context.Context, r *api.Request, in *workspace.WorkspacePath) (*api.Body[[]VariableOut], error) {
 			// Values may be secrets: only those who may change the workspace see them.
 			ws, err := v.workspaces.Find(ctx, r.Tx, r.Actor, in.WorkspaceID, true)
@@ -168,7 +170,7 @@ func (v *Variables) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPut, "/v1/workspaces/{workspace_id}/variables/{name}", "set_workspace_variable"),
-		api.Authenticated,
+		workspaceWrite,
 		func(ctx context.Context, r *api.Request, in *struct {
 			WorkspaceVariablePath
 			Body VariableIn
@@ -183,7 +185,7 @@ func (v *Variables) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}/variables/{name}", "delete_workspace_variable"),
-		api.Authenticated,
+		workspaceWrite,
 		func(ctx context.Context, r *api.Request, in *WorkspaceVariablePath) (*struct{}, error) {
 			ws, err := v.workspaces.Act(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
@@ -293,11 +295,35 @@ func boolOrder(b bool) int {
 	return 0
 }
 
+func (v *Variables) reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	q := store.New(tx)
+	rows, err := q.ListVariablesForReseal(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, row := range rows {
+		sealed, changed, err := v.d.Signer.Reseal(row.Value)
+		if err != nil {
+			return updated, err
+		}
+		if !changed {
+			continue
+		}
+		if err := q.UpdateVariableValue(ctx, store.UpdateVariableValueParams{ID: row.ID, Value: sealed}); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
+}
+
 func (v *Variables) Module() *module.Module {
 	return &module.Module{
 		Name:       Name,
 		Migrations: module.Migrations(migrations),
 		Actions:    []string{"user.variable_set", "user.variable_delete", "workspace.variable_set", "workspace.variable_delete"},
 		Routes:     v.routes,
+		Reseal:     v.reseal,
 	}
 }

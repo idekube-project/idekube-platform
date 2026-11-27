@@ -228,6 +228,10 @@ type TokenOut struct {
 	Token string `json:"token" doc:"Shown once."`
 }
 
+type RotateCAOut struct {
+	Workspaces int `json:"workspaces" doc:"Workspaces queued for staggered sidecar certificate rollover."`
+}
+
 // LocationAccelerator is a device class a worker offers, with its cluster capacity.
 type LocationAccelerator struct {
 	Name      string `json:"name"`
@@ -355,7 +359,10 @@ func (w *Workers) routes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/workers/locations", "list_locations"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/workers/locations", "list_locations"),
+		api.Scoped("workspaces:read", "clusters:read", "volumes:read",
+			"workspace:read", "workspace:maintain", "workspace:manage",
+			"storage:read", "storage:maintain", "storage:manage", Read),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]Location], error) {
 			rows, err := store.New(r.Tx).ListWorkers(ctx)
 			if err != nil {
@@ -479,13 +486,22 @@ func (w *Workers) routes(a *api.API) {
 			if in.Body.Weight != nil {
 				params.Weight, fields = *in.Body.Weight, append(fields, "weight")
 			}
+			var oldEndpoint string
 			if in.Body.Overrides != nil {
+				if prevCfg, err := w.Effective(row.Overrides); err == nil {
+					oldEndpoint = prevCfg.ObjectStorageEndpoint
+				}
 				raw, err := json.Marshal(*in.Body.Overrides)
 				if err != nil {
 					return nil, err
 				}
-				if _, err := w.Effective(raw); err != nil {
+				newCfg, err := w.Effective(raw)
+				if err != nil {
 					return nil, err
+				}
+				if oldEndpoint != "" && oldEndpoint != newCfg.ObjectStorageEndpoint && w.d.Objects != nil {
+					evict := oldEndpoint
+					r.Tx.OnCommit(func(context.Context) { w.d.Objects.EvictEndpoint(evict) })
 				}
 				params.Overrides, fields = raw, append(fields, "overrides")
 			}
@@ -549,7 +565,7 @@ func (w *Workers) routes(a *api.API) {
 			}
 			// The epoch moves past what any agent saw of the state the
 			// database had before, which the agents take from now on.
-			epoch, err := q.AdvanceEpoch(ctx)
+			epoch, err := q.AdvanceEpochPastAgent(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -576,6 +592,21 @@ func (w *Workers) routes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[WorkerOut], error) {
 			out, err := w.startDrain(ctx, r.Tx, r.Actor, in.WorkerID)
 			return api.Reply(out), err
+		})
+
+	rotateCA := op(http.MethodPost, "/v1/workers/{worker_id}/rotate-ca", "rotate_worker_ca")
+	rotateCA.Description = "Rotate the worker's sidecar mTLS certificate authority while retaining the previous CA for zero-downtime rollover, staggering workspace certificate refreshes."
+	api.Register(a, rotateCA, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *WorkerPath) (*api.Body[RotateCAOut], error) {
+			name, nudged, err := w.rotateCATx(ctx, r.Tx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_ca", in.WorkerID.String(),
+				audit.Detail{"name": name, "workspaces": nudged}); err != nil {
+				return nil, err
+			}
+			return api.Reply(RotateCAOut{Workspaces: nudged}), nil
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workers/{worker_id}/token", "rotate_worker_token"), api.Require(Manage),
@@ -709,6 +740,18 @@ func (w *Workers) routes(a *api.API) {
 			case err != nil:
 				return nil, err
 			}
+			var oldEndpoint string
+			if cfg, err := w.Effective(row.Worker.Overrides); err == nil {
+				oldEndpoint = cfg.ObjectStorageEndpoint
+			}
+			r.Tx.OnCommit(func(context.Context) {
+				w.agents.DeleteLabelValues(row.Worker.Name)
+				w.invalidatePKI(row.Worker.ID)
+				w.fireDeleted(row.Worker.ID)
+				if oldEndpoint != "" && w.d.Objects != nil {
+					w.d.Objects.EvictEndpoint(oldEndpoint)
+				}
+			})
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			return nil, w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.delete", row.Worker.ID.String(), audit.Detail{
 				"name": row.Worker.Name, "force": in.Force, "workspaces": row.workspaces, "volumes": row.volumes,

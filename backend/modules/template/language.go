@@ -277,6 +277,11 @@ func resolve(d document) (Spec, []Problem) {
 	if _, err := reference.ParseNormalizedNamed(d.Image); err != nil {
 		fail("image", "not an image reference: %v", err)
 	}
+	if d.Home != "" {
+		if err := worker.ValidateMountPath(d.Home); err != nil {
+			fail("home", "%v", err)
+		}
+	}
 	for name := range d.Env {
 		if !envName.MatchString(name) {
 			fail("env."+name, "not a valid environment variable name")

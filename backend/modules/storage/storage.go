@@ -7,11 +7,16 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -231,6 +236,108 @@ type Volumes struct {
 	workers    *workers.Workers
 	managers   Managers
 	Reconciler *reconcile.Reconciler
+	api        atomic.Pointer[api.API]
+
+	loadMu    sync.Mutex
+	loadGroup singleflight.Group
+	loadMap   map[uuid.UUID]workers.Load
+	loadAt    time.Time
+	loadGen   uint64
+}
+
+const volumeLoadCacheTTL = 5 * time.Second
+
+func (v *Volumes) readPool() *pgxpool.Pool {
+	if a := v.api.Load(); a != nil {
+		return a.ReadPool()
+	}
+	if v.d != nil {
+		return v.d.Pool
+	}
+	return nil
+}
+
+func (v *Volumes) adjustLoad(tx *db.Tx, workerID uuid.UUID, delta int64) {
+	if workerID == uuid.Nil || delta == 0 {
+		return
+	}
+	apply := func(context.Context) {
+		v.loadMu.Lock()
+		defer v.loadMu.Unlock()
+		v.loadGen++
+		if v.loadAt.IsZero() {
+			return
+		}
+		l := v.loadMap[workerID]
+		l.Count = max(int64(0), l.Count+delta)
+		v.loadMap[workerID] = l
+	}
+	if tx != nil {
+		tx.OnCommit(apply)
+		return
+	}
+	apply(context.Background())
+}
+
+func (v *Volumes) invalidateLoads(tx *db.Tx) {
+	clearCache := func(context.Context) {
+		v.loadMu.Lock()
+		v.loadGen++
+		v.loadAt = time.Time{}
+		v.loadMu.Unlock()
+	}
+	if tx != nil {
+		tx.OnCommit(clearCache)
+		return
+	}
+	clearCache(context.Background())
+}
+
+func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+	v.loadMu.Lock()
+	if !v.loadAt.IsZero() && time.Since(v.loadAt) < volumeLoadCacheTTL {
+		out := maps.Clone(v.loadMap)
+		v.loadMu.Unlock()
+		return out, nil
+	}
+	v.loadMu.Unlock()
+
+	src := q
+	if pool := v.readPool(); pool != nil {
+		src = pool
+	}
+	res, err, _ := v.loadGroup.Do("loads", func() (any, error) {
+		v.loadMu.Lock()
+		if !v.loadAt.IsZero() && time.Since(v.loadAt) < volumeLoadCacheTTL {
+			out := maps.Clone(v.loadMap)
+			v.loadMu.Unlock()
+			return out, nil
+		}
+		startGen := v.loadGen
+		v.loadMu.Unlock()
+
+		rows, err := store.New(src).WorkerLoads(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[uuid.UUID]workers.Load, len(rows))
+		for _, row := range rows {
+			out[*row.WorkerID] = workers.Load{Count: row.Volumes}
+		}
+		v.loadMu.Lock()
+		if v.loadGen == startGen {
+			v.loadMap = out
+			v.loadAt = time.Now()
+		} else {
+			v.loadAt = time.Time{}
+		}
+		v.loadMu.Unlock()
+		return maps.Clone(out), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return maps.Clone(res.(map[uuid.UUID]workers.Load)), nil
 }
 
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
@@ -239,6 +346,11 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held, Changed: v.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
+	fleet.OnDelete(func(id uuid.UUID) {
+		v.loadMu.Lock()
+		delete(v.loadMap, id)
+		v.loadMu.Unlock()
+	})
 	workers.Serve(fleet, v.target)
 	// A volume may reference a workspace of the same worker; this module is
 	// built before the workspace module, so its rows are forgotten first.
@@ -263,15 +375,8 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			return out, err
 		},
 		Forget: v.forget,
-		Load: func(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
-			rows, err := store.New(q).WorkerLoads(ctx)
-			out := map[uuid.UUID]workers.Load{}
-			for _, row := range rows {
-				out[*row.WorkerID] = workers.Load{Count: row.Volumes}
-			}
-			return out, err
-		},
-		Drain: v.drain,
+		Load:   v.loads,
+		Drain:  v.drain,
 	})
 	return v
 }
@@ -412,6 +517,11 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 		return store.Volume{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
 			"volume class %q is offered by no worker", name)
 	}
+	if in.MountedBy != "" {
+		if err := worker.ValidateMountPath(in.MountPath); err != nil {
+			return store.Volume{}, apierr.Invalid("mount_path: %v", err)
+		}
+	}
 	q := store.New(tx)
 	volume, err := q.CreateVolume(ctx, store.CreateVolumeParams{
 		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
@@ -426,6 +536,7 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 		})
 	}
 	if err == nil && place != nil {
+		v.adjustLoad(tx, *place, 1)
 		v.requested(tx)
 	}
 	return volume, err
@@ -522,6 +633,9 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 	ids := make([]string, len(want))
 	paths := map[string]bool{}
 	for i, m := range want {
+		if err := worker.ValidateMountPath(m.MountPath); err != nil {
+			return nil, nil, apierr.Invalid("mount_path: %v", err)
+		}
 		if slices.ContainsFunc(want[:i], func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
 			return nil, nil, apierr.Invalid("volume %s is listed twice", m.VolumeID)
 		}
@@ -693,6 +807,7 @@ func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on u
 	if _, err := store.New(tx).BindVolume(ctx, store.BindVolumeParams{ID: volume.ID, WorkerID: &on}); err != nil {
 		return err
 	}
+	v.adjustLoad(tx, on, 1)
 	return v.Request(ctx, tx, volume.ID)
 }
 
@@ -798,14 +913,29 @@ func (v *Volumes) Request(ctx context.Context, tx *db.Tx, id string) error {
 }
 
 // MarkDeleted schedules a volume for deletion; one on no worker is gone at once.
+// Any archive transfer associated with the volume is queued for object-store cleanup.
 func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
 	q := store.New(tx)
-	if gone, err := q.DeleteUnbound(ctx, id); err != nil || gone > 0 {
+	unbound, err := q.DeleteUnbound(ctx, id)
+	if err != nil {
 		return err
 	}
-	if err := q.MarkVolumeDeleted(ctx, id); err != nil {
+	if len(unbound) > 0 {
+		if unbound[0] != nil {
+			return v.drop(ctx, tx, id, *unbound[0])
+		}
+		return nil
+	}
+	marked, err := q.MarkVolumeDeleted(ctx, id)
+	if err != nil {
 		return err
 	}
+	if len(marked) > 0 && marked[0] != nil {
+		if err := v.drop(ctx, tx, id, *marked[0]); err != nil {
+			return err
+		}
+	}
+	v.invalidateLoads(tx)
 	return v.Request(ctx, tx, id)
 }
 
@@ -819,11 +949,6 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	}
 	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 		return err
-	}
-	if volume.TransferID != nil {
-		if err := v.drop(ctx, tx, volume.ID, *volume.TransferID); err != nil {
-			return err
-		}
 	}
 	return v.d.Audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
@@ -903,7 +1028,8 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		case workerv1.Phase_PHASE_PENDING:
 			return reconcile.Outcome{Phase: moving, Message: seen.Message, Requeue: reconcile.Retry}, nil
 		default:
-			return reconcile.Outcome{Phase: "failed", Message: seen.Message, Requeue: 3 * reconcile.Retry}, nil
+			// Park failed transfer rows instead of recreating failing K8s Jobs forever.
+			return reconcile.Outcome{Phase: "failed", Message: seen.Message}, nil
 		}
 	}
 	if seen.CapacityMb > 0 {
@@ -1037,6 +1163,14 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := store.New(tx).DeleteVolume(ctx, id); err != nil {
 		return err
 	}
+	if volume.TransferID != nil {
+		if err := v.drop(ctx, tx, volume.ID, *volume.TransferID); err != nil {
+			return err
+		}
+	}
+	if volume.DeletedAt == nil {
+		v.adjustLoad(tx, on, -1)
+	}
 	return v.d.Audit.Record(ctx, tx, actor, "volume.forget", id, audit.Detail{"name": volume.Name, "worker": on})
 }
 
@@ -1056,10 +1190,12 @@ func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principa
 }
 
 // A volume may legitimately stay pending until its first consumer is scheduled.
+// Failed rows (e.g. failed clone jobs) are parked so failing K8s Jobs are not
+// recreated indefinitely.
 var applied = map[workerv1.Phase]reconcile.Outcome{
 	workerv1.Phase_PHASE_READY:   {Phase: "ready"},
 	workerv1.Phase_PHASE_PENDING: {Phase: "pending", Requeue: 3 * reconcile.Retry},
-	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 3 * reconcile.Retry},
+	workerv1.Phase_PHASE_FAILED:  {Phase: "failed"},
 }
 
 // diff compares what a worker's cluster holds with its volumes. One being
@@ -1104,12 +1240,16 @@ type VolumePath struct {
 }
 
 func (v *Volumes) routes(a *api.API) {
+	v.api.Store(a)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+	readScope := api.Scoped("volumes:read", Read, Maintain, Manage)
+	writeScope := api.Scoped("volumes:write", Manage)
+	maintainScope := api.Scoped("volumes:write", Maintain, Manage)
 	v.shareRoutes(a)
 	v.cloneRoutes(a)
 	v.archiveRoutes(a)
 
-	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/volumes", "list_volumes"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Q           string    `query:"q"`
@@ -1150,7 +1290,7 @@ func (v *Volumes) routes(a *api.API) {
 			return api.Reply(api.Page[VolumeOut]{Items: items, Total: total}), err
 		})
 
-	api.Register(a, api.Created(op(http.MethodPost, "/v1/volumes", "create_volume")), api.Authenticated,
+	api.Register(a, api.Created(op(http.MethodPost, "/v1/volumes", "create_volume")), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body VolumeCreate }) (*api.Body[VolumeOut], error) {
 			teamID := in.Body.TeamID.Value
 			if !in.Body.TeamID.Valid {
@@ -1163,13 +1303,13 @@ func (v *Volumes) routes(a *api.API) {
 			return v.reply(ctx, r.Tx, volume, err)
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/volumes/{volume_id}", "get_volume"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/volumes/{volume_id}", "get_volume"), readScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, false)
 			return v.reply(ctx, r.Tx, volume, err)
 		})
 
-	api.Register(a, op(http.MethodPatch, "/v1/volumes/{volume_id}", "update_volume"), api.Authenticated,
+	api.Register(a, op(http.MethodPatch, "/v1/volumes/{volume_id}", "update_volume"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			VolumePath
 			Body VolumeUpdate
@@ -1183,7 +1323,7 @@ func (v *Volumes) routes(a *api.API) {
 			return v.reply(ctx, r.Tx, volume, err)
 		})
 
-	api.Register(a, op(http.MethodPost, "/v1/volumes/{volume_id}/recreate", "recreate_volume"), api.Authenticated,
+	api.Register(a, op(http.MethodPost, "/v1/volumes/{volume_id}/recreate", "recreate_volume"), writeScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
 			if err != nil {
@@ -1195,7 +1335,7 @@ func (v *Volumes) routes(a *api.API) {
 
 	batch := op(http.MethodPost, "/v1/volumes/batch", "batch_volumes")
 	batch.Description = "Delete, archive or restore volumes, each as alone: what one cannot do leaves the others done."
-	api.Register(a, batch, api.Authenticated,
+	api.Register(a, batch, maintainScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body VolumeBatch }) (*api.Body[api.BatchResult], error) {
 			action := map[string]func(*db.Tx, store.Volume) error{
 				"delete": func(tx *db.Tx, volume store.Volume) error { return v.delete(ctx, tx, r.Actor, volume) },
@@ -1225,7 +1365,7 @@ func (v *Volumes) routes(a *api.API) {
 			return api.Reply(result), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/volumes/{volume_id}", "delete_volume"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*struct{}, error) {
 			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
@@ -1248,6 +1388,7 @@ func (v *Volumes) Module() *module.Module {
 		Jobs: []jobs.Kind{
 			{Name: idleArchive, Every: time.Hour, Run: v.archiveIdle},
 			{Name: dropArchive, Run: v.dropped},
+			{Name: gcArchive, Every: 6 * time.Hour, Priority: jobs.PriorityLow, Run: v.gcArchives},
 		},
 		Notices: v.notices(),
 		Routes:  v.routes,

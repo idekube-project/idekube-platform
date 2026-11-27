@@ -294,6 +294,12 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
 		return Workspace{}, err
 	}
+	if start {
+		l := load(created.Workspace)
+		s.adjustLoad(tx, created.Workspace.WorkerID, 1, 1, l.CPUm, l.MemoryMB, l.Devices)
+	} else {
+		s.adjustLoad(tx, created.Workspace.WorkerID, 1, 0, 0, 0, nil)
+	}
 	detail := audit.Detail{"name": w.Name, "template": in.TemplateID.String()}
 	if len(asked) > 0 {
 		detail["extensions"] = extensionKeys(asked)
@@ -408,8 +414,38 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
+	if w.Desired == "running" {
+		afterLoad := load(*w)
+		s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
+	}
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
 		audit.Detail{"name": w.Name, "fields": in.fields()})
+}
+
+func diffDevices(before, after map[string]int64) map[string]int64 {
+	delta := map[string]int64{}
+	for k, v := range after {
+		if d := v - before[k]; d != 0 {
+			delta[k] = d
+		}
+	}
+	for k, v := range before {
+		if _, ok := after[k]; !ok && v != 0 {
+			delta[k] = -v
+		}
+	}
+	return delta
+}
+
+func negateDevices(src map[string]int64) map[string]int64 {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(src))
+	for k, v := range src {
+		out[k] = -v
+	}
+	return out
 }
 
 func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
@@ -458,7 +494,45 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
+	l := load(*w)
+	s.adjustLoad(tx, w.WorkerID, 0, 1, l.CPUm, l.MemoryMB, l.Devices)
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+}
+
+// restart recreates a running workspace's pod, refreshing its sidecar image
+// to the worker's current one and taking any eligible template revision.
+func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
+	w := &ws.Workspace
+	if w.Desired != "running" {
+		return ws, apierr.Conflict("conflict", "only a running workspace can be restarted")
+	}
+	held := load(*w)
+	if err := refresh(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	spec, err := template.Decode(w.Spec)
+	if err != nil {
+		return ws, err
+	}
+	if err := equip(spec, w, DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)); err != nil {
+		return ws, err
+	}
+	needs := need(spec, *w, "")
+	needs.Count, needs.Held = 1, held
+	on, err := s.workers.Offers(ctx, tx, w.WorkerID, needs)
+	if err != nil {
+		return ws, err
+	}
+	now := time.Now()
+	w.StartedAt, w.LastActiveAt, w.DisconnectedAt = &now, now, nil
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	if err := s.converge(ctx, tx, w); err != nil {
+		return ws, err
+	}
+	afterLoad := load(*w)
+	s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
+	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.restart", w.ID,
+		audit.Detail{"name": w.Name, "sidecar_image": w.SidecarImage})
 }
 
 // refresh takes what the workspace's template publishes now, if it still
@@ -488,6 +562,11 @@ func refresh(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
 	return nil
 }
 
+const (
+	sweepBatchSize  = 100
+	maxSweepBatches = 100
+)
+
 func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
 	w := &ws.Workspace
 	if w.Desired == "stopped" {
@@ -495,45 +574,71 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	// What its worker last said of it, which tells why it did not run.
 	message := w.StatusMessage
+	l := load(*w)
 	w.Desired, w.DisconnectedAt = "stopped", nil
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
+	s.adjustLoad(tx, w.WorkerID, 0, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID,
 		audit.Detail{"name": w.Name, "reason": reason, "message": message})
 }
 
 // giveUpStarting stops the workspaces that did not run within the start
-// timeout, so that they no longer hold their team's quota.
+// timeout, in bounded transactions, so that they no longer hold their team's
+// quota.
 func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 	timeout := time.Duration(Section.Of(s.d.Settings).StartTimeoutS) * time.Second
 	if timeout == 0 {
 		return nil
 	}
-	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
-		ids, err := store.New(tx).StartingTooLong(ctx, time.Now().Add(-timeout))
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			ws, err := store.New(tx).GetWorkspace(ctx, id)
+	cutoff := time.Now().Add(-timeout)
+	for range maxSweepBatches {
+		n := 0
+		err := db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+			q := store.New(tx)
+			ids, err := q.StartingTooLong(ctx, store.StartingTooLongParams{Since: cutoff, Lim: sweepBatchSize})
+			if err != nil || len(ids) == 0 {
+				return err
+			}
+			rows, err := q.GetWorkspacesByIDs(ctx, ids)
 			if err != nil {
 				return err
 			}
-			if _, err := s.stop(ctx, tx, nil, ws, ReasonUnschedulable); err != nil {
-				return err
+			for _, row := range rows {
+				if _, err := s.stop(ctx, tx, nil, Workspace(row), ReasonUnschedulable); err != nil {
+					return err
+				}
+				n++
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		return nil
-	})
+		if n < sweepBatchSize {
+			return nil
+		}
+	}
+	return nil
 }
 
 func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
 	w := &ws.Workspace
+	wasActive := w.DeletedAt == nil
+	wasRunning := w.Desired == "running"
+	l := load(*w)
 	now := time.Now()
 	w.DeletedAt = &now
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
+	}
+	if wasActive {
+		if wasRunning {
+			s.adjustLoad(tx, w.WorkerID, -1, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
+		} else {
+			s.adjustLoad(tx, w.WorkerID, -1, 0, 0, 0, nil)
+		}
 	}
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
@@ -552,47 +657,76 @@ func (s *Workspaces) forget(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.finalize(ctx, tx, id); err != nil {
 		return err
 	}
+	if ws.Workspace.DeletedAt == nil {
+		if ws.Workspace.Desired == "running" {
+			l := load(ws.Workspace)
+			s.adjustLoad(tx, on, -1, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
+		} else {
+			s.adjustLoad(tx, on, -1, 0, 0, 0, nil)
+		}
+	}
+	s.workers.ForgetSidecarTLS(on, id)
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.forget", id,
 		audit.Detail{"name": ws.Workspace.Name, "worker": on})
 }
 
 // require has every workspace made from a template take the revision it
 // publishes now when it next starts, whatever its people chose; with
-// restart, the running ones restart on it at once. Only the template's
-// people may.
+// restart, the running ones restart on it at once and pick up their worker's
+// current sidecar image. Only the template's people may.
 func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, restart bool) (Required, error) {
 	published, err := template.Enforced(ctx, tx, actor, id)
 	if err != nil {
 		return Required{}, err
 	}
-	rows, err := store.New(tx).RequireRevision(ctx, store.RequireRevisionParams{TemplateID: &id, Revision: &published.Number})
+	q := store.New(tx)
+	rows, err := q.RequireRevision(ctx, store.RequireRevisionParams{TemplateID: &id, Revision: &published.Number})
 	if err != nil {
 		return Required{}, err
 	}
 	done := Required{Revision: published.Number, Required: len(rows)}
+	var toRestart []string
 	for _, row := range rows {
 		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.require_revision", row.ID,
 			audit.Detail{"name": row.Name, "revision": fmt.Sprint(published.Number)}); err != nil {
 			return done, err
 		}
-		if !restart || row.Desired != "running" {
-			continue
+		if restart && row.Desired == "running" {
+			toRestart = append(toRestart, row.ID)
 		}
-		ws, err := store.New(tx).GetWorkspace(ctx, row.ID)
+	}
+	sidecarImages := map[uuid.UUID]string{}
+	for chunk := range slices.Chunk(toRestart, sweepBatchSize) {
+		batch, err := q.GetWorkspacesByIDs(ctx, chunk)
 		if err != nil {
 			return done, err
 		}
-		w := &ws.Workspace
-		if err := refresh(ctx, tx, w); err != nil {
-			return done, err
+		for _, ws := range batch {
+			w := &ws.Workspace
+			held := load(*w)
+			if err := refresh(ctx, tx, w); err != nil {
+				return done, err
+			}
+			if err := equip(published.Spec, w, DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)); err != nil {
+				return done, err
+			}
+			image, ok := sidecarImages[ws.Worker.ID]
+			if !ok {
+				cfg, err := s.workers.Effective(ws.Worker.Overrides)
+				if err != nil {
+					return done, err
+				}
+				image = workers.SidecarImage(cfg.Sidecar.Image)
+				sidecarImages[ws.Worker.ID] = image
+			}
+			w.SidecarImage = image
+			if err := s.converge(ctx, tx, w); err != nil {
+				return done, err
+			}
+			afterLoad := load(*w)
+			s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
+			done.Restarted++
 		}
-		if err := equip(published.Spec, w, DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)); err != nil {
-			return done, err
-		}
-		if err := s.converge(ctx, tx, w); err != nil {
-			return done, err
-		}
-		done.Restarted++
 	}
 	return done, nil
 }
@@ -620,34 +754,40 @@ func (s *Workspaces) volumeLost(ctx context.Context, e events.Event) error {
 
 // suspend stops what a team runs, e.g. when it ran out of credit.
 func (s *Workspaces) suspend(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
-	ids, err := store.New(tx).ListRunningWorkspaces(ctx, teamID)
+	q := store.New(tx)
+	ids, err := q.ListRunningWorkspaces(ctx, teamID)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		ws, err := store.New(tx).GetWorkspace(ctx, id)
+	for chunk := range slices.Chunk(ids, sweepBatchSize) {
+		rows, err := q.GetWorkspacesByIDs(ctx, chunk)
 		if err != nil {
 			return err
 		}
-		if _, err := s.stop(ctx, tx, nil, ws, ReasonCredit); err != nil {
-			return err
+		for _, row := range rows {
+			if _, err := s.stop(ctx, tx, nil, Workspace(row), ReasonCredit); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 func (s *Workspaces) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
-	ids, err := store.New(tx).ListOwnedWorkspaces(ctx, teamID)
+	q := store.New(tx)
+	ids, err := q.ListOwnedWorkspaces(ctx, teamID)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		ws, err := store.New(tx).GetWorkspace(ctx, id)
+	for chunk := range slices.Chunk(ids, sweepBatchSize) {
+		rows, err := q.GetWorkspacesByIDs(ctx, chunk)
 		if err != nil {
 			return err
 		}
-		if err := s.delete(ctx, tx, nil, ws); err != nil {
-			return err
+		for _, row := range rows {
+			if err := s.delete(ctx, tx, nil, Workspace(row)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -719,43 +859,49 @@ func (s *Workspaces) RecordActivity(ctx context.Context, tx *db.Tx, batch Activi
 	return nil
 }
 
-// StopIdle stops the workspaces left idle, disconnected under a team's strict
-// idle policy, or running past their team's maximum runtime, and says how many.
+// StopIdle stops up to one bounded batch of workspaces left idle, disconnected
+// under a team's strict idle policy, or running past their team's maximum
+// runtime, and says how many.
 func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
 	cfg := Section.Of(s.d.Settings)
 	stopped := 0
 	stopAll := func(ids []string, reason string) error {
-		for _, id := range ids {
-			ws, err := q.GetWorkspace(ctx, id)
-			if err != nil {
-				return err
-			}
-			if ws.Workspace.Desired == "stopped" {
+		if len(ids) == 0 {
+			return nil
+		}
+		rows, err := q.GetWorkspacesByIDs(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Workspace.Desired == "stopped" {
 				continue
 			}
-			if _, err := s.stop(ctx, tx, nil, ws, reason); err != nil {
+			if _, err := s.stop(ctx, tx, nil, Workspace(row), reason); err != nil {
 				return err
 			}
 			stopped++
 		}
 		return nil
 	}
-	idle, err := q.LockIdle(ctx, store.LockIdleParams{PlatformMaxS: cfg.IdleTimeoutMaxS, CeilingS: cfg.TeamIdleTimeoutMaxS})
+	idle, err := q.LockIdle(ctx, store.LockIdleParams{
+		PlatformMaxS: cfg.IdleTimeoutMaxS, CeilingS: cfg.TeamIdleTimeoutMaxS, Lim: sweepBatchSize,
+	})
 	if err != nil {
 		return stopped, err
 	}
 	if err := stopAll(idle, ReasonIdle); err != nil {
 		return stopped, err
 	}
-	disconnected, err := q.LockDisconnected(ctx)
+	disconnected, err := q.LockDisconnected(ctx, sweepBatchSize)
 	if err != nil {
 		return stopped, err
 	}
 	if err := stopAll(disconnected, ReasonDisconnected); err != nil {
 		return stopped, err
 	}
-	capped, err := q.LockMaxRuntime(ctx)
+	capped, err := q.LockMaxRuntime(ctx, sweepBatchSize)
 	if err != nil {
 		return stopped, err
 	}
@@ -765,29 +911,50 @@ func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 	return stopped, nil
 }
 
+// StopIdleBatched drains due idle, disconnected, and max-runtime stops across
+// bounded per-chunk transactions so a large idle wave never holds one giant tx.
+func (s *Workspaces) StopIdleBatched(ctx context.Context) (int, error) {
+	total := 0
+	for range maxSweepBatches {
+		n := 0
+		err := db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+			var err error
+			n, err = s.StopIdle(ctx, tx)
+			return err
+		})
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, nil
+		}
+	}
+	return total, nil
+}
+
 // OnWorker keeps those of ids that are workspaces of worker.
 func (s *Workspaces) OnWorker(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string) ([]string, error) {
 	return store.New(q).OnWorker(ctx, store.OnWorkerParams{Ids: ids, WorkerID: worker})
 }
 
-// drain stops every running workspace on a worker and reports how many are
-// still running or stopping.
+// drain stops a bounded batch of running workspaces on a worker and reports how
+// many are still running or stopping.
 func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (workers.DrainResult, error) {
 	q := store.New(tx)
-	ids, err := q.DrainableOnWorker(ctx, workerID)
+	ids, err := q.DrainableOnWorker(ctx, store.DrainableOnWorkerParams{WorkerID: workerID, Lim: sweepBatchSize})
 	if err != nil {
 		return workers.DrainResult{}, err
 	}
-	for _, id := range ids {
-		ws, err := q.GetWorkspace(ctx, id)
-		if db.IsNotFound(err) {
-			continue
-		}
+	if len(ids) > 0 {
+		rows, err := q.GetWorkspacesByIDs(ctx, ids)
 		if err != nil {
 			return workers.DrainResult{}, err
 		}
-		if _, err := s.stop(ctx, tx, nil, ws, ReasonWorkerDrain); err != nil {
-			return workers.DrainResult{}, err
+		for _, row := range rows {
+			if _, err := s.stop(ctx, tx, nil, Workspace(row), ReasonWorkerDrain); err != nil {
+				return workers.DrainResult{}, err
+			}
 		}
 	}
 	remaining, err := q.ActiveOnWorker(ctx, workerID)
@@ -819,14 +986,19 @@ func (s *Workspaces) MayOpen(ctx context.Context, tx *db.Tx, actor *authz.Princi
 
 // bandwidth is what a workspace may send and receive each way: what it
 // asks, or the platform's. Where the platform limits workspaces, none asks
-// for no limit.
+// for no limit or more than the platform cap.
 func (s *Workspaces) bandwidth(asked *int64) (int32, error) {
-	platform := Section.Of(s.d.Settings).BandwidthMbps
+	return resolveBandwidth(Section.Of(s.d.Settings).BandwidthMbps, asked)
+}
+
+func resolveBandwidth(platform int32, asked *int64) (int32, error) {
 	switch {
 	case asked == nil:
 		return platform, nil
 	case *asked == 0 && platform > 0:
 		return 0, apierr.Invalid("bandwidth_mbps: workspaces are limited here, to %d Mbit/s unless they ask for less", platform)
+	case platform > 0 && *asked > int64(platform):
+		return 0, apierr.Invalid("bandwidth_mbps: cannot exceed the platform limit of %d Mbit/s", platform)
 	}
 	return int32(*asked), nil
 }

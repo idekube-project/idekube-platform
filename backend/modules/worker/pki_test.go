@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -171,5 +173,70 @@ func TestSessionEnsureAgentTLSZeroDowntimeCARotation(t *testing.T) {
 	// certVerifiedByBundle returns false so a fresh client cert must be minted.
 	if certVerifiedByBundle(got.Cert, caBundle(ca3Cert, ca2Cert), now.Add(2*time.Minute)) {
 		t.Fatal("ca1-signed cert unexpectedly verified against ca3+ca2 bundle")
+	}
+}
+
+func TestSidecarTLSCacheReusesAndInvalidates(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ca1Cert, ca1KeyDER, err := generateCA("w1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedCert1, parsedKey1, err := parseCA(ca1Cert, ca1KeyDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca1 := cachedCA{cert: parsedCert1, key: parsedKey1, caCert: ca1Cert, bundle: caBundle(ca1Cert, ""), fetchedAt: now}
+
+	w := &Workers{}
+	workerID := uuid.New()
+
+	first, err := w.mintSidecarTLSWithCA(ca1, workerID, "ws-1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := w.mintSidecarTLSWithCA(ca1, workerID, "ws-1", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Cert != second.Cert || first.Key != second.Key {
+		t.Fatal("expected cached sidecar TLS cert to be reused on subsequent reconcile ticks")
+	}
+
+	// Approaching renewal window triggers a fresh mint.
+	renewed, err := w.mintSidecarTLSWithCA(ca1, workerID, "ws-1", now.Add(sidecarCertTTL-sidecarCertRenewBefore+time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewed.Cert == first.Cert {
+		t.Fatal("expected fresh sidecar cert within renewal window")
+	}
+
+	// CA rotation (new bundle) triggers a fresh mint immediately.
+	ca2Cert, ca2KeyDER, err := generateCA("w1", now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedCert2, parsedKey2, err := parseCA(ca2Cert, ca2KeyDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca2 := cachedCA{cert: parsedCert2, key: parsedKey2, caCert: ca2Cert, prevCert: ca1Cert, bundle: caBundle(ca2Cert, ca1Cert), fetchedAt: now.Add(time.Hour)}
+	rotated, err := w.mintSidecarTLSWithCA(ca2, workerID, "ws-1", now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Cert == renewed.Cert || rotated.CaCert != ca2.bundle {
+		t.Fatal("expected new sidecar cert with dual-CA bundle after CA rotation")
+	}
+
+	// ForgetSidecarTLS evicts entry.
+	w.ForgetSidecarTLS(workerID, "ws-1")
+	afterForget, err := w.mintSidecarTLSWithCA(ca2, workerID, "ws-1", now.Add(time.Hour+time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterForget.Cert == rotated.Cert {
+		t.Fatal("expected fresh mint after ForgetSidecarTLS")
 	}
 }

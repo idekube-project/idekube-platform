@@ -257,8 +257,10 @@ func moved(rows int64, err error, r Revision, from string) error {
 
 func (s *Templates) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "templates") }
+	readScope := api.Scoped("templates:read", "workspaces:read", "clusters:read", Read, Author, Review, Manage)
+	writeScope := api.Scoped("templates:write", Author, Review, Manage)
 
-	api.Register(a, op(http.MethodGet, "/v1/templates", "list_templates"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/templates", "list_templates"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			api.Paging
 			Scope  string    `query:"scope" enum:"usable,team,global,review,all" default:"usable" doc:"usable: what the caller may create workspaces from; team: everything of team_id; global: the platform's own, with template:read; review: what awaits review; all: everything, with template:read."`
@@ -387,7 +389,7 @@ func (s *Templates) routes(a *api.API) {
 			return one(ctx, r.Tx, r.Actor, t.ID)
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/templates/{template_id}", "get_template"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/templates/{template_id}", "get_template"), readScope,
 		func(ctx context.Context, r *api.Request, in *TemplatePath) (*api.Body[TemplateOut], error) {
 			if _, err := get(ctx, r.Tx, r.Actor, in.TemplateID, catalog); err != nil {
 				return nil, err
@@ -395,7 +397,7 @@ func (s *Templates) routes(a *api.API) {
 			return one(ctx, r.Tx, r.Actor, in.TemplateID)
 		})
 
-	api.Register(a, op(http.MethodPatch, "/v1/templates/{template_id}", "update_template"), api.Authenticated,
+	api.Register(a, op(http.MethodPatch, "/v1/templates/{template_id}", "update_template"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			TemplatePath
 			Body TemplateUpdate
@@ -408,14 +410,14 @@ func (s *Templates) routes(a *api.API) {
 			return one(ctx, r.Tx, r.Actor, id)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/templates/{template_id}", "delete_template"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/templates/{template_id}", "delete_template"), writeScope,
 		func(ctx context.Context, r *api.Request, in *TemplatePath) (*struct{}, error) {
 			return nil, s.remove(ctx, r.Tx, r.Actor, in.TemplateID)
 		})
 
 	batch := op(http.MethodPost, "/v1/templates/batch", "batch_templates")
 	batch.Description = "Enable, disable or delete templates, each as alone: what one cannot do leaves the others done."
-	api.Register(a, batch, api.Authenticated,
+	api.Register(a, batch, writeScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body TemplateBatch }) (*api.Body[api.BatchResult], error) {
 			ids := slices.Clone(in.Body.IDs)
 			slices.SortFunc(ids, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
@@ -431,7 +433,7 @@ func (s *Templates) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/templates/{template_id}/revisions", "list_template_revisions"),
-		api.Authenticated,
+		readScope,
 		func(ctx context.Context, r *api.Request, in *TemplatePath) (*api.Body[[]RevisionOut], error) {
 			if _, err := get(ctx, r.Tx, r.Actor, in.TemplateID, inside); err != nil {
 				return nil, err
@@ -449,7 +451,7 @@ func (s *Templates) routes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodPut, "/v1/templates/{template_id}/draft", "save_template_draft"), api.Authenticated,
+	api.Register(a, op(http.MethodPut, "/v1/templates/{template_id}/draft", "save_template_draft"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			TemplatePath
 			Body DraftIn
@@ -466,7 +468,7 @@ func (s *Templates) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/templates/{template_id}/draft", "discard_template_draft"),
-		api.Authenticated,
+		writeScope,
 		func(ctx context.Context, r *api.Request, in *TemplatePath) (*api.Body[TemplateOut], error) {
 			t, err := writable(ctx, r.Tx, r.Actor, in.TemplateID)
 			if err != nil {
@@ -500,7 +502,7 @@ func (s *Templates) routes(a *api.API) {
 		return op(http.MethodPost, "/v1/templates/{template_id}/revisions/{number}/"+action, action+"_template_revision")
 	}
 
-	api.Register(a, revisionOp("submit"), api.Authenticated,
+	api.Register(a, revisionOp("submit"), writeScope,
 		func(ctx context.Context, r *api.Request, in *RevisionPath) (*api.Body[TemplateOut], error) {
 			t, rev, err := revision(ctx, r.Tx, r.Actor, in)
 			if err != nil {
@@ -524,7 +526,7 @@ func (s *Templates) routes(a *api.API) {
 			return one(ctx, r.Tx, r.Actor, t.ID)
 		})
 
-	api.Register(a, revisionOp("withdraw"), api.Authenticated,
+	api.Register(a, revisionOp("withdraw"), writeScope,
 		func(ctx context.Context, r *api.Request, in *RevisionPath) (*api.Body[TemplateOut], error) {
 			t, rev, err := revision(ctx, r.Tx, r.Actor, in)
 			if err != nil {
@@ -597,7 +599,7 @@ func (s *Templates) routes(a *api.API) {
 	api.Register(a, revisionOp("approve"), api.Require(Review), review(true))
 	api.Register(a, revisionOp("reject"), api.Require(Review), review(false))
 
-	api.Register(a, op(http.MethodGet, "/v1/template-language", "get_template_language"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/template-language", "get_template_language"), readScope,
 		func(ctx context.Context, r *api.Request, in *struct{}) (*api.Body[LanguageOut], error) {
 			cfg, err := s.workers.Offered(ctx, r.Tx)
 			if err != nil {

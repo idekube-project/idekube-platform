@@ -52,8 +52,10 @@ type ClusterVariablePath struct {
 
 func (c *Clusters) alikeRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "clusters") }
+	readScope := api.Scoped("clusters:read", workspace.Read, workspace.Maintain, workspace.Manage)
+	writeScope := api.Scoped("clusters:write", workspace.Manage)
 
-	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/variables", "list_cluster_variables"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/variables", "list_cluster_variables"), writeScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[[]variable.VariableOut], error) {
 			// Values may be secrets: only those who may change the cluster see them.
 			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
@@ -67,7 +69,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 			return api.Reply(out), err
 		})
 
-	api.Register(a, op(http.MethodPut, "/v1/clusters/{cluster_id}/variables/{name}", "set_cluster_variable"), api.Authenticated,
+	api.Register(a, op(http.MethodPut, "/v1/clusters/{cluster_id}/variables/{name}", "set_cluster_variable"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ClusterVariablePath
 			Body variable.VariableIn
@@ -86,7 +88,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}/variables/{name}", "delete_cluster_variable"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}/variables/{name}", "delete_cluster_variable"), writeScope,
 		func(ctx context.Context, r *api.Request, in *ClusterVariablePath) (*struct{}, error) {
 			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
 			if err != nil {
@@ -100,7 +102,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 			return nil, nil
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/network", "get_cluster_network"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/network", "get_cluster_network"), readScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[network.NetworkOut], error) {
 			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
 			if err != nil {
@@ -111,7 +113,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 
 	put := op(http.MethodPut, "/v1/clusters/{cluster_id}/network", "set_cluster_network")
 	put.Description = "Set who of its team reaches every node of a cluster, besides each other and what administrators allow. It applies within a minute, without a restart."
-	api.Register(a, put, api.Authenticated,
+	api.Register(a, put, writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			ClusterPath
 			Body network.NetworkIn

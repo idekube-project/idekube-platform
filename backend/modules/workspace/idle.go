@@ -254,7 +254,8 @@ func (s *Workspaces) idleRoutes(a *api.API) {
 	op := func(method, id string) api.Op {
 		return api.Operation(method, "/v1/teams/{team_id}/idle", id, "workspaces")
 	}
-	api.Register(a, op(http.MethodGet, "get_team_idle_limits"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "get_team_idle_limits"),
+		api.Scoped("teams:read", "workspaces:read", team.Read, team.Manage, Read, Maintain, Manage),
 		func(ctx context.Context, r *api.Request, in *team.TeamPath) (*api.Body[IdleOut], error) {
 			level, err := team.LevelOf(ctx, r.Tx, r.Actor, in.TeamID)
 			if err == nil && level == team.None {
@@ -266,7 +267,8 @@ func (s *Workspaces) idleRoutes(a *api.API) {
 			limits, err := s.idle(ctx, r.Tx, in.TeamID)
 			return api.Reply(limits), err
 		})
-	api.Register(a, op(http.MethodPut, "set_team_idle_limits"), api.Authenticated,
+	api.Register(a, op(http.MethodPut, "set_team_idle_limits"),
+		api.Scoped("teams:write", "workspaces:write", team.Manage, Manage),
 		func(ctx context.Context, r *api.Request, in *struct {
 			team.TeamPath
 			Body IdleLimits

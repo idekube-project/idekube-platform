@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +51,16 @@ const (
 	// The job that removes what an archive left in the object store.
 	dropArchive = "storage.drop_archive"
 	idleArchive = "storage.archive_idle"
+	gcArchive   = "storage.gc_archives"
+
+	// Grace window before unreferenced object-store archive prefixes are swept,
+	// so in-flight uploads that haven't finished committing are never touched.
+	gcGraceWindow       = 2 * time.Hour
+	gcMaxPrefixesPerRun = 5000
+	gcLookupBatchSize   = 200
+
+	drainBatchSize   = 50
+	drainMaxInFlight = 16
 )
 
 type ArchiveSettings struct {
@@ -156,6 +168,110 @@ func (v *Volumes) dropped(ctx context.Context, job *jobs.Job) error {
 		return apierr.Permanent(fmt.Errorf("no archive named: %w", err))
 	}
 	return v.d.Objects.DeleteAll(ctx, payload.Prefix)
+}
+
+func parseArchivePrefix(name string) (pfx string, transferID uuid.UUID, ok bool) {
+	rest, found := strings.CutPrefix(name, "archives/")
+	if !found {
+		return "", uuid.Nil, false
+	}
+	volID, afterVol, found := strings.Cut(rest, "/")
+	if !found || volID == "" {
+		return "", uuid.Nil, false
+	}
+	rawUUID, afterUUID, found := strings.Cut(afterVol, "/")
+	if !found || rawUUID == "" || afterUUID == "" {
+		return "", uuid.Nil, false
+	}
+	id, err := uuid.Parse(rawUUID)
+	if err != nil {
+		return "", uuid.Nil, false
+	}
+	return "archives/" + volID + "/" + rawUUID + "/", id, true
+}
+
+// gcArchives scans object storage under archives/ and deletes archive prefixes
+// older than gcGraceWindow whose transfer_id is no longer referenced by any
+// volume row.
+func (v *Volumes) gcArchives(ctx context.Context, job *jobs.Job) error {
+	return v.gcArchivesWith(ctx, job, time.Now(), func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+		rows, err := store.New(v.readPool()).ActiveArchiveTransfers(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		active := make(map[uuid.UUID]struct{}, len(rows))
+		for _, id := range rows {
+			if id != nil {
+				active[*id] = struct{}{}
+			}
+		}
+		return active, nil
+	})
+}
+
+func (v *Volumes) gcArchivesWith(ctx context.Context, job *jobs.Job, now time.Time, lookup func(context.Context, []uuid.UUID) (map[uuid.UUID]struct{}, error)) error {
+	if !v.d.Objects.Configured() || !v.d.Objects.Available() {
+		return nil
+	}
+	type archiveCandidate struct {
+		prefix     string
+		transferID uuid.UUID
+		latest     time.Time
+	}
+	seen := map[string]*archiveCandidate{}
+	errStop := errors.New("gc prefix cap reached")
+	err := v.d.Objects.WalkPrefix(ctx, "archives/", func(obj objectstore.Object) error {
+		pfx, id, ok := parseArchivePrefix(obj.Name)
+		if !ok {
+			return nil
+		}
+		cand, exists := seen[pfx]
+		if !exists {
+			if len(seen) >= gcMaxPrefixesPerRun {
+				return errStop
+			}
+			cand = &archiveCandidate{prefix: pfx, transferID: id, latest: obj.LastModified}
+			seen[pfx] = cand
+			return nil
+		}
+		if obj.LastModified.After(cand.latest) {
+			cand.latest = obj.LastModified
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errStop) {
+		return err
+	}
+	var candidates []*archiveCandidate
+	for _, cand := range seen {
+		if !cand.latest.IsZero() && now.Sub(cand.latest) >= gcGraceWindow {
+			candidates = append(candidates, cand)
+		}
+	}
+	deleted := 0
+	for chunk := range slices.Chunk(candidates, gcLookupBatchSize) {
+		ids := make([]uuid.UUID, len(chunk))
+		for i, c := range chunk {
+			ids[i] = c.transferID
+		}
+		active, err := lookup(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for _, c := range chunk {
+			if _, ok := active[c.transferID]; ok {
+				continue
+			}
+			if err := v.d.Objects.DeletePrefix(ctx, c.prefix); err != nil {
+				return err
+			}
+			deleted++
+		}
+	}
+	if job != nil {
+		job.Result = map[string]int{"scanned": len(seen), "candidates": len(candidates), "deleted": deleted}
+	}
+	return nil
 }
 
 // archive asks for a volume to be archived: no workspace that runs may
@@ -333,10 +449,11 @@ func Archived(ctx context.Context, q db.DBTX, workspace string) ([]string, error
 
 func (v *Volumes) archiveRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "volumes") }
+	maintainScope := api.Scoped("volumes:write", Maintain, Manage)
 
 	out := op(http.MethodPost, "/v1/volumes/{volume_id}/archive", "archive_volume")
 	out.Description = "Move a ready volume's contents to the object store and free its storage. No workspace that runs may mount it."
-	api.Register(a, out, api.Authenticated,
+	api.Register(a, out, maintainScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
@@ -348,7 +465,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 
 	restore := op(http.MethodPost, "/v1/volumes/{volume_id}/restore", "restore_volume")
 	restore.Description = "Bring an archived volume back to its worker or a chosen worker cluster, holding what it held; it is ready once its contents are."
-	api.Register(a, restore, api.Authenticated,
+	api.Register(a, restore, maintainScope,
 		func(ctx context.Context, r *api.Request, in *struct {
 			VolumePath
 			Body *VolumeRestore
@@ -368,7 +485,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 
 	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")
 	cancel.Description = "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was."
-	api.Register(a, cancel, api.Authenticated,
+	api.Register(a, cancel, maintainScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
@@ -403,13 +520,22 @@ func (v *Volumes) archivedEvent(ctx context.Context, tx *db.Tx, volume store.Vol
 	})
 }
 
-// drain archives every ready volume on a worker and reports how many volumes
-// are still ready or archiving.
+// drain archives ready volumes on a worker in bounded chunks capped by
+// drainMaxInFlight concurrent transfers, and reports how many volumes are
+// still ready or archiving.
 func (v *Volumes) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (workers.DrainResult, error) {
 	q := store.New(tx)
-	ids, err := q.DrainableOnWorker(ctx, &workerID)
+	inFlight, err := q.InFlightArchivesOnWorker(ctx, &workerID)
 	if err != nil {
 		return workers.DrainResult{}, err
+	}
+	var ids []string
+	if inFlight < drainMaxInFlight {
+		lim := min(int32(drainBatchSize), int32(drainMaxInFlight-inFlight))
+		ids, err = q.DrainableOnWorker(ctx, store.DrainableOnWorkerParams{WorkerID: &workerID, Lim: lim})
+		if err != nil {
+			return workers.DrainResult{}, err
+		}
 	}
 	if len(ids) > 0 {
 		if !v.d.Objects.Configured() {

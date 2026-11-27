@@ -118,6 +118,7 @@ WHERE o.at > now() - make_interval(secs => $1::double precision)
 UNION ALL
 SELECT 'volume', o.volume_id, k.name, v.team_id::text, o.used_mb, o.capacity_mb, 0, 0, 0, 0, 0, 0, 0, 0, 0
 FROM observability_volumes o JOIN volumes v ON v.id = o.volume_id JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => $1::double precision)
 UNION ALL
 SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb,
     n.fs_used_mb, n.fs_capacity_mb, n.gpu_count::bigint, n.gpu_used::bigint, n.gpu_busy_percent::bigint,

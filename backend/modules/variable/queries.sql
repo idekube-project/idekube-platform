@@ -39,3 +39,9 @@ FROM variables WHERE workspace_id = @workspace_id AND name <> @name;
 SELECT v.name, v.value, (v.workspace_id IS NOT NULL)::boolean AS own
 FROM variables v JOIN workspaces w ON w.id = @workspace_id
 WHERE v.workspace_id = w.id OR @creators::boolean AND v.user_id = w.created_by;
+
+-- name: ListVariablesForReseal :many
+SELECT id, value FROM variables;
+
+-- name: UpdateVariableValue :exec
+UPDATE variables SET value = @value WHERE id = @id;

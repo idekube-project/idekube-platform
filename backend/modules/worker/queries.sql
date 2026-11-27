@@ -133,10 +133,22 @@ WHERE a.worker_id = @worker_id
 ORDER BY a.instance;
 
 -- name: State :one
-SELECT installation_id, epoch FROM worker_state;
+SELECT installation_id, epoch, max_agent_epoch FROM worker_state;
 
 -- name: AdvanceEpoch :one
 UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
+
+-- name: ObserveAgentEpoch :exec
+UPDATE worker_state SET max_agent_epoch = GREATEST(max_agent_epoch, @epoch::bigint);
+
+-- name: AdvanceEpochPastAgent :one
+UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch;
+
+-- name: ListWorkerCAKeys :many
+SELECT id, ca_key FROM workers WHERE ca_key IS NOT NULL;
+
+-- name: UpdateWorkerCAKey :exec
+UPDATE workers SET ca_key = @ca_key WHERE id = @id;
 
 -- name: EnterMaintenance :exec
 -- The control plane found its own state behind the cluster's.
@@ -175,13 +187,25 @@ WHERE worker_id = @worker_id AND (@instance::text = '' OR instance = @instance)
 ORDER BY at DESC, id DESC
 LIMIT @lim;
 
--- name: TrimLogs :exec
--- Each agent's last thousand lines of the last week are kept.
-DELETE FROM worker_agent_logs l
-WHERE l.at < now() - interval '7 days'
-   OR l.id IN (SELECT id FROM (
-        SELECT id, row_number() OVER (PARTITION BY worker_id, instance ORDER BY at DESC, id DESC) AS n
-        FROM worker_agent_logs) ranked WHERE n > 1000);
+-- name: TrimOldLogs :exec
+DELETE FROM worker_agent_logs WHERE at < now() - interval '7 days';
+
+-- name: TrimAgentLogCutoffs :many
+-- Finds the 1001st newest log entry per agent via ix_worker_agent_logs_worker_instance_at.
+SELECT a.worker_id, a.instance, cutoff.at AS cutoff_at, cutoff.id AS cutoff_id
+FROM worker_agents a
+CROSS JOIN LATERAL (
+    SELECT l.at, l.id
+    FROM worker_agent_logs l
+    WHERE l.worker_id = a.worker_id AND l.instance = a.instance
+    ORDER BY l.at DESC, l.id DESC
+    OFFSET 1000 LIMIT 1
+) cutoff;
+
+-- name: TrimAgentLogsBefore :exec
+DELETE FROM worker_agent_logs
+WHERE worker_id = @worker_id AND instance = @instance
+  AND (at, id) <= (@cutoff_at::timestamptz, @cutoff_id::bigint);
 
 -- name: MarkOffline :many
 -- Workers silent for a while that nobody was told of since they were last
