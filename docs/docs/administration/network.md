@@ -8,10 +8,11 @@ Rules become a NetworkPolicy for each workspace, which the cluster's network enf
 
 ## What a workspace exchanges
 
-With no rules:
+With default rules:
 
-- other workspaces cannot reach a workspace (essential platform connectivity for serving the workspace, its files and its tasks is always allowed);
-- a workspace can reach external destinations and DNS.
+- other workspaces cannot reach a workspace (essential platform connectivity for serving the workspace, its files, tasks and agent transfers is always allowed);
+- a workspace can reach configured cluster DNS servers on port 53 and public external destinations;
+- egress to private/internal, link-local and cloud-metadata networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.100.100.200/32`, `fc00::/7`, `fe80::/10`, `fd00:ec2::254/128`) is blocked unless an administrator adds an explicit `allow` rule ahead of the defaults.
 
 Rules come in three levels, read in this order:
 
@@ -19,25 +20,28 @@ Rules come in three levels, read in this order:
 2. **its worker's**, for the workspaces of one worker;
 3. **the workspace's own**.
 
-Within and across levels, **the first rule that decides about some traffic wins**: a worker cannot undo what the platform denies, nor a workspace what its worker denies. What no rule decides keeps the default: other workspaces cannot reach a workspace, and it can reach anywhere.
+Within and across levels, **the first rule that decides about some traffic wins**: a worker cannot undo what the platform denies, nor a workspace what its worker denies. What no rule decides keeps the default: other workspaces cannot reach a workspace, and egress reaches public external destinations.
 
 ## The platform's and the workers' rules
 
-Both are ordered lists of rules, kept on the **Network** page: **Platform**, then one entry per worker. Administrators with `settings:write` set the platform's, which are also the `network` settings section; those with `worker:manage` set a worker's. A worker's rules suit what is particular to its cluster, such as the addresses of its internal services.
+Both are ordered lists of rules, kept on the **Network** page: **Platform**, then one entry per worker. Administrators with `settings:write` set the platform's, which are also the `network` settings section; those with `worker:manage` set a worker's. A worker's rules suit what is particular to its cluster, such as allowing a specific internal service CIDR ahead of the default private-network denies.
 
 ```yaml
 settings:
   network:
     rules:
-      # Cloud metadata holds the node's credentials.
-      - {direction: egress, action: deny, protocol: any, peer: 169.254.169.254}
+      # Allow workspaces to reach a shared internal package mirror.
+      - {direction: egress, action: allow, protocol: tcp, ports: "443", peer: 10.42.8.10/32}
+      # Default private, link-local and cloud-metadata denies follow.
+      - {direction: egress, action: deny, protocol: any, peer: 169.254.0.0/16}
+      - {direction: egress, action: deny, protocol: any, peer: 10.0.0.0/8}
       # No SSH between workspaces, whatever else they allow.
       - {direction: ingress, action: deny, protocol: tcp, ports: "22", peer: workspaces}
       # Workspaces of a team reach each other.
       - {direction: ingress, action: allow, protocol: any, peer: team}
 ```
 
-A worker whose cluster keeps its object store at `10.42.7.0/24`, and nothing else internal workspaces should reach, could have these rules:
+A worker whose cluster keeps its object store at `10.42.7.0/24`, when platform rules leave `10.0.0.0/8` to the worker, could have these rules:
 
 ```yaml
 - {direction: egress, action: allow, protocol: tcp, ports: "8333", peer: 10.42.7.0/24}

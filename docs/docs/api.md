@@ -4,6 +4,10 @@ title: API
 
 The REST API is served under `/v1` on the platform host. It is what the web UI uses; everything the UI can do, a script can do.
 
+:::note `v0.x` stability
+While IDEKube Platform is in `v0.x`, `/v1` endpoints, request/response fields, the `idkctl` CLI and Go client signatures may change between minor releases (`0.y.0`), documented in the release notes. Strict backwards-compatibility guarantees begin at `v1.0.0`.
+:::
+
 ## Reference
 
 The complete, generated description is the OpenAPI document:
@@ -35,7 +39,9 @@ kubectl -n idekube port-forward svc/idekube-apiserver 8080
 | `/v1/clusters` | Clusters of workspaces: create, change (their size too), start, stop, delete; their variables and network rules. | Signed in; `workspace:maintain` to start, stop or delete other teams' clusters; `workspace:manage` for full cross-team access. |
 | `/v1/volumes` | Volumes. | Signed in; `storage:maintain` to archive, restore or delete other teams' volumes; `storage:manage` for full cross-team access. |
 | `/v1/notifications`, `/v1/announcements` | One's notifications and preferences; announcements. | Signed in; `notification:send` to announce. |
-| `/v1/network/workers` | How each worker's network is checked. | `settings:read`, `settings:write`. |
+| `/v1/network/workers` | Worker network rules and CNI enforcement checks. | `worker:read`, `worker:manage`. |
+| `/v1/backups` | Database backups: list, take, download. | `backup:manage`. |
+| `/v1/usage` | Cluster, node, workspace and volume utilization metrics. | `worker:read`. |
 | `/v1/audit` | The audit log. | `audit:read`. |
 | `/v1/settings` | Runtime settings. | `settings:read`, `settings:write`. |
 | `/v1/plugins` | The plugins of the release; turn one on or off. | `settings:read`, `settings:write`. |

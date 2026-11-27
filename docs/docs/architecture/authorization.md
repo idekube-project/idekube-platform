@@ -51,4 +51,4 @@ For everyone else the resource does not exist: the answer is `404`. In list endp
 
 **Nobody hands out more than they hold.** An actor may assign a role, write a custom role, or manage an account only if it holds every permission involved. In a team, nobody gives a role above their own.
 
-**Workspace traffic** is authorized separately, per request, by the ingress controller calling the API, with the same rule as opening a workspace. See [Workspace access](workspace-access.md).
+**Workspace traffic** is authorized separately, per request, by each worker's Envoy gateway asking its agent — which checks credentials with the control plane over the agent's WebSocket link and caches decisions — using the same rule as opening a workspace. See [Workspace access](workspace-access.md).

@@ -4,6 +4,14 @@ title: Backups
 
 The platform backs up its database to the [object store](storage.md#object-storage): every table, taken in one snapshot so that they agree, compressed with zstd, under `backups/<time>-<id>.idekube.zst`. The **Backups** page of the administration (`backup:manage`, which admins hold) lists them, previews upcoming scheduled runs, takes one now and downloads one through a link signed for a quarter of an hour.
 
+:::caution Prerequisites before backups protect you
+- **Configure `object_storage` first:** even though `backup.schedule_preset` defaults to `daily`, **no scheduled or manual backups run until [object storage](storage.md#object-storage) is configured**.
+- **Back up `IDEKUBE_SECRET_KEY` externally on Day 1:** the secret key (`secretKey`, generated with `openssl rand -base64 36` or stored in the release Secret's `secret-key` key) is **not** inside database backups. Without it (and any active `previousSecretKeys`), sealed credentials, 2FA seeds and worker mTLS CAs in the backup cannot be opened.
+- **Encrypt and lock down the backup S3 bucket:** runtime settings (including SMTP passwords, OIDC client secrets, webhook secrets and S3 keys) are stored in the `settings` table inside the backup archive. Enable server-side encryption (SSE-S3 or SSE-KMS), block public access, and add an S3 lifecycle rule to abort incomplete multipart uploads.
+:::
+
+If you run an external or managed PostgreSQL service, you can also use PostgreSQL's native `pg_dump` or Point-in-Time Recovery (PITR) alongside or instead of built-in snapshots.
+
 ## Schedule and retention
 
 Backups use Proxmox-style calendar schedules and `prune-backups` retention policies configured in the `backup` settings section:
@@ -32,12 +40,65 @@ What a backup holds is all the platform keeps in its database: accounts with the
 
 To recover an installation:
 
-1. Install the same release, with the same `secretKey` (and `previousSecretKeys`), so that what the backup sealed opens again, and with the object store in its settings file if the backup is read from it.
-2. Scale the API servers to zero.
-3. Run the restore from a pod of the release, e.g. the first API server's, started with `kubectl -n idekube debug` or as a Job with the API server's image and environment:
+1. Install the same release, with the same `secretKey` (and `previousSecretKeys`), so that what the backup sealed opens again, and with `object_storage` in its deployment settings if the backup is read from the object store.
+2. Scale the API servers to zero so nothing writes to PostgreSQL during the restore:
 
    ```shell
-   idekube restore backups/20261123T040000Z-42.idekube.zst
+   kubectl -n idekube scale statefulset/idekube-apiserver --replicas=0
    ```
 
-4. Scale the API servers back. Workers keep running meanwhile: their agents link again and the platform compares what their clusters hold with what it was given back, as after any [outage](workers.md#maintenance).
+3. Run `idekube restore` in a one-off Kubernetes `Job` reusing the release's image, Secret (`idekube`) and settings ConfigMap (`idekube-settings`):
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: idekube-restore
+     namespace: idekube
+   spec:
+     backoffLimit: 0
+     template:
+       spec:
+         restartPolicy: Never
+         serviceAccountName: idekube-apiserver
+         automountServiceAccountToken: false
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 10001
+         containers:
+           - name: restore
+             image: ghcr.io/idekube-project/idekube-platform-apiserver:<version>
+             args: ["restore", "backups/20261123T040000Z-42.idekube.zst"]
+             env:
+               - name: IDEKUBE_DATABASE_URL
+                 valueFrom: {secretKeyRef: {name: idekube, key: database-url}}
+               - name: IDEKUBE_SECRET_KEY
+                 valueFrom: {secretKeyRef: {name: idekube, key: secret-key}}
+               - name: IDEKUBE_PREVIOUS_SECRET_KEYS
+                 valueFrom: {secretKeyRef: {name: idekube, key: previous-secret-keys}}
+               - name: IDEKUBE_SETTINGS_FILE
+                 value: /etc/idekube/settings.yaml
+             securityContext:
+               allowPrivilegeEscalation: false
+               readOnlyRootFilesystem: true
+               capabilities: {drop: ["ALL"]}
+             volumeMounts:
+               - name: settings
+                 mountPath: /etc/idekube
+                 readOnly: true
+         volumes:
+           - name: settings
+             configMap:
+               name: idekube-settings
+   ```
+
+   Watch the Job until it completes (`kubectl -n idekube logs -f job/idekube-restore`), then delete the Job.
+
+4. Flush Valkey so stale sessions, refresh tokens and buffered activity timestamps from after the backup point are cleared (for the bundled Valkey, run `valkey-cli FLUSHDB` inside `idekube-valkey-0` with the password from the release Secret's `valkey-password` key; for external Valkey, flush its database).
+5. Scale the API servers back to their normal replica count:
+
+   ```shell
+   kubectl -n idekube scale statefulset/idekube-apiserver --replicas=2
+   ```
+
+6. **Review and resume workers.** Workers keep running during the restore. When their agents reconnect and detect that the database epoch moved backwards, they automatically enter a **maintenance** safety hold so workspaces and volumes created after the backup are not stopped or deleted. Open the **Workers** page, verify the state of each worker, and click **Resume** (into **Active** or **Cordoned**) once you are ready for reconciliation to proceed; see [Maintenance](workers.md#maintenance).

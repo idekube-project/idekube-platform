@@ -2,11 +2,11 @@
 title: Local cluster
 ---
 
-`make minikube.up` builds both images, loads them into a minikube node and installs the chart. It is the quickest way to see the whole system running.
+`make minikube.up` builds all four images (`apiserver`, `agent`, `sidecar` and `frontend`), loads them into a minikube node and installs the chart. It is the quickest way to see the whole system running.
 
 ## Prerequisites
 
-Docker with Buildx, `minikube`, `helm`, `kubectl` and `make`. The end-to-end check also needs `curl` and `python3`.
+Docker with Buildx, `minikube`, `helm`, `kubectl` and `make`. Running the end-to-end suite (`make e2e`) also needs Go `1.26` (to build `idkctl`), Node.js `22`, `pnpm`, and Playwright's Chromium browser (`pnpm --dir e2e exec playwright install chromium`).
 
 ## Bring it up
 
@@ -17,7 +17,7 @@ make minikube.up
 The target:
 
 1. creates the Docker network `idekube` on `192.168.58.0/24` (see [Reach it from other machines](#reach-it-from-other-machines)) and starts a minikube profile named `idekube` on it with the `ingress` addon and Calico as its network, which enforces the [network](../administration/network.md) policies of workspaces, unless they already exist;
-2. builds the `apiserver`, `agent` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
+2. builds the `apiserver`, `agent`, `sidecar` and `frontend` images with a fresh `dev-<timestamp>` tag, loads them into the node and, once the release has rolled out, removes earlier builds;
 3. installs or upgrades the release `idekube` in the namespace `idekube` with `deploy/helm/idekube-platform/values-minikube.yaml` (two API server replicas, debug logging, the bundled Prometheus), with the worker `local` and its agent in the same namespace;
 4. sets `ingress.host` to `idekube.<minikube ip>.nip.io` and `worker.workspaces.domain` to `ws.<minikube ip>.nip.io`, unless `.env.local` names your own (see below);
 5. when `DEV_WS_DOMAIN` and `DEV_TLS_SECRET` are configured (and the TLS secret exists in the namespace), runs `make minikube.zitadel` so Zitadel is deployed, seeded, and registered in `auth.providers` ready to test on the sign-in page;

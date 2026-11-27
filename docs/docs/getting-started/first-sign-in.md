@@ -21,21 +21,32 @@ The secret is only used to create the account. Changing the password later, in t
 ## Then
 
 1. **Change the password** on the Profile page.
-2. **Check the settings** on the Settings page. With the chart, the platform URL and workspace domain are already filled in from your values. See [Runtime settings](../administration/settings.md).
+2. **Check the settings and local worker.** Confirm the platform URL (`platform.external_url`) on the **Settings** page (under Platform) and verify that the `local` worker is online with your workspace domain on the **Workers** page (under Operations). See [Runtime settings](../administration/settings.md) and [Workers](../administration/workers.md).
 3. **Publish a few templates.** On the Templates page, start a new template from one of the `idekube-container` examples, submit it, approve it on the Review tab and share it with everyone. Users cannot create workspaces without one. See [Templates](../administration/templates.md).
 4. **Add users** on the Users page, or [configure single sign-on](../administration/single-sign-on.md) so that accounts are created on first sign-in.
 5. **Adjust the default quota** if the built-in one does not fit. See [Quotas](../administration/quotas.md).
 
 ## The web UI
 
-| Page | Visible to | Purpose |
-|---|---|---|
-| Workspaces | everyone | Create, open, start, stop, resize and delete workspaces. |
-| Volumes | everyone | Create, grow, attach and delete volumes. |
-| Templates | everyone | Browse templates, write your own, and review submissions with `template:review`. |
-| Users | `user:read` | Accounts, roles, quotas. |
-| Audit | `audit:read` | The audit log. |
-| Settings | `settings:read` | Runtime settings; editing needs `settings:write`. |
-| Profile | everyone | Own display name, email and password. |
+| Page | Sidebar group | Visible to | Purpose |
+|---|---|---|---|
+| **Workspaces** | main | everyone | Create, open, start, stop, resize and delete workspaces. |
+| **Clusters** | main | everyone | Create and manage multi-node workspace clusters. |
+| **Volumes** | main | everyone | Create, grow, clone, archive, share, attach and delete volumes. |
+| **Templates** | main | everyone | Browse templates, author revisions (`template:author`) and review submissions (`template:review`). |
+| **Teams** | main | everyone | View personal and shared teams, members, quotas and spending. |
+| **Users** | People and billing | `user:read` | Manage accounts, roles, tags and sessions. |
+| **Roles** | People and billing | `role:read` | Inspect built-in roles and manage custom roles. |
+| **Billing** | People and billing | `billing:read`, `billing:manage`, `billing:credit` or `billing:quota` | Billing plans, team credits, quotas and quota requests. |
+| **Announcements** | People and billing | `notification:send` | Send announcements and test email/webhook delivery. |
+| **Audit log** | Operations | `audit:read` | Search and export the audit log. |
+| **Background jobs** | Operations | `job:read` | Inspect, retry, cancel and reschedule background jobs. |
+| **Workers** | Operations | `worker:read` | Enroll, configure, cordon, drain, resume and monitor workers. |
+| **Metrics** | Operations | `worker:read` | Cluster, node, workspace and volume resource utilization. |
+| **Network** | Operations | `settings:write` | Platform and worker workspace network policies and CNI enforcement status. |
+| **Backups** | Operations | `backup:manage` | Take, inspect and download database backups. |
+| **Plugins** | Platform | `settings:read` | Enable or disable compiled-in plugins (`settings:write` to toggle). |
+| **Settings** | Platform | `settings:read` | Runtime settings (`settings:write` to edit). |
+| **Profile** | header menu | everyone | Own display name, email, password, two-step verification, SSH keys, API tokens and notification preferences. |
 
 The UI is available in English, Chinese and French, with a light and a dark theme.

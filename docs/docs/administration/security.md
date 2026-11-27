@@ -12,6 +12,8 @@ A pod of the cluster that reached the API directly would be a trusted proxy itse
 
 Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies`, or set `security.client_ip_source` to a preset (`cf_connecting_ip`, `x_real_ip`, `true_client_ip`) or `custom` with `security.client_ip_header` (for example `Fly-Client-IP`; `X-Forwarded-For` is rejected as a custom header—use `x_forwarded_for` instead). Set a single-value header only if nothing can reach the ingress around that proxy: anyone who can is believed.
 
+For workspace traffic through a worker's Envoy gateway behind an external load balancer or CDN, also set `worker.gateway.trustedHops` (or `gateway.trustedHops` on standalone workers) to the total number of proxies in front of Envoy that append to `X-Forwarded-For` (for example `2` for Cloudflare plus an ingress controller). Otherwise Envoy uses the external proxy's IP as the client address for its miss rate limiter.
+
 ## Request rates
 
 | Setting | Default | Limits |
@@ -19,7 +21,7 @@ Behind Cloudflare or another proxy outside the cluster, either add its address r
 | `address_requests_per_minute` | `3000` | Requests of one client address. Many people may share an address, a classroom behind NAT for example. |
 | `credential_requests_per_minute` | `600` | Requests made with one access or API token. |
 
-A request over the limit is answered with `429`, the code `too_many_requests` and a `Retry-After` header. `0` turns a limit off. The ingress authorizing workspace traffic (`/v1/auth/workspace`) is never limited.
+A request over the limit is answered with `429`, the code `too_many_requests` and a `Retry-After` header. `0` turns a limit off. Workspace traffic is authorized by each worker's Envoy gateway through its agent's WebSocket link rather than through an API HTTP route, and uses the gateway's own miss limiter (see [Workspace access](../architecture/workspace-access.md#properties)).
 
 ## Guessing passwords and codes
 
@@ -75,14 +77,38 @@ When the [Git plugin](../plugins/git.md) is enabled, workspace credentials follo
 - **Repository-scoped and mode-restricted:** Only workspaces in a user's personal team with attached repositories receive credentials, scoped via `credential.useHttpPath=true` to the exact attached `(scheme, host, path)`. Workspaces with zero repositories receive none, and `clone_only` credentials are purged from sidecar memory immediately after initial clone.
 - **Upstream revocation on unlink:** Disconnecting a GitHub or GitLab account revokes the upstream OAuth grant or tokens outside any database transaction before removing the local record, failing closed unless the user explicitly confirms a forced local disconnect.
 
+## Workspace network isolation
+
+With workspace isolation enabled (the default), workspace `NetworkPolicy` rules block ingress from other workspaces and block default egress to private/internal networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local ranges (`169.254.0.0/16`, `fe80::/10`), and cloud metadata endpoints (`169.254.169.254/32`, `fd00:ec2::254/128`, `100.100.100.200/32`), while always allowing essential platform connectivity (the worker's agent on its control/transfer port and configured cluster DNS on port 53) and any explicit administrator `allow` rules. See [Network](network.md) for rule precedence and CNI enforcement checks.
+
 ## Rotating the secret key
 
-The secret key signs tokens and seals what the platform must read back, such as second-factor seeds and Git tokens. To replace it, after a leak for example, set the new key and keep the old one among the previous keys:
+`IDEKUBE_SECRET_KEY` signs tokens (access tokens, workspace tickets and workspace session cookies) and seals sensitive database columns at rest:
 
-```yaml title="values.yaml"
-secretKey: <new key>
-previousSecretKeys: [<old key>]
-```
+- worker sidecar mTLS CA private keys (`workers.ca_key`);
+- two-step verification TOTP seeds (`users.totp_secret`);
+- user and workspace environment variables (`variables.value`);
+- cluster inter-node SSH private keys (`clusters.ssh_key`);
+- user notification webhook URLs (`notification_user_webhooks.url_sealed`);
+- Git plugin OAuth and personal access tokens (`git_accounts`);
+- Canvas plugin LTI private keys, API client secrets and OAuth tokens (`canvas_keys`, `canvas_platforms`, `canvas_tokens`).
 
-Tokens and sealed values name the key that made them: the platform signs and seals with the new key and still checks and opens what the old one did, so nobody is signed out and nothing sealed is lost. Once the old key's tokens have expired, a day at most, and what it sealed has been written again, drop it from `previousSecretKeys`. Values derived from the key, such as pseudonyms, follow the new key at once.
+Release builds refuse to start with the development fallback key or a key shorter than 32 bytes. Generate a strong key with `openssl rand -base64 36` and back it up outside the cluster on day one: without it, sealed data in database [backups](backups.md) cannot be opened.
+
+To replace the key without downtime or data loss:
+
+1. Generate a new key, set it as `secretKey`, and move the old key to `previousSecretKeys` (newest first):
+
+   ```yaml title="values.yaml"
+   secretKey: <new key>
+   previousSecretKeys: [<old key>]
+   ```
+
+2. Upgrade the release so all API server replicas load both keys. Tokens and sealed values record which key made them: the platform signs and seals new values with `secretKey` while still verifying and opening values made with `previousSecretKeys`, so nobody is signed out and nothing sealed is lost. Values derived from the key, such as pseudonyms, follow the new key at once.
+3. Re-encrypt every sealed database row under the new key by running `idekube reseal` (from a one-off pod or Kubernetes Job carrying the release's `IDEKUBE_DATABASE_URL`, `IDEKUBE_SECRET_KEY`, and `IDEKUBE_PREVIOUS_SECRET_KEYS`), and confirm it exits cleanly.
+4. Once `idekube reseal` has completed and existing tokens signed by the old key have expired (at most `auth.access_token_ttl_s` and `access.session_ttl_s`, typically a day), remove the old key from `previousSecretKeys` and upgrade again.
+
+:::danger
+Do **not** remove an old key from `previousSecretKeys` until `idekube reseal` has completed successfully. Dropping the old key while rows remain sealed under it permanently breaks worker sidecar mTLS CAs, locks out two-step verification users, and renders sealed variables, cluster SSH keys, user webhooks, and Git/Canvas credentials unreadable.
+:::
 

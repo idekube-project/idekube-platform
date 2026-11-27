@@ -11,7 +11,10 @@ An installation without access to public registries needs three things: the plat
 | Image | Default reference |
 |---|---|
 | API server | `ghcr.io/idekube-project/idekube-platform-apiserver` |
+| Worker agent | `ghcr.io/idekube-project/idekube-platform-agent` |
+| Workspace sidecar | `ghcr.io/idekube-project/idekube-platform-sidecar` |
 | Frontend | `ghcr.io/idekube-project/idekube-platform-frontend` |
+| Worker gateway (Envoy) | `docker.io/envoyproxy/envoy:distroless-v1.40.2` |
 | PostgreSQL | `docker.io/library/postgres:17-alpine` |
 | Valkey | `docker.io/valkey/valkey:8-alpine` |
 | Prometheus (optional) | `quay.io/prometheus/prometheus:v3.1.0` |
@@ -23,13 +26,13 @@ global:
   imagePullSecrets: [registry-credentials]
 ```
 
-With this, the API server is pulled from `registry.internal/idekube-project/idekube-platform-apiserver`, PostgreSQL from `registry.internal/library/postgres`, and so on. Mirror the images under the same repository paths, or override `repository` per image.
+With this, the API server is pulled from `registry.internal/idekube-project/idekube-platform-apiserver`, the agent from `registry.internal/idekube-project/idekube-platform-agent`, the sidecar from `registry.internal/idekube-project/idekube-platform-sidecar`, Envoy from `registry.internal/envoyproxy/envoy:distroless-v1.40.2`, PostgreSQL from `registry.internal/library/postgres`, and so on. Mirror the images under the same repository paths, or override `repository` per image.
 
-`global.imagePullSecrets` names secrets in the release namespace. They apply to the platform's pods, not to workspaces.
+`global.imagePullSecrets` names secrets in the release namespace. They apply to the platform's and worker agent's pods, not to workspaces.
 
 ## The chart
 
-Pull the chart where there is network access and install from the file:
+Pull the chart (and `idekube-worker` if you deploy workers in other clusters) where there is network access and install from the file:
 
 ```shell
 helm pull oci://ghcr.io/idekube-project/charts/idekube-platform --version <version>
@@ -45,14 +48,14 @@ helm install idekube ./idekube-platform-<version>.tgz --namespace idekube --crea
 | `REGISTRY` | `ghcr.io/idekube-project` |
 | `VERSION` | `dev` |
 | `PLATFORMS` | empty: the host platform only |
-| `GO_IMAGE` | `golang:1.26-bookworm` |
+| `GO_IMAGE` | `golang:1.26.10-bookworm` |
 | `RUNTIME_IMAGE` | `gcr.io/distroless/static-debian12:nonroot` |
 | `NODE_IMAGE` | `node:22-alpine` |
 | `NGINX_IMAGE` | `nginxinc/nginx-unprivileged:1.27-alpine` |
 
 ```shell
 REGISTRY=registry.internal/idekube-project VERSION=v1.2.3 \
-GO_IMAGE=registry.internal/library/golang:1.26-bookworm \
+GO_IMAGE=registry.internal/library/golang:1.26.10-bookworm \
 RUNTIME_IMAGE=registry.internal/distroless/static-debian12:nonroot \
 NODE_IMAGE=registry.internal/library/node:22-alpine \
 NGINX_IMAGE=registry.internal/nginxinc/nginx-unprivileged:1.27-alpine \
@@ -76,7 +79,7 @@ settings:
 
 | Template image | Pulled from |
 |---|---|
-| `ghcr.io/idekube-project/idekube-container-coder:latest` | `registry.internal/ghcr/idekube-project/idekube-container-coder:latest` |
+| `ghcr.io/idekube-project/idekube-container-coder:conda-v0.8.3` | `registry.internal/ghcr/idekube-project/idekube-container-coder:conda-v0.8.3` |
 | `ubuntu:24.04` | `registry.internal/dockerhub/library/ubuntu:24.04` |
 | `traefik/whoami:v1.10` | `registry.internal/dockerhub/traefik/whoami:v1.10` |
 | `quay.io/org/image:1` | unchanged: no mirror is configured for `quay.io` |
@@ -85,6 +88,6 @@ Images without a registry host are treated as `docker.io`, and single-name image
 
 `worker.image_pull_secrets` names secrets in the workspaces namespace; create them yourself. `worker.image_pull_policy` is `IfNotPresent` by default.
 
-The sidecar that runs next to every workspace is a workspace image too: `worker.sidecar.image`, which the chart sets to `ghcr.io/idekube-project/idekube-platform-sidecar` with the release's tag, is rewritten through the same mirrors.
+When `global.imageRegistry` is set on the platform chart, the chart already applies it to `worker.sidecar.image` (producing `registry.internal/idekube-project/idekube-platform-sidecar:<tag>`, not `ghcr.io/...`). Mirror `idekube-platform-sidecar` under the same repository path as the other platform images, and ensure `worker.image_pull_secrets` grants the workspaces namespace access to that registry. `worker.registry_mirrors` rewrites workspace template images (and rewrites `worker.sidecar.image` only if its host matches a mirror entry — for example, on a remote worker that mirrors the control plane's registry or when `global.imageRegistry` is unset on the control plane).
 
-The images of a worker's agent and gateway (`ghcr.io/idekube-project/idekube-platform-agent` and `docker.io/envoyproxy/envoy`) come from its chart's `global.imageRegistry`; the platform chart's `global.imageRegistry` applies to its local worker too.
+The images of a worker's agent and gateway (`ghcr.io/idekube-project/idekube-platform-agent` and `docker.io/envoyproxy/envoy:distroless-v1.40.2`) come from its chart's `global.imageRegistry`; the platform chart's `global.imageRegistry` applies to its local worker too.

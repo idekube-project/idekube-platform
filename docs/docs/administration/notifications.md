@@ -71,6 +71,4 @@ With `user_webhooks` on, people may set a webhook of their own on their profile,
 
 The job `notification.webhook` makes the calls owed, within seconds and then every minute, eight at a time and at most `webhooks_per_minute` in a minute. A call that fails, by an error, an answer other than 2xx, or a Feishu or DingTalk error code, is tried again after 30 seconds, then a minute, two, and so on up to an hour, and given up on after eight attempts or once it is a day old. Redirects are not followed. **Send a test** on the Announcements page tries each of the platform's webhooks.
 
-## Turning it off
-
-Its pages and the bell disappear, and nothing is told meanwhile. The inbox and the preferences are kept for when it is turned on again; notifications older than `retention_days` are only deleted while it is on.
+Notifications are a built-in module and always deliver to the in-app inbox. Leave `smtp_host` empty to disable email delivery, leave `webhooks` empty to disable platform webhooks, and turn off `user_webhooks` to prevent users from adding personal webhooks.

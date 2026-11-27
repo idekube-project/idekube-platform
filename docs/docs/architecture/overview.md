@@ -13,12 +13,14 @@ sidebar_label: Overview
 | PostgreSQL | All persistent state: users, templates, workspaces, volumes, settings, audit log. |
 | Valkey | Refresh tokens, pending sign-ins, buffered activity timestamps, and a pub/sub channel that nudges other replicas. |
 
-The API server image has one entry point, `idekube`, with three commands:
+The API server image has one entry point, `idekube`, with five commands:
 
 | Command | Purpose |
 |---|---|
 | `idekube serve` | Run the API server. |
 | `idekube migrate` | Bring the schema up to date and create the first administrator. Safe to run concurrently. |
+| `idekube restore` | Restore a database snapshot taken by the backup module. |
+| `idekube reseal` | Re-encrypt sealed database columns under the current `IDEKUBE_SECRET_KEY`. |
 | `idekube openapi` | Print the OpenAPI document. |
 
 ## Source layout
@@ -28,14 +30,15 @@ backend/
   cmd/idekube/          the API server; lists the modules compiled in
   cmd/idekube-agent/    the agent of a worker
   cmd/idekube-sidecar/  what runs next to every workspace
-  cmd/idekube-cli/      idkctl, the command-line client
+  cmd/idkctl/           idkctl, the command-line client
   client/               the Go client of the API and of the sidecar, which idkctl and the MCP server use
   mcp/                  the MCP server, served at /v1/mcp and by idkctl mcp serve
   app/                  assembles the modules into the server and runs it
   core/                 what modules build on: api, db, bus (Valkey), settings, authz,
                         reconcile, jobs, work, events, notice, ownership, security, ...
   modules/              auth, user, team, worker, workspace, access, variable, storage,
-                        template, notification, network, cluster, audit, job, mcp, system
+                        template, notification, network, cluster, audit, job, backup,
+                        observability, mcp, system
   plugins/              the plugins of this distribution, one package each
   worker/               the contract's Go side: Driver, kinds, features, the registry of drivers
     link/               the WebSocket link between an agent and the control plane

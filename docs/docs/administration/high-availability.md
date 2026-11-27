@@ -50,7 +50,7 @@ externalValkey:
   url: valkey://:password@valkey.example.org:6379/0
 ```
 
-Both URLs are stored in the release secret. Each replica opens up to 40 connections to PostgreSQL; with several replicas, keep their sum under the server's `max_connections` by adding `?pool_max_conns=20`, for example, to the database URL. Every connection also waits at most 30 seconds for a lock, idles in a transaction at most 5 minutes and runs a statement at most 5 minutes (migrations excepted); the URL changes these too, e.g. `&statement_timeout=10min`.
+Both URLs are stored in the release secret. In the Helm chart, `apiserver.poolMaxConns` caps each API replica's PostgreSQL pool (default `20`; standalone binaries without `?pool_max_conns=` default to `40`), and the bundled PostgreSQL sets `postgresql.maxConnections` to `200`. Keep `apiserver.replicas * apiserver.poolMaxConns` safely below your PostgreSQL server's `max_connections` (leaving headroom for migration init containers and superuser slots), or place PgBouncer in front of PostgreSQL when scaling past ~8 replicas. To offload read-heavy traffic to a PostgreSQL read replica, set `externalDatabase.readUrl` in the chart (which sets `IDEKUBE_DATABASE_READ_URL`; when unset, reads use `IDEKUBE_DATABASE_URL`). Each pooled connection enforces a 30-second `lock_timeout` alongside `statement_timeout` and `idle_in_transaction_session_timeout` defaults (migrations excepted), which can be tuned in the database URL (e.g. `&statement_timeout=120s`).
 
 What each store means for availability:
 

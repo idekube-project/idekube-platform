@@ -37,7 +37,7 @@ The standard process (`process_*`) and Go runtime (`go_*`) metrics of the Promet
 
 An agent answers `GET /healthz` while its process is up, and `GET /readyz` once it knows the cluster's objects and serves its gateway, which restarts on its own when it fails. It is not ready while it stops, nor while it has had no link to the control plane for 20 seconds and another agent of the worker has one. When no agent has a link, e.g. while the control plane restarts, readiness leaves the link out, and the requests already allowed go on being served meanwhile; `idekube_agent_connected` tells it. `GET /standing` tells the worker's other agents whether it has a link.
 
-Each agent exposes its own metrics on `/metrics`, port 8081, along with the process and Go runtime metrics:
+Each agent exposes its own metrics on `/metrics`, port 9091 by default (`agent.metricsPort`, separated from the port `8081` transfer listener so workspace pods cannot scrape `/metrics` or `/standing`), along with the process and Go runtime metrics:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Each agent exposes its own metrics on `/metrics`, port 8081, along with the proc
 
 ### Resource metrics
 
-Each worker's leading agent tells, every minute, what its running workspaces use (CPU, memory, GPU when reported by kubelet, and traffic), what the volumes they mount hold, and what its nodes use of what they can give (CPU, memory, node filesystem storage, and GPU capacity/utilization when present), as each node's kubelet says through its Summary API. The worker chart grants it `nodes/proxy` (get) for that; `agent.usage: false` takes both the permission and the sampling away, and the worker then tells nothing.
+Each worker's leading agent tells, every minute, what its running workspaces use (CPU, memory, GPU when reported by kubelet, and traffic), what the volumes they mount hold, and what its nodes use of what they can give (CPU, memory, node filesystem storage, and GPU capacity/utilization when present), read from the kubelets' Summary API. The worker chart grants it least-privilege `nodes/stats` and `nodes/metrics` (get) for that rather than `nodes/proxy`; `agent.usage: false` takes both the permission and the sampling away, and the worker then tells nothing.
 
 The **Metrics** page (`worker:read`) shows cluster summary panels (CPU, memory, storage when reported, and GPU when GPU nodes or metrics exist), a Grafana-style node dashboard with gauges and expandable per-node history charts, the busiest workspaces, and volume storage usage. With a Prometheus set, it plots cluster and per-node CPU, memory, storage, GPU (from `idekube_node_gpu_busy_percent` or `DCGM_FI_DEV_GPU_UTIL` when DCGM Exporter is scraped), running workspaces and traffic from the last hour to the last week. A workspace's drawer shows what it uses of what it may. The latest values are kept in the database, and exposed by every API server for Prometheus to keep the history of:
 
@@ -69,14 +69,14 @@ As `idekube_objects`, every replica reports the same values: aggregate with `max
 
 | `observability.` | Default | |
 |---|---|---|
-| `prometheus_url` | the bundled one, when `prometheus.enabled` | A Prometheus that scrapes the API servers, which the Usage page asks for the history; only the queries the page draws are sent. Empty shows only what is used now. |
+| `prometheus_url` | the bundled one, when `prometheus.enabled` | A Prometheus that scrapes the API servers, which the **Metrics** page asks for the history; only the queries the page draws are sent. Empty shows only what is used now. |
 | `volume_full_percent` | `90` | Tell a volume's creator, or its team's owners once the creator is gone, when it is this full; once each time it gets so, again after it went below by five points. 0 tells nobody. |
 
 ### Scraping
 
 The API server pods carry the annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"` and `prometheus.io/path: /metrics`. A Prometheus that discovers pods by annotation picks them up without further configuration.
 
-The agent pods carry the same annotations, with port 8081.
+The agent pods carry the same annotations, with port 9091 (`agent.metricsPort`).
 
 For clusters without one, `prometheus.enabled: true` deploys a small Prometheus that scrapes every API server replica and every agent of the local worker every 30 seconds:
 
@@ -116,6 +116,10 @@ filebeat:
 
 Filebeat runs as root with host paths mounted, and the chart creates a ClusterRole for it to read pod, namespace and node metadata.
 
+:::note Optional Filebeat license
+The optional Filebeat container image (`docker.elastic.co/beats/filebeat:8.17.0`, disabled by default) is distributed by Elastic under the **Elastic License v2 / SSPL**, which is not an OSI-approved open-source license. Review its terms before enabling `filebeat.enabled: true`, or use an Apache-2.0/MIT log shipper such as Fluent Bit or Vector.
+:::
+
 ## Workers in other clusters
 
 What the platform's chart collects covers its own cluster, and so the worker installed with it. A worker in another cluster collects nothing beyond what its agents send the control plane, unless its installation asks: the worker chart's Prometheus and Filebeat are optional, and off by default, for an installation may already run its own or want none.
@@ -135,7 +139,7 @@ filebeat:
       hosts: ["http://elasticsearch.example.org:9200"]
 ```
 
-The worker's Prometheus scrapes its agents and, through the API server, the cAdvisor of every node, keeping only the series of the workspaces' namespace; it may read the nodes' proxy (`nodes/proxy`, get) for that. Its series carry `externalLabels` wherever they are sent. Its Filebeat ships the logs of the agents and of the workspaces, each event with `fields`. Both take their images through `global.imageRegistry`, as every image of the chart does.
+The worker's Prometheus scrapes its agents and each node's kubelet cAdvisor metrics, keeping only the series of the workspaces' namespace; it holds least-privilege `nodes/stats` and `nodes/metrics` (get) for that. Its series carry `externalLabels` wherever they are sent. Its optional Filebeat (Elastic License v2 / SSPL, disabled by default) ships the logs of the agents and of the workspaces, each event with `fields`. Both take their images through `global.imageRegistry`, as every image of the chart does.
 
 ## Audit log
 

@@ -18,8 +18,12 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
      --namespace idekube-gpu-lab --create-namespace \
      --set controlPlane.url=https://idekube.example.org \
      --set token=idkw_... \
-     --set workspaces.domain=ws.gpu-lab.example.org
+     --set workspaces.domain=ws.gpu-lab.example.org \
+     --set workspaces.tlsSecret=gpu-lab-ws-tls \
+     --set gateway.ingress.enabled=true
    ```
+
+   *(To expose the gateway directly without an ingress controller, omit `--set gateway.ingress.enabled=true` and pass `--set gateway.service.type=LoadBalancer` instead.)*
 
 3. The worker shows as online within seconds.
 4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks.
@@ -50,7 +54,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
-| `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from the kubelets with `nodes/proxy` (get); see [Resource metrics](observability.md#resource-metrics). |
+| `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from kubelets with least-privilege `nodes/stats` and `nodes/metrics` (get); see [Resource metrics](observability.md#resource-metrics). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
 Two workers cannot serve the same domain: the second agent is refused until its domain is changed.
@@ -100,7 +104,7 @@ An agent checks whether its cluster enforces network policies when it starts and
 
 An agent removes objects labelled `app.kubernetes.io/managed-by=idekube` in its workspace namespace that the control plane does not know for this worker — both workspaces and volume claims — once they have been orphans for ten minutes over two snapshots. Orphan workspaces are deleted before orphan volume claims so pods terminate and PVC finalizers release cleanly. Nothing is ever removed while the worker is held in maintenance or draining.
 
-## Agents
+## Inspecting agents and logs
 
 A worker's page lists its agents, one per pod, those connected and those of the last hour: their release, whether they are connected and to which replica of the control plane, which one leads and which is leaving, whether they serve workspaces, when they last told all their cluster holds, and why one was refused, e.g. a protocol the control plane does not speak. An agent of another release than the control plane's is marked. Below come the lines its agents logged at `INFO` and above, the latest first: the control plane keeps each agent's last thousand lines of the last week, so that what happened in a worker's cluster can be read without going there.
 

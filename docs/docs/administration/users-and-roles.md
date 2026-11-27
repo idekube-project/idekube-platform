@@ -40,6 +40,7 @@ Authorization is by permission: routes never check a role. Every module declares
 | `template:read`, `template:manage` | See, or change, disable and delete, the templates of every team. |
 | `job:read`, `job:manage` | See background jobs; retry, cancel, run and reschedule them. |
 | `worker:read`, `worker:manage` | See workers; enroll, configure, cordon, resume and remove them. |
+| `backup:manage` | List, create and download database backups on the **Backups** page. |
 | `notification:send` | Make announcements and send test emails. |
 | `audit:read` | Read the audit log. |
 | `settings:read`, `settings:write` | Read, or change, the runtime settings. |
@@ -55,7 +56,7 @@ A role is a named set of permissions, and an account may hold several. Nine role
 | Role | Intended for | Grants |
 |---|---|---|
 | `super_admin` | The installation's owner. | `*`, every permission including those of modules added later. |
-| `admin` | Running the platform. | Everything except `settings:write`. |
+| `admin` | Running the platform. | Everything except `settings:write` and `user:impersonate`. |
 | `operator` | Keeping things running without entering user workspaces. | `workspace:read`, `workspace:maintain`, `storage:read`, `storage:maintain`, `job:*`, `worker:read`, `template:read`, `team:read`, `notification:send`, `settings:read`. |
 | `monitor` | Read-only oversight. | The `:read` permissions of users, teams, billing, workspaces, volumes, templates, workers, jobs and settings. |
 | `hr` | Managing people. | `user:read`, `user:write`, `role:read`, `team:read`, `notification:send`. |

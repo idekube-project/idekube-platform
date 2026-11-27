@@ -1,5 +1,7 @@
 # IDEKube Platform
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **Browser-based development workspaces on your own Kubernetes cluster.**
 
 IDEKube Platform is the control plane for the
@@ -48,16 +50,43 @@ make e2e             # optional: the browser end-to-end suite
 
 ## Install
 
+For a quick HTTP evaluation install:
+
 ```shell
 helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
   --namespace idekube --create-namespace \
   --set ingress.host=idekube.example.org \
-  --set worker.workspaces.domain=ws.example.org
+  --set worker.workspaces.domain=ws.example.org \
+  --set worker.workspaces.scheme=http
 ```
 
-You need an ingress controller (the defaults assume ingress-nginx) and a
-wildcard DNS record for the workspace domain, pointing at it. The [documentation](https://docs.idekube.io)
-covers TLS, single sign-on, high availability and air-gapped clusters.
+You need an ingress controller (the defaults assume ingress-nginx), a CNI that
+enforces `NetworkPolicy` (such as Calico, Cilium or Antrea), and a wildcard DNS
+record for the workspace domain pointing at the ingress controller. For
+production, serve both hosts over HTTPS by passing `ingress.tls.enabled=true`,
+`ingress.tls.secretName`, and `worker.workspaces.tlsSecret` (with the default
+`worker.workspaces.scheme=https`). The [documentation](https://docs.idekube.io)
+covers TLS, single sign-on, high availability, backups and air-gapped clusters.
+
+## Support Matrix
+
+| Component | Supported version |
+|---|---|
+| Kubernetes | `>= 1.29` (native sidecar containers) |
+| PostgreSQL | `17` |
+| Valkey | `8` |
+| Helm | `>= 3.8` (OCI registry support) |
+| Go (development / Go client) | `1.26` |
+| Node.js (development) | `22` (`pnpm 12.8`) |
+
+## Stability (`v0.x`)
+
+While IDEKube Platform is in `v0.x`, the `/v1` HTTP API, worker protobuf
+contract (`proto/idekube/worker/v1`), Helm chart `values.yaml` keys, `idkctl`
+CLI flags, `IDEKUBE_*` environment variables and `idekube.io/*` Kubernetes
+labels and annotations may change between minor releases (`0.y.0`). Breaking
+changes are called out in the release notes; strict stability guarantees begin
+at `v1.0.0`.
 
 ## Develop
 
@@ -69,3 +98,7 @@ make help            # everything else
 ```
 
 The repository layout and the rules of the codebase are in [AGENTS.md](AGENTS.md).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

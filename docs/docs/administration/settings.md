@@ -84,7 +84,7 @@ When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API s
 
 | Field | Default | Description |
 |---|---|---|
-| `personal_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, gpu: 0}` | Quota of personal teams without their own. See [Quotas](quotas.md). |
+| `personal_quota` | `{workspaces: 10, cpu_m: 8000, memory_mb: 16384, storage_mb: 51200, archive_mb: 512000, bandwidth_mbps: 10000, gpu: 0}` | Quota of personal teams without their own (also supports per-class `accelerators` limits within `gpu`). See [Quotas](quotas.md). |
 | `team_quota` | same | Quota of shared teams without their own. |
 | `max_owned_teams` | `3` | Shared teams one account may own; holders of `team:manage` are not limited. |
 
@@ -93,7 +93,7 @@ When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API s
 | Field | Default | Description |
 |---|---|---|
 | `enforce` | `false` | Refuse compute to teams without credit and stop what they run. See [Billing](billing.md). |
-| `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `gpu`, and `accelerators` per class. |
+| `prices` | all `0` | Credits per unit and hour: `cpu_core`, `memory_gib`, `storage_gib`, `archive_gib`, `gpu`, `network_gib` (per GiB transferred), and `accelerators` per class. |
 | `initial_credits` | `0` | Granted once to every new team. |
 | `personal_policy`, `team_policy` | no allowances, no limits | Default credit policy of personal and shared teams. |
 | `warn_hours` | `24` | Tell a team's owners when its credit lasts less than this at what it spends now; `0` tells nobody. |
@@ -114,6 +114,7 @@ When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API s
 | `idle_timeout_max_s` | `0` | The longest a workspace may stay idle, unless its team allows longer. `0` is no limit. |
 | `team_idle_timeout_max_s` | `0` | The longest a team's admins may let its workspaces stay idle. `0` is no limit. |
 | `start_timeout_s` | `900` | How long a workspace may take to start, e.g. waiting for room on its worker; past that it is stopped and its quota freed. `0` waits for ever. |
+| `bandwidth_mbps` | `0` | Default send/receive bandwidth cap per new workspace in Mbit/s, counted against the team's `bandwidth_mbps` quota while running (`0` imposes no default cap). Enforced by the worker's CNI where supported. |
 
 Where workspaces are served is a property of their [worker](workers.md): its agent reports the domain and scheme it was installed with.
 
@@ -205,6 +206,23 @@ See [Security](security.md).
 
 See [Observability](observability.md#logs).
 
+### `archive`
+
+Automatic idle-volume archiving to [object storage](storage.md#object-storage).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `after_days` | `0` | Archive a volume that has not been mounted for this many days once no running workspace mounts it; `0` disables automatic archiving. |
+
+### `observability`
+
+Resource metrics history and low-space notifications. See [Observability](observability.md#resource-metrics).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `prometheus_url` | bundled Prometheus when `prometheus.enabled` | Prometheus URL queried by the **Metrics** page for historical charts; empty shows current utilization only. |
+| `volume_full_percent` | `90` | Notify a volume's creator (or team owners) once usage reaches this percentage; `0` disables alerts. |
+
 ### Other sections
 
 The sections of the modules with pages of their own are described there: `notification` in [Notifications](notifications.md), `backup` in [Backups](backups.md), `network` in [Network](network.md), `cluster` in [Clusters](../using/clusters.md), and those of the plugins, such as `git` and `canvas`, in [Git](../plugins/git.md) and [Canvas](../plugins/canvas.md).
@@ -215,10 +233,11 @@ These environment variables are read once at start. The chart sets them; they ma
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IDEKUBE_DATABASE_URL` | `postgresql://idekube:idekube@127.0.0.1:5432/idekube` | PostgreSQL connection. |
+| `IDEKUBE_DATABASE_URL` | `postgresql://idekube:idekube@127.0.0.1:5432/idekube` | Primary PostgreSQL connection. |
+| `IDEKUBE_DATABASE_READ_URL` | unset | Optional PostgreSQL read-replica URL; when unset, reads use `IDEKUBE_DATABASE_URL`. |
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
-| `IDEKUBE_SECRET_KEY` | an insecure development key | Signs access tokens and workspace sessions. |
-| `IDEKUBE_PREVIOUS_SECRET_KEYS` | unset | Keys the secret key replaced, newest first, comma-separated: what they signed or sealed is still accepted, so a key can be replaced without signing everyone out. |
+| `IDEKUBE_SECRET_KEY` | an insecure development key (rejected in release builds) | Signs access tokens and workspace sessions, and seals sensitive database columns (worker mTLS CA keys, TOTP seeds, variables, cluster SSH keys, user webhooks, Git tokens, Canvas keys/tokens). Must be at least 32 bytes in release builds; back it up externally and see [Rotating the secret key](security.md#rotating-the-secret-key). |
+| `IDEKUBE_PREVIOUS_SECRET_KEYS` | unset | Keys the secret key replaced, newest first, comma-separated: what they signed or sealed is still accepted until `idekube reseal` completes and old tokens expire. |
 | `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |
 | `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
 | `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |

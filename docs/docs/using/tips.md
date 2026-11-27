@@ -4,13 +4,7 @@ title: Tips
 
 ## Microsoft's C/C++ extension (cpptools)
 
-The cpptools extension is not available in open-source builds of VS Code. Download the `.vsix` from the [official releases](https://github.com/microsoft/vscode-cpptools/releases), or use this script:
-
-```shell
-curl -sSL https://gist.github.com/davidliyutong/dad5e8de58ad86d2e0b7ec92ffb79ae7/raw/072f76610c1b3f1080a4024b43344fd62fe84e1b/download-cpptools.sh | bash
-```
-
-The script saves the latest version to `~/Downloads/cpp-tools.vsix`. Install it from the Extensions view with "Install from VSIX".
+The cpptools extension is not available in open-source builds of VS Code. Download the matching Linux `.vsix` package from the [official Microsoft releases](https://github.com/microsoft/vscode-cpptools/releases), then install it from the Extensions view with **Install from VSIX**.
 
 ## Out of memory when installing `torch`
 
