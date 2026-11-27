@@ -1,6 +1,7 @@
 {{- if .Values.valkey.enabled }}
 {{- $name := printf "%s-valkey" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "valkey" -}}
+{{- $secret := include "idekube.secretName" . -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -29,28 +30,87 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Render valkey.conf into tmpfs so the password never appears in argv / /proc/pid/cmdline.
+        - name: config
+          image: {{ include "idekube.image" (dict "root" . "image" .Values.valkey.image) }}
+          command: ["sh", "-eu", "-c"]
+          args:
+            - |
+              umask 077
+              cat > /etc/valkey/valkey.conf <<'EOF'
+              appendonly yes
+              dir /data
+              {{- with .Values.valkey.maxmemory }}
+              maxmemory {{ . }}
+              {{- end }}
+              {{- with .Values.valkey.maxmemoryPolicy }}
+              maxmemory-policy {{ . }}
+              {{- end }}
+              EOF
+              escaped=$(printf '%s' "$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              printf 'requirepass "%s"\n' "$escaped" >> /etc/valkey/valkey.conf
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: valkey-password}}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/valkey
       containers:
         - name: valkey
           image: {{ include "idekube.image" (dict "root" . "image" .Values.valkey.image) }}
           # Sessions live here; keep them across restarts. A password, since
           # pods of the cluster, workspaces among them, may reach it where the
           # cluster's network does not enforce the network policies.
-          args: ["valkey-server", "--appendonly", "yes", "--requirepass", "$(REDISCLI_AUTH)"]
+          command: ["valkey-server", "/etc/valkey/valkey.conf"]
           env:
-            # valkey-cli, the probe below among them, reads it.
+            # valkey-cli, the probes below among them, reads it from env without argv exposure.
             - name: REDISCLI_AUTH
-              valueFrom: {secretKeyRef: {name: {{ include "idekube.fullname" . }}, key: valkey-password}}
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: valkey-password}}
           ports:
             - name: valkey
               containerPort: 6379
+          livenessProbe:
+            exec: {command: ["sh", "-c", "valkey-cli ping | grep -q PONG"]}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             # valkey-cli exits 0 on an error reply too.
             exec: {command: ["sh", "-c", "valkey-cli ping | grep -q PONG"]}
             periodSeconds: 5
           resources: {{- toYaml .Values.valkey.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
           volumeMounts:
+            - name: config
+              mountPath: /etc/valkey
+              readOnly: true
             - name: data
               mountPath: /data
+      volumes:
+        - name: config
+          emptyDir:
+            medium: Memory
   volumeClaimTemplates:
     - metadata:
         name: data

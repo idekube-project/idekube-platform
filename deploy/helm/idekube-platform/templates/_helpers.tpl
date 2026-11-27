@@ -2,6 +2,10 @@
 {{- .Release.Name | trunc 40 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "idekube.secretName" -}}
+{{- .Values.existingSecret | default .Values.global.existingSecret | default (include "idekube.fullname" .) -}}
+{{- end -}}
+
 {{- define "idekube.labels" -}}
 app.kubernetes.io/name: idekube-platform
 app.kubernetes.io/instance: {{ .Release.Name }}

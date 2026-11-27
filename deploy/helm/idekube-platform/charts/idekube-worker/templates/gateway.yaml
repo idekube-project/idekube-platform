@@ -18,12 +18,12 @@ data:
             "@type": type.googleapis.com/envoy.extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig
             max_active_downstream_connections: {{ .Values.gateway.maxConnections }}
     # Two clusters per running workspace, thousands of them: Envoy keeps only
-    # the statistics the agent reads, the traffic of each, and its own.
+    # the statistics the agent reads, the traffic and active connections of each, and its own.
     stats_config:
       stats_matcher:
         inclusion_list:
           patterns:
-            - safe_regex: {regex: '^cluster\.(ws|side)-[^.]+\.upstream_cx_(rx|tx)_bytes_total$'}
+            - safe_regex: {regex: '^cluster\.(ws|side)-[^.]+\.upstream_cx_((rx|tx)_bytes_total|active)$'}
             - prefix: "server."
     dynamic_resources:
       # Incremental: a workspace that starts or stops sends Envoy that one

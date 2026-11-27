@@ -1,5 +1,7 @@
 {{- $name := include "worker.fullname" . -}}
 {{- $direct := and (not .Values.gateway.ingress.enabled) .Values.workspaces.tlsSecret -}}
+{{- $metricsPort := int (.Values.agent.metricsPort | default 0) -}}
+{{- $effectiveMetricsPort := int (include "worker.metricsPort" .) -}}
 # Where the sidecars of workspaces reach the agents.
 apiVersion: v1
 kind: Service
@@ -25,9 +27,9 @@ spec:
   publishNotReadyAddresses: true
   selector: {{- include "worker.selector" . | nindent 4 }}
   ports:
-    - name: http
-      port: 8081
-      targetPort: http
+    - name: {{ ternary "metrics" "http" (gt $metricsPort 0) }}
+      port: {{ $effectiveMetricsPort }}
+      targetPort: {{ ternary "metrics" "http" (gt $metricsPort 0) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -51,7 +53,7 @@ spec:
       annotations:
         checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8081"
+        prometheus.io/port: {{ $effectiveMetricsPort | quote }}
         prometheus.io/path: /metrics
         {{- with .Values.agent.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -82,6 +84,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: agent
           {{- $registry := .Values.global.imageRegistry | default .Values.agent.image.registry }}
@@ -104,10 +108,26 @@ spec:
             - name: IDEKUBE_LEASE
               value: {{ printf "%s-leader" $name | quote }}
             - name: IDEKUBE_PEERS
-              value: {{ printf "%s-headless.%s.svc.cluster.local:8081" $name .Release.Namespace | quote }}
+              value: {{ printf "%s-headless.%s.svc.cluster.local:%d" $name .Release.Namespace $effectiveMetricsPort | quote }}
+            {{- if gt $metricsPort 0 }}
+            - name: IDEKUBE_METRICS_LISTEN
+              value: {{ printf ":%d" $metricsPort | quote }}
+            {{- end }}
             {{- if .Values.agent.usage }}
             - name: IDEKUBE_USAGE
               value: "true"
+            {{- end }}
+            {{- if .Values.agent.kubeletInsecureTLS }}
+            - name: IDEKUBE_KUBELET_INSECURE_TLS
+              value: "true"
+            {{- end }}
+            {{- with .Values.agent.kubeQPS }}
+            - name: IDEKUBE_KUBE_QPS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.agent.kubeBurst }}
+            - name: IDEKUBE_KUBE_BURST
+              value: {{ . | quote }}
             {{- end }}
             {{- if and .Values.agent.selfUpgrade (not .Values.bundled) }}
             - name: IDEKUBE_DEPLOYMENT
@@ -139,6 +159,10 @@ spec:
           ports:
             - name: http
               containerPort: 8081
+            {{- if gt $metricsPort 0 }}
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+            {{- end }}
           livenessProbe:
             httpGet: {path: /healthz, port: http}
           # Ready once it knows the cluster's objects and serves the gateway;

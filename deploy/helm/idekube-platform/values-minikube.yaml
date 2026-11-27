@@ -12,6 +12,8 @@ worker:
   agent:
     image:
       pullPolicy: Never
+    # Minikube's kubelet serves a self-signed certificate on :10250.
+    kubeletInsecureTLS: true
 
 postgresql:
   storage:

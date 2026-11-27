@@ -34,7 +34,7 @@ there never reaches the release's own objects. */}}
 {{/* Secret and key holding the token. */}}
 {{- define "worker.tokenSecret" -}}
 {{- if .Values.bundled -}}
-{{- .Release.Name | trunc 40 | trimSuffix "-" -}}
+{{- .Values.existingSecret | default .Values.global.existingSecret | default (.Release.Name | trunc 40 | trimSuffix "-") -}}
 {{- else -}}
 {{- .Values.existingSecret | default (include "worker.fullname" .) -}}
 {{- end -}}
@@ -51,4 +51,9 @@ there never reaches the release's own objects. */}}
 {{- else -}}
 {{- .Values.gateway.trustedHops -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Port where the agent serves /metrics and /standing. */}}
+{{- define "worker.metricsPort" -}}
+{{- .Values.agent.metricsPort | default 8081 -}}
 {{- end -}}

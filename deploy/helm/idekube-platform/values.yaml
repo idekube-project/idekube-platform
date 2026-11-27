@@ -2,6 +2,12 @@ global:
   # Replaces the registry of every image below, for air-gapped clusters.
   imageRegistry: ""
   imagePullSecrets: []
+  # Existing Secret in the release namespace holding the platform's secrets
+  # (secret-key, previous-secret-keys, admin-password, database-url,
+  # valkey-url, and when bundled: postgres-password, valkey-password,
+  # worker-token; optionally database-read-url). Shared with the bundled
+  # worker when set; the chart does not create or modify the release Secret.
+  existingSecret: ""
 
 apiserver:
   image:
@@ -11,7 +17,7 @@ apiserver:
     tag: ""
     pullPolicy: IfNotPresent
   # Every replica serves the API, reconciles and runs background jobs. Use 2
-  # or more for high availability.
+  # or more for high availability. Ignored when autoscaling.enabled is true.
   replicas: 1
   # Maximum PostgreSQL connections per apiserver replica.
   poolMaxConns: 20
@@ -20,6 +26,17 @@ apiserver:
     requests:
       cpu: 100m
       memory: 512Mi
+  pdb:
+    # Defaults to enabled when replicas > 1 or autoscaling.enabled is true.
+    enabled: null
+    minAvailable: ""
+    maxUnavailable: 1
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: ""
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
@@ -41,11 +58,23 @@ frontend:
     repository: idekube-project/idekube-platform-frontend
     tag: ""
     pullPolicy: IfNotPresent
+  # Ignored when autoscaling.enabled is true.
   replicas: 1
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
+  pdb:
+    # Defaults to enabled when replicas > 1 or autoscaling.enabled is true.
+    enabled: null
+    minAvailable: ""
+    maxUnavailable: 1
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: ""
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
@@ -69,6 +98,10 @@ ingress:
 worker:
   enabled: true
   bundled: true
+  # Generated on first install when empty. Pin this (together with secretKey,
+  # admin.password, postgresql.password and valkey.password) or use
+  # global.existingSecret when rendering with helm template / GitOps.
+  token: ""
   workspaces:
     # Namespace workspaces run in. Empty is <release>-workspaces, apart from the agent;
     # it is created by the chart unless it is the release namespace.
@@ -87,18 +120,22 @@ worker:
       enabled: true
       className: nginx
 
+# Optional existing Secret name for the control plane (prefer global.existingSecret
+# when worker.enabled is true so the bundled worker reads the same Secret).
+existingSecret: ""
+
 admin:
   username: admin
   # Generated on first install when empty; read it from the release secret.
   password: ""
 
-# Signs tokens and seals stored secrets, e.g. TOTP seeds. Generated on first
-# install when empty.
+# Signs tokens and seals stored secrets, e.g. TOTP seeds and worker mTLS keys.
+# Generated on first install when empty; back it up externally.
 secretKey: ""
 # The keys secretKey replaced, newest first: what they signed or sealed is
-# still read, so a leaked key is replaced without signing everyone out. Drop
-# one once the tokens it signed have expired and what it sealed was written
-# again, e.g. after a day.
+# still read, so a key can be rotated without breaking existing data. Drop a
+# previous key only after running `idekube reseal` and once tokens it signed
+# have expired.
 previousSecretKeys: []
 
 # Deployment-level runtime settings, keyed by section (see the Settings page
@@ -118,9 +155,9 @@ postgresql:
   # A single PostgreSQL instance managed by this chart. Disable it and set
   # externalDatabase to use a managed or replicated database.
   enabled: true
-  # Generated on first install when empty. Set it, together with secretKey and
-  # admin.password, when the chart is rendered without access to the cluster
-  # (helm template, some GitOps tools): generated values cannot be read back there.
+  # Generated on first install when empty. Set it, together with secretKey,
+  # admin.password, valkey.password and worker.token (or global.existingSecret),
+  # when the chart is rendered without access to the cluster (helm template, GitOps).
   password: ""
   # Keep above apiserver.replicas * apiserver.poolMaxConns.
   maxConnections: 200
@@ -136,9 +173,21 @@ postgresql:
 externalDatabase:
   # postgresql://user:password@host:5432/database
   url: ""
+  # Optional read-replica URL (postgresql://user:password@replica:5432/database).
+  # When set, read-heavy queries and exports use the replica.
+  readUrl: ""
 
 valkey:
   enabled: true
+  # Generated on first install when empty. Pin this (or use global.existingSecret)
+  # when rendering with helm template / GitOps.
+  password: ""
+  # Memory budget inside valkey-server; keep well below resources.limits.memory
+  # to leave headroom for AOF rewrite copy-on-write forks.
+  maxmemory: 256mb
+  # Eviction policy when maxmemory is reached. volatile-lru evicts expiring
+  # cache/rate-limit keys first while preserving non-TTL keys.
+  maxmemoryPolicy: volatile-lru
   image:
     registry: docker.io
     repository: valkey/valkey
@@ -146,7 +195,12 @@ valkey:
   storage:
     size: 1Gi
     storageClass: ""
-  resources: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
 
 externalValkey:
   # valkey://[:password@]host:6379/0
@@ -154,16 +208,20 @@ externalValkey:
 
 networkPolicy:
   # Only the ingress controller, the bundled worker's agents and the bundled
-  # Prometheus reach the API servers, and only the API servers reach
-  # PostgreSQL and Valkey: no other pod of the cluster, a workspace above all,
-  # can pass for another client through X-Forwarded-For or reach the data.
-  # It takes effect where the cluster's network enforces NetworkPolicy.
+  # Prometheus reach the API servers; only the API servers reach PostgreSQL
+  # and Valkey; and only the ingress controller reaches the bundled Envoy
+  # gateway so workspace pods cannot spoof X-Forwarded-For or hit Envoy directly.
+  # Takes effect where the cluster's CNI enforces NetworkPolicy.
   enabled: true
-  # Namespace of the ingress controller in front of the API.
+  # Namespace of the ingress controller in front of the API and workspace gateway.
   ingressNamespace: ingress-nginx
   # More NetworkPolicy peers that reach the API servers, e.g. a Prometheus of
   # the cluster: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
   apiserverFrom: []
+  # More NetworkPolicy peers that reach the bundled worker's Envoy gateway.
+  gatewayFrom: []
+  # More NetworkPolicy peers that reach the bundled worker's agent metrics port.
+  agentFrom: []
 
 prometheus:
   # A small Prometheus that scrapes the API servers. Clusters that already run
@@ -181,6 +239,8 @@ prometheus:
 
 filebeat:
   # Ships the logs of the control plane and of the workspaces.
+  # Note: the default docker.elastic.co/beats/filebeat image is licensed under
+  # the Elastic License v2 / SSPL (not OSI open source); disabled by default.
   enabled: false
   image:
     registry: docker.elastic.co

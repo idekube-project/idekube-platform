@@ -1,6 +1,7 @@
 {{- if .Values.postgresql.enabled }}
 {{- $name := printf "%s-postgresql" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "postgresql" -}}
+{{- $secret := include "idekube.secretName" . -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -29,6 +30,13 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgresql
           image: {{ include "idekube.image" (dict "root" . "image" .Values.postgresql.image) }}
@@ -39,19 +47,38 @@ spec:
             - name: POSTGRES_DB
               value: idekube
             - name: POSTGRES_PASSWORD
-              valueFrom: {secretKeyRef: {name: {{ include "idekube.fullname" . }}, key: postgres-password}}
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: postgres-password}}
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           ports:
             - name: postgresql
               containerPort: 5432
+          livenessProbe:
+            exec: {command: ["pg_isready", "-U", "idekube"]}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           readinessProbe:
             exec: {command: ["pg_isready", "-U", "idekube"]}
             periodSeconds: 5
           resources: {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data

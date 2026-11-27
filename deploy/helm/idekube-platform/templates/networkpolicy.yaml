@@ -44,4 +44,69 @@ spec:
             matchLabels: {{- include "idekube.selector" $apiserver | nindent 14 }}
 {{- end }}
 {{- end }}
+{{- if and .Values.worker.enabled (ne (dig "networkPolicy" "enabled" true .Values.worker) false) }}
+{{- $metricsPort := int (dig "agent" "metricsPort" 9091 .Values.worker | default 0) }}
+{{- $ingressEnabled := dig "gateway" "ingress" "enabled" true .Values.worker }}
+---
+# Restricts Envoy gateway ingress (:8080/:8443) to the ingress controller so
+# tenant workspace pods cannot hit Envoy directly or forge X-Forwarded-For,
+# and isolates agent metrics/standing from workspace sidecar traffic (:8081).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "idekube.fullname" . }}-agent
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "worker.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: gateway}]
+      {{- if $ingressEnabled }}
+      from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}}
+        {{- with .Values.networkPolicy.gatewayFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- else if .Values.networkPolicy.gatewayFrom }}
+      from:
+        {{- toYaml .Values.networkPolicy.gatewayFrom | nindent 8 }}
+      {{- end }}
+    - ports: [{port: http}]
+      from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ include "idekube.workspaceNamespace" . }}}
+        {{- if eq $metricsPort 0 }}
+        - podSelector:
+            matchLabels: {{- include "worker.selector" . | nindent 14 }}
+        {{- if .Values.prometheus.enabled }}
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
+        {{- end }}
+        {{- with .Values.networkPolicy.agentFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
+    {{- if gt $metricsPort 0 }}
+    - ports: [{port: metrics}]
+      from:
+        - podSelector:
+            matchLabels: {{- include "worker.selector" . | nindent 14 }}
+        {{- if .Values.prometheus.enabled }}
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
+        {{- end }}
+        {{- if dig "prometheus" "enabled" false .Values.worker }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: idekube-worker
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: prometheus
+        {{- end }}
+        {{- with .Values.networkPolicy.agentFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- end }}
+{{- end }}
 {{- end }}

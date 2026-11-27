@@ -1,15 +1,20 @@
 {{- $name := printf "%s-apiserver" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "apiserver" -}}
-{{- $secret := include "idekube.fullname" . -}}
+{{- $secret := include "idekube.secretName" . -}}
+{{- $hasReadUrl := or .Values.externalDatabase.readUrl (dig "readUrl" "" (.Values.database | default dict)) .Values.existingSecret .Values.global.existingSecret -}}
 {{- define "idekube.apiserver.env" -}}
 - name: IDEKUBE_DATABASE_URL
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: database-url}}
+{{- if .hasReadUrl }}
+- name: IDEKUBE_DATABASE_READ_URL
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: database-read-url, optional: true}}
+{{- end }}
 - name: IDEKUBE_VALKEY_URL
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: valkey-url}}
 - name: IDEKUBE_SECRET_KEY
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: secret-key}}
 - name: IDEKUBE_PREVIOUS_SECRET_KEYS
-  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: previous-secret-keys}}
+  valueFrom: {secretKeyRef: {name: {{ .secret }}, key: previous-secret-keys, optional: true}}
 - name: IDEKUBE_BOOTSTRAP_ADMIN_USERNAME
   value: {{ .root.Values.admin.username | quote }}
 - name: IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD
@@ -70,7 +75,9 @@ metadata:
   labels: {{- include "idekube.labels" . | nindent 4 }}
 spec:
   serviceName: {{ $name }}-headless
+  {{- if not .Values.apiserver.autoscaling.enabled }}
   replicas: {{ .Values.apiserver.replicas }}
+  {{- end }}
   podManagementPolicy: Parallel
   selector:
     matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
@@ -87,12 +94,14 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: false
-      # Settling, draining requests and handing work back take up to 35 s.
-      terminationGracePeriodSeconds: 45
+      # Settling, draining requests and handing work back take up to 45 s.
+      terminationGracePeriodSeconds: 60
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -107,13 +116,22 @@ spec:
           image: {{ include "idekube.image" (dict "root" . "image" .Values.apiserver.image) }}
           imagePullPolicy: {{ .Values.apiserver.image.pullPolicy }}
           args: ["migrate"]
-          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret) | nindent 12 }}
+          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret "hasReadUrl" $hasReadUrl) | nindent 12 }}
+          resources: {{- toYaml .Values.apiserver.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/idekube
+              readOnly: true
       containers:
         - name: apiserver
           image: {{ include "idekube.image" (dict "root" . "image" .Values.apiserver.image) }}
           imagePullPolicy: {{ .Values.apiserver.image.pullPolicy }}
           args: ["serve"]
-          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret) | nindent 12 }}
+          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret "hasReadUrl" $hasReadUrl) | nindent 12 }}
           ports:
             - name: http
               containerPort: 8080
@@ -125,7 +143,8 @@ spec:
             httpGet: {path: /healthz, port: http}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
-            periodSeconds: 5
+            periodSeconds: 2
+            failureThreshold: 2
           resources: {{- toYaml .Values.apiserver.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -146,7 +165,11 @@ spec:
       {{- with .Values.apiserver.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
-{{- if gt (int .Values.apiserver.replicas) 1 }}
+{{- $pdbEnabled := .Values.apiserver.pdb.enabled -}}
+{{- if kindIs "invalid" $pdbEnabled -}}
+{{- $pdbEnabled = or (gt (int .Values.apiserver.replicas) 1) .Values.apiserver.autoscaling.enabled -}}
+{{- end -}}
+{{- if $pdbEnabled }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -154,7 +177,43 @@ metadata:
   name: {{ $name }}
   labels: {{- include "idekube.labels" . | nindent 4 }}
 spec:
-  maxUnavailable: 1
+  {{- if ne (toString .Values.apiserver.pdb.minAvailable) "" }}
+  minAvailable: {{ .Values.apiserver.pdb.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ .Values.apiserver.pdb.maxUnavailable }}
+  {{- end }}
   selector:
     matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
+{{- end }}
+{{- if .Values.apiserver.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ $name }}
+  minReplicas: {{ .Values.apiserver.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.apiserver.autoscaling.maxReplicas }}
+  metrics:
+    {{- if .Values.apiserver.autoscaling.targetCPUUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.apiserver.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
+    {{- if .Values.apiserver.autoscaling.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.apiserver.autoscaling.targetMemoryUtilizationPercentage }}
+    {{- end }}
 {{- end }}

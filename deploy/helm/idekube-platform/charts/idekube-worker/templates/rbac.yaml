@@ -80,7 +80,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["list"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["list"]
@@ -88,9 +88,9 @@ rules:
     resources: ["runtimeclasses"]
     verbs: ["list"]
   {{- if .Values.agent.usage }}
-  # What the kubelets say workspaces use, from their Summary API.
+  # Least-privilege kubelet /stats/summary and /metrics access without nodes/proxy.
   - apiGroups: [""]
-    resources: ["nodes/proxy"]
+    resources: ["nodes/stats", "nodes/metrics"]
     verbs: ["get"]
   {{- end }}
 ---

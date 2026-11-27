@@ -10,23 +10,20 @@ scrape_configs:
     dns_sd_configs:
       - names: [{{ include "worker.fullname" . }}-headless.{{ .Release.Namespace }}.svc]
         type: A
-        port: 8081
-  # What the workspaces' containers use, from each node's cAdvisor through
-  # the API server, so that no node port need be reachable.
+        port: {{ include "worker.metricsPort" . }}
+  # What the workspaces' containers use, scraped directly from each node's
+  # kubelet cAdvisor on :10250 using least-privilege nodes/metrics RBAC.
   - job_name: idekube-workspaces
     scheme: https
+    metrics_path: /metrics/cadvisor
     authorization:
       credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
     tls_config:
       ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: {{ .Values.prometheus.kubeletInsecureSkipVerify }}
     kubernetes_sd_configs:
       - role: node
     relabel_configs:
-      - target_label: __address__
-        replacement: kubernetes.default.svc:443
-      - source_labels: [__meta_kubernetes_node_name]
-        target_label: __metrics_path__
-        replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
       - source_labels: [__meta_kubernetes_node_name]
         target_label: node
     metric_relabel_configs:
@@ -66,7 +63,7 @@ rules:
     resources: ["nodes"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["nodes/proxy"]
+    resources: ["nodes/stats", "nodes/metrics"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -120,7 +117,12 @@ spec:
         {{- end }}
       {{- end }}
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
         fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: prometheus
           {{- $registry := .Values.global.imageRegistry | default .Values.prometheus.image.registry }}
@@ -132,12 +134,22 @@ spec:
           ports:
             - name: http
               containerPort: 9090
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 6
           readinessProbe:
             httpGet: {path: /-/ready, port: http}
           resources: {{- toYaml .Values.prometheus.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
           volumeMounts:
             - name: config
               mountPath: /etc/prometheus
+              readOnly: true
             - name: data
               mountPath: /prometheus
       volumes:
