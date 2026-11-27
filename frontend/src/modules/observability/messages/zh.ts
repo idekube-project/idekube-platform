@@ -62,6 +62,7 @@ export default {
       observability: {
         prometheus_url: 'Prometheus',
         volume_full_percent: '存储卷用量达到多少时提醒',
+        workspace_metrics: '按工作空间和存储卷暴露指标',
       },
     },
     hints: {
@@ -69,6 +70,8 @@ export default {
         prometheus_url:
           '一个抓取 API 服务器指标的 Prometheus，例如 http://idekube-prometheus:9090；chart 会自动填写它部署的那个。留空则只显示当前用量。',
         volume_full_percent: '百分比；0 表示不提醒。',
+        workspace_metrics:
+          '在 /metrics 上暴露每个工作空间和存储卷的 UUID 序列。默认关闭以控制大规模下的 Prometheus 基数；工作节点、团队和主机汇总指标始终暴露。',
       },
     },
   },

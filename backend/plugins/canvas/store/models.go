@@ -242,6 +242,7 @@ type Team struct {
 	PlanID         *uuid.UUID
 	BalanceMillis  int64
 	MaxOwnedTeams  *int32
+	MeteredIdle    bool
 }
 
 type TeamInvitation struct {
@@ -535,6 +536,7 @@ type WorkerState struct {
 	One            bool
 	InstallationID uuid.UUID
 	Epoch          int64
+	MaxAgentEpoch  int64
 }
 
 type Workspace struct {

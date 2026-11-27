@@ -2882,6 +2882,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workers/{worker_id}/rotate-ca": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Rotate the worker's sidecar mTLS certificate authority while retaining the previous CA for zero-downtime rollover, staggering workspace certificate refreshes. */
+        post: operations["rotate_worker_ca"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workers/{worker_id}/token": {
         parameters: {
             query?: never;
@@ -3348,7 +3365,7 @@ export interface components {
          * @description What an audit record says was done.
          * @enum {string}
          */
-        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_override_revoke" | "team.plan_override_set" | "team.plan_update" | "team.quota_override_revoke" | "team.quota_override_set" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.drain" | "worker.resume" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
+        AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_override_revoke" | "team.plan_override_set" | "team.plan_update" | "team.quota_override_revoke" | "team.quota_override_set" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.drain" | "worker.resume" | "worker.rotate_ca" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.restart" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
             actor_id: string | null;
@@ -3365,6 +3382,10 @@ export interface components {
             ip: string;
             target: string;
         };
+        AuthorizeOutBody: {
+            /** @description Where to open a window in which the teacher allows the platform to read their files. */
+            url: string;
+        };
         BatchResult: {
             failed: {
                 [key: string]: components["schemas"]["ErrorBody"];
@@ -3379,10 +3400,6 @@ export interface components {
             keys: components["schemas"]["Jwk"][];
         };
         "BodyStruct { URL string \"json:\\\"url\\\"\" }Body": {
-            url: string;
-        };
-        "Body\\\"\" }Body": {
-            /** @description Where to open a window in which the teacher allows the platform to read their files. */
             url: string;
         };
         Candidate: {
@@ -4975,6 +4992,13 @@ export interface components {
             description?: string | null;
             permissions?: string[] | null;
         };
+        RotateCAOut: {
+            /**
+             * Format: int64
+             * @description Workspaces queued for staggered sidecar certificate rollover.
+             */
+            workspaces: number;
+        };
         Rule: {
             /** @enum {string} */
             action: "allow" | "deny";
@@ -5402,7 +5426,7 @@ export interface components {
          * @description A capability an API token may restrict itself to.
          * @enum {string}
          */
-        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:quota" | "billing:read" | "canvas:manage" | "clusters:read" | "clusters:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
+        TokenScope: "account:read" | "account:write" | "analysis:read" | "audit:read" | "backup:manage" | "billing:credit" | "billing:manage" | "billing:quota" | "billing:read" | "canvas:manage" | "canvas:read" | "canvas:write" | "clusters:read" | "clusters:write" | "git:read" | "git:write" | "job:manage" | "job:read" | "notification:send" | "role:read" | "role:write" | "settings:read" | "settings:write" | "storage:maintain" | "storage:manage" | "storage:read" | "team:create" | "team:manage" | "team:read" | "teams:read" | "teams:write" | "template:author" | "template:manage" | "template:read" | "template:review" | "templates:read" | "templates:write" | "user:impersonate" | "user:read" | "user:write" | "volumes:read" | "volumes:write" | "worker:manage" | "worker:read" | "workspace:maintain" | "workspace:manage" | "workspace:read" | "workspaces:read" | "workspaces:write";
         Tokens: {
             access_token: string;
             /**
@@ -5735,7 +5759,7 @@ export interface components {
         };
         WorkspaceBatch: {
             /** @enum {string} */
-            action: "start" | "stop" | "delete";
+            action: "start" | "stop" | "restart" | "delete";
             ids: string[];
         };
         WorkspaceCreate: {
@@ -7763,10 +7787,11 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Body\\\"\" }Body"];
+                    "application/json": components["schemas"]["AuthorizeOutBody"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */
@@ -11335,7 +11360,12 @@ export interface operations {
     };
     list_team_members: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description Include per-member resource usage. */
+                include_usage?: boolean;
+            };
             header?: never;
             path: {
                 team_id: string;
@@ -15377,6 +15407,46 @@ export interface operations {
             };
         };
     };
+    rotate_worker_ca: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateCAOut"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     rotate_worker_token: {
         parameters: {
             query?: {
@@ -15431,6 +15501,8 @@ export interface operations {
                 all?: boolean;
                 team_id?: string;
                 template_id?: string;
+                /** @description Only running workspaces whose sidecar image differs from their worker's current sidecar image. */
+                sidecar_outdated?: boolean;
             };
             header?: never;
             path?: never;
@@ -16202,7 +16274,7 @@ export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_override_revoke", "team.plan_override_set", "team.plan_update", "team.quota_override_revoke", "team.quota_override_set", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_override_revoke", "team.plan_override_set", "team.plan_update", "team.quota_override_revoke", "team.quota_override_set", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_ca", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.restart", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const cloneModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Clone"]["mode"]> = ["rw", "ro", "clone_only"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
 export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
@@ -16251,7 +16323,7 @@ export const templateBatchActionValues: ReadonlyArray<FlattenedDeepRequired<comp
 export const templateOutVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateOut"]["visibility"]> = ["team", "public"];
 export const templateUpdateVisibilityValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TemplateUpdate"]["visibility"]> = ["team", "public"];
 export const tokenInScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenIn"]["scope"]> = ["rw", "ro"];
-export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:quota", "billing:read", "canvas:manage", "clusters:read", "clusters:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
+export const tokenScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["TokenScope"]> = ["account:read", "account:write", "analysis:read", "audit:read", "backup:manage", "billing:credit", "billing:manage", "billing:quota", "billing:read", "canvas:manage", "canvas:read", "canvas:write", "clusters:read", "clusters:write", "git:read", "git:write", "job:manage", "job:read", "notification:send", "role:read", "role:write", "settings:read", "settings:write", "storage:maintain", "storage:manage", "storage:read", "team:create", "team:manage", "team:read", "teams:read", "teams:write", "template:author", "template:manage", "template:read", "template:review", "templates:read", "templates:write", "user:impersonate", "user:read", "user:write", "volumes:read", "volumes:write", "worker:manage", "worker:read", "workspace:maintain", "workspace:manage", "workspace:read", "workspaces:read", "workspaces:write"];
 export const userBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserBatch"]["action"]> = ["enable", "disable", "delete", "tag", "untag"];
 export const userUpdateStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["UserUpdate"]["status"]> = ["active", "disabled"];
 export const volumeBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeBatch"]["action"]> = ["delete", "archive", "restore"];
@@ -16261,7 +16333,7 @@ export const webhookInFormatValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned", "maintenance", "draining"];
 export const workerResumeStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerResume"]["state"]> = ["active", "cordoned"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned", "maintenance"];
-export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "delete"];
+export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "restart", "delete"];
 export const workspaceExtensionsGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensions"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
 export const workspaceExtensionsAskedGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensionsAsked"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
 export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];

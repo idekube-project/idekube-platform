@@ -363,4 +363,5 @@ type WorkerState struct {
 	One            bool
 	InstallationID uuid.UUID
 	Epoch          int64
+	MaxAgentEpoch  int64
 }

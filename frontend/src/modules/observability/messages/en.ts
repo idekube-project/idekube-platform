@@ -64,6 +64,7 @@ export default {
       observability: {
         prometheus_url: 'Prometheus',
         volume_full_percent: 'Tell when a volume is this full',
+        workspace_metrics: 'Per-workspace and per-volume metrics',
       },
     },
     hints: {
@@ -71,6 +72,8 @@ export default {
         prometheus_url:
           'One that scrapes the API servers, e.g. http://idekube-prometheus:9090; the chart sets the one it deploys. Empty shows only what is used now.',
         volume_full_percent: 'In percent; 0 tells nobody.',
+        workspace_metrics:
+          'Emit per-workspace and per-volume UUID series on /metrics. Off by default to keep Prometheus cardinality bounded; worker, team and node aggregates are always emitted.',
       },
     },
   },
