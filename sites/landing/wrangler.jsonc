@@ -1,11 +1,12 @@
-// The landing page at idekube.io, a Worker of static assets only that
-// Cloudflare builds from this directory; docs/docs/development/release.md
-// says how it is connected.
+// The landing page at idekube.io, which Cloudflare builds from this
+// directory; docs/docs/development/release.md says how it is connected.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "idekube-landing",
+  "main": "src/index.js",
   "compatibility_date": "2026-11-23",
-  "assets": { "directory": "./public" },
+  // The script sees every request first, to send www.idekube.io on.
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
   "routes": [
     { "pattern": "idekube.io", "custom_domain": true },
     { "pattern": "www.idekube.io", "custom_domain": true },

@@ -48,7 +48,7 @@ The project's site at `idekube.io` and this documentation are Cloudflare Workers
 
 | Worker | Directory | Domains | Build command | Build watch paths |
 |---|---|---|---|---|
-| `idekube-landing` | `sites/landing/` | `idekube.io`, `www.idekube.io` | none: `public/` is served as it is | `sites/landing/*` |
+| `idekube-landing` | `sites/landing/` | `idekube.io`; `www.idekube.io` redirects there, with the same path | none: `public/` is served as it is | `sites/landing/*` |
 | `idekube-docs` | `docs/` | `docs.idekube.io` | `pnpm build` | `docs/*` |
 
 To connect one, in the Cloudflare account that holds the `idekube.io` zone: **Workers & Pages**, **Create application**, then the GitHub repository. Name the Worker as its `wrangler.jsonc` does, or its builds fail; set the root directory to its directory, the build command, and the deploy command `npx wrangler deploy`. Under the Worker's **Settings**, **Build**, set the build watch paths and enable preview builds. Cloudflare installs the dependencies with the pnpm of `package.json`'s `packageManager`. The first deployment adds the Worker's domains, with their DNS records and certificates; a hostname that already has a CNAME record must be freed first.
