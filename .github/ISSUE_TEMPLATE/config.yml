@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://docs.idekube.io
+    about: Installation, administration, API, and development guides.
+  - name: Security Vulnerability Report
+    url: https://github.com/idekube-project/idekube-platform/security/advisories/new
+    about: Report security vulnerabilities privately — please do not open public issues.
+  - name: Questions & Discussions
+    url: https://github.com/idekube-project/idekube-platform/discussions
+    about: Ask questions, share templates, and discuss deployment architectures.

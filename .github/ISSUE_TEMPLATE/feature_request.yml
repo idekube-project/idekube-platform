@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a new feature or enhancement for IDEKube Platform
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Area
+      options:
+        - Workspaces & templates
+        - Storage & volumes
+        - Clusters & scheduling
+        - Networking & security
+        - Auth, teams & billing
+        - Plugins & integrations
+        - CLI (idkctl) & MCP
+        - Helm charts & operations
+        - Web UI
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the problem you are trying to solve and who benefits from it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this working (API, UI, settings, Helm values, or CLI).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.
