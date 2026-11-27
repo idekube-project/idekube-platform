@@ -20,7 +20,7 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
   const target = egressTarget()
   const policies = () =>
     JSON.parse(kubectlWorkspaces('get', 'networkpolicy', '-l', 'app.kubernetes.io/managed-by=idekube', '-o', 'json'))
-      .items as { spec?: { policyTypes?: string[] } }[]
+      .items as { metadata?: { name?: string }; spec?: { policyTypes?: string[] } }[]
   const isolatedPolicies = () => policies().filter((p) => p.spec?.policyTypes?.includes('Egress'))
   const operator = await platform.page(administrator.username, administrator.password)
   const page = await platform.page(alice.username, alice.password)
@@ -101,7 +101,7 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
   await test.step('without isolation, workspaces are unrestricted again except on sidecar ports', async () => {
     await admin.patch('/v1/settings/network', { isolation: false })
     await until('the isolation policies lifted', () => isolatedPolicies().length === 0 || isolatedPolicies().length, 90)
-    expect(policies().length).toBeGreaterThanOrEqual(3)
+    expect(policies().map((p) => p.metadata?.name)).toEqual(['idekube-sidecar-guard'])
     await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
     expect([
       reach(web, target.ip, target.port),
