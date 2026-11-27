@@ -3,7 +3,7 @@
 {{- end -}}
 
 {{- define "idekube.secretName" -}}
-{{- .Values.existingSecret | default .Values.global.existingSecret | default (include "idekube.fullname" .) -}}
+{{- .Values.existingSecret | default (dig "existingSecret" "" (.Values.global | default dict)) | default (include "idekube.fullname" .) -}}
 {{- end -}}
 
 {{- define "idekube.labels" -}}

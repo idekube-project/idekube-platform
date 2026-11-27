@@ -20,7 +20,7 @@ scrape_configs:
       credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
     tls_config:
       ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-      insecure_skip_verify: {{ .Values.prometheus.kubeletInsecureSkipVerify }}
+      insecure_skip_verify: {{ dig "kubeletInsecureSkipVerify" true (.Values.prometheus | default dict) }}
     kubernetes_sd_configs:
       - role: node
     relabel_configs:

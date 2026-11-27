@@ -1,5 +1,7 @@
 {{- $name := printf "%s-frontend" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "frontend" -}}
+{{- $autoscaling := .Values.frontend.autoscaling | default dict -}}
+{{- $pdb := .Values.frontend.pdb | default dict -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,7 +20,7 @@ metadata:
   name: {{ $name }}
   labels: {{- include "idekube.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.frontend.autoscaling.enabled }}
+  {{- if not $autoscaling.enabled }}
   replicas: {{ .Values.frontend.replicas }}
   {{- end }}
   selector:
@@ -85,9 +87,9 @@ spec:
       {{- with .Values.frontend.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
-{{- $pdbEnabled := .Values.frontend.pdb.enabled -}}
+{{- $pdbEnabled := $pdb.enabled -}}
 {{- if kindIs "invalid" $pdbEnabled -}}
-{{- $pdbEnabled = or (gt (int .Values.frontend.replicas) 1) .Values.frontend.autoscaling.enabled -}}
+{{- $pdbEnabled = or (gt (int .Values.frontend.replicas) 1) $autoscaling.enabled -}}
 {{- end -}}
 {{- if $pdbEnabled }}
 ---
@@ -97,15 +99,15 @@ metadata:
   name: {{ $name }}
   labels: {{- include "idekube.labels" . | nindent 4 }}
 spec:
-  {{- if ne (toString .Values.frontend.pdb.minAvailable) "" }}
-  minAvailable: {{ .Values.frontend.pdb.minAvailable }}
+  {{- if ne (toString ($pdb.minAvailable | default "")) "" }}
+  minAvailable: {{ $pdb.minAvailable }}
   {{- else }}
-  maxUnavailable: {{ .Values.frontend.pdb.maxUnavailable }}
+  maxUnavailable: {{ $pdb.maxUnavailable | default 1 }}
   {{- end }}
   selector:
     matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
 {{- end }}
-{{- if .Values.frontend.autoscaling.enabled }}
+{{- if $autoscaling.enabled }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -117,23 +119,23 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: {{ $name }}
-  minReplicas: {{ .Values.frontend.autoscaling.minReplicas }}
-  maxReplicas: {{ .Values.frontend.autoscaling.maxReplicas }}
+  minReplicas: {{ $autoscaling.minReplicas }}
+  maxReplicas: {{ $autoscaling.maxReplicas }}
   metrics:
-    {{- if .Values.frontend.autoscaling.targetCPUUtilizationPercentage }}
+    {{- if $autoscaling.targetCPUUtilizationPercentage }}
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
-          averageUtilization: {{ .Values.frontend.autoscaling.targetCPUUtilizationPercentage }}
+          averageUtilization: {{ $autoscaling.targetCPUUtilizationPercentage }}
     {{- end }}
-    {{- if .Values.frontend.autoscaling.targetMemoryUtilizationPercentage }}
+    {{- if $autoscaling.targetMemoryUtilizationPercentage }}
     - type: Resource
       resource:
         name: memory
         target:
           type: Utilization
-          averageUtilization: {{ .Values.frontend.autoscaling.targetMemoryUtilizationPercentage }}
+          averageUtilization: {{ $autoscaling.targetMemoryUtilizationPercentage }}
     {{- end }}
 {{- end }}

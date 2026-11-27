@@ -34,7 +34,7 @@ there never reaches the release's own objects. */}}
 {{/* Secret and key holding the token. */}}
 {{- define "worker.tokenSecret" -}}
 {{- if .Values.bundled -}}
-{{- .Values.existingSecret | default .Values.global.existingSecret | default (.Release.Name | trunc 40 | trimSuffix "-") -}}
+{{- .Values.existingSecret | default (dig "existingSecret" "" (.Values.global | default dict)) | default (.Release.Name | trunc 40 | trimSuffix "-") -}}
 {{- else -}}
 {{- .Values.existingSecret | default (include "worker.fullname" .) -}}
 {{- end -}}
