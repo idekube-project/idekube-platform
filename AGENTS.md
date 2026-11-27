@@ -13,6 +13,7 @@ frontend/   Vue 3 + TypeScript + Vite SPA
 proto/      Control plane <-> worker contract (protobuf)
 deploy/     Helm chart, Dockerfiles, local development stack
 docs/       Docusaurus site
+sites/      The project's other websites, one directory each: landing/ at idekube.io
 e2e/        Browser end-to-end suite (Playwright) against a running installation
 scripts/    Developer scripts by purpose (cluster/, git/, test/), not part of the product
 ```

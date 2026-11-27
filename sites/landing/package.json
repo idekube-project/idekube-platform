@@ -1,0 +1,9 @@
+{
+  "name": "idekube-landing",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.8.1",
+  "devDependencies": {
+    "wrangler": "^4.168.0"
+  }
+}
