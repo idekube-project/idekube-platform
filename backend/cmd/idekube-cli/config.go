@@ -41,6 +41,7 @@ type cliEnv struct {
 	teamFlag       string
 	output         string
 	quiet          bool
+	stdin          io.Reader
 	stdout         io.Writer
 	stderr         io.Writer
 }
@@ -57,11 +58,12 @@ func defaultConfigPath() string {
 	return filepath.Join(base, "idekube", "config.json")
 }
 
-func parseGlobalFlags(args []string, stdout, stderr io.Writer) (*cliEnv, []string, error) {
+func parseGlobalFlags(args []string, stdin io.Reader, stdout, stderr io.Writer) (*cliEnv, []string, error) {
 	env := &cliEnv{
 		configPath:     defaultConfigPath(),
 		configExplicit: os.Getenv("IDEKUBE_CONFIG") != "",
 		output:         "table",
+		stdin:          stdin,
 		stdout:         stdout,
 		stderr:         stderr,
 	}

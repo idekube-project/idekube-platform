@@ -214,31 +214,29 @@ func (s *SidecarClient) DialSSH(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := url.Parse(strings.TrimRight(tok.URL, "/") + "/ssh/")
-	if err != nil {
-		return nil, err
-	}
-	switch parsed.Scheme {
-	case "https":
-		parsed.Scheme = "wss"
-	case "http":
-		parsed.Scheme = "ws"
-	}
-	headers := http.Header{}
-	headers.Set(gatewayTokenHdr, tok.Token)
+	header := http.Header{}
+	header.Set(gatewayTokenHdr, tok.Token)
 	if s.client.UserAgent != "" {
-		headers.Set("User-Agent", s.client.UserAgent)
+		header.Set("User-Agent", s.client.UserAgent)
 	}
-	wsConn, resp, err := websocket.Dial(ctx, parsed.String(), &websocket.DialOptions{ //nolint:bodyclose
-		HTTPClient: s.client.HTTP,
-		HTTPHeader: headers,
+	return DialTunnel(ctx, s.client.HTTP, strings.TrimRight(tok.URL, "/")+"/ssh/", header)
+}
+
+// DialTunnel opens the binary WebSocket tunnel of a workspace's SSH endpoint
+// at address, as ws://, wss://, http:// or https://, and wraps it as a
+// net.Conn. The tunnel needs no platform credentials: the SSH server behind
+// it accepts the keys of the workspace's people. A nil hc dials with
+// http.DefaultClient.
+func DialTunnel(ctx context.Context, hc *http.Client, address string, header http.Header) (net.Conn, error) {
+	wsConn, resp, err := websocket.Dial(ctx, address, &websocket.DialOptions{ //nolint:bodyclose
+		HTTPClient: hc,
+		HTTPHeader: header,
 	})
 	if err != nil {
 		if resp != nil {
-			return nil, fmt.Errorf("dialing workspace SSH tunnel %s (HTTP %d): %w", parsed.Host, resp.StatusCode, err)
+			return nil, fmt.Errorf("dialing SSH tunnel %s (HTTP %d): %w", address, resp.StatusCode, err)
 		}
-		return nil, fmt.Errorf("dialing workspace SSH tunnel %s: %w", parsed.Host, err)
+		return nil, fmt.Errorf("dialing SSH tunnel %s: %w", address, err)
 	}
-	wsConn.SetReadLimit(32 << 20)
 	return websocket.NetConn(ctx, wsConn, websocket.MessageBinary), nil
 }

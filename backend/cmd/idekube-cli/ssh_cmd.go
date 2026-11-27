@@ -102,25 +102,7 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 		if err != nil {
 			return err
 		}
-		defer func() { _ = conn.Close() }()
-		errCh := make(chan error, 2)
-		go func() {
-			_, err := io.Copy(conn, os.Stdin)
-			errCh <- err
-		}()
-		go func() {
-			_, err := io.Copy(env.stdout, conn)
-			errCh <- err
-		}()
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-errCh:
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
+		return bridgeStdio(ctx, conn, env.stdin, env.stdout)
 	}
 
 	selfExe, err := os.Executable()
@@ -136,10 +118,32 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 
 	proc := exec.CommandContext(ctx, sshBin, sshArgs...)
 	proc.Env = append(os.Environ(), extraEnv...)
-	proc.Stdin = os.Stdin
+	proc.Stdin = env.stdin
 	proc.Stdout = env.stdout
 	proc.Stderr = env.stderr
 	return proc.Run()
+}
+
+func bridgeStdio(ctx context.Context, conn net.Conn, in io.Reader, out io.Writer) error {
+	defer func() { _ = conn.Close() }()
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := io.Copy(conn, in)
+		errCh <- err
+	}()
+	go func() {
+		_, err := io.Copy(out, conn)
+		errCh <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
 }
 
 func proxyCommandPrefix(selfExe string, env *cliEnv, explicitConfig bool) string {

@@ -86,7 +86,7 @@ func TestCLILoginWhoamiWorkspacesAndConfigSSH(t *testing.T) {
 	execCLI := func(args ...string) (string, error) {
 		var out, errBuf bytes.Buffer
 		full := append([]string{"--config", cfgFile}, args...)
-		err := run(t.Context(), full, &out, &errBuf)
+		err := run(t.Context(), full, strings.NewReader(""), &out, &errBuf)
 		return out.String(), err
 	}
 
