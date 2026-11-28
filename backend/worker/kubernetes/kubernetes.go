@@ -542,33 +542,24 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 
 // teardown removes the objects a workspace runs as, scaling it to zero
 // first; it reports whether they and the workspace's pods are gone. Volumes
-// are separate and stay. Synced informer listers are checked first to avoid
-// redundant API calls for absent objects.
+// are separate and stay. StatefulSet existence is checked live and pod absence
+// is verified live whenever any workload or NetworkPolicy exists, so informer
+// lag can never delete a NetworkPolicy while a pod still runs.
 func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
 	client, ns, name := d.client, d.namespace, WorkspaceName(id)
 	v := d.views.Load()
 	sets := client.AppsV1().StatefulSets(ns)
 
 	setExists := true
-	if v != nil {
-		if _, err := v.sets.StatefulSets(ns).Get(name); apierrors.IsNotFound(err) {
-			setExists = false
-		} else if err != nil {
-			return false, err
-		}
-	}
-	if setExists {
-		set, err := sets.Get(ctx, name, metav1.GetOptions{})
-		if err := ignoreNotFound(err); err != nil {
-			return false, err
-		}
-		if apierrors.IsNotFound(err) {
-			setExists = false
-		} else if replicas(set) > 0 {
-			_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
-				metav1.PatchOptions{FieldManager: fieldManager})
-			return false, ignoreNotFound(err)
-		}
+	set, err := sets.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		setExists = false
+	} else if err != nil {
+		return false, err
+	} else if replicas(set) > 0 {
+		_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
+			metav1.PatchOptions{FieldManager: fieldManager})
+		return false, ignoreNotFound(err)
 	}
 
 	// What an earlier release ran a workspace as goes too.
@@ -586,14 +577,30 @@ func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
 		}
 	}
 
-	if v != nil && !setExists && !deployExists {
+	// Snapshot policy existence once before the pod check so we never delete a
+	// NetworkPolicy without first running a live Pods.List.
+	policyExists := v == nil
+	if v != nil {
+		if _, err := v.policies.NetworkPolicies(ns).Get(name); err == nil {
+			policyExists = true
+		} else if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	}
+
+	if v == nil || setExists || deployExists || policyExists {
+		pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
+		if err != nil || len(pods.Items) > 0 {
+			return false, err
+		}
+	} else {
 		cachedPods, err := v.pods.Pods(ns).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: id}))
 		if err != nil || len(cachedPods) > 0 {
 			return false, err
 		}
-	} else {
-		pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
-		if err != nil || len(pods.Items) > 0 {
+		if _, err := client.CoreV1().Pods(ns).Get(ctx, name+"-0", metav1.GetOptions{}); err == nil {
+			return false, nil
+		} else if !apierrors.IsNotFound(err) {
 			return false, err
 		}
 	}
@@ -616,7 +623,12 @@ func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	// Only once no pod is left that it restricts.
-	return true, d.unrestrict(ctx, id)
+	if policyExists {
+		if err := ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {

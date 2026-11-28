@@ -241,3 +241,121 @@ func TestMergeAtBoundsMergedFramesToMaxFrame(t *testing.T) {
 		t.Fatalf("total changed objects = %d, want 10", totalObjs)
 	}
 }
+
+func TestMergePreservesFIFOOrderAndLatestActivityAcrossSpills(t *testing.T) {
+	t.Run("Logs keep strict FIFO order across MaxFrame spills", func(t *testing.T) {
+		q := newFIFO(MaxQueued)
+		q.rest.maxFrame = 256
+
+		mkLog := func(msg string) *workerv1.Frame {
+			return &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+				Lines: []*workerv1.LogLine{{Message: msg}},
+			}}}
+		}
+		l1 := mkLog("t1:" + strings.Repeat("a", 120))
+		l2 := mkLog("t2:" + strings.Repeat("b", 180))
+		l3 := mkLog("t3")
+		l4 := mkLog("t4")
+
+		// Verify fixture reproduces the leapfrog geometry: l3 would fit into l1,
+		// does not fit into l2, and l1+l2 must spill.
+		if proto.Size(l1)+proto.Size(l2)+frameOverhead <= q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: l1+l2 should spill")
+		}
+		if proto.Size(l2)+proto.Size(l3)+frameOverhead <= q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: l2+l3 should spill")
+		}
+		if proto.Size(l1)+proto.Size(l3)+frameOverhead > q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: l3 should fit into l1 to guard against leapfrogging")
+		}
+
+		for _, f := range []*workerv1.Frame{l1, l2, l3, l4} {
+			if err := q.push(f, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		frames := drain(q)
+		if len(frames) != 3 {
+			t.Fatalf("got %d frames, want 3 (t1, t2, t3+t4)", len(frames))
+		}
+		var order []string
+		for i, f := range frames {
+			if size := proto.Size(f); size > q.rest.maxFrame {
+				t.Fatalf("frame %d exceeded maxFrame: %d > %d", i, size, q.rest.maxFrame)
+			}
+			for _, line := range f.GetLogs().GetLines() {
+				tag, _, _ := strings.Cut(line.GetMessage(), ":")
+				order = append(order, tag)
+			}
+		}
+		want := []string{"t1", "t2", "t3", "t4"}
+		if strings.Join(order, ",") != strings.Join(want, ",") {
+			t.Fatalf("drained log order = %v, want %v", order, want)
+		}
+		if got := len(frames[2].GetLogs().GetLines()); got != 2 {
+			t.Fatalf("tail frame lines = %d, want 2 (t3 and t4 coalesced)", got)
+		}
+	})
+
+	t.Run("Activity preserves latest-wins ActiveConnections across MaxFrame spills", func(t *testing.T) {
+		q := newFIFO(MaxQueued)
+		q.rest.maxFrame = 256
+
+		a1 := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			Bytes:             map[string]uint64{strings.Repeat("p", 90): 1},
+			ActiveConnections: map[string]uint32{"ws": 1},
+		}}}
+		a2 := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			Bytes:             map[string]uint64{strings.Repeat("q", 160): 2},
+			ActiveConnections: map[string]uint32{"ws": 1},
+		}}}
+		a3 := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			Bytes:             map[string]uint64{"ws": 7},
+			ActiveConnections: map[string]uint32{"ws": 0},
+		}}}
+		a4 := &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			Bytes:             map[string]uint64{"ws": 3},
+			ActiveConnections: map[string]uint32{"ws": 0},
+		}}}
+
+		if proto.Size(a1)+proto.Size(a2)+frameOverhead <= q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: a1+a2 should spill")
+		}
+		if proto.Size(a2)+proto.Size(a3)+frameOverhead <= q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: a2+a3 should spill")
+		}
+		if proto.Size(a1)+proto.Size(a3)+frameOverhead > q.rest.maxFrame {
+			t.Fatalf("fixture setup invalid: a3 should fit into a1 to guard against leapfrogging")
+		}
+
+		for _, f := range []*workerv1.Frame{a1, a2, a3, a4} {
+			if err := q.push(f, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		frames := drain(q)
+		if len(frames) != 3 {
+			t.Fatalf("got %d frames, want 3 (a1, a2, a3+a4)", len(frames))
+		}
+		var lastConn uint32 = 99
+		var wsBytes uint64
+		for i, f := range frames {
+			if size := proto.Size(f); size > q.rest.maxFrame {
+				t.Fatalf("frame %d exceeded maxFrame: %d > %d", i, size, q.rest.maxFrame)
+			}
+			act := f.GetActivity()
+			wsBytes += act.GetBytes()["ws"]
+			if v, ok := act.GetActiveConnections()["ws"]; ok {
+				lastConn = v
+			}
+		}
+		if got, ok := frames[len(frames)-1].GetActivity().GetActiveConnections()["ws"]; !ok || got != 0 {
+			t.Fatalf("last drained frame ActiveConnections[ws] = (%d, %v), want (0, true)", got, ok)
+		}
+		if lastConn != 0 || wsBytes != 10 {
+			t.Fatalf("replayed activity got active=%d wsBytes=%d, want active=0 wsBytes=10", lastConn, wsBytes)
+		}
+	})
+}

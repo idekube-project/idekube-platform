@@ -105,10 +105,15 @@ func (l *lane) frameLimit() int {
 func (l *lane) add(frame *workerv1.Frame, max int) error {
 	size := proto.Size(frame)
 	if notice(frame) {
+		k := kind(frame)
 		for i := range slices.Backward(l.entries) {
+			if !notice(l.entries[i].frame) || kind(l.entries[i].frame) != k {
+				continue
+			}
 			if l.mergeAt(i, frame, size, max) {
 				return nil
 			}
+			break
 		}
 	}
 	if max > 0 && l.bytes+size > max {

@@ -113,7 +113,7 @@ func buildSnapshot(routes []Route, version, platform string) (*cache.Snapshot, e
 	if err != nil {
 		return nil, err
 	}
-	config := &routev3.RouteConfiguration{Name: RouteConfig}
+	config := &routev3.RouteConfiguration{Name: RouteConfig, IgnorePortInHostMatching: true}
 	var clusters []types.Resource
 	for _, r := range routes {
 		if !r.Ready || r.Host == "" {

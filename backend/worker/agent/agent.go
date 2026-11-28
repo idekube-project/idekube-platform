@@ -1126,7 +1126,7 @@ func (a *Agent) serve(ctx context.Context) {
 		a.mu.Lock()
 		external := a.externalURL
 		a.mu.Unlock()
-		if err := a.Gateway.Serve(ctx, a.Domain, external, routes); err != nil {
+		if err := a.Gateway.Serve(ctx, a.Domain, a.Scheme, external, routes); err != nil {
 			a.Log.Error("configuring the gateway failed", "error", err)
 		}
 	})

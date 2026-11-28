@@ -84,6 +84,7 @@ type Authorizer struct {
 	trustedHops    int
 	mu             sync.RWMutex
 	domain         string
+	scheme         string
 	externalURL    string
 	externalScheme string
 	externalHost   string
@@ -109,9 +110,9 @@ func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *
 	}
 }
 
-// Serve sets what the gateway serves: the worker's domain, where the
-// platform is, and the workspaces that run.
-func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
+// Serve sets what the gateway serves: the worker's domain and scheme, where
+// the platform is, and the workspaces that run.
+func (a *Authorizer) Serve(domain, scheme, externalURL string, routes []Route) {
 	running := map[string]bool{}
 	for _, r := range routes {
 		if r.Ready {
@@ -123,9 +124,10 @@ func (a *Authorizer) Serve(domain, externalURL string, routes []Route) {
 	if u, err := url.Parse(external); err == nil {
 		externalScheme, externalHost = strings.ToLower(u.Scheme), u.Host
 	}
+	workspaceScheme := firstScheme(scheme)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.domain, a.externalURL, a.externalScheme, a.externalHost, a.running = domain, external, externalScheme, externalHost, running
+	a.domain, a.scheme, a.externalURL, a.externalScheme, a.externalHost, a.running = domain, workspaceScheme, external, externalScheme, externalHost, running
 }
 
 // Forget drops expired decisions and idle limiters; call it now and then.
@@ -158,7 +160,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	rawHost := strings.ToLower(request.GetHost())
 	host, _, _ := strings.Cut(rawHost, ":")
 	a.mu.RLock()
-	domain, external, externalScheme, externalHost := a.domain, a.externalURL, a.externalScheme, a.externalHost
+	domain, workspaceScheme, external, externalScheme, externalHost := a.domain, a.scheme, a.externalURL, a.externalScheme, a.externalHost
 	id, ok := strings.CutSuffix(host, "."+domain)
 	running := a.running[id]
 	a.mu.RUnlock()
@@ -174,7 +176,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	if method == "" {
 		method = headers[":method"]
 	}
-	if foreign(method, request.GetScheme(), headers, request.GetPath(), rawHost, externalScheme, externalHost) {
+	if foreign(method, request.GetScheme(), headers, request.GetPath(), rawHost, workspaceScheme, externalScheme, externalHost) {
 		return deny(http.StatusForbidden, nil), "foreign_origin", false
 	}
 	rawCookie := headers["cookie"]
@@ -322,7 +324,7 @@ func isStateChanging(method string) bool {
 // WebSocket upgrades, and state-changing HTTP methods on any workspace route
 // require a matching scheme+host Origin (the workspace itself or the platform);
 // a request without an Origin is not a cross-origin browser request.
-func foreign(method, reqScheme string, headers map[string]string, path, rawHost, externalScheme, externalHost string) bool {
+func foreign(method, reqScheme string, headers map[string]string, path, rawHost, workspaceScheme, externalScheme, externalHost string) bool {
 	origin := headers["origin"]
 	if origin == "" {
 		return false
@@ -338,7 +340,11 @@ func foreign(method, reqScheme string, headers map[string]string, path, rawHost,
 	if fromScheme != "http" && fromScheme != "https" {
 		return true
 	}
-	expectedScheme := firstScheme(headers["x-forwarded-proto"], reqScheme, headers[":scheme"], externalScheme)
+	observedScheme := firstScheme(headers["x-forwarded-proto"], reqScheme, headers[":scheme"])
+	expectedScheme := firstScheme(workspaceScheme, observedScheme, externalScheme)
+	if observedScheme == "https" {
+		expectedScheme = "https"
+	}
 	sameWorkspace := (expectedScheme == "" || fromScheme == expectedScheme) &&
 		canonicalHostPort(fromScheme, from.Host) == canonicalHostPort(expectedScheme, rawHost)
 	samePlatform := externalHost != "" &&

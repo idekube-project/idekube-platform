@@ -28,7 +28,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	appslisters "k8s.io/client-go/listers/apps/v1"
+	corelisters "k8s.io/client-go/listers/core/v1"
+	networkinglisters "k8s.io/client-go/listers/networking/v1"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -1649,4 +1653,166 @@ func TestMemoryRecallAndRememberUseOptimisticCAS(t *testing.T) {
 	if err := driver.Remember(ctx, got); !errors.Is(err, worker.ErrMemoryConflict) {
 		t.Fatalf("409 Conflict mapped to %v, want worker.ErrMemoryConflict", err)
 	}
+}
+
+func TestTeardownInformerLagNeverDeletesNetworkPolicyWhilePodOrSetExists(t *testing.T) {
+	newIndexer := func() cache.Indexer {
+		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	}
+	newViews := func(policies ...*networkingv1.NetworkPolicy) (*views, cache.Indexer) {
+		setsIdx := newIndexer()
+		deploysIdx := newIndexer()
+		podsIdx := newIndexer()
+		policiesIdx := newIndexer()
+		claimsIdx := newIndexer()
+		secretsIdx := newIndexer()
+		for _, p := range policies {
+			if err := policiesIdx.Add(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &views{
+			sets:        appslisters.NewStatefulSetLister(setsIdx),
+			deployments: appslisters.NewDeploymentLister(deploysIdx),
+			pods:        corelisters.NewPodLister(podsIdx),
+			policies:    networkinglisters.NewNetworkPolicyLister(policiesIdx),
+			claims:      corelisters.NewPersistentVolumeClaimLister(claimsIdx),
+			secrets:     corelisters.NewSecretLister(secretsIdx),
+		}, policiesIdx
+	}
+
+	t.Run("cached policy with uncached running StatefulSet and Pod keeps policy", func(t *testing.T) {
+		ctx := t.Context()
+		one := int32(1)
+		pol := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-race", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "race"}}}
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-race", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "race"}},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &one},
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-race-0", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "race"}}}
+
+		client := fake.NewClientset(pol, sts, pod)
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		v, _ := newViews(pol)
+		driver.views.Store(v)
+
+		// First pass: live StatefulSets.Get catches uncached replicas=1, scales to 0, keeps NetworkPolicy.
+		seen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "race", Running: false}, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("first stop got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		gotSTS, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-race", metav1.GetOptions{})
+		if err != nil || gotSTS.Spec.Replicas == nil || *gotSTS.Spec.Replicas != 0 {
+			t.Fatalf("StatefulSet not scaled to 0: %+v, %v", gotSTS, err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-race", metav1.GetOptions{}); err != nil {
+			t.Fatalf("NetworkPolicy deleted while StatefulSet scaled down: %v", err)
+		}
+
+		// Second pass: replicas=0, Pod still uncached in v.pods -> live Pods.List sees Pod and keeps NetworkPolicy.
+		seen, err = driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "race", Running: false}, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("second stop while pod lives got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-race", metav1.GetOptions{}); err != nil {
+			t.Fatalf("NetworkPolicy deleted while Pod still exists: %v", err)
+		}
+	})
+
+	t.Run("cached policy with absent StatefulSet and uncached non-zero Pod keeps policy", func(t *testing.T) {
+		ctx := t.Context()
+		pol := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-podonly", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "podonly"}}}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-podonly-1", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "podonly"}}}
+
+		client := fake.NewClientset(pol, pod)
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		v, _ := newViews(pol)
+		driver.views.Store(v)
+
+		// policyExists=true forces live Pods.List, finding ws-podonly-1 even when StatefulSet is already gone.
+		seen, err := driver.DeleteWorkspace(ctx, "podonly")
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("delete with uncached pod got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-podonly", metav1.GetOptions{}); err != nil {
+			t.Fatalf("NetworkPolicy deleted while Pod ws-podonly-1 existed: %v", err)
+		}
+
+		// Once pod is gone, teardown removes the NetworkPolicy and reports ABSENT.
+		if err := client.CoreV1().Pods("workspaces").Delete(ctx, "ws-podonly-1", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		seen, err = driver.DeleteWorkspace(ctx, "podonly")
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+			t.Fatalf("delete after pod gone got %v, %v; want PHASE_ABSENT", seen, err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-podonly", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("NetworkPolicy remained after pod gone: %v", err)
+		}
+	})
+
+	t.Run("uncached pod-0 without STS or policy is caught by O(1) live Get without Pods.List", func(t *testing.T) {
+		ctx := t.Context()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-orphan-0", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "orphan"}}}
+
+		client := fake.NewClientset(pod)
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		v, _ := newViews()
+		driver.views.Store(v)
+
+		client.ClearActions()
+		seen, err := driver.DeleteWorkspace(ctx, "orphan")
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("delete with uncached ws-orphan-0 got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		for _, a := range client.Actions() {
+			if a.GetResource().Resource == "pods" && a.GetVerb() == "list" {
+				t.Fatalf("unexpected live Pods.List when STS/deploy/policy absent: %v", a)
+			}
+		}
+	})
+
+	t.Run("policy arriving after pod check snapshot is not deleted without live list", func(t *testing.T) {
+		ctx := t.Context()
+		pol := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-toctou", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "toctou"}}}
+
+		client := fake.NewClientset(pol)
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		v, policiesIdx := newViews()
+		driver.views.Store(v)
+
+		// Simulate ws-toctou NetworkPolicy arriving in the informer right after policyExists was snapshotted false.
+		client.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			_ = policiesIdx.Add(pol)
+			return false, nil, nil
+		})
+		if _, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "toctou", Running: false}, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-toctou", metav1.GetOptions{}); err != nil {
+			t.Fatalf("concurrently created NetworkPolicy was deleted via TOCTOU: %v", err)
+		}
+	})
+
+	t.Run("already-stopped workspace with synced informers avoids Pods.List and redundant deletes", func(t *testing.T) {
+		ctx := t.Context()
+		client := fake.NewClientset()
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+		eventually(t, "informers synced", driver.Watched)
+
+		client.ClearActions()
+		seen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "stopped", Running: false}, 1)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
+			t.Fatalf("already-stopped workspace got %v, %v; want PHASE_STOPPED", seen, err)
+		}
+		for _, a := range client.Actions() {
+			if a.GetResource().Resource == "pods" && a.GetVerb() == "list" {
+				t.Fatalf("already-stopped workspace issued live Pods.List: %v", a)
+			}
+			if a.GetVerb() == "delete" {
+				t.Fatalf("already-stopped workspace issued redundant Delete: %v", a)
+			}
+		}
+	})
 }

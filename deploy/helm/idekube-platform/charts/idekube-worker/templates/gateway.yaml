@@ -60,7 +60,6 @@ data:
                     normalize_path: true
                     merge_slashes: true
                     path_with_escaped_slashes_action: UNESCAPE_AND_REDIRECT
-                    strip_any_host_port: true
                     # Editors and terminals hold their connections for hours.
                     stream_idle_timeout: 3600s
                     request_timeout: 0s

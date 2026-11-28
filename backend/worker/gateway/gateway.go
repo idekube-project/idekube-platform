@@ -87,10 +87,11 @@ type Gateway struct {
 	log        *slog.Logger
 	// Whether xDS and ext_authz are served, for Envoy to have them.
 	serving atomic.Bool
-	// Last applied route snapshot version and domain, to skip identical rebuilds.
+	// Last applied route snapshot version, domain and scheme, to skip identical rebuilds.
 	mu          sync.Mutex
 	lastVersion string
 	lastDomain  string
+	lastScheme  string
 }
 
 // Serving tells whether Envoy is served its configuration and checks.
@@ -104,8 +105,8 @@ func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.L
 	}
 }
 
-// Serve sets the routes Envoy serves, and the domain and platform they belong to.
-func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes []Route) error {
+// Serve sets the routes Envoy serves, and the domain, scheme and platform they belong to.
+func (g *Gateway) Serve(ctx context.Context, domain, scheme, externalURL string, routes []Route) error {
 	sorted := slices.Clone(routes)
 	slices.SortFunc(sorted, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
 	version := snapshotVersion(sorted, externalURL)
@@ -113,13 +114,13 @@ func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if version == g.lastVersion {
-		if domain != g.lastDomain {
-			g.Authorizer.Serve(domain, externalURL, sorted)
-			g.lastDomain = domain
+		if domain != g.lastDomain || scheme != g.lastScheme {
+			g.Authorizer.Serve(domain, scheme, externalURL, sorted)
+			g.lastDomain, g.lastScheme = domain, scheme
 		}
 		return nil
 	}
-	g.Authorizer.Serve(domain, externalURL, sorted)
+	g.Authorizer.Serve(domain, scheme, externalURL, sorted)
 	snapshot, err := buildSnapshot(sorted, version, externalURL)
 	if err != nil {
 		return err
@@ -127,7 +128,7 @@ func (g *Gateway) Serve(ctx context.Context, domain, externalURL string, routes 
 	if err := g.cache.SetSnapshot(ctx, Node, snapshot); err != nil {
 		return err
 	}
-	g.lastVersion, g.lastDomain = version, domain
+	g.lastVersion, g.lastDomain, g.lastScheme = version, domain, scheme
 	return nil
 }
 

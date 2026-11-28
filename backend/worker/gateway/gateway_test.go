@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,6 +44,9 @@ func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
 		t.Fatalf("got clusters %v", clusters)
 	}
 	config := snapshot.GetResources(resource.RouteType)[RouteConfig].(*routev3.RouteConfiguration)
+	if !config.IgnorePortInHostMatching {
+		t.Error("RouteConfiguration must set IgnorePortInHostMatching so non-default ports preserve :authority")
+	}
 	if len(config.VirtualHosts) != 2 || config.VirtualHosts[1].Domains[0] != "*" {
 		t.Fatalf("only the running workspace has a host, then the fallback: %v", config.VirtualHosts)
 	}
@@ -107,7 +111,7 @@ func (a *answer) ask(_ context.Context, in *workerv1.Authorize) (*workerv1.Autho
 
 func authorizer(a *answer) *Authorizer {
 	authz := NewAuthorizer(a.ask, 1, prometheus.NewRegistry())
-	authz.Serve("ws.example.org", "https://idekube.example.org/", []Route{running})
+	authz.Serve("ws.example.org", "https", "https://idekube.example.org/", []Route{running})
 	return authz
 }
 
@@ -358,7 +362,7 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 	ctx := t.Context()
 	other := Route{ID: "def", Host: "def.ws.example.org", Address: "10.0.0.8", Ready: true, Port: 80, AccessToken: "t2"}
 
-	if err := g.Serve(ctx, "ws.example.org", "https://idekube.example.org", []Route{running, other}); err != nil {
+	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := g.cache.GetSnapshot(Node)
@@ -366,7 +370,7 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Identical routes in another order skip rebuilding and SetSnapshot.
-	if err := g.Serve(ctx, "ws.example.org", "https://idekube.example.org", []Route{other, running}); err != nil {
+	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{other, running}); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := g.cache.GetSnapshot(Node)
@@ -374,17 +378,31 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 		t.Fatal("Serve rebuilt snapshot for identical routes")
 	}
 	// Changing only domain updates Authorizer without rebuilding Envoy snapshot.
-	if err := g.Serve(ctx, "new.example.org", "https://idekube.example.org", []Route{running, other}); err != nil {
+	if err := g.Serve(ctx, "new.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
 	third, _ := g.cache.GetSnapshot(Node)
 	if first != third {
 		t.Fatal("Serve rebuilt Envoy snapshot when only domain changed")
 	}
+	// Changing only scheme updates Authorizer without rebuilding Envoy snapshot.
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, other}); err != nil {
+		t.Fatal(err)
+	}
+	schemeChanged, _ := g.cache.GetSnapshot(Node)
+	if first != schemeChanged {
+		t.Fatal("Serve rebuilt Envoy snapshot when only scheme changed")
+	}
+	g.Authorizer.mu.RLock()
+	gotScheme := g.Authorizer.scheme
+	g.Authorizer.mu.RUnlock()
+	if gotScheme != "http" {
+		t.Fatalf("Authorizer scheme = %q, want http", gotScheme)
+	}
 	// Changing a route rebuilds the snapshot.
 	changed := other
 	changed.Address = "10.0.0.9"
-	if err := g.Serve(ctx, "new.example.org", "https://idekube.example.org", []Route{running, changed}); err != nil {
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changed}); err != nil {
 		t.Fatal(err)
 	}
 	fourth, _ := g.cache.GetSnapshot(Node)
@@ -516,6 +534,113 @@ func TestForeignBlocksCrossWorkspaceStateChangingMethodsAndSchemeDowngrades(t *t
 	if err != nil || resp.Status.Code != int32(codes.OK) {
 		t.Errorf("cross-origin GET got %v, %v; want OK", resp.Status.Code, err)
 	}
+}
+
+func TestForeignHandlesNonDefaultPortsAndLBTerminatedTLS(t *testing.T) {
+	doCheck := func(t *testing.T, authz *Authorizer, method, reqScheme, host, path string, headers map[string]string) int {
+		t.Helper()
+		hdrs := map[string]string{"cookie": "idekube_ws=good"}
+		maps.Copy(hdrs, headers)
+		req := check(host, path, hdrs)
+		req.Attributes.Request.Http.Method = method
+		req.Attributes.Request.Http.Scheme = reqScheme
+		resp, err := authz.Check(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := outcome(t, resp)
+		return code
+	}
+
+	t.Run("non-default ports and canonical default port", func(t *testing.T) {
+		authz := authorizer(&answer{allowed: true})
+		cases := []struct {
+			name    string
+			method  string
+			host    string
+			path    string
+			headers map[string]string
+			want    int
+		}{
+			{"same non-default port POST", "POST", "abc.ws.example.org:8443", "/api/run", map[string]string{"origin": "https://abc.ws.example.org:8443"}, 200},
+			{"same non-default port WebSocket", "GET", "abc.ws.example.org:8443", "/ws", map[string]string{"origin": "https://abc.ws.example.org:8443", "upgrade": "websocket"}, 200},
+			{"same non-default port sidecar", "GET", "abc.ws.example.org:8443", "/.idekube/api/files", map[string]string{"origin": "https://abc.ws.example.org:8443"}, 200},
+			{"cross-port rejected", "POST", "abc.ws.example.org:8443", "/api/run", map[string]string{"origin": "https://abc.ws.example.org:9999"}, 403},
+			{"default vs non-default port rejected", "POST", "abc.ws.example.org:8443", "/api/run", map[string]string{"origin": "https://abc.ws.example.org"}, 403},
+			{"cross-workspace on same non-default port rejected", "POST", "abc.ws.example.org:8443", "/api/run", map[string]string{"origin": "https://other.ws.example.org:8443"}, 403},
+			{"host :443 matches bare https origin", "POST", "abc.ws.example.org:443", "/api/run", map[string]string{"origin": "https://abc.ws.example.org"}, 200},
+			{"bare host matches :443 https origin", "POST", "abc.ws.example.org", "/api/run", map[string]string{"origin": "https://abc.ws.example.org:443"}, 200},
+		}
+		for _, tc := range cases {
+			if got := doCheck(t, authz, tc.method, "https", tc.host, tc.path, tc.headers); got != tc.want {
+				t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("LB-terminated TLS with trustedHops=0 and plaintext Envoy", func(t *testing.T) {
+		authz := NewAuthorizer((&answer{allowed: true}).ask, 0, prometheus.NewRegistry())
+		authz.Serve("ws.example.org", "https", "https://idekube.example.org", []Route{running})
+
+		// Envoy overwrites x-forwarded-proto and :scheme to http when trustedHops=0.
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "https://abc.ws.example.org",
+		}); got != 200 {
+			t.Errorf("LB-terminated TLS https POST got %d, want 200", got)
+		}
+		if got := doCheck(t, authz, "GET", "http", "abc.ws.example.org", "/ws", map[string]string{
+			"x-forwarded-proto": "http", "origin": "https://abc.ws.example.org", "upgrade": "websocket",
+		}); got != 200 {
+			t.Errorf("LB-terminated TLS https WebSocket got %d, want 200", got)
+		}
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "http://abc.ws.example.org",
+		}); got != 403 {
+			t.Errorf("LB-terminated TLS http scheme downgrade got %d, want 403", got)
+		}
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "https://other.ws.example.org",
+		}); got != 403 {
+			t.Errorf("LB-terminated TLS cross-workspace got %d, want 403", got)
+		}
+		if got := doCheck(t, authz, "GET", "http", "abc.ws.example.org", "/.idekube/api/files", map[string]string{
+			"x-forwarded-proto": "http", "origin": "https://idekube.example.org",
+		}); got != 200 {
+			t.Errorf("LB-terminated TLS platform origin to sidecar got %d, want 200", got)
+		}
+	})
+
+	t.Run("plain HTTP workspace scheme", func(t *testing.T) {
+		authz := NewAuthorizer((&answer{allowed: true}).ask, 0, prometheus.NewRegistry())
+		authz.Serve("ws.example.org", "http", "http://idekube.local", []Route{running})
+
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "http://abc.ws.example.org",
+		}); got != 200 {
+			t.Errorf("plain http POST got %d, want 200", got)
+		}
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org:8080", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "http://abc.ws.example.org:8080",
+		}); got != 200 {
+			t.Errorf("plain http non-default port POST got %d, want 200", got)
+		}
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "http", "origin": "https://abc.ws.example.org",
+		}); got != 403 {
+			t.Errorf("plain http scheme mismatch got %d, want 403", got)
+		}
+		// An observed HTTPS request still upgrades expectedScheme to https and blocks downgrade.
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "https", "origin": "https://abc.ws.example.org",
+		}); got != 200 {
+			t.Errorf("observed https over http scheme got %d, want 200", got)
+		}
+		if got := doCheck(t, authz, "POST", "http", "abc.ws.example.org", "/api/run", map[string]string{
+			"x-forwarded-proto": "https", "origin": "http://abc.ws.example.org",
+		}); got != 403 {
+			t.Errorf("observed https downgrade over http scheme got %d, want 403", got)
+		}
+	})
 }
 
 func TestDecidedCacheCapAndCampusNATPerWorkspaceMissLimiter(t *testing.T) {
