@@ -53,24 +53,38 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.validate.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ needs.validate.outputs.version }}
+          ref: refs/tags/${{ needs.validate.outputs.version }}
           persist-credentials: false
-      - name: Ensure Go submodule tag backend/<version> exists
+      - name: Ensure Go submodule tag backend/<version> points to release commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sha=$(git rev-parse HEAD)
-          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/backend/${VERSION}" >/dev/null 2>&1; then
+          if existing=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/backend/${VERSION}" --jq '.object' 2>/dev/null); then
+            obj_type=$(printf '%s' "$existing" | jq -r '.type')
+            obj_sha=$(printf '%s' "$existing" | jq -r '.sha')
+            while [ "$obj_type" = "tag" ]; do
+              peeled=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}" --jq '.object')
+              obj_type=$(printf '%s' "$peeled" | jq -r '.type')
+              obj_sha=$(printf '%s' "$peeled" | jq -r '.sha')
+            done
+            if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$sha" ]; then
+              echo "tag backend/${VERSION} already exists and resolves to ${obj_type}:${obj_sha}, expected commit:${sha}" >&2
+              exit 1
+            fi
+          else
             gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
               -f ref="refs/tags/backend/${VERSION}" \
               -f sha="$sha"
           fi
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: backend/go.mod
       - name: Build cross-platform idkctl binaries
@@ -87,8 +101,12 @@ jobs:
               -o "../$out" ./cmd/idkctl)
           done
           (cd dist/cli && sha256sum idkctl_* > checksums.txt)
+      - name: Attest CLI build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/cli/*
       - name: Upload CLI build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: idkctl-${{ needs.validate.outputs.version }}
           path: dist/cli/*
@@ -106,25 +124,30 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.validate.outputs.version }}
       REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ needs.validate.outputs.version }}
+          ref: refs/tags/${{ needs.validate.outputs.version }}
           persist-credentials: false
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/bake-action@v6
+      - uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6.10.0
         with:
           source: .
           push: true
+          set: |
+            *.attest=type=provenance,mode=max
+            *.attest=type=sbom
         env:
           PLATFORMS: linux/amd64,linux/arm64
           LATEST: ${{ needs.validate.outputs.latest }}
@@ -136,15 +159,17 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.validate.outputs.version }}
       REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ needs.validate.outputs.version }}
+          ref: refs/tags/${{ needs.validate.outputs.version }}
           persist-credentials: false
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - name: Package and verify release charts
         run: |
           make chart
@@ -157,6 +182,10 @@ jobs:
             echo "packaged worker chart references a :dev image tag" >&2
             exit 1
           fi
+      - name: Attest Helm chart build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/idekube-*.tgz
       - name: Push charts to GHCR OCI registry
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
