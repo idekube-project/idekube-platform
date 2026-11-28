@@ -267,19 +267,24 @@ type Claims struct {
 	Expires time.Time
 	// Who acts as the subject, if someone does: RFC 8693's act claim.
 	Actor *Actor
+	// Subject's credentials_version when issued; nil for pre-upgrade tokens.
+	CredentialsVersion *int64
 }
 
 // Actor is someone acting as a token's subject, until a time.
 type Actor struct {
-	Subject  string `json:"sub"`
-	Username string `json:"name"`
-	Until    int64  `json:"until"`
+	Subject            string `json:"sub"`
+	Username           string `json:"name"`
+	Until              int64  `json:"until"`
+	Session            string `json:"sid,omitempty"`
+	CredentialsVersion *int64 `json:"ver,omitempty"`
 }
 
 type claims struct {
 	jwt.RegisteredClaims
-	Session string `json:"sid,omitempty"`
-	Actor   *Actor `json:"act,omitempty"`
+	Session            string `json:"sid,omitempty"`
+	Actor              *Actor `json:"act,omitempty"`
+	CredentialsVersion *int64 `json:"ver,omitempty"`
 }
 
 func (s *Signer) Encode(audience, subject string, ttl time.Duration) string {
@@ -288,12 +293,26 @@ func (s *Signer) Encode(audience, subject string, ttl time.Duration) string {
 
 func (s *Signer) EncodeClaims(audience string, c Claims, ttl time.Duration) string {
 	now := time.Now()
+	var ver *int64
+	if c.CredentialsVersion != nil {
+		v := *c.CredentialsVersion
+		ver = &v
+	}
+	var actor *Actor
+	if c.Actor != nil {
+		a := *c.Actor
+		if a.CredentialsVersion != nil {
+			v := *a.CredentialsVersion
+			a.CredentialsVersion = &v
+		}
+		actor = &a
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Audience: jwt.ClaimStrings{audience}, Subject: c.Subject,
 			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
-		Session: c.Session, Actor: c.Actor,
+		Session: c.Session, Actor: actor, CredentialsVersion: ver,
 	})
 	k := s.current()
 	token.Header["kid"] = hex.EncodeToString([]byte(k.id))
@@ -332,5 +351,11 @@ func (s *Signer) DecodeClaims(audience, token string) (Claims, error) {
 	if err != nil {
 		return Claims{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
 	}
-	return Claims{Subject: parsed.Subject, Session: parsed.Session, Expires: parsed.ExpiresAt.Time, Actor: parsed.Actor}, nil
+	return Claims{
+		Subject:            parsed.Subject,
+		Session:            parsed.Session,
+		Expires:            parsed.ExpiresAt.Time,
+		Actor:              parsed.Actor,
+		CredentialsVersion: parsed.CredentialsVersion,
+	}, nil
 }

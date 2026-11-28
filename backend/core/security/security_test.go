@@ -194,3 +194,44 @@ func TestSignerStaleAndReseal(t *testing.T) {
 		t.Fatal("Reseal(tampered) must return an error")
 	}
 }
+
+func TestClaimsRoundTripCredentialsVersionAndImpersonator(t *testing.T) {
+	signer := NewSigner("secret")
+
+	// Zero credentials_version must serialize and decode as non-nil &0, distinct from legacy nil.
+	zero := int64(0)
+	impVer := int64(3)
+	tok := signer.EncodeClaims("access", Claims{
+		Subject:            "target-user",
+		Session:            "imp-session",
+		CredentialsVersion: &zero,
+		Actor: &Actor{
+			Subject:            "admin-user",
+			Username:           "admin",
+			Until:              time.Now().Add(time.Hour).Unix(),
+			Session:            "admin-parent-session",
+			CredentialsVersion: &impVer,
+		},
+	}, time.Minute)
+	got, err := signer.DecodeClaims("access", tok)
+	if err != nil {
+		t.Fatalf("DecodeClaims: %v", err)
+	}
+	if got.CredentialsVersion == nil || *got.CredentialsVersion != 0 {
+		t.Fatalf("CredentialsVersion = %v, want &0", got.CredentialsVersion)
+	}
+	if got.Actor == nil || got.Actor.Session != "admin-parent-session" ||
+		got.Actor.CredentialsVersion == nil || *got.Actor.CredentialsVersion != 3 {
+		t.Fatalf("Actor = %+v, want Session=admin-parent-session CredentialsVersion=&3", got.Actor)
+	}
+
+	// Omitted credentials_version decodes as nil (pre-upgrade token).
+	legacyTok := signer.EncodeClaims("access", Claims{Subject: "alice", Session: "s1"}, time.Minute)
+	legacy, err := signer.DecodeClaims("access", legacyTok)
+	if err != nil {
+		t.Fatalf("DecodeClaims legacy: %v", err)
+	}
+	if legacy.CredentialsVersion != nil {
+		t.Fatalf("legacy CredentialsVersion = %v, want nil", legacy.CredentialsVersion)
+	}
+}
