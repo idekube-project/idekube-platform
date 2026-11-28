@@ -83,6 +83,9 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		if err != nil {
 			return
 		}
+		if d.foreignAgent(object) {
+			return
+		}
 		switch l := object.GetLabels(); {
 		case l[WorkspaceLabel] != "":
 			changed(worker.Ref(worker.Workspace, l[WorkspaceLabel]))
@@ -326,12 +329,12 @@ func (d *Driver) Strangers(ctx context.Context) (map[string]uint32, error) {
 	return out, nil
 }
 
-// Statuses are what the workspace namespace holds of every idekube-managed
-// workspace and volume, from what the informers of Watch know: the generation
-// its objects were applied from and how they fare. Because one workspace
-// namespace belongs to one worker, resources left behind by an earlier worker
-// or chart release are included so the control plane can mark them as orphans
-// for cleanup.
+// Statuses are what the workspace namespace holds of every workspace and
+// volume belonging to this worker, from what the informers of Watch know: the
+// generation its objects were applied from and how they fare. Objects carrying
+// an explicit idekube.io/worker label of another worker are excluded here and
+// reported solely through Strangers so co-located workers never prune each
+// other's resources.
 func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	v := d.views.Load()
 	if v == nil {
@@ -362,9 +365,37 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Mark any workspace ID whose objects explicitly belong to another worker
+	// so companion Pods (which do not carry idekube.io/worker) are never
+	// mistaken for orphans of this worker.
+	foreignWorkspaces := map[string]bool{}
+	markForeign := func(o metav1.Object) bool {
+		if _, foreign := d.foreignWorker(o); foreign {
+			if id := o.GetLabels()[WorkspaceLabel]; id != "" {
+				foreignWorkspaces[id] = true
+			}
+			return true
+		}
+		return false
+	}
+	for _, set := range sets {
+		markForeign(set)
+	}
+	for _, deployment := range deployments {
+		markForeign(deployment)
+	}
+	for _, policy := range policies {
+		markForeign(policy)
+	}
+	for _, secret := range secrets {
+		markForeign(secret)
+	}
 	podsOf := map[string][]*corev1.Pod{}
 	for _, pod := range pods {
-		if id := pod.Labels[WorkspaceLabel]; id != "" {
+		if d.foreignAgent(pod) {
+			continue
+		}
+		if id := pod.Labels[WorkspaceLabel]; id != "" && !foreignWorkspaces[id] {
 			podsOf[id] = append(podsOf[id], pod)
 		}
 	}
@@ -372,7 +403,7 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 	workspaces := map[string]bool{}
 	for _, set := range sets {
 		id := set.Labels[WorkspaceLabel]
-		if id == "" {
+		if id == "" || foreignWorkspaces[id] {
 			continue
 		}
 		workspaces[id] = true
@@ -384,24 +415,33 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 		out = append(out, status)
 	}
 	leftover := func(id string) {
-		if id != "" && !workspaces[id] {
+		if id != "" && !workspaces[id] && !foreignWorkspaces[id] {
 			workspaces[id] = true
 			out = append(out, &workerv1.ObjectStatus{Object: worker.Ref(worker.Workspace, id), Phase: workerv1.Phase_PHASE_PENDING})
 		}
 	}
 	for _, deployment := range deployments {
-		leftover(deployment.Labels[WorkspaceLabel])
+		if _, foreign := d.foreignWorker(deployment); !foreign {
+			leftover(deployment.Labels[WorkspaceLabel])
+		}
 	}
 	for _, policy := range policies {
-		leftover(policy.Labels[WorkspaceLabel])
+		if _, foreign := d.foreignWorker(policy); !foreign {
+			leftover(policy.Labels[WorkspaceLabel])
+		}
 	}
 	for _, secret := range secrets {
-		leftover(secret.Labels[WorkspaceLabel])
+		if _, foreign := d.foreignWorker(secret); !foreign {
+			leftover(secret.Labels[WorkspaceLabel])
+		}
 	}
 	for id := range podsOf {
 		leftover(id)
 	}
 	for _, claim := range claims {
+		if _, foreign := d.foreignWorker(claim); foreign {
+			continue
+		}
 		if id := claim.Labels[VolumeLabel]; id != "" {
 			out = append(out, &workerv1.ObjectStatus{
 				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim, requestedOf(claim)).Phase,

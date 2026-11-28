@@ -535,36 +535,71 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 	if _, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{Id: "v1", SizeMb: 1024, Class: "standard"}, 7); err != nil {
 		t.Fatal(err)
 	}
-	// Left by an earlier worker/release in the same namespace: still reported in
-	// Statuses so the control plane can mark it as an orphan for cleanup.
+	// Objects explicitly labeled for another worker ("w-2") must be reported ONLY
+	// via Strangers and NEVER included in Statuses or deleted by "w-1" — including
+	// companion Pods that do not carry idekube.io/worker.
 	foreignPVC := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vol-v2", Namespace: "workspaces",
-		Labels: map[string]string{VolumeLabel: "v2", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+		Labels: map[string]string{VolumeLabel: "v2", WorkerLabel: "w-2", AgentLabel: "other-release", "app.kubernetes.io/managed-by": "idekube"}}}
 	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, foreignPVC, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	foreignSet := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
-		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	one := int32(1)
+	foreignSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-other1", Namespace: "workspaces",
+			Labels: map[string]string{WorkspaceLabel: "other1", WorkerLabel: "w-2", AgentLabel: "other-release", "app.kubernetes.io/managed-by": "idekube"}},
+		Spec: appsv1.StatefulSetSpec{Replicas: &one},
+	}
 	if _, err := client.AppsV1().StatefulSets("workspaces").Create(ctx, foreignSet, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	foreignDeploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ws-old2", Namespace: "workspaces",
-		Labels: map[string]string{WorkspaceLabel: "old2", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	// Companion pod of ws-other1 has no WorkerLabel, just like real workspace pods.
+	foreignPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ws-other1-0", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "other1", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.CoreV1().Pods("workspaces").Create(ctx, foreignPod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	foreignDeploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ws-other2", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "other2", WorkerLabel: "w-2", "app.kubernetes.io/managed-by": "idekube"}}}
 	if _, err := client.AppsV1().Deployments("workspaces").Create(ctx, foreignDeploy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	foreignPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
-		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	foreignPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-other3", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "other3", WorkerLabel: "w-2", "app.kubernetes.io/managed-by": "idekube"}}}
 	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, foreignPolicy, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	foreignStandalonePolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old3", Namespace: "workspaces",
-		Labels: map[string]string{WorkspaceLabel: "old3", WorkerLabel: "w-2", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
-	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, foreignStandalonePolicy, metav1.CreateOptions{}); err != nil {
+
+	// Leftovers of THIS worker ("w-1") from an earlier chart release ARE reported
+	// in Statuses and can be cleaned up cleanly.
+	ownOldSet := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-1", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.AppsV1().StatefulSets("workspaces").Create(ctx, ownOldSet, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	ownOldDeploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ws-old2", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old2", WorkerLabel: "w-1", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.AppsV1().Deployments("workspaces").Create(ctx, ownOldDeploy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ownOldPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old1", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old1", WorkerLabel: "w-1", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, ownOldPolicy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ownOldStandalonePolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "ws-old3", Namespace: "workspaces",
+		Labels: map[string]string{WorkspaceLabel: "old3", WorkerLabel: "w-1", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Create(ctx, ownOldStandalonePolicy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ownOldPVC := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "vol-v3", Namespace: "workspaces",
+		Labels: map[string]string{VolumeLabel: "v3", WorkerLabel: "w-1", AgentLabel: "old-release", "app.kubernetes.io/managed-by": "idekube"}}}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Create(ctx, ownOldPVC, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
 	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
 	var got []string
-	eventually(t, "all managed objects in namespace are reported", func() bool {
+	eventually(t, "all w-1 objects in namespace are reported without w-2 foreign objects", func() bool {
 		statuses, err := driver.Statuses()
 		got = nil
 		for _, s := range statuses {
@@ -573,38 +608,67 @@ func TestObjectsCarryTheirGenerationAndAreReported(t *testing.T) {
 		return err == nil && len(got) == 6
 	})
 	slices.Sort(got)
-	want := "volume/v1@7:PHASE_PENDING volume/v2@0:PHASE_PENDING workspace/abc@2:PHASE_PENDING workspace/old1@0:PHASE_PENDING workspace/old2@0:PHASE_PENDING workspace/old3@0:PHASE_PENDING"
+	want := "volume/v1@7:PHASE_PENDING volume/v3@0:PHASE_PENDING workspace/abc@2:PHASE_PENDING workspace/old1@0:PHASE_PENDING workspace/old2@0:PHASE_PENDING workspace/old3@0:PHASE_PENDING"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("got %v, want %s", got, want)
 	}
-	// Deleting unrecognized old-worker resources by ID removes StatefulSets, Deployments, NetworkPolicies, and PVCs.
-	// A running StatefulSet scales to zero first (keeping its NetworkPolicy until pods stop), then removes both.
+
+	// Strangers still counts w-2's StatefulSet and PVC.
+	strangers, err := driver.Strangers(ctx)
+	if err != nil || strangers["w-2"] != 2 {
+		t.Fatalf("Strangers = %v, %v; want w-2 count 2", strangers, err)
+	}
+
+	// Delete must REFUSE all w-2 objects and leave them completely intact.
+	for _, wsID := range []string{"other1", "other2", "other3"} {
+		if _, err := driver.DeleteWorkspace(ctx, wsID); !errors.Is(err, worker.ErrForeignObject) {
+			t.Fatalf("DeleteWorkspace(%q) err = %v, want ErrForeignObject", wsID, err)
+		}
+	}
+	if _, err := driver.DeleteVolume(ctx, "v2"); !errors.Is(err, worker.ErrForeignObject) {
+		t.Fatalf("DeleteVolume(v2) err = %v, want ErrForeignObject", err)
+	}
+	gotOtherSet, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-other1", metav1.GetOptions{})
+	if err != nil || gotOtherSet.Spec.Replicas == nil || *gotOtherSet.Spec.Replicas != 1 {
+		t.Fatalf("foreign StatefulSet ws-other1 was modified or deleted: %+v, %v", gotOtherSet, err)
+	}
+	if _, err := client.CoreV1().PersistentVolumeClaims("workspaces").Get(ctx, "vol-v2", metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign PVC vol-v2 was deleted: %v", err)
+	}
+	if _, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-other2", metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign Deployment ws-other2 was deleted: %v", err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-other3", metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign NetworkPolicy ws-other3 was deleted: %v", err)
+	}
+
+	// Deleting w-1's own unrecognized leftovers succeeds cleanly.
 	if seen, err := driver.DeleteWorkspace(ctx, "old1"); err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
-		t.Fatalf("first delete of running foreign StatefulSet: %v, %v", seen, err)
+		t.Fatalf("first delete of running own StatefulSet: %v, %v", seen, err)
 	}
 	if seen, err := driver.DeleteWorkspace(ctx, "old1"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
-		t.Fatalf("second delete of foreign StatefulSet: %v, %v", seen, err)
+		t.Fatalf("second delete of own StatefulSet: %v, %v", seen, err)
 	}
 	if _, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-old1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("foreign statefulset ws-old1 was not removed: %v", err)
+		t.Fatalf("own statefulset ws-old1 was not removed: %v", err)
 	}
 	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-old1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("foreign network policy ws-old1 was not removed: %v", err)
+		t.Fatalf("own network policy ws-old1 was not removed: %v", err)
 	}
 	if seen, err := driver.DeleteWorkspace(ctx, "old2"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
-		t.Fatalf("delete foreign Deployment: %v, %v", seen, err)
+		t.Fatalf("delete own Deployment: %v, %v", seen, err)
 	}
 	if _, err := client.AppsV1().Deployments("workspaces").Get(ctx, "ws-old2", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("foreign deployment ws-old2 was not removed: %v", err)
+		t.Fatalf("own deployment ws-old2 was not removed: %v", err)
 	}
 	if seen, err := driver.DeleteWorkspace(ctx, "old3"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
-		t.Fatalf("delete standalone foreign NetworkPolicy: %v, %v", seen, err)
+		t.Fatalf("delete standalone own NetworkPolicy: %v, %v", seen, err)
 	}
 	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-old3", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("foreign network policy ws-old3 was not removed: %v", err)
+		t.Fatalf("own network policy ws-old3 was not removed: %v", err)
 	}
-	if seen, err := driver.DeleteVolume(ctx, "v2"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
-		t.Fatalf("delete foreign volume: %v, %v", seen, err)
+	if seen, err := driver.DeleteVolume(ctx, "v3"); err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("delete own volume v3: %v, %v", seen, err)
 	}
 }
 
@@ -1386,7 +1450,8 @@ func TestNetworkPolicyAgentPortHashCachingAndSharedGuard(t *testing.T) {
 	}
 
 	// Restricted workspace applies per-workspace policy with agent egress locked
-	// to TCP 8081 only, removes shared guard, and skips redundant Apply on same hash.
+	// to TCP 8081 only, but MUST KEEP idekube-sidecar-guard while open1 & open2
+	// still lack per-workspace policies so their sidecar ports stay guarded.
 	restricted := &workerv1.WorkspaceSpec{
 		Id: "net1", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512,
 		Network: &workerv1.NetworkPolicy{},
@@ -1404,16 +1469,37 @@ func TestNetworkPolicyAgentPortHashCachingAndSharedGuard(t *testing.T) {
 	if len(pol.Spec.Egress) == 0 || len(pol.Spec.Egress[0].Ports) != 1 || pol.Spec.Egress[0].Ports[0].Port.IntVal != worker.AgentPort {
 		t.Fatalf("agent egress ports = %+v, want only TCP %d", pol.Spec.Egress[0].Ports, worker.AgentPort)
 	}
-	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("shared sidecar guard remained after enabling isolation: %v", err)
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); err != nil {
+		t.Fatalf("shared sidecar guard deleted prematurely while open1/open2 lacked policies: %v", err)
 	}
-	eventually(t, "ws-net1 policy in informer", func() bool {
+
+	// Reconciling open1 with isolation still leaves open2 uncovered -> keep guard.
+	open1.Network = &workerv1.NetworkPolicy{}
+	if _, err := driver.ApplyWorkspace(ctx, open1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); err != nil {
+		t.Fatalf("shared sidecar guard deleted prematurely while open2 lacked policy: %v", err)
+	}
+
+	// Once open2 also receives its per-workspace policy, every running workspace
+	// is covered and the shared guard is removed so its non-sidecar allow-all
+	// rule cannot weaken per-workspace ingress isolation.
+	open2.Network = &workerv1.NetworkPolicy{}
+	if _, err := driver.ApplyWorkspace(ctx, open2, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("shared sidecar guard remained after all running workspaces had isolation policies: %v", err)
+	}
+	eventually(t, "ws-net1 policy in informer and shared guard gone", func() bool {
 		v := driver.views.Load()
 		if v == nil {
 			return false
 		}
-		_, err := v.policies.NetworkPolicies("workspaces").Get("ws-net1")
-		return err == nil
+		_, err1 := v.policies.NetworkPolicies("workspaces").Get("ws-net1")
+		_, err2 := v.policies.NetworkPolicies("workspaces").Get(SharedSidecarGuardPolicy)
+		return err1 == nil && apierrors.IsNotFound(err2)
 	})
 	client.ClearActions()
 	if _, err := driver.ApplyWorkspace(ctx, restricted, 2); err != nil {
@@ -1563,6 +1649,9 @@ func TestVolumeJobsHaveDeadlineAndDeleteVolumeCleansThemUp(t *testing.T) {
 	if cJob.Spec.ActiveDeadlineSeconds == nil || *cJob.Spec.ActiveDeadlineSeconds != jobActiveDeadline {
 		t.Fatalf("clone job ActiveDeadlineSeconds = %v, want %d", cJob.Spec.ActiveDeadlineSeconds, jobActiveDeadline)
 	}
+	if cJob.Spec.TTLSecondsAfterFinished != nil {
+		t.Fatalf("clone job must not set TTLSecondsAfterFinished (got %d)", *cJob.Spec.TTLSecondsAfterFinished)
+	}
 
 	// Transfer-in job sets ActiveDeadlineSeconds and IDEKUBE_VOLUME_MAX_BYTES.
 	tClaim := &corev1.PersistentVolumeClaim{
@@ -1585,6 +1674,9 @@ func TestVolumeJobsHaveDeadlineAndDeleteVolumeCleansThemUp(t *testing.T) {
 	}
 	if tJob.Spec.ActiveDeadlineSeconds == nil || *tJob.Spec.ActiveDeadlineSeconds != jobActiveDeadline {
 		t.Fatalf("transfer job ActiveDeadlineSeconds = %v, want %d", tJob.Spec.ActiveDeadlineSeconds, jobActiveDeadline)
+	}
+	if tJob.Spec.TTLSecondsAfterFinished != nil {
+		t.Fatalf("transfer job must not set TTLSecondsAfterFinished (got %d)", *tJob.Spec.TTLSecondsAfterFinished)
 	}
 	var gotMaxBytes string
 	for _, e := range tJob.Spec.Template.Spec.Containers[0].Env {
@@ -1748,6 +1840,55 @@ func TestTeardownInformerLagNeverDeletesNetworkPolicyWhilePodOrSetExists(t *test
 		}
 		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-podonly", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("NetworkPolicy remained after pod gone: %v", err)
+		}
+	})
+
+	t.Run("run confirms missing StatefulSet live before skipping scale-to-zero", func(t *testing.T) {
+		ctx := t.Context()
+		one := int32(1)
+		oldSpec := &workerv1.WorkspaceSpec{Id: "lag", Running: true, Image: "coder:v1", Port: 80, CpuM: 500, MemoryMb: 512}
+		newSpec := &workerv1.WorkspaceSpec{Id: "lag", Running: true, Image: "coder:v2", Port: 80, CpuM: 500, MemoryMb: 512}
+		existing := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "ws-lag", Namespace: "workspaces",
+				Labels:      map[string]string{WorkspaceLabel: "lag", WorkerLabel: "w-1"},
+				Annotations: map[string]string{SpecAnnotation: SpecDigest(oldSpec), GenerationAnnotation: "1"},
+			},
+			Spec: appsv1.StatefulSetSpec{Replicas: &one},
+		}
+
+		client := fake.NewClientset(existing)
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		driver.Identify("w-1")
+		// Synced views are empty (informer lag right after a timed-out Apply).
+		v, _ := newViews()
+		driver.views.Store(v)
+
+		seen, err := driver.ApplyWorkspace(ctx, newSpec, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("ApplyWorkspace with uncached prior STS got %v, %v; want PHASE_PENDING (scale-to-zero first)", seen, err)
+		}
+		got, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-lag", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Spec.Replicas == nil || *got.Spec.Replicas != 0 {
+			t.Fatalf("expected uncached StatefulSet to be scaled to 0 before replacing, got replicas=%v", got.Spec.Replicas)
+		}
+		if got.Annotations[SpecAnnotation] != SpecDigest(oldSpec) {
+			t.Fatal("new spec was applied in place without scaling existing StatefulSet to zero")
+		}
+
+		// Also verify live Get rejects overwriting another worker's StatefulSet.
+		foreign := existing.DeepCopy()
+		foreign.Name = "ws-other"
+		foreign.Labels = map[string]string{WorkspaceLabel: "other", WorkerLabel: "w-2"}
+		if _, err := client.AppsV1().StatefulSets("workspaces").Create(ctx, foreign, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		otherSpec := &workerv1.WorkspaceSpec{Id: "other", Running: true, Image: "coder:v2", Port: 80, CpuM: 500, MemoryMb: 512}
+		if _, err := driver.ApplyWorkspace(ctx, otherSpec, 1); !errors.Is(err, worker.ErrForeignObject) {
+			t.Fatalf("ApplyWorkspace on foreign StatefulSet err = %v, want ErrForeignObject", err)
 		}
 	})
 

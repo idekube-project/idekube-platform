@@ -27,8 +27,6 @@ import (
 const (
 	// Marks a claim a clone filled.
 	ClonedAnnotation = "idekube.io/cloned"
-	// How long a job that is done stays to be looked at.
-	cloneJobTTL = 600
 	// Hard execution deadline for clone and transfer jobs (6h) so stuck jobs
 	// never pin PVCs indefinitely.
 	jobActiveDeadline int64 = 21600
@@ -82,7 +80,6 @@ func cloneJob(id, from, namespace string, cfg worker.Config, labels map[string]s
 		WithSpec(batchv1ac.JobSpec().
 			WithBackoffLimit(3).
 			WithActiveDeadlineSeconds(jobActiveDeadline).
-			WithTTLSecondsAfterFinished(cloneJobTTL).
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
 
@@ -107,6 +104,9 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	if apierrors.IsNotFound(err) {
 		labels := map[string]string{VolumeLabel: spec.Id}
 		maps.Copy(labels, d.agent.Owned())
+		if w := d.worker.Load(); w != nil && *w != "" {
+			labels[WorkerLabel] = *w
+		}
 		_, err = jobs.Apply(ctx, cloneJob(spec.Id, spec.CloneOf, ns, cfg, labels, claim), applyOptions)
 		if err != nil {
 			return nil, err

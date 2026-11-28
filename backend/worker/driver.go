@@ -311,6 +311,10 @@ type Rollout struct {
 // shared memory ConfigMap since Recall.
 var ErrMemoryConflict = errors.New("agent memory changed concurrently")
 
+// ErrForeignObject is returned when a driver refuses to modify or delete a
+// cluster object explicitly labeled as belonging to another worker.
+var ErrForeignObject = errors.New("cluster object belongs to another worker")
+
 // Memory is what an agent keeps of the control plane across its restarts:
 // the installation and worker it serves, the highest epoch it saw of the
 // installation, and why it holds its cluster as it is, if it does.

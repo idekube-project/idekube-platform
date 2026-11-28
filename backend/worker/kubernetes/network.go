@@ -305,7 +305,14 @@ func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
 	return nil
 }
 
-func (d *Driver) removeSharedSidecarGuard(ctx context.Context) error {
+// removeSharedSidecarGuardIfCovered keeps the namespace-wide idekube-sidecar-guard
+// policy intact throughout an isolation=false -> true transition so queued
+// workspaces never lose sidecar port 7070..7071 protection. Only once a live
+// API server check confirms every running owned workspace has its own
+// per-workspace NetworkPolicy is the shared guard deleted, preventing its
+// non-sidecar allow-all rule from relaxing per-workspace ingress isolation
+// under Kubernetes's additive NetworkPolicy union semantics.
+func (d *Driver) removeSharedSidecarGuardIfCovered(ctx context.Context, coveredWorkspaceID string) error {
 	if v := d.views.Load(); v != nil {
 		if _, err := v.policies.NetworkPolicies(d.namespace).Get(SharedSidecarGuardPolicy); err != nil {
 			d.hasSharedGuard.Store(false)
@@ -314,11 +321,66 @@ func (d *Driver) removeSharedSidecarGuard(ctx context.Context) error {
 	} else if !d.hasSharedGuard.Load() {
 		return nil
 	}
+	listOpts := metav1.ListOptions{LabelSelector: d.owned().String()}
+	sets, err := d.client.AppsV1().StatefulSets(d.namespace).List(ctx, listOpts)
+	if err != nil {
+		return err
+	}
+	policies, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).List(ctx, listOpts)
+	if err != nil {
+		return err
+	}
+	hasPolicy := make(map[string]bool, len(policies.Items)+1)
+	if coveredWorkspaceID != "" {
+		hasPolicy[coveredWorkspaceID] = true
+	}
+	for i := range policies.Items {
+		p := &policies.Items[i]
+		if _, foreign := d.foreignWorker(p); foreign {
+			continue
+		}
+		if id := p.Labels[WorkspaceLabel]; id != "" {
+			hasPolicy[id] = true
+		}
+	}
+	if len(hasPolicy) == 0 {
+		return nil
+	}
+	foreignWorkspaces := map[string]bool{}
+	for i := range sets.Items {
+		s := &sets.Items[i]
+		if _, foreign := d.foreignWorker(s); foreign {
+			if id := s.Labels[WorkspaceLabel]; id != "" {
+				foreignWorkspaces[id] = true
+			}
+			continue
+		}
+		if id := s.Labels[WorkspaceLabel]; id != "" && replicas(s) > 0 && !hasPolicy[id] {
+			return nil
+		}
+	}
+	pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, listOpts)
+	if err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if d.foreignAgent(pod) || !activePod(pod) {
+			continue
+		}
+		if id := pod.Labels[WorkspaceLabel]; id != "" && !foreignWorkspaces[id] && !hasPolicy[id] {
+			return nil
+		}
+	}
 	if err := ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, SharedSidecarGuardPolicy, metav1.DeleteOptions{})); err != nil {
 		return err
 	}
 	d.hasSharedGuard.Store(false)
 	return nil
+}
+
+func activePod(pod *corev1.Pod) bool {
+	return pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded
 }
 
 // unrestrict removes the per-workspace network policy of a workspace, if it has one.

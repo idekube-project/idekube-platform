@@ -113,7 +113,6 @@ func transferJob(volume, token, agentURL, namespace string, t *workerv1.Transfer
 		WithSpec(batchv1ac.JobSpec().
 			WithBackoffLimit(2).
 			WithActiveDeadlineSeconds(jobActiveDeadline).
-			WithTTLSecondsAfterFinished(cloneJobTTL).
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
 
@@ -191,6 +190,9 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 		}
 		labels := map[string]string{VolumeLabel: spec.Id, TransferLabel: t.Id}
 		maps.Copy(labels, d.agent.Owned())
+		if w := d.worker.Load(); w != nil && *w != "" {
+			labels[WorkerLabel] = *w
+		}
 		if _, err := jobs.Apply(ctx, transferJob(spec.Id, token, d.agentURL, ns, t, spec.SizeMb, cfg, labels, claim), applyOptions); err != nil {
 			return nil, err
 		}
