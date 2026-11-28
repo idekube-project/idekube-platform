@@ -44,6 +44,7 @@ The version is baked into the API server, agent, sidecar and `idkctl` binaries a
 ## Before tagging
 
 - `make fmt lint test` passes and `make gen.check` reports nothing stale.
+- The [security guardrails](security.md) hold, with no open P0/P1 finding; their required adversarial and failure-interleaving tests pass.
 - New schema changes have a migration that the previous release can run against during a rolling upgrade.
 - `TIER=extended make e2e` passes against a `make minikube.up` installation with the development services, Canvas, Zitadel and a second worker.
 

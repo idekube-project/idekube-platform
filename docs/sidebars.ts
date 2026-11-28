@@ -66,7 +66,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Development',
-      items: ['development/setup', 'development/extending', 'development/plugins', 'development/release'],
+      items: ['development/setup', 'development/extending', 'development/plugins', 'development/security', 'development/release'],
     },
     'api',
   ],

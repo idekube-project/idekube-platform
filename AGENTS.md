@@ -102,6 +102,10 @@ or a page's reader) the auditor (`SOUL.md`) looks for.
   Partial failure is always present: the call that times out after it
   succeeded, the dependency that is down, the step that ran while the next
   one did not. Design for the real scenario, not the happy path.
+- **Hold the security fences.** `docs/docs/development/security.md` is
+  mandatory for every change. Test the adversarial and partial-failure
+  interleavings it names. Keep open findings and their reproductions in the
+  Git-ignored `FIXME.md`; public docs state invariants, not exploit steps.
 
 ## Backend architecture
 
