@@ -54,25 +54,42 @@ func (a *Agent) upgrade(ctx context.Context) error {
 		return err
 	}
 	if memory.UpgradeFrom != "" {
-		var failedImage string
 		switch {
 		case rollout.Failed:
+			// Persist FailedImage BEFORE calling RollOut so a crash between
+			// RollOut and clearing UpgradeFrom never lets the next leader
+			// mistake the completed rollback for a successful upgrade and
+			// retry the broken image in an infinite loop.
+			if rollout.Image == memory.UpgradeFrom {
+				// Rollback RollOut already reached the Deployment spec before a
+				// previous crash; wait for it to finish instead of overwriting
+				// FailedImage with the rollback target.
+				return nil
+			}
+			if rollout.Image != "" {
+				if err := a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+					cur.FailedImage = rollout.Image
+					return cur
+				}); err != nil {
+					return err
+				}
+			}
 			a.Log.Error("the agents did not roll out to a new release: back to the one before",
 				"image", rollout.Image, "back_to", memory.UpgradeFrom)
 			if err := a.Cluster.RollOut(ctx, memory.UpgradeFrom); err != nil {
 				return err
 			}
-			failedImage = rollout.Image
 		case rollout.Done:
-			a.Log.Info("the agents rolled out to a new release", "image", rollout.Image)
+			if rollout.Image == memory.UpgradeFrom {
+				a.Log.Warn("the agents completed rolling back to the previous release", "image", rollout.Image)
+			} else {
+				a.Log.Info("the agents rolled out to a new release", "image", rollout.Image)
+			}
 		default:
 			return nil
 		}
 		return a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
 			cur.UpgradeFrom = ""
-			if failedImage != "" {
-				cur.FailedImage = failedImage
-			}
 			return cur
 		})
 	}

@@ -117,6 +117,40 @@ func TestAnOrphanIsNeverRemovedInMaintenanceOrDraining(t *testing.T) {
 	}
 }
 
+type foreignRejectCluster struct {
+	pruned
+	foreign map[string]bool
+}
+
+func (f *foreignRejectCluster) Delete(ctx context.Context, o *workerv1.Object) (*workerv1.Observation, error) {
+	if f.foreign[o.Kind+"/"+o.Id] {
+		return nil, worker.ErrForeignObject
+	}
+	return f.pruned.Delete(ctx, o)
+}
+
+func TestPruneSkipsForeignWorkerObjectsWithoutBlockingOwnCleanup(t *testing.T) {
+	cluster := &foreignRejectCluster{
+		foreign: map[string]bool{"workspace/other-ws": true, "volume/other-vol": true},
+	}
+	a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+	a.leading.Store(true)
+	orphans := []*workerv1.Object{
+		worker.Ref(worker.Workspace, "other-ws"),
+		worker.Ref(worker.Volume, "other-vol"),
+		worker.Ref(worker.Volume, "own-vol"),
+	}
+	for _, o := range orphans {
+		a.strays[ref{o.Kind, o.Id}] = time.Now().Add(-2 * orphanGrace)
+	}
+	if err := a.prune(t.Context(), orphans); err != nil {
+		t.Fatalf("prune failed on foreign object: %v", err)
+	}
+	if !slices.Equal(cluster.removed, []string{"volume/own-vol"}) {
+		t.Fatalf("removed = %v, want only [volume/own-vol]", cluster.removed)
+	}
+}
+
 func TestDrainingReleasesManualMaintenanceButPreservesSafetyHold(t *testing.T) {
 	cluster := &remembering{}
 	a := New(Options{Cluster: cluster, Log: slog.Default()})
@@ -510,7 +544,114 @@ func TestStandbyBecomingLeaderRecallsUpgradeFromAndRetriesCASConflict(t *testing
 	if shared.kept.FailedImage != "ghcr.io/x/agent:v2" || shared.kept.UpgradeFrom != "" {
 		t.Fatalf("kept memory = %+v, want FailedImage=v2 and empty UpgradeFrom", shared.kept)
 	}
-	if shared.rememberCalls != 3 {
-		t.Fatalf("Remember calls = %d, want 3 (2 CAS conflicts + 1 success)", shared.rememberCalls)
+	if shared.rememberCalls != 4 {
+		t.Fatalf("Remember calls = %d, want 4 (2 CAS conflicts + 1 persist FailedImage before RollOut + 1 clear UpgradeFrom)", shared.rememberCalls)
 	}
+}
+
+type orderCheckCluster struct {
+	rolling
+	events         []string
+	failAfterRoll  bool
+	rollOutErr     error
+	seenFailedWhen string
+}
+
+func (o *orderCheckCluster) Remember(ctx context.Context, m worker.Memory) error {
+	if o.failAfterRoll && len(o.rolled) > 0 {
+		o.events = append(o.events, "remember-post-rollout-crash")
+		return errors.New("simulated crash before clearing UpgradeFrom")
+	}
+	o.events = append(o.events, "remember:failed="+m.FailedImage+",from="+m.UpgradeFrom)
+	return o.rolling.Remember(ctx, m)
+}
+
+func (o *orderCheckCluster) RollOut(ctx context.Context, image string) error {
+	o.seenFailedWhen = o.kept.FailedImage
+	o.events = append(o.events, "rollout:"+image)
+	if o.rollOutErr != nil {
+		return o.rollOutErr
+	}
+	return o.rolling.RollOut(ctx, image)
+}
+
+func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *testing.T) {
+	t.Run("crash after RollOut before clearing UpgradeFrom never retries bad image", func(t *testing.T) {
+		cluster := &orderCheckCluster{
+			rolling: rolling{
+				remembering: remembering{kept: worker.Memory{
+					Installation: "i1", Worker: "w1", Epoch: 5, UpgradeFrom: "ghcr.io/x/agent:v1",
+				}},
+				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+			},
+			failAfterRoll: true,
+		}
+		leader1 := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		leader1.leading.Store(true)
+		leader1.release = "v2"
+		leader1.settings.Agent.AutoUpgrade = true
+
+		// Leader 1 persists FailedImage, triggers RollOut(v1), then crashes before clearing UpgradeFrom.
+		if err := leader1.upgrade(t.Context()); err == nil {
+			t.Fatal("expected simulated post-RollOut crash error")
+		}
+		if cluster.seenFailedWhen != "ghcr.io/x/agent:v2" {
+			t.Fatalf("FailedImage at RollOut time = %q, want ghcr.io/x/agent:v2 (must persist BEFORE RollOut)", cluster.seenFailedWhen)
+		}
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
+			t.Fatalf("after crash: kept=%+v", cluster.kept)
+		}
+
+		// Deployment finishes rolling back to v1; Leader 2 takes over.
+		cluster.failAfterRoll = false
+		cluster.rollout = worker.Rollout{Image: "ghcr.io/x/agent:v1", Done: true}
+		leader2 := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		leader2.leading.Store(true)
+		leader2.release = "v2"
+		leader2.settings.Agent.AutoUpgrade = true
+
+		if err := leader2.upgrade(t.Context()); err != nil {
+			t.Fatalf("leader 2 cleanup failed: %v", err)
+		}
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+			t.Fatalf("after leader 2 cleanup: kept=%+v", cluster.kept)
+		}
+		// Subsequent upgrade tick must NOT re-attempt broken v2.
+		if err := leader2.upgrade(t.Context()); err != nil {
+			t.Fatalf("subsequent upgrade tick failed: %v", err)
+		}
+		if !slices.Equal(cluster.rolled, []string{"ghcr.io/x/agent:v1"}) {
+			t.Fatalf("leader 2 retried failed image: rolled=%v", cluster.rolled)
+		}
+	})
+
+	t.Run("transient RollOut error keeps UpgradeFrom and retries rollback without losing FailedImage", func(t *testing.T) {
+		cluster := &orderCheckCluster{
+			rolling: rolling{
+				remembering: remembering{kept: worker.Memory{
+					Installation: "i1", Worker: "w1", Epoch: 5, UpgradeFrom: "ghcr.io/x/agent:v1",
+				}},
+				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+			},
+			rollOutErr: errors.New("apiserver timeout"),
+		}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		a.leading.Store(true)
+		a.release = "v2"
+		a.settings.Agent.AutoUpgrade = true
+
+		if err := a.upgrade(t.Context()); err == nil {
+			t.Fatal("expected RollOut error")
+		}
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
+			t.Fatalf("after failed RollOut: kept=%+v", cluster.kept)
+		}
+		cluster.rollOutErr = nil
+		if err := a.upgrade(t.Context()); err != nil {
+			t.Fatalf("retry rollback failed: %v", err)
+		}
+		if cluster.rollout.Image != "ghcr.io/x/agent:v1" || cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+			t.Fatalf("after retry rollback: rollout=%+v kept=%+v", cluster.rollout, cluster.kept)
+		}
+	})
 }

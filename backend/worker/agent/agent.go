@@ -861,6 +861,10 @@ func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
 		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 		seen, err := a.Cluster.Delete(removing, orphan)
 		cancel()
+		if errors.Is(err, worker.ErrForeignObject) {
+			a.Log.Warn("refusing to prune workspace owned by another worker", "id", orphan.Id, "error", err)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -877,6 +881,10 @@ func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
 		removing, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 		_, err := a.Cluster.Delete(removing, orphan)
 		cancel()
+		if errors.Is(err, worker.ErrForeignObject) {
+			a.Log.Warn("refusing to prune volume owned by another worker", "id", orphan.Id, "error", err)
+			continue
+		}
 		if err != nil {
 			return err
 		}
