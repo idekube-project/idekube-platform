@@ -41,7 +41,8 @@ type CourseTeamOption struct {
 }
 
 type DeepLinkOut struct {
-	Course string `json:"course"`
+	Course  string `json:"course"`
+	BaseURL string `json:"base_url" doc:"Origin URL of the registered LMS platform."`
 	// Who the LMS says is placing, and whether they connected an account.
 	Person     string             `json:"person"`
 	Connected  bool               `json:"connected" doc:"Whether the teacher connected an account of the platform; until then they can do nothing else."`
@@ -71,6 +72,7 @@ type ActivityWorkspaceIn struct {
 type Placed struct {
 	// Where to post jwt, as the form field JWT, to place the activity.
 	ReturnURL string `json:"return_url" doc:"Where to post jwt, as the form field JWT, to place the activity in the LMS."`
+	BaseURL   string `json:"base_url" doc:"Origin URL of the registered LMS platform."`
 	JWT       string `json:"jwt"`
 }
 
@@ -243,7 +245,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 				return nil, err
 			}
 			out := DeepLinkOut{
-				Course: l.Course, Person: cmpOr(l.Name, l.Email), Connected: actor != nil,
+				Course: l.Course, BaseURL: p.BaseURL, Person: cmpOr(l.Name, l.Email), Connected: actor != nil,
 				Files: p.APIClientID != "" && p.APIClientSecret != nil,
 				Teams: []CourseTeamOption{},
 			}
@@ -345,6 +347,10 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			retURL, ok := validReturnURL(p.BaseURL, session.ReturnURL)
+			if !ok {
+				return nil, apierr.Forbidden("lti_token", "the LMS deep-linking return URL does not match the registered LMS")
+			}
 			course, err := store.New(r.Tx).GetCourse(ctx, store.GetCourseParams{PlatformID: p.ID, ContextID: session.Context})
 			if err != nil {
 				return nil, err
@@ -376,7 +382,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: created.ID}, jobs.Options{}); err != nil {
+			if _, err := c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: created.ID}, jobs.Options{Key: snapshotJobKey(created.ID)}); err != nil {
 				return nil, err
 			}
 			_, launch, _ := c.endpoints()
@@ -399,7 +405,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			}
 			client := c.d.Bus.Client
 			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.launchedKey(in.ID)).Build()) })
-			return api.Reply(Placed{ReturnURL: session.ReturnURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, actor,
+			return api.Reply(Placed{ReturnURL: retURL, BaseURL: p.BaseURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, actor,
 				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "course": course.Title, "team": in.Body.TeamID})
 		})
 
@@ -528,7 +534,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if err := store.New(r.Tx).Resync(ctx, in.ID); err != nil {
 				return nil, err
 			}
-			_, err = c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: in.ID}, jobs.Options{Key: "canvas.snapshot:" + in.ID.String()})
+			_, err = c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: in.ID}, jobs.Options{Key: snapshotJobKey(in.ID)})
 			return api.Reply(out), err
 		})
 }
@@ -626,6 +632,10 @@ type snapshotOf struct {
 	Activity uuid.UUID `json:"activity"`
 }
 
+func snapshotJobKey(activityID uuid.UUID) string {
+	return "canvas.snapshot:" + activityID.String()
+}
+
 // snapshot takes an activity's course files into the object store, as the
 // teacher who placed it, and then forgets the previous ones.
 func (c *Canvas) snapshot(ctx context.Context, job *jobs.Job) error {
@@ -704,7 +714,8 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		_ = reader.CloseWithError(err)
 		return err
 	}
-	if err := q.Bundled(ctx, store.BundledParams{ID: a.ID, Bundle: name, BundleBytes: written.n}); err != nil {
+	n, err := q.Bundled(ctx, store.BundledParams{ID: a.ID, Bundle: name, BundleBytes: written.n})
+	if err != nil || n == 0 {
 		if c.d.Objects.Available() {
 			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			_ = c.d.Objects.Delete(delCtx, name)

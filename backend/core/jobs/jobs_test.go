@@ -139,3 +139,67 @@ func TestPriorityOrderingAndBatchedPrune(t *testing.T) {
 		t.Fatalf("remaining jobs = %d, want 0", remaining)
 	}
 }
+
+func TestRunWhenInactivePreservesCleanupAndGCJobs(t *testing.T) {
+	pool := openIsolatedSchema(t)
+	st := settings.NewStore(pool, "")
+	if err := st.Register(jobs.Section); err != nil {
+		t.Fatal(err)
+	}
+	r := jobs.New(pool, st, apierr.NewErrors(), "test-worker")
+
+	var ranNormal, ranCleanup, ranGC int
+	r.Register(jobs.Kind{Name: "plug.work", Run: func(context.Context, *jobs.Job) error { ranNormal++; return nil }})
+	r.Register(jobs.Kind{Name: "plug.cleanup", RunWhenInactive: true, Run: func(context.Context, *jobs.Job) error { ranCleanup++; return nil }})
+	r.Register(jobs.Kind{Name: "plug.gc", Every: time.Hour, RunWhenInactive: true, Run: func(context.Context, *jobs.Job) error { ranGC++; return nil }})
+
+	active := true
+	r.Active = func(kind string) bool { return active }
+
+	var normalID, cleanupID int64
+	if err := db.In(t.Context(), pool, func(tx *db.Tx) error {
+		var err error
+		if normalID, err = r.Enqueue(t.Context(), tx, "plug.work", nil, jobs.Options{}); err != nil {
+			return err
+		}
+		cleanupID, err = r.Enqueue(t.Context(), tx, "plug.cleanup", nil, jobs.Options{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate plugin being disabled right after enqueueing cleanup work.
+	active = false
+	if err := r.Schedule(t.Context()); err != nil {
+		t.Fatalf("Schedule while inactive: %v", err)
+	}
+
+	var normalStatus, cleanupStatus string
+	if err := pool.QueryRow(t.Context(), "SELECT status FROM jobs WHERE id = $1", normalID).Scan(&normalStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), "SELECT status FROM jobs WHERE id = $1", cleanupID).Scan(&cleanupStatus); err != nil {
+		t.Fatal(err)
+	}
+	if normalStatus != "failed" {
+		t.Fatalf("normal plugin job status after disable = %q, want failed", normalStatus)
+	}
+	if cleanupStatus != "queued" {
+		t.Fatalf("RunWhenInactive cleanup job status after disable = %q, want queued", cleanupStatus)
+	}
+
+	// Both the queued cleanup job and the scheduled GC job must claim and succeed while inactive.
+	n, err := r.RunOnce(t.Context())
+	if err != nil {
+		t.Fatalf("RunOnce while inactive: %v", err)
+	}
+	if n != 2 || ranNormal != 0 || ranCleanup != 1 || ranGC != 1 {
+		t.Fatalf("runs while inactive: claimed=%d normal=%d cleanup=%d gc=%d, want 2/0/1/1", n, ranNormal, ranCleanup, ranGC)
+	}
+	if err := pool.QueryRow(t.Context(), "SELECT status FROM jobs WHERE id = $1", cleanupID).Scan(&cleanupStatus); err != nil {
+		t.Fatal(err)
+	}
+	if cleanupStatus != "succeeded" {
+		t.Fatalf("cleanup job final status = %q, want succeeded", cleanupStatus)
+	}
+}

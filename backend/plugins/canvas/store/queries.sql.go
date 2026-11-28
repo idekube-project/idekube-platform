@@ -154,7 +154,7 @@ func (q *Queries) BundleFailed(ctx context.Context, arg BundleFailedParams) erro
 	return err
 }
 
-const bundled = `-- name: Bundled :exec
+const bundled = `-- name: Bundled :execrows
 UPDATE canvas_activities SET bundle = $2, bundle_bytes = $3, state = 'ready', status_message = '', synced_at = now()
 WHERE id = $1
 `
@@ -165,9 +165,12 @@ type BundledParams struct {
 	BundleBytes int64
 }
 
-func (q *Queries) Bundled(ctx context.Context, arg BundledParams) error {
-	_, err := q.db.Exec(ctx, bundled, arg.ID, arg.Bundle, arg.BundleBytes)
-	return err
+func (q *Queries) Bundled(ctx context.Context, arg BundledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bundled, arg.ID, arg.Bundle, arg.BundleBytes)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const connect = `-- name: Connect :one
@@ -521,6 +524,22 @@ func (q *Queries) GetCourse(ctx context.Context, arg GetCourseParams) (GetCourse
 	return i, err
 }
 
+const getKeyForReseal = `-- name: GetKeyForReseal :one
+SELECT kid, private_key FROM canvas_keys WHERE kid = $1
+`
+
+type GetKeyForResealRow struct {
+	Kid        string
+	PrivateKey []byte
+}
+
+func (q *Queries) GetKeyForReseal(ctx context.Context, kid string) (GetKeyForResealRow, error) {
+	row := q.db.QueryRow(ctx, getKeyForReseal, kid)
+	var i GetKeyForResealRow
+	err := row.Scan(&i.Kid, &i.PrivateKey)
+	return i, err
+}
+
 const getPlatform = `-- name: GetPlatform :one
 SELECT id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at FROM canvas_platforms WHERE id = $1
 `
@@ -544,6 +563,22 @@ func (q *Queries) GetPlatform(ctx context.Context, id uuid.UUID) (CanvasPlatform
 	return i, err
 }
 
+const getPlatformForReseal = `-- name: GetPlatformForReseal :one
+SELECT id, api_client_secret FROM canvas_platforms WHERE id = $1
+`
+
+type GetPlatformForResealRow struct {
+	ID              uuid.UUID
+	APIClientSecret []byte
+}
+
+func (q *Queries) GetPlatformForReseal(ctx context.Context, id uuid.UUID) (GetPlatformForResealRow, error) {
+	row := q.db.QueryRow(ctx, getPlatformForReseal, id)
+	var i GetPlatformForResealRow
+	err := row.Scan(&i.ID, &i.APIClientSecret)
+	return i, err
+}
+
 const getToken = `-- name: GetToken :one
 SELECT user_id, platform_id, access_token, refresh_token, expires_at FROM canvas_tokens WHERE user_id = $1 AND platform_id = $2
 `
@@ -562,6 +597,34 @@ func (q *Queries) GetToken(ctx context.Context, arg GetTokenParams) (CanvasToken
 		&i.AccessToken,
 		&i.RefreshToken,
 		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const getTokenForReseal = `-- name: GetTokenForReseal :one
+SELECT user_id, platform_id, access_token, refresh_token FROM canvas_tokens WHERE user_id = $1 AND platform_id = $2
+`
+
+type GetTokenForResealParams struct {
+	UserID     uuid.UUID
+	PlatformID uuid.UUID
+}
+
+type GetTokenForResealRow struct {
+	UserID       uuid.UUID
+	PlatformID   uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+}
+
+func (q *Queries) GetTokenForReseal(ctx context.Context, arg GetTokenForResealParams) (GetTokenForResealRow, error) {
+	row := q.db.QueryRow(ctx, getTokenForReseal, arg.UserID, arg.PlatformID)
+	var i GetTokenForResealRow
+	err := row.Scan(
+		&i.UserID,
+		&i.PlatformID,
+		&i.AccessToken,
+		&i.RefreshToken,
 	)
 	return i, err
 }
@@ -1016,18 +1079,23 @@ func (q *Queries) UpdateCourse(ctx context.Context, arg UpdateCourseParams) erro
 	return err
 }
 
-const updateKeyPrivateKey = `-- name: UpdateKeyPrivateKey :exec
-UPDATE canvas_keys SET private_key = $2 WHERE kid = $1
+const updateKeyPrivateKey = `-- name: UpdateKeyPrivateKey :execrows
+UPDATE canvas_keys SET private_key = $1
+WHERE kid = $2 AND private_key = $3
 `
 
 type UpdateKeyPrivateKeyParams struct {
-	Kid        string
-	PrivateKey []byte
+	PrivateKey    []byte
+	Kid           string
+	OldPrivateKey []byte
 }
 
-func (q *Queries) UpdateKeyPrivateKey(ctx context.Context, arg UpdateKeyPrivateKeyParams) error {
-	_, err := q.db.Exec(ctx, updateKeyPrivateKey, arg.Kid, arg.PrivateKey)
-	return err
+func (q *Queries) UpdateKeyPrivateKey(ctx context.Context, arg UpdateKeyPrivateKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateKeyPrivateKey, arg.PrivateKey, arg.Kid, arg.OldPrivateKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updatePlatform = `-- name: UpdatePlatform :one
@@ -1067,39 +1135,54 @@ func (q *Queries) UpdatePlatform(ctx context.Context, arg UpdatePlatformParams) 
 	return i, err
 }
 
-const updatePlatformSecret = `-- name: UpdatePlatformSecret :exec
-UPDATE canvas_platforms SET api_client_secret = $2 WHERE id = $1
+const updatePlatformSecret = `-- name: UpdatePlatformSecret :execrows
+UPDATE canvas_platforms SET api_client_secret = $1
+WHERE id = $2 AND api_client_secret IS NOT DISTINCT FROM $3
 `
 
 type UpdatePlatformSecretParams struct {
-	ID              uuid.UUID
-	APIClientSecret []byte
+	APIClientSecret    []byte
+	ID                 uuid.UUID
+	OldApiClientSecret []byte
 }
 
-func (q *Queries) UpdatePlatformSecret(ctx context.Context, arg UpdatePlatformSecretParams) error {
-	_, err := q.db.Exec(ctx, updatePlatformSecret, arg.ID, arg.APIClientSecret)
-	return err
+func (q *Queries) UpdatePlatformSecret(ctx context.Context, arg UpdatePlatformSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePlatformSecret, arg.APIClientSecret, arg.ID, arg.OldApiClientSecret)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateTokenSealed = `-- name: UpdateTokenSealed :exec
-UPDATE canvas_tokens SET access_token = $3, refresh_token = $4 WHERE user_id = $1 AND platform_id = $2
+const updateTokenSealed = `-- name: UpdateTokenSealed :execrows
+UPDATE canvas_tokens SET access_token = $1, refresh_token = $2
+WHERE user_id = $3 AND platform_id = $4
+  AND access_token = $5
+  AND refresh_token IS NOT DISTINCT FROM $6
 `
 
 type UpdateTokenSealedParams struct {
-	UserID       uuid.UUID
-	PlatformID   uuid.UUID
-	AccessToken  []byte
-	RefreshToken []byte
+	AccessToken     []byte
+	RefreshToken    []byte
+	UserID          uuid.UUID
+	PlatformID      uuid.UUID
+	OldAccessToken  []byte
+	OldRefreshToken []byte
 }
 
-func (q *Queries) UpdateTokenSealed(ctx context.Context, arg UpdateTokenSealedParams) error {
-	_, err := q.db.Exec(ctx, updateTokenSealed,
-		arg.UserID,
-		arg.PlatformID,
+func (q *Queries) UpdateTokenSealed(ctx context.Context, arg UpdateTokenSealedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTokenSealed,
 		arg.AccessToken,
 		arg.RefreshToken,
+		arg.UserID,
+		arg.PlatformID,
+		arg.OldAccessToken,
+		arg.OldRefreshToken,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const workspaceOf = `-- name: WorkspaceOf :one

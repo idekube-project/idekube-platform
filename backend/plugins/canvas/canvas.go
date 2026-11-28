@@ -16,6 +16,7 @@ import (
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
+	"fmt"
 	"math/big"
 	"net/http"
 	"sync"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -94,12 +96,14 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 		Stop:   func(context.Context) { stop() },
 		Jobs: []jobs.Kind{
 			{Name: "canvas.snapshot", Run: c.snapshot, Timeout: 30 * time.Minute},
-			{Name: "canvas.cleanup_platform", Priority: jobs.PriorityLow, Run: c.cleanupPlatform},
-			{Name: "canvas.gc", Every: 6 * time.Hour, Priority: jobs.PriorityLow, Run: c.gcBundles},
+			{Name: "canvas.cleanup_platform", Priority: jobs.PriorityLow, RunWhenInactive: true, Run: c.cleanupPlatform},
+			{Name: "canvas.gc", Every: 6 * time.Hour, Priority: jobs.PriorityLow, RunWhenInactive: true, Run: c.gcBundles},
 		},
 		Reseal: c.reseal,
 	}
 }
+
+const maxResealAttempts = 8
 
 func (c *Canvas) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
@@ -109,62 +113,145 @@ func (c *Canvas) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 		return 0, err
 	}
 	for _, k := range keys {
-		sealed, changed, err := c.d.Signer.Reseal(k.PrivateKey)
+		updated, err := c.resealKey(ctx, q, k.Kid, k.PrivateKey)
 		if err != nil {
 			return count, err
 		}
-		if !changed {
-			continue
+		if updated {
+			count++
 		}
-		if err := q.UpdateKeyPrivateKey(ctx, store.UpdateKeyPrivateKeyParams{Kid: k.Kid, PrivateKey: sealed}); err != nil {
-			return count, err
-		}
-		count++
 	}
 	platforms, err := q.ListPlatformsForReseal(ctx)
 	if err != nil {
 		return count, err
 	}
 	for _, p := range platforms {
-		sealed, changed, err := c.d.Signer.Reseal(p.APIClientSecret)
+		updated, err := c.resealPlatform(ctx, q, p.ID, p.APIClientSecret)
 		if err != nil {
 			return count, err
 		}
-		if !changed {
-			continue
+		if updated {
+			count++
 		}
-		if err := q.UpdatePlatformSecret(ctx, store.UpdatePlatformSecretParams{ID: p.ID, APIClientSecret: sealed}); err != nil {
-			return count, err
-		}
-		count++
 	}
 	tokens, err := q.ListTokensForReseal(ctx)
 	if err != nil {
 		return count, err
 	}
 	for _, tok := range tokens {
-		access, changedA, err := c.d.Signer.Reseal(tok.AccessToken)
+		updated, err := c.resealToken(ctx, q, tok.UserID, tok.PlatformID, tok.AccessToken, tok.RefreshToken)
 		if err != nil {
 			return count, err
 		}
-		refresh := tok.RefreshToken
+		if updated {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (c *Canvas) resealKey(ctx context.Context, q *store.Queries, kid string, current []byte) (bool, error) {
+	for range maxResealAttempts {
+		sealed, changed, err := c.d.Signer.Reseal(current)
+		if err != nil || !changed {
+			return false, err
+		}
+		n, err := q.UpdateKeyPrivateKey(ctx, store.UpdateKeyPrivateKeyParams{
+			Kid: kid, PrivateKey: sealed, OldPrivateKey: current,
+		})
+		if err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+		fresh, err := q.GetKeyForReseal(ctx, kid)
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !c.d.Signer.Stale(fresh.PrivateKey) {
+			return false, nil
+		}
+		current = fresh.PrivateKey
+	}
+	return false, fmt.Errorf("reseal contention on canvas key %s", kid)
+}
+
+func (c *Canvas) resealPlatform(ctx context.Context, q *store.Queries, platformID uuid.UUID, current []byte) (bool, error) {
+	for range maxResealAttempts {
+		sealed, changed, err := c.d.Signer.Reseal(current)
+		if err != nil || !changed {
+			return false, err
+		}
+		n, err := q.UpdatePlatformSecret(ctx, store.UpdatePlatformSecretParams{
+			ID: platformID, APIClientSecret: sealed, OldApiClientSecret: current,
+		})
+		if err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+		fresh, err := q.GetPlatformForReseal(ctx, platformID)
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !c.d.Signer.Stale(fresh.APIClientSecret) {
+			return false, nil
+		}
+		current = fresh.APIClientSecret
+	}
+	return false, fmt.Errorf("reseal contention on canvas platform %s", platformID)
+}
+
+func (c *Canvas) resealToken(ctx context.Context, q *store.Queries, userID, platformID uuid.UUID, access, refresh []byte) (bool, error) {
+	for range maxResealAttempts {
+		newAccess, changedA, err := c.d.Signer.Reseal(access)
+		if err != nil {
+			return false, err
+		}
+		newRefresh := refresh
 		changedR := false
-		if len(tok.RefreshToken) > 0 {
-			if refresh, changedR, err = c.d.Signer.Reseal(tok.RefreshToken); err != nil {
-				return count, err
+		if len(refresh) > 0 {
+			if newRefresh, changedR, err = c.d.Signer.Reseal(refresh); err != nil {
+				return false, err
 			}
 		}
 		if !changedA && !changedR {
-			continue
+			return false, nil
 		}
-		if err := q.UpdateTokenSealed(ctx, store.UpdateTokenSealedParams{
-			UserID: tok.UserID, PlatformID: tok.PlatformID, AccessToken: access, RefreshToken: refresh,
-		}); err != nil {
-			return count, err
+		n, err := q.UpdateTokenSealed(ctx, store.UpdateTokenSealedParams{
+			UserID: userID, PlatformID: platformID,
+			AccessToken: newAccess, RefreshToken: newRefresh,
+			OldAccessToken: access, OldRefreshToken: refresh,
+		})
+		if err != nil {
+			return false, err
 		}
-		count++
+		if n > 0 {
+			return true, nil
+		}
+		fresh, err := q.GetTokenForReseal(ctx, store.GetTokenForResealParams{
+			UserID: userID, PlatformID: platformID,
+		})
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !c.d.Signer.Stale(fresh.AccessToken) && !c.d.Signer.Stale(fresh.RefreshToken) {
+			return false, nil
+		}
+		access, refresh = fresh.AccessToken, fresh.RefreshToken
 	}
-	return count, nil
+	return false, fmt.Errorf("reseal contention on canvas token %s/%s", userID, platformID)
 }
 
 // setup makes the key the platform signs with, the first time.

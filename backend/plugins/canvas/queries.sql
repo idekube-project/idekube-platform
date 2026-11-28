@@ -7,20 +7,34 @@ SELECT * FROM canvas_keys ORDER BY created_at;
 -- name: AddKey :exec
 INSERT INTO canvas_keys (kid, private_key) VALUES ($1, $2);
 
--- name: UpdateKeyPrivateKey :exec
-UPDATE canvas_keys SET private_key = $2 WHERE kid = $1;
+-- name: GetKeyForReseal :one
+SELECT kid, private_key FROM canvas_keys WHERE kid = $1;
+
+-- name: UpdateKeyPrivateKey :execrows
+UPDATE canvas_keys SET private_key = @private_key
+WHERE kid = @kid AND private_key = @old_private_key;
 
 -- name: ListPlatformsForReseal :many
 SELECT id, api_client_secret FROM canvas_platforms WHERE api_client_secret IS NOT NULL ORDER BY id;
 
--- name: UpdatePlatformSecret :exec
-UPDATE canvas_platforms SET api_client_secret = $2 WHERE id = $1;
+-- name: GetPlatformForReseal :one
+SELECT id, api_client_secret FROM canvas_platforms WHERE id = $1;
+
+-- name: UpdatePlatformSecret :execrows
+UPDATE canvas_platforms SET api_client_secret = @api_client_secret
+WHERE id = @id AND api_client_secret IS NOT DISTINCT FROM @old_api_client_secret;
 
 -- name: ListTokensForReseal :many
 SELECT user_id, platform_id, access_token, refresh_token FROM canvas_tokens ORDER BY user_id, platform_id;
 
--- name: UpdateTokenSealed :exec
-UPDATE canvas_tokens SET access_token = $3, refresh_token = $4 WHERE user_id = $1 AND platform_id = $2;
+-- name: GetTokenForReseal :one
+SELECT user_id, platform_id, access_token, refresh_token FROM canvas_tokens WHERE user_id = $1 AND platform_id = $2;
+
+-- name: UpdateTokenSealed :execrows
+UPDATE canvas_tokens SET access_token = @access_token, refresh_token = @refresh_token
+WHERE user_id = @user_id AND platform_id = @platform_id
+  AND access_token = @old_access_token
+  AND refresh_token IS NOT DISTINCT FROM @old_refresh_token;
 
 -- name: ListPlatformActivityIDs :many
 SELECT id FROM canvas_activities WHERE platform_id = $1;
@@ -123,7 +137,7 @@ RETURNING *;
 -- name: GetActivity :one
 SELECT * FROM canvas_activities WHERE id = $1;
 
--- name: Bundled :exec
+-- name: Bundled :execrows
 UPDATE canvas_activities SET bundle = $2, bundle_bytes = $3, state = 'ready', status_message = '', synced_at = now()
 WHERE id = $1;
 

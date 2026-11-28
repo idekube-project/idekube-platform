@@ -76,6 +76,10 @@ type Kind struct {
 	Priority int
 	// People holding job:manage may enqueue it by hand with any payload.
 	Manual bool
+	// RunWhenInactive keeps jobs of this kind (and its schedule, if periodic)
+	// running even while the plugin that owns it is turned off, so cleanup and
+	// convergence work finishes instead of failing and orphaning external state.
+	RunWhenInactive bool
 }
 
 func (k Kind) Attempts() int {
@@ -191,11 +195,15 @@ func (r *Runner) Kinds() []Kind {
 	return kinds
 }
 
+func (r *Runner) runnable(name string, kind Kind) bool {
+	return kind.RunWhenInactive || r.Active(name)
+}
+
 // names lists the kinds that run now.
 func (r *Runner) names() []string {
 	var names []string
-	for name := range r.kinds {
-		if r.Active(name) {
+	for name, kind := range r.kinds {
+		if r.runnable(name, kind) {
 			names = append(names, name)
 		}
 	}
@@ -208,8 +216,8 @@ func (r *Runner) names() []string {
 // file, and whatever a replica that had not heard of it yet enqueued.
 func (r *Runner) prune(ctx context.Context) error {
 	var off []string
-	for name := range r.kinds {
-		if !r.Active(name) {
+	for name, kind := range r.kinds {
+		if !r.runnable(name, kind) {
 			off = append(off, name)
 		}
 	}
@@ -298,7 +306,7 @@ func (r *Runner) Schedule(ctx context.Context) error {
 	}
 	periodic := map[string]Kind{}
 	for name, kind := range r.kinds {
-		if kind.Every > 0 && r.Active(name) {
+		if kind.Every > 0 && r.runnable(name, kind) {
 			periodic[name] = kind
 		}
 	}

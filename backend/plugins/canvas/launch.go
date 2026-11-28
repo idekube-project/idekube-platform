@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,12 +21,17 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
 )
+
+const maxLaunchBodyBytes = 128 << 10
+
+var launchReadDeadline = 15 * time.Second
 
 const (
 	// A launch has this long between its login and its id token.
@@ -97,11 +103,61 @@ func fail(w http.ResponseWriter, r *http.Request, status int, err error) {
 	_ = failure.Execute(w, message)
 }
 
+// parseLaunchForm bounds read time and body size on unauthenticated LTI form endpoints.
+func parseLaunchForm(w http.ResponseWriter, r *http.Request) error {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(launchReadDeadline))
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxLaunchBodyBytes)
+	}
+	err := r.ParseForm()
+	if err == nil {
+		return nil
+	}
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		fail(w, r, http.StatusRequestEntityTooLarge, apierr.New(http.StatusRequestEntityTooLarge, "request_entity_too_large", "the launch request is too large"))
+		return err
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		fail(w, r, http.StatusRequestTimeout, apierr.New(http.StatusRequestTimeout, "timeout", "the launch request timed out"))
+		return err
+	}
+	fail(w, r, http.StatusBadRequest, apierr.Invalid("invalid launch form"))
+	return err
+}
+
+// validReturnURL verifies that rawReturn is an http(s) URL without credentials
+// or control characters sharing the exact origin of the registered LMS baseURL.
+func validReturnURL(baseRaw, rawReturn string) (string, bool) {
+	trimmed := strings.TrimSpace(rawReturn)
+	if trimmed == "" {
+		return "", false
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	base, err := url.Parse(strings.TrimSpace(baseRaw))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" {
+		return "", false
+	}
+	cand, err := url.Parse(trimmed)
+	if err != nil || cand.Opaque != "" || (cand.Scheme != "http" && cand.Scheme != "https") || cand.Hostname() == "" || cand.User != nil {
+		return "", false
+	}
+	if !outbound.SameOrigin(base, cand) {
+		return "", false
+	}
+	return cand.String(), true
+}
+
 // login answers the LMS's third-party initiated login: it sends the browser
 // to the LMS to authenticate, bound to it by a cookie that its frame keeps.
 func (c *Canvas) login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Del("X-Frame-Options")
-	_ = r.ParseForm()
+	if err := parseLaunchForm(w, r); err != nil {
+		return
+	}
 	in := r.Form
 	rows, err := store.New(c.d.Pool).PlatformOf(r.Context(), store.PlatformOfParams{Issuer: in.Get("iss"), ClientID: in.Get("client_id")})
 	if err != nil || len(rows) != 1 {
@@ -161,7 +217,9 @@ type claims struct {
 // one to a tab of its own, where they sign in to the platform.
 func (c *Canvas) launch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Del("X-Frame-Options")
-	_ = r.ParseForm()
+	if err := parseLaunchForm(w, r); err != nil {
+		return
+	}
 	state := r.PostForm.Get("state")
 	cookie, err := r.Cookie(stateCookie)
 	if err != nil || state == "" || cookie.Value != state {
@@ -229,7 +287,11 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if !l.Teaches {
 			return "", apierr.Forbidden("forbidden", "only instructors place activities")
 		}
-		l.ReturnURL, l.Data = said.DeepLinking.ReturnURL, said.DeepLinking.Data
+		retURL, ok := validReturnURL(p.BaseURL, said.DeepLinking.ReturnURL)
+		if !ok {
+			return "", apierr.Forbidden("lti_token", "the LMS deep-linking return URL does not match the registered LMS")
+		}
+		l.ReturnURL, l.Data = retURL, said.DeepLinking.Data
 	case "LtiResourceLinkRequest":
 		activity, _ := said.Custom["activity"].(string)
 		id, err := uuid.Parse(activity)

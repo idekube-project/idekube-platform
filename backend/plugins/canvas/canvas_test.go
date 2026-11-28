@@ -782,7 +782,7 @@ object_storage:
 		t.Fatalf("create activity: %v", err)
 	}
 	const oldBundle = "canvas/activities/old-bundle.tar.gz"
-	if err := store.New(infra.pool).Bundled(t.Context(), store.BundledParams{
+	if _, err := store.New(infra.pool).Bundled(t.Context(), store.BundledParams{
 		ID: activity.ID, Bundle: oldBundle, BundleBytes: 10,
 	}); err != nil {
 		t.Fatalf("seed previous bundle: %v", err)
