@@ -523,7 +523,7 @@ func TestGitCredentialHelperMatchesScopedReposOverUnixSocket(t *testing.T) {
 		{"host-only denied", "protocol=https\nhost=github.com\n\n", nil, "", ""},
 		{"unattached repo on same host denied", "protocol=https\nhost=github.com\npath=alice/other.git\n\n", nil, "", ""},
 		{"clone_only denied at runtime", "protocol=https\nhost=github.com\npath=alice/starter.git\n\n", nil, "", ""},
-		{"clone_only allowed during matching step", "protocol=https\nhost=github.com\npath=alice/starter.git\n\n", []string{"IDEKUBE_GIT_CLONE_STEP=git-starter"}, "alice", "once_tok"},
+		{"clone_only denied even with spoofed step env", "protocol=https\nhost=github.com\npath=alice/starter.git\n\n", []string{"IDEKUBE_GIT_CLONE_STEP=git-starter"}, "", ""},
 		{"unknown host", "protocol=https\nhost=unknown.example.net\npath=a/b.git\n\n", nil, "", ""},
 	}
 	for _, tc := range cases {
@@ -704,6 +704,31 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.cloneRunner().closeAndWait)
+
+	// provision.sh must NOT contain clone_only steps or clone-step headers.
+	provRaw, err := os.ReadFile(filepath.Join(runDir, "provision.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(provRaw), "git-starter") || strings.Contains(string(provRaw), "clone_only") || strings.Contains(string(provRaw), "IDEKUBE_GIT_CLONE_STEP") {
+		t.Fatalf("provision.sh leaked clone_only step: %s", provRaw)
+	}
+	if stepsRaw, err := os.ReadFile(filepath.Join(runDir, "sidecar-steps")); err != nil || strings.TrimSpace(string(stepsRaw)) != "git-starter" {
+		t.Fatalf("sidecar-steps = (%q, %v), want git-starter", stepsRaw, err)
+	}
+
+	// Wait for sidecar's own in-process clone_only clone to finish.
+	if err := s.cloneRunner().wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if exitRaw, err := os.ReadFile(filepath.Join(stateDir, "git-starter.exit")); err != nil || strings.TrimSpace(string(exitRaw)) != "0" {
+		logRaw, _ := os.ReadFile(filepath.Join(stateDir, "git-starter.log"))
+		t.Fatalf("sidecar clone_only exit = (%q, %v), log = %q", exitRaw, err, logRaw)
+	}
+	if logRaw, _ := os.ReadFile(filepath.Join(stateDir, "git-starter.log")); strings.Contains(string(logRaw), "tok-v1") {
+		t.Fatalf("clone_only log leaked token: %s", logRaw)
+	}
 
 	wsEnv := []string{
 		"HOME=" + homeDir,
@@ -741,6 +766,11 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	}
 	if count := strings.TrimSpace(runGit(starterTarget, wsEnv, "rev-list", "--count", "HEAD")); count != "1" {
 		t.Fatalf("shallow clone_only repo commit count = %q, want 1", count)
+	}
+	// Sidecar-cloned repo passes git fsck and has a clean index.
+	runGit(starterTarget, wsEnv, "fsck", "--full")
+	if st := strings.TrimSpace(runGit(starterTarget, wsEnv, "status", "--porcelain")); st != "" {
+		t.Fatalf("clone_only git status not clean: %q", st)
 	}
 	// ro repo has push URL disabled ("no_push").
 	if pushURL := strings.TrimSpace(runGit(roTarget, wsEnv, "remote", "get-url", "--push", "origin")); pushURL != "no_push" {
@@ -818,13 +848,14 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 		t.Fatalf("expected server to authenticate both tok-v1 and tok-v2, sawV1=%v sawV2=%v", sawV1, sawV2)
 	}
 
-	// Verify provision.sh also calls /clone-done when skipping a pre-existing clone_only dir
-	// (even if the sidecar had no Mounts configured to pre-stat the directory).
+	// Verify a sidecar with no mounted volumes fails closed for clone_only
+	// without ever exposing credentials over git.sock or in provision.sh.
 	noMountDir, noMountTasks := t.TempDir(), t.TempDir()
 	if err := os.MkdirAll(filepath.Join(noMountDir, "ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	noMountSidecar := New(Options{Dir: noMountDir, TasksDir: noMountTasks, Log: slog.New(slog.DiscardHandler)})
+	t.Cleanup(noMountSidecar.cloneRunner().closeAndWait)
 	nmSrv, _, nmSock, err := noMountSidecar.startGitIPC(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -843,21 +874,17 @@ func TestProvisionMountPathsModesAndGitPushWithUDSCredentials(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	skipCmd := exec.CommandContext(t.Context(), "/bin/bash", filepath.Join(noMountDir, "provision.sh"))
-	skipCmd.Dir = homeDir
-	skipCmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + homeDir,
-		"IDEKUBE_TASKS_DIR=" + noMountTasks,
-		"IDEKUBE_GIT_SOCK=" + nmSock,
+	if err := noMountSidecar.cloneRunner().wait(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if out, err := skipCmd.CombinedOutput(); err != nil {
-		t.Fatalf("provision.sh skip-existing failed: %v: %s", err, out)
+	if raw, err := os.ReadFile(filepath.Join(noMountTasks, "git-starter.exit")); err != nil || strings.TrimSpace(string(raw)) != "1" {
+		t.Fatalf("no-mount clone_only exit = (%q, %v), want 1 (fail closed)", raw, err)
 	}
-	// Even after deleting .exit, the credential must remain purged.
-	_ = os.Remove(filepath.Join(noMountTasks, "git-starter.exit"))
-	if _, ok := noMountSidecar.gitStore().lookup("http", host, "starter", "git-starter"); ok {
-		t.Fatal("provision.sh failed to purge clone_only credential when skipping an existing directory")
+	if _, ok := noMountSidecar.gitStore().lookup("http", host, "starter"); ok {
+		t.Fatal("no-mount sidecar leaked clone_only credential into gitStore")
+	}
+	if prov, _ := os.ReadFile(filepath.Join(noMountDir, "provision.sh")); len(prov) != 0 {
+		t.Fatalf("provision.sh for clone_only-only config should be empty, got %q", prov)
 	}
 }
 

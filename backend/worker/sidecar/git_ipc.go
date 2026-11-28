@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,9 +25,6 @@ const (
 	nobodyUID uint32 = 65534
 	// Maximum size of a single git-credential stdin request.
 	maxCredentialQuery = 16 << 10
-	// Non-secret marker file inside s.Dir (read-only to the workspace, survives
-	// sidecar restarts) recording clone_only step IDs already purged.
-	cloneDoneFile = "clone-done"
 )
 
 type gitCredKey struct {
@@ -47,76 +43,23 @@ type gitCredPair struct {
 	password string
 }
 
-type cloneOnlyCred struct {
-	key  gitCredKey
-	cred gitCredPair
-	dir  string
-}
-
-// gitCredStore keeps workspace Git credentials strictly in memory. Nothing is
-// ever written to disk.
+// gitCredStore keeps runtime workspace Git credentials strictly in memory.
+// Nothing is ever written to disk, and clone_only credentials are never stored
+// or served here (they are consumed exclusively inside the sidecar's own
+// cloneOnlyRunner).
 type gitCredStore struct {
-	mu             sync.RWMutex
-	dir            string
-	tasksDir       string
-	mounts         []Mount
-	runtime        map[gitCredKey]gitCredPair
-	cloneOnly      map[string]cloneOnlyCred
-	knownCloneOnly map[string]bool
-	purged         map[string]bool
+	mu      sync.RWMutex
+	runtime map[gitCredKey]gitCredPair
 	// Populated only during rolling upgrades when an older control plane sends
 	// legacy git_credentials without git_repo_credentials.
 	legacy map[gitHostKey]gitCredPair
 }
 
-func newGitCredStore(dir, tasksDir string, mounts []Mount) *gitCredStore {
-	g := &gitCredStore{
-		dir:            dir,
-		tasksDir:       tasksDir,
-		mounts:         slices.Clone(mounts),
-		runtime:        map[gitCredKey]gitCredPair{},
-		cloneOnly:      map[string]cloneOnlyCred{},
-		knownCloneOnly: map[string]bool{},
-		purged:         map[string]bool{},
-		legacy:         map[gitHostKey]gitCredPair{},
+func newGitCredStore() *gitCredStore {
+	return &gitCredStore{
+		runtime: map[gitCredKey]gitCredPair{},
+		legacy:  map[gitHostKey]gitCredPair{},
 	}
-	g.loadPurged()
-	return g
-}
-
-func (g *gitCredStore) loadPurged() {
-	if g.dir == "" {
-		return
-	}
-	raw, err := os.ReadFile(filepath.Join(g.dir, cloneDoneFile))
-	if err != nil {
-		return
-	}
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if sid := strings.TrimSpace(line); sid != "" {
-			g.purged[sid] = true
-		}
-	}
-}
-
-func (g *gitCredStore) persistPurgedLocked() {
-	if g.dir == "" {
-		return
-	}
-	if _, err := os.Stat(g.dir); err != nil {
-		return
-	}
-	keys := make([]string, 0, len(g.purged))
-	for k := range g.purged {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var b strings.Builder
-	for _, k := range keys {
-		b.WriteString(k)
-		b.WriteByte('\n')
-	}
-	_ = write(filepath.Join(g.dir, cloneDoneFile), b.String(), 0o644)
 }
 
 func normalizeGitHost(protocol, host string) (string, string, bool) {
@@ -154,125 +97,17 @@ func cleanCredValue(s string) bool {
 	return !strings.ContainsAny(s, "\r\n\x00")
 }
 
-func isStepDone(tasksDir, stepID string) bool {
-	if tasksDir == "" || stepID == "" {
-		return false
-	}
-	root, err := os.OpenRoot(tasksDir)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = root.Close() }()
-	code, ok, err := readExitInRoot(root, stepID)
-	return err == nil && ok && code == 0
-}
-
-func isHomeMount(m string) bool {
-	m = filepath.Clean(m)
-	return m == "/root" || (strings.HasPrefix(m, "/home/") && len(m) > len("/home/"))
-}
-
-// isTargetDirExisting checks whether a provisioning step's target directory
-// already exists on disk, covering both absolute mount paths and relative paths
-// under a mounted home directory, mapped through isolated sidecar disk roots.
-func isTargetDirExisting(dir string, mounts []Mount) bool {
-	if dir == "" {
-		return false
-	}
-	if filepath.IsAbs(dir) {
-		cleanAbs := filepath.Clean(dir)
-		var best Mount
-		for _, m := range mounts {
-			if cleanAbs != m.Path && !strings.HasPrefix(cleanAbs, m.Path+"/") {
-				continue
-			}
-			if len(m.Path) > len(best.Path) {
-				best = m
-			}
-		}
-		if best.Path != "" {
-			root, err := os.OpenRoot(best.Disk)
-			if err != nil {
-				return false
-			}
-			defer func() { _ = root.Close() }()
-			rel := strings.TrimPrefix(strings.TrimPrefix(cleanAbs, best.Path), "/")
-			if rel == "" {
-				rel = "."
-			}
-			_, err = root.Stat(rel)
-			return err == nil
-		}
-		if len(mounts) == 0 {
-			_, err := os.Stat(cleanAbs)
-			return err == nil
-		}
-		return false
-	}
-	clean := filepath.Clean(dir)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return false
-	}
-	var homeMounts []Mount
-	for _, m := range mounts {
-		if m.Path != "" && m.Disk != "" && isHomeMount(m.Path) {
-			homeMounts = append(homeMounts, m)
-		}
-	}
-	candidates := homeMounts
-	if len(candidates) == 0 && len(mounts) > 0 {
-		candidates = mounts[:1]
-	}
-	for _, base := range candidates {
-		if base.Disk == "" {
-			continue
-		}
-		root, err := os.OpenRoot(base.Disk)
-		if err != nil {
-			continue
-		}
-		_, err = root.Stat(clean)
-		_ = root.Close()
-		if err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
-	dirByStep := make(map[string]string, len(cfg.Provision))
-	for _, p := range cfg.Provision {
-		dirByStep[p.Id] = p.Dir
-	}
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	runtime := map[gitCredKey]gitCredPair{}
-	cloneOnly := map[string]cloneOnlyCred{}
-	knownCloneOnly := map[string]bool{}
 	legacy := map[gitHostKey]gitCredPair{}
-	purgedChanged := false
-
-	for _, c := range cfg.GitRepoCredentials {
-		if c.Mode == "clone_only" {
-			if sid := strings.TrimSpace(c.StepId); sid != "" {
-				knownCloneOnly[sid] = true
-			}
-		}
-	}
-	// Keep purged step IDs permanently purged across revision bumps; drop an
-	// entry only after the repository is removed from the workspace config.
-	for sid := range g.purged {
-		if !knownCloneOnly[sid] {
-			delete(g.purged, sid)
-			purgedChanged = true
-		}
-	}
 
 	if len(cfg.GitRepoCredentials) > 0 {
 		for _, c := range cfg.GitRepoCredentials {
+			// clone_only credentials stay strictly inside the sidecar's
+			// cloneOnlyRunner and are never exposed over git.sock.
+			if c.Mode == "clone_only" {
+				continue
+			}
 			if !cleanCredValue(c.Username) || !cleanCredValue(c.Password) {
 				continue
 			}
@@ -280,22 +115,7 @@ func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
 			if !ok {
 				continue
 			}
-			pair := gitCredPair{username: c.Username, password: c.Password}
-			if c.Mode == "clone_only" {
-				stepID := strings.TrimSpace(c.StepId)
-				if stepID == "" || g.purged[stepID] {
-					continue
-				}
-				dir := dirByStep[stepID]
-				if isStepDone(g.tasksDir, stepID) || isTargetDirExisting(dir, g.mounts) {
-					g.purged[stepID] = true
-					purgedChanged = true
-					continue
-				}
-				cloneOnly[stepID] = cloneOnlyCred{key: key, cred: pair, dir: dir}
-				continue
-			}
-			runtime[key] = pair
+			runtime[key] = gitCredPair{username: c.Username, password: c.Password}
 		}
 	} else if cfg.GitCredentials != "" {
 		for line := range strings.SplitSeq(cfg.GitCredentials, "\n") {
@@ -320,37 +140,14 @@ func (g *gitCredStore) update(cfg *workerv1.SidecarConfig) {
 		}
 	}
 
+	g.mu.Lock()
 	g.runtime = runtime
-	g.cloneOnly = cloneOnly
-	g.knownCloneOnly = knownCloneOnly
 	g.legacy = legacy
-	if purgedChanged {
-		g.persistPurgedLocked()
-	}
+	g.mu.Unlock()
 }
 
-func (g *gitCredStore) lookup(protocol, host, repoPath, stepID string) (gitCredPair, bool) {
+func (g *gitCredStore) lookup(protocol, host, repoPath string) (gitCredPair, bool) {
 	key, hasCoord := normalizeGitCoord(protocol, host, repoPath)
-
-	if stepID != "" && hasCoord {
-		g.mu.Lock()
-		entry, exists := g.cloneOnly[stepID]
-		if exists && entry.key == key {
-			if g.purged[stepID] || isStepDone(g.tasksDir, stepID) || isTargetDirExisting(entry.dir, g.mounts) {
-				delete(g.cloneOnly, stepID)
-				if !g.purged[stepID] {
-					g.purged[stepID] = true
-					g.persistPurgedLocked()
-				}
-				g.mu.Unlock()
-				return gitCredPair{}, false
-			}
-			cred := entry.cred
-			g.mu.Unlock()
-			return cred, true
-		}
-		g.mu.Unlock()
-	}
 
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -368,22 +165,6 @@ func (g *gitCredStore) lookup(protocol, host, repoPath, stepID string) (gitCredP
 		}
 	}
 	return gitCredPair{}, false
-}
-
-func (g *gitCredStore) purgeCloneStep(stepID string) {
-	if stepID == "" {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.knownCloneOnly[stepID] {
-		return
-	}
-	delete(g.cloneOnly, stepID)
-	if !g.purged[stepID] {
-		g.purged[stepID] = true
-		g.persistPurgedLocked()
-	}
 }
 
 type peerUIDKey struct{}
@@ -472,11 +253,7 @@ func (s *Sidecar) gitIPCHandler() http.Handler {
 			return
 		}
 		proto, host, repoPath := parseGitCredentialInput(r.Body)
-		stepID := strings.TrimSpace(r.Header.Get("X-IDEKube-Clone-Step"))
-		if stepID == "" {
-			stepID = strings.TrimSpace(r.URL.Query().Get("step"))
-		}
-		cred, ok := s.gitStore().lookup(proto, host, repoPath, stepID)
+		cred, ok := s.gitStore().lookup(proto, host, repoPath)
 		if !ok {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -484,24 +261,12 @@ func (s *Sidecar) gitIPCHandler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "username=%s\npassword=%s\n", cred.username, cred.password)
 	})
-	mux.HandleFunc("POST /clone-done", func(w http.ResponseWriter, r *http.Request) {
-		if !peerAllowed(r.Context()) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		stepID := strings.TrimSpace(r.Header.Get("X-IDEKube-Clone-Step"))
-		if stepID == "" {
-			stepID = strings.TrimSpace(r.URL.Query().Get("step"))
-		}
-		s.gitStore().purgeCloneStep(stepID)
-		w.WriteHeader(http.StatusNoContent)
-	})
 	return mux
 }
 
 func (s *Sidecar) gitStore() *gitCredStore {
 	if s.git == nil {
-		s.git = newGitCredStore(s.Dir, s.TasksDir, normalizeMounts(s.VolumeMounts, s.Mounts))
+		s.git = newGitCredStore()
 	}
 	return s.git
 }

@@ -189,13 +189,13 @@ func TestGitCredentialsLiveInMemoryOverUDSAndNeverTouchDisk(t *testing.T) {
 	if code, out := ask("protocol=https\nhost=git.example.org\n\n", ""); code != http.StatusNoContent || out != "" {
 		t.Fatalf("host-only query got %d %q, want 204 empty", code, out)
 	}
-	// clone_only repo receives NOTHING on normal runtime queries.
+	// clone_only repo receives NOTHING on normal runtime queries AND NOTHING
+	// even if a workspace process spoofs X-IDEKube-Clone-Step.
 	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", ""); code != http.StatusNoContent || out != "" {
 		t.Fatalf("clone_only runtime query got %d %q, want 204 empty", code, out)
 	}
-	// clone_only repo works during its provisioning step, then is purged immediately by /clone-done.
-	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", "git-once"); code != http.StatusOK || out != "username=alice\npassword=t0ken-once\n" {
-		t.Fatalf("clone_only provision query got %d %q", code, out)
+	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", "git-once"); code != http.StatusNoContent || out != "" {
+		t.Fatalf("clone_only spoofed step query got %d %q, want 204 empty", code, out)
 	}
 	doneReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/clone-done", nil)
 	doneReq.Header.Set("X-IDEKube-Clone-Step", "git-once")
@@ -204,8 +204,8 @@ func TestGitCredentialsLiveInMemoryOverUDSAndNeverTouchDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = doneResp.Body.Close()
-	if code, out := ask("protocol=https\nhost=git.example.org\npath=alice/once.git\n\n", "git-once"); code != http.StatusNoContent || out != "" {
-		t.Fatalf("clone_only after /clone-done got %d %q, want 204 empty", code, out)
+	if doneResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("/clone-done status = %d, want 404 (endpoint removed)", doneResp.StatusCode)
 	}
 
 	// SO_PEERCRED rejects nobody (UID 65534).
@@ -257,6 +257,11 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Pre-create work/once so no network request is attempted while verifying
+	// clone_only credentials never appear on git.sock across revisions/restarts.
+	if err := os.MkdirAll(filepath.Join(homeDir, "work/once"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfgFor := func(rev int64) *workerv1.SidecarConfig {
 		return &workerv1.SidecarConfig{
 			Revision: rev,
@@ -283,21 +288,10 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}
-	markDone := func(sock string) {
-		t.Helper()
-		c := unixHTTPClient(sock)
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/clone-done", nil)
-		req.Header.Set("X-IDEKube-Clone-Step", "git-once")
-		resp, err := c.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-	}
 
-	// 1. Initial clone completes and calls /clone-done. Deleting .exit + bumping revision
-	// must NOT reload the clone_only credential.
-	s := New(Options{Dir: dir, TasksDir: tasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	// 1. Initial apply and revision bump must never expose clone_only creds on git.sock.
+	s := New(Options{Dir: dir, TasksDir: tasks, VolumeMounts: []Mount{{Path: "/home/idekube", Disk: homeDir}}, Log: slog.New(slog.DiscardHandler)})
+	t.Cleanup(s.cloneRunner().closeAndWait)
 	srv1, _, sock1, err := s.startGitIPC(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -305,10 +299,9 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 	if err := s.apply(cfgFor(1)); err != nil {
 		t.Fatal(err)
 	}
-	if code := askStep(sock1); code != http.StatusOK {
-		t.Fatalf("initial clone_only lookup = %d, want 200", code)
+	if code := askStep(sock1); code != http.StatusNoContent {
+		t.Fatalf("clone_only lookup over git.sock = %d, want 204", code)
 	}
-	markDone(sock1)
 	_ = os.Remove(filepath.Join(tasks, "git-once.exit"))
 	if err := s.apply(cfgFor(2)); err != nil {
 		t.Fatal(err)
@@ -319,8 +312,9 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 	_ = srv1.Close()
 
 	// 2. Sidecar restarts in the same pod (s.Dir persists, .exit deleted):
-	// re-pushing config must still keep git-once purged via RO clone-done marker.
-	restarted := New(Options{Dir: dir, TasksDir: tasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	// re-pushing config still keeps git-once done via RO clone-done marker and never exposes creds.
+	restarted := New(Options{Dir: dir, TasksDir: tasks, VolumeMounts: []Mount{{Path: "/home/idekube", Disk: homeDir}}, Log: slog.New(slog.DiscardHandler)})
+	t.Cleanup(restarted.cloneRunner().closeAndWait)
 	srv2, _, sock2, err := restarted.startGitIPC(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -329,21 +323,18 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 		t.Fatal(err)
 	}
 	if code := askStep(sock2); code != http.StatusNoContent {
-		t.Fatalf("clone_only recovered after sidecar restart: %d, want 204", code)
+		t.Fatalf("clone_only exposed after sidecar restart: %d, want 204", code)
 	}
 	_ = srv2.Close()
 
-	// 3. Workspace restarts with persistent home volume (fresh s.Dir and tasksDir,
-	// but relative target dir work/once already exists under home mount):
-	// sidecar must never load the clone_only credential into memory.
+	// 3. Workspace restarts with persistent home volume (fresh s.Dir and tasksDir):
+	// sidecar detects existing dir via os.OpenRoot, marks done, and never serves creds on git.sock.
 	freshDir, freshTasks := t.TempDir(), t.TempDir()
 	if err := os.MkdirAll(filepath.Join(freshDir, "ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(homeDir, "work/once"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wsRestart := New(Options{Dir: freshDir, TasksDir: freshTasks, Mounts: []string{homeDir}, Log: slog.New(slog.DiscardHandler)})
+	wsRestart := New(Options{Dir: freshDir, TasksDir: freshTasks, VolumeMounts: []Mount{{Path: "/home/idekube", Disk: homeDir}}, Log: slog.New(slog.DiscardHandler)})
+	t.Cleanup(wsRestart.cloneRunner().closeAndWait)
 	srv3, _, sock3, err := wsRestart.startGitIPC(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +343,10 @@ func TestCloneOnlyCannotBeRecoveredAcrossRevisionBumpRestartOrExistingDir(t *tes
 		t.Fatal(err)
 	}
 	if code := askStep(sock3); code != http.StatusNoContent {
-		t.Fatalf("clone_only loaded despite existing relative dir on persistent home volume: %d, want 204", code)
+		t.Fatalf("clone_only exposed despite existing dir on persistent home volume: %d, want 204", code)
+	}
+	if raw, err := os.ReadFile(filepath.Join(freshTasks, "git-once.exit")); err != nil || strings.TrimSpace(string(raw)) != "0" {
+		t.Fatalf("existing clone_only dir exit file = (%q, %v), want 0", raw, err)
 	}
 	_ = srv3.Close()
 }
@@ -462,16 +456,16 @@ func TestRotateRejectsSymlinksAndTruncatesToMaxLog(t *testing.T) {
 		t.Fatalf("c.log.1 len=%d err=%v (want %d ending with tail)", len(rotated), err, maxLog)
 	}
 
-	// Verify isTargetDirExisting resolves isolated VolumeMounts cleanly.
+	// Verify targetExistsInMounts resolves isolated VolumeMounts cleanly.
 	diskHome := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(diskHome, "repo"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mounts := []Mount{{Path: "/home/idekube", Disk: diskHome}}
-	if !isTargetDirExisting("/home/idekube/repo", mounts) || !isTargetDirExisting("repo", mounts) {
-		t.Fatal("isTargetDirExisting failed to find existing repo inside isolated VolumeMount")
+	if !targetExistsInMounts("/home/idekube/repo", mounts) || !targetExistsInMounts("repo", mounts) {
+		t.Fatal("targetExistsInMounts failed to find existing repo inside isolated VolumeMount")
 	}
-	if isTargetDirExisting("/home/idekube/missing", mounts) {
-		t.Fatal("isTargetDirExisting falsely reported missing repo as existing")
+	if targetExistsInMounts("/home/idekube/missing", mounts) {
+		t.Fatal("targetExistsInMounts falsely reported missing repo as existing")
 	}
 }

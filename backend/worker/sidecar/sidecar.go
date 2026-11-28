@@ -38,6 +38,10 @@ const (
 	maxLog = 4 << 20
 	// What the sidecar serves its agent, apart from what the gateway routes.
 	agentPrefix = "/agent/v1"
+	// How often stale orphan .upload-* files are swept from mounted volumes.
+	uploadSweepInterval = 15 * time.Minute
+	// Maximum age after which an abandoned .upload-* file is removed.
+	defaultStaleUploadAge = time.Hour
 )
 
 type Options struct {
@@ -84,11 +88,26 @@ type Sidecar struct {
 	httpAddr  atomic.Pointer[string]
 	agentAddr atomic.Pointer[string]
 	git       *gitCredStore
+	clones    *cloneOnlyRunner
 	peerUIDFn func(*net.UnixConn) (uint32, error)
 }
 
 func New(o Options) *Sidecar {
-	return &Sidecar{Options: o, started: time.Now(), git: newGitCredStore(o.Dir, o.TasksDir, normalizeMounts(o.VolumeMounts, o.Mounts))}
+	started := time.Now()
+	mounts := normalizeMounts(o.VolumeMounts, o.Mounts)
+	return &Sidecar{
+		Options: o,
+		started: started,
+		git:     newGitCredStore(),
+		clones:  newCloneOnlyRunner(o.Dir, o.TasksDir, mounts, started, o.Log),
+	}
+}
+
+func (s *Sidecar) cloneRunner() *cloneOnlyRunner {
+	if s.clones == nil {
+		s.clones = newCloneOnlyRunner(s.Dir, s.TasksDir, normalizeMounts(s.VolumeMounts, s.Mounts), s.started, s.Log)
+	}
+	return s.clones
 }
 
 // HTTPAddr returns the bound address of the plain HTTP listener once started.
@@ -111,6 +130,9 @@ func (s *Sidecar) AgentAddr() string {
 // credential socket and the gateway until ctx ends; it keeps the tasks' logs
 // bounded meanwhile.
 func (s *Sidecar) Run(ctx context.Context) error {
+	s.cloneRunner().bindContext(ctx)
+	defer s.cloneRunner().closeAndWait()
+
 	if err := os.MkdirAll(filepath.Join(s.Dir, "ssh"), 0o755); err != nil {
 		return err
 	}
@@ -177,6 +199,8 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		agentServer = &http.Server{
 			Handler:           agentMux,
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      15 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			MaxHeaderBytes:    64 << 10,
 		}
@@ -191,6 +215,15 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.Remove(sockPath) }()
+
+	// Sweep orphan .upload-* files left behind by an earlier sidecar crash
+	// without delaying startup.
+	mounts := normalizeMounts(s.VolumeMounts, s.Mounts)
+	sweepDone := make(chan struct{})
+	go func() {
+		defer close(sweepDone)
+		cleanupStaleUploads(ctx, mounts, defaultStaleUploadAge)
+	}()
 
 	listening := make(chan error, 2)
 	go func() {
@@ -218,6 +251,8 @@ func (s *Sidecar) Run(ctx context.Context) error {
 
 	rotate := time.NewTicker(30 * time.Second)
 	defer rotate.Stop()
+	sweep := time.NewTicker(uploadSweepInterval)
+	defer sweep.Stop()
 	for {
 		select {
 		case err := <-listening:
@@ -228,8 +263,12 @@ func (s *Sidecar) Run(ctx context.Context) error {
 			return fmt.Errorf("git ipc: %w", err)
 		case <-rotate.C:
 			s.rotate()
+		case <-sweep.C:
+			cleanupStaleUploads(ctx, mounts, defaultStaleUploadAge)
 		case <-ctx.Done():
-			return shutdownAll()
+			err := shutdownAll()
+			<-sweepDone
+			return err
 		}
 	}
 }
@@ -291,9 +330,19 @@ func (s *Sidecar) current(w http.ResponseWriter, _ *http.Request) {
 
 // configure writes what the agent pushed, unless it is older than what was.
 func (s *Sidecar) configure(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfig))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+			http.Error(w, "request timed out", http.StatusRequestTimeout)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	cfg := &workerv1.SidecarConfig{}
@@ -305,7 +354,9 @@ func (s *Sidecar) configure(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if cfg.Revision > s.revision.Load() {
 		if err := s.apply(cfg); err != nil {
-			s.Log.Error("writing the configuration failed", "error", err)
+			if s.Log != nil {
+				s.Log.Error("writing the configuration failed", "error", err)
+			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -412,7 +463,7 @@ func (s *Sidecar) rotateOne(root *os.Root, name string) error {
 func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 	current, _ := Supervisor(cfg.Env, false)
 	older, left := Supervisor(cfg.Env, true)
-	if len(left) > 0 {
+	if len(left) > 0 && s.Log != nil {
 		s.Log.Warn("variables only shells get: supervisord up to 4.3 cannot express their values", "variables", left)
 	}
 	files := []struct {
@@ -429,6 +480,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"ssh/id_idekube", cfg.GetSsh().GetIdentity(), 0o600},
 		{"ssh/config", SSHConfig(cfg.GetSsh(), filepath.Join(s.Dir, "ssh/id_idekube")), 0o644},
 		{"ssh/hosts", Hosts(cfg.GetSsh()), 0o644},
+		{"sidecar-steps", SidecarStepsList(cfg.Provision), 0o644},
 		{"provision.sh", Provision(cfg.Provision, s.AgentURL, s.Workspace), 0o755},
 		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks, s.AgentURL, s.Workspace), 0o755},
 	}
@@ -438,6 +490,7 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		}
 	}
 	s.gitStore().update(cfg)
+	s.cloneRunner().sync(cfg)
 	names := make([]string, 0, len(cfg.Provision)+len(cfg.Tasks))
 	for _, p := range cfg.Provision {
 		names = append(names, p.Id)
@@ -451,7 +504,9 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		return err
 	}
 	s.revision.Store(cfg.Revision)
-	s.Log.Info("configuration written", "revision", cfg.Revision, "variables", len(cfg.Env), "tasks", len(cfg.Tasks))
+	if s.Log != nil {
+		s.Log.Info("configuration written", "revision", cfg.Revision, "variables", len(cfg.Env), "tasks", len(cfg.Tasks))
+	}
 	return nil
 }
 

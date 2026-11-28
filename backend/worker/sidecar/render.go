@@ -118,12 +118,6 @@ provision() {
     case $dir in /*) ;; *) dir=$HOME/$dir ;; esac
     if [ -e "$dir" ]; then
         echo 0 > "$state/$id.exit"
-        if [ "${1:-}" = "git_clone" ] && [ "${5:-}" = "clone_only" ]; then
-            local sock=${IDEKUBE_GIT_SOCK:-/run/idekube/git.sock}
-            if [ -S "$sock" ]; then
-                curl -fsS --max-time 5 --unix-socket "$sock" -X POST -H "X-IDEKube-Clone-Step: $id" "http://localhost/clone-done" >/dev/null 2>&1 || true
-            fi
-        fi
         return
     fi
     rm -f "$state/$id.exit"
@@ -172,15 +166,6 @@ git_clone() {
             args+=(--single-branch)
         fi
     fi
-    if [ "$mode" = "clone_only" ]; then
-        local sock=${IDEKUBE_GIT_SOCK:-/run/idekube/git.sock}
-        local rc=0
-        (
-            trap 'curl -fsS --max-time 5 --unix-socket "$sock" -X POST -H "X-IDEKube-Clone-Step: $id" "http://localhost/clone-done" >/dev/null 2>&1 || true' EXIT
-            IDEKUBE_GIT_CLONE_STEP="$id" GIT_TERMINAL_PROMPT=0 git -c credential.useHttpPath=true clone "${args[@]}" -- "$url" "$dest"
-        ) || rc=$?
-        return "$rc"
-    fi
     GIT_TERMINAL_PROMPT=0 git -c credential.useHttpPath=true clone "${args[@]}" -- "$url" "$dest"
     if [ "$mode" = "ro" ]; then
         git -C "$dest" remote set-url --push origin no_push
@@ -197,11 +182,40 @@ fetch_blob() {
 }
 `
 
+func workspaceProvisionSteps(provision []*workerv1.Provision) []*workerv1.Provision {
+	var out []*workerv1.Provision
+	for _, p := range provision {
+		// clone_only repositories are cloned inside the trusted sidecar
+		// container itself so their credentials never cross into the workspace.
+		if g := p.GetGit(); g != nil && g.Mode == "clone_only" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// SidecarStepsList formats the step IDs executed by the sidecar itself (such as
+// clone_only repositories), one per line, so run-tasks.sh preserves their
+// state files and waits for them before launching template tasks.
+func SidecarStepsList(provision []*workerv1.Provision) string {
+	var b strings.Builder
+	for _, p := range provision {
+		if g := p.GetGit(); g != nil && g.Mode == "clone_only" && p.Id != "" && !strings.ContainsAny(p.Id, "\r\n") {
+			b.WriteString(p.Id + "\n")
+		}
+	}
+	return b.String()
+}
+
 func writeProvisionCalls(b *strings.Builder, provision []*workerv1.Provision) {
 	for _, p := range provision {
 		switch source := p.Source.(type) {
 		case *workerv1.Provision_Git:
 			mode := source.Git.Mode
+			if mode == "clone_only" {
+				continue
+			}
 			if mode == "" {
 				mode = "rw"
 			}
@@ -222,7 +236,8 @@ func writeProvisionCalls(b *strings.Builder, provision []*workerv1.Provision) {
 // Steps whose target directory already exists are skipped, and steps removed
 // from the list leave existing files on disk untouched.
 func Provision(provision []*workerv1.Provision, agent, workspace string) string {
-	if len(provision) == 0 {
+	steps := workspaceProvisionSteps(provision)
+	if len(steps) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -232,7 +247,7 @@ agent=%s
 workspace=%s
 `, quote(agent), quote(workspace))
 	b.WriteString(provisionFunctions)
-	writeProvisionCalls(&b, provision)
+	writeProvisionCalls(&b, steps)
 	return b.String()
 }
 
@@ -242,7 +257,8 @@ workspace=%s
 // leaves its output in <name>.log and, once done, its status in <name>.exit.
 // Steps that fetch ask the agent at agent, as the workspace with its token.
 func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task, agent, workspace string) string {
-	if len(provision) == 0 && len(tasks) == 0 {
+	steps := workspaceProvisionSteps(provision)
+	if len(steps) == 0 && len(tasks) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -268,9 +284,9 @@ task() {
     echo $? > "$state/$name.exit"
 }
 `)
-	if len(provision) > 0 {
+	if len(steps) > 0 {
 		b.WriteString("if [ -z \"${IDEKUBE_SKIP_PROVISION:-}\" ]; then\n")
-		writeProvisionCalls(&b, provision)
+		writeProvisionCalls(&b, steps)
 		b.WriteString("fi\n")
 	}
 	for _, t := range tasks {

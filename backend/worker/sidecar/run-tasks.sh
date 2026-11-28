@@ -8,15 +8,39 @@
 run=${IDEKUBE_RUN_DIR:-/run/idekube}
 state=${IDEKUBE_TASKS_DIR:-/run/idekube-tasks}
 poll=${IDEKUBE_POLL_INTERVAL:-2}
-# What an earlier start of the container left says nothing of this one.
-rm -f "$state"/*.exit
-for log in "$state"/*.log; do
-    [ -f "$log" ] && : > "$log"
-done
 until [ -s "$run/revision" ]; do sleep "$poll"; done
+is_sidecar_step() {
+    [ -f "$run/sidecar-steps" ] && grep -Fxq -- "$1" "$run/sidecar-steps"
+}
+# What an earlier start of the container left says nothing of this one.
+# Sidecar-managed steps (e.g. clone_only) write their own state files.
+for f in "$state"/*.exit; do
+    [ -e "$f" ] || continue
+    base=${f##*/}
+    is_sidecar_step "${base%.exit}" && continue
+    rm -f "$f"
+done
+for log in "$state"/*.log; do
+    [ -f "$log" ] || continue
+    base=${log##*/}
+    is_sidecar_step "${base%.log}" && continue
+    : > "$log"
+done
 rev=$(cat "$run/revision")
 if [ -s "$run/provision.sh" ]; then
     IDEKUBE_TASKS_DIR="$state" /bin/bash "$run/provision.sh"
+fi
+if [ -s "$run/sidecar-steps" ]; then
+    deadline=$((SECONDS + 120))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        pending=0
+        while IFS= read -r step; do
+            [ -n "$step" ] || continue
+            [ -e "$state/$step.exit" ] || { pending=1; break; }
+        done < "$run/sidecar-steps"
+        [ "$pending" = 0 ] && break
+        sleep "$poll"
+    done
 fi
 tasks_pid=""
 if [ -s "$run/tasks.sh" ]; then
