@@ -10,6 +10,7 @@ package settings
 import (
 	"container/list"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,12 +33,18 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/schema"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
 
 const (
-	Mask  = "**********"
-	Topic = "settings"
+	Mask         = "**********"
+	Topic        = "settings"
+	SealedPrefix = "$sealed$"
+	// Maximum CAS retry attempts per section row during Reseal.
+	maxResealAttempts = 8
 )
+
+var secretType = reflect.TypeFor[Secret]()
 
 // Doc is a section's settings as JSON, e.g. one layer of overrides.
 type Doc = map[string]any
@@ -174,6 +181,8 @@ func (s *Section[T]) initial() any { return s.defaults() }
 
 func (s *Section[T]) jsonSchema() Doc { return s.document }
 
+func (s *Section[T]) valueType() reflect.Type { return reflect.TypeFor[T]() }
+
 // Entry is a section as the store handles it; only Section implements it.
 type Entry interface {
 	Name() string
@@ -182,6 +191,7 @@ type Entry interface {
 	decode(Doc) (any, error)
 	initial() any
 	jsonSchema() Doc
+	valueType() reflect.Type
 }
 
 // Description is a section as the API shows it, secrets masked.
@@ -270,6 +280,7 @@ func (c *overlayCache) clear() {
 type Store struct {
 	pool     *pgxpool.Pool
 	file     string
+	signer   *security.Signer
 	sections []Entry
 	byName   map[string]Entry
 	// Written at assembly only, so read without a lock.
@@ -306,6 +317,12 @@ func NewStore(pool *pgxpool.Pool, file string) *Store {
 		log:     logging.For("settings"),
 		Publish: func(context.Context) {},
 	}
+}
+
+// SetSigner configures the Signer used to seal settings.Secret fields at rest
+// in PostgreSQL and to open them when loading overrides.
+func (s *Store) SetSigner(signer *security.Signer) {
+	s.signer = signer
 }
 
 // Register adds a section; called at assembly only.
@@ -415,6 +432,12 @@ func (s *Store) layered(ctx context.Context, q db.DBTX, name string) (Doc, error
 	if err != nil && !db.IsNotFound(err) {
 		return nil, err
 	}
+	if section, ok := s.byName[name]; ok {
+		stored, err = s.openDoc(section, stored)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return merge(deployed[name], stored), nil
 }
 
@@ -477,7 +500,12 @@ func (s *Store) apply(deployed, overrides map[string]Doc) []string {
 	var changed []string
 	for _, section := range s.sections {
 		name := section.Name()
-		value, err := section.decode(merge(deployed[name], overrides[name]))
+		stored, err := s.openDoc(section, overrides[name])
+		if err != nil {
+			problems[name] = err.Error()
+			continue
+		}
+		value, err := section.decode(merge(deployed[name], stored))
 		if err != nil {
 			problems[name] = err.Error()
 			continue
@@ -553,12 +581,24 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	if err := tx.QueryRow(ctx, "SELECT value FROM settings WHERE name = $1 FOR UPDATE", name).Scan(&stored); err != nil {
 		return Description{}, err
 	}
+	stored, err := s.openDoc(section, stored)
+	if err != nil {
+		return Description{}, err
+	}
 	deployed, err := s.deployment()
 	if err != nil {
 		return Description{}, err
 	}
 	schema := section.jsonSchema()
-	current := section.normalize(merge(deployed[name], stored))
+	dep := deployed[name]
+	if hasLegacyKeys(dep, schema) {
+		dep = section.normalize(dep)
+	}
+	base := stored
+	if hasLegacyKeys(stored, schema) {
+		base = section.normalize(stored)
+	}
+	current := merge(dep, base)
 	incoming := patch
 	if hasLegacyKeys(patch, schema) {
 		incoming = section.normalize(patch)
@@ -569,21 +609,29 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 		return Description{}, apierr.New(http.StatusUnprocessableEntity, "secret_unknown",
 			"%s: masked, but no secret is kept for it: give it again", strings.Join(lost, ", "))
 	}
-	base := stored
-	if hasLegacyKeys(stored, schema) {
-		base = section.normalize(stored)
-	}
 	merged := merge(base, unmasked)
 	for key, value := range merged {
 		if value == nil {
 			delete(merged, key)
 		}
 	}
-	dep := deployed[name]
-	if hasLegacyKeys(dep, schema) {
-		dep = section.normalize(dep)
+	nextEffective := merge(dep, merged)
+	defaultsDoc := defaultDocOf(section)
+	var originLost []string
+	checkSecretOrigins(
+		section.valueType(), name,
+		incoming,
+		merge(defaultsDoc, current),
+		merge(defaultsDoc, nextEffective),
+		merge(defaultsDoc, dep),
+		&originLost,
+	)
+	if len(originLost) > 0 {
+		slices.Sort(originLost)
+		return Description{}, apierr.New(http.StatusUnprocessableEntity, "secret_unknown",
+			"%s: target endpoint changed; enter the secret again", strings.Join(originLost, ", "))
 	}
-	value, err := section.decode(merge(dep, merged))
+	value, err := section.decode(nextEffective)
 	if err != nil {
 		return Description{}, err
 	}
@@ -599,7 +647,8 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, "UPDATE settings SET value = $2 WHERE name = $1", name, merged); err != nil {
+	toStore := s.sealDoc(section, merged)
+	if _, err := tx.Exec(ctx, "UPDATE settings SET value = $2 WHERE name = $1", name, toStore); err != nil {
 		return Description{}, err
 	}
 	tx.OnCommit(s.Publish)
@@ -608,6 +657,89 @@ func (s *Store) Update(ctx context.Context, tx *db.Tx, name string, patch Doc) (
 	described := s.describe(section, value)
 	described.Overridden = slices.Sorted(maps.Keys(merged))
 	return described, nil
+}
+
+// Reseal re-encrypts any legacy plaintext or stale-key settings.Secret values
+// in the settings table under the current Signer key using compare-and-swap on
+// the row's JSONB value so concurrent settings updates are never overwritten.
+func (s *Store) Reseal(ctx context.Context, tx *db.Tx) (int, error) {
+	if s.signer == nil {
+		return 0, nil
+	}
+	type row struct {
+		name string
+		raw  []byte
+	}
+	rows, err := tx.Query(ctx, "SELECT name, value FROM settings ORDER BY name")
+	if err != nil {
+		return 0, err
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.name, &r.raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	updated := 0
+	for _, r := range all {
+		section, ok := s.byName[r.name]
+		if !ok {
+			continue
+		}
+		curRaw := r.raw
+		done := false
+		for range maxResealAttempts {
+			doc := Doc{}
+			if len(curRaw) > 0 {
+				if err := json.Unmarshal(curRaw, &doc); err != nil {
+					return updated, fmt.Errorf("settings %s: %w", r.name, err)
+				}
+			}
+			nextDoc, changed, err := s.resealDoc(section, doc)
+			if err != nil {
+				return updated, fmt.Errorf("settings %s: %w", r.name, err)
+			}
+			if !changed {
+				done = true
+				break
+			}
+			tag, err := tx.Exec(ctx,
+				"UPDATE settings SET value = $2 WHERE name = $1 AND value = $3::jsonb",
+				r.name, nextDoc, curRaw)
+			if err != nil {
+				return updated, err
+			}
+			if tag.RowsAffected() == 1 {
+				updated++
+				done = true
+				break
+			}
+			// Concurrent writer updated or deleted this section; reload and only
+			// reseal if secrets remain stale or unsealed.
+			var fresh []byte
+			err = tx.QueryRow(ctx, "SELECT value FROM settings WHERE name = $1", r.name).Scan(&fresh)
+			if db.IsNotFound(err) {
+				done = true
+				break
+			}
+			if err != nil {
+				return updated, err
+			}
+			curRaw = fresh
+		}
+		if !done {
+			return updated, fmt.Errorf("settings %s changed concurrently during reseal", r.name)
+		}
+	}
+	return updated, nil
 }
 
 // unmask replaces masked secrets in an incoming document with the stored
@@ -676,4 +808,494 @@ func hasLegacyKeys(doc, schema Doc) bool {
 		}
 	}
 	return false
+}
+
+func defaultDocOf(section Entry) Doc {
+	raw, err := json.Marshal(section.initial())
+	if err != nil {
+		return Doc{}
+	}
+	doc := Doc{}
+	_ = json.Unmarshal(raw, &doc)
+	return doc
+}
+
+func derefType(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+func structFieldsByJSON(t reflect.Type) map[string]reflect.StructField {
+	fields := map[string]reflect.StructField{}
+	for _, f := range reflect.VisibleFields(t) {
+		if f.Anonymous && f.Tag.Get("json") == "" {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		fields[name] = f
+	}
+	return fields
+}
+
+func (s *Store) openDoc(section Entry, doc Doc) (Doc, error) {
+	if len(doc) == 0 {
+		return doc, nil
+	}
+	work := doc
+	if hasLegacyKeys(doc, section.jsonSchema()) {
+		work = section.normalize(doc)
+	}
+	out, err := openSecretsValue(s.signer, work, section.valueType())
+	if err != nil {
+		return nil, err
+	}
+	return out.(Doc), nil
+}
+
+func openSecretsValue(signer *security.Signer, val any, t reflect.Type) (any, error) {
+	t = derefType(t)
+	if val == nil || t == nil {
+		return val, nil
+	}
+	if t == secretType {
+		str, ok := val.(string)
+		if !ok {
+			return val, nil
+		}
+		return openSecret(signer, str)
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		doc, ok := val.(Doc)
+		if !ok {
+			return val, nil
+		}
+		fields := structFieldsByJSON(t)
+		out := make(Doc, len(doc))
+		for k, v := range doc {
+			if f, ok := fields[k]; ok {
+				opened, err := openSecretsValue(signer, v, f.Type)
+				if err != nil {
+					return nil, err
+				}
+				out[k] = opened
+			} else {
+				out[k] = v
+			}
+		}
+		return out, nil
+	case reflect.Slice, reflect.Array:
+		items, ok := val.([]any)
+		if !ok {
+			return val, nil
+		}
+		out := make([]any, len(items))
+		for i, item := range items {
+			opened, err := openSecretsValue(signer, item, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			out[i] = opened
+		}
+		return out, nil
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return val, nil
+		}
+		doc, ok := val.(Doc)
+		if !ok {
+			return val, nil
+		}
+		out := make(Doc, len(doc))
+		for k, v := range doc {
+			opened, err := openSecretsValue(signer, v, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			out[k] = opened
+		}
+		return out, nil
+	}
+	return val, nil
+}
+
+func openSecret(signer *security.Signer, val string) (string, error) {
+	if !strings.HasPrefix(val, SealedPrefix) {
+		// Legacy plaintext value stored prior to encryption rollout.
+		return val, nil
+	}
+	if signer == nil {
+		return "", errors.New("sealed settings secret cannot be opened without a signer")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(val, SealedPrefix))
+	if err != nil {
+		return "", fmt.Errorf("malformed sealed settings secret: %w", err)
+	}
+	plain, err := signer.Open(raw)
+	if err != nil {
+		return "", fmt.Errorf("opening sealed settings secret: %w", err)
+	}
+	return string(plain), nil
+}
+
+func (s *Store) sealDoc(section Entry, doc Doc) Doc {
+	if len(doc) == 0 || s.signer == nil {
+		return doc
+	}
+	return sealSecretsValue(s.signer, doc, section.valueType()).(Doc)
+}
+
+func sealSecretsValue(signer *security.Signer, val any, t reflect.Type) any {
+	t = derefType(t)
+	if val == nil || t == nil {
+		return val
+	}
+	if t == secretType {
+		str, ok := val.(string)
+		if !ok || str == "" {
+			return val
+		}
+		return SealedPrefix + base64.RawStdEncoding.EncodeToString(signer.Seal([]byte(str)))
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		doc, ok := val.(Doc)
+		if !ok {
+			return val
+		}
+		fields := structFieldsByJSON(t)
+		out := make(Doc, len(doc))
+		for k, v := range doc {
+			if f, ok := fields[k]; ok {
+				out[k] = sealSecretsValue(signer, v, f.Type)
+			} else {
+				out[k] = v
+			}
+		}
+		return out
+	case reflect.Slice, reflect.Array:
+		items, ok := val.([]any)
+		if !ok {
+			return val
+		}
+		out := make([]any, len(items))
+		for i, item := range items {
+			out[i] = sealSecretsValue(signer, item, t.Elem())
+		}
+		return out
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return val
+		}
+		doc, ok := val.(Doc)
+		if !ok {
+			return val
+		}
+		out := make(Doc, len(doc))
+		for k, v := range doc {
+			out[k] = sealSecretsValue(signer, v, t.Elem())
+		}
+		return out
+	}
+	return val
+}
+
+func (s *Store) resealDoc(section Entry, doc Doc) (Doc, bool, error) {
+	if len(doc) == 0 || s.signer == nil {
+		return doc, false, nil
+	}
+	work := doc
+	if hasLegacyKeys(doc, section.jsonSchema()) {
+		work = section.normalize(doc)
+	}
+	out, changed, err := resealSecretsValue(s.signer, work, section.valueType())
+	if err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return doc, false, nil
+	}
+	return out.(Doc), true, nil
+}
+
+func resealSecretsValue(signer *security.Signer, val any, t reflect.Type) (any, bool, error) {
+	t = derefType(t)
+	if val == nil || t == nil {
+		return val, false, nil
+	}
+	if t == secretType {
+		str, ok := val.(string)
+		if !ok || str == "" {
+			return val, false, nil
+		}
+		if !strings.HasPrefix(str, SealedPrefix) {
+			return SealedPrefix + base64.RawStdEncoding.EncodeToString(signer.Seal([]byte(str))), true, nil
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(str, SealedPrefix))
+		if err != nil {
+			return nil, false, fmt.Errorf("malformed sealed settings secret: %w", err)
+		}
+		next, changed, err := signer.Reseal(raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if !changed {
+			return str, false, nil
+		}
+		return SealedPrefix + base64.RawStdEncoding.EncodeToString(next), true, nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		doc, ok := val.(Doc)
+		if !ok {
+			return val, false, nil
+		}
+		fields := structFieldsByJSON(t)
+		out := make(Doc, len(doc))
+		anyChanged := false
+		for k, v := range doc {
+			if f, ok := fields[k]; ok {
+				next, changed, err := resealSecretsValue(signer, v, f.Type)
+				if err != nil {
+					return nil, false, err
+				}
+				out[k] = next
+				anyChanged = anyChanged || changed
+			} else {
+				out[k] = v
+			}
+		}
+		return out, anyChanged, nil
+	case reflect.Slice, reflect.Array:
+		items, ok := val.([]any)
+		if !ok {
+			return val, false, nil
+		}
+		out := make([]any, len(items))
+		anyChanged := false
+		for i, item := range items {
+			next, changed, err := resealSecretsValue(signer, item, t.Elem())
+			if err != nil {
+				return nil, false, err
+			}
+			out[i] = next
+			anyChanged = anyChanged || changed
+		}
+		return out, anyChanged, nil
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String {
+			return val, false, nil
+		}
+		doc, ok := val.(Doc)
+		if !ok {
+			return val, false, nil
+		}
+		out := make(Doc, len(doc))
+		anyChanged := false
+		for k, v := range doc {
+			next, changed, err := resealSecretsValue(signer, v, t.Elem())
+			if err != nil {
+				return nil, false, err
+			}
+			out[k] = next
+			anyChanged = anyChanged || changed
+		}
+		return out, anyChanged, nil
+	}
+	return val, false, nil
+}
+
+func isPrimaryOriginField(name string, f reflect.StructField) bool {
+	if f.Tag.Get("origin") == "true" {
+		return true
+	}
+	switch name {
+	case "endpoint", "url", "host", "issuer", "address":
+		return true
+	}
+	for _, suffix := range []string{"_endpoint", "_url", "_host", "_issuer", "_address"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTransportModifierField(name string) bool {
+	switch name {
+	case "port", "security":
+		return true
+	}
+	return strings.HasSuffix(name, "_port") || strings.HasSuffix(name, "_security")
+}
+
+func stringVal(v any) string {
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
+}
+
+func originValuesEqual(a, b any) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	as, aok := a.(string)
+	bs, bok := b.(string)
+	if aok || bok {
+		return strings.TrimSpace(as) == strings.TrimSpace(bs)
+	}
+	ar, _ := json.Marshal(a)
+	br, _ := json.Marshal(b)
+	return string(ar) == string(br)
+}
+
+// checkSecretOrigins rejects preserving an existing secret (whether via Mask,
+// omission in a partial patch, or nil reset to a different origin) whenever a
+// sibling target endpoint/host/URL/port/TLS-security field changes to an active
+// destination, preventing exfiltration of stored or deployment-level secrets.
+func checkSecretOrigins(t reflect.Type, path string, incoming, oldEff, newEff, depEff any, violations *[]string) {
+	t = derefType(t)
+	if t == nil || incoming == nil {
+		return
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		incDoc, ok := incoming.(Doc)
+		if !ok {
+			return
+		}
+		oldDoc, _ := oldEff.(Doc)
+		newDoc, _ := newEff.(Doc)
+		depDoc, _ := depEff.(Doc)
+		fields := structFieldsByJSON(t)
+
+		var primaryOrigins, transportMods, secrets []string
+		for name, f := range fields {
+			if isPrimaryOriginField(name, f) {
+				primaryOrigins = append(primaryOrigins, name)
+			} else if isTransportModifierField(name) {
+				transportMods = append(transportMods, name)
+			}
+			if derefType(f.Type) == secretType {
+				secrets = append(secrets, name)
+			}
+		}
+
+		if len(secrets) > 0 && len(primaryOrigins) > 0 {
+			hasActivePrimary := false
+			for _, k := range primaryOrigins {
+				if stringVal(newDoc[k]) != "" {
+					hasActivePrimary = true
+					break
+				}
+			}
+			if hasActivePrimary {
+				originChanged := false
+				for _, k := range primaryOrigins {
+					if !originValuesEqual(oldDoc[k], newDoc[k]) {
+						originChanged = true
+						break
+					}
+				}
+				if !originChanged {
+					for _, k := range transportMods {
+						if !originValuesEqual(oldDoc[k], newDoc[k]) {
+							originChanged = true
+							break
+						}
+					}
+				}
+				if originChanged {
+					matchesDepOrigin := true
+					for _, k := range slices.Concat(primaryOrigins, transportMods) {
+						if !originValuesEqual(depDoc[k], newDoc[k]) {
+							matchesDepOrigin = false
+							break
+						}
+					}
+					for _, k := range secrets {
+						if stringVal(newDoc[k]) == "" {
+							continue
+						}
+						incVal, present := incDoc[k]
+						switch {
+						case !present:
+							// Partial patch omitted the secret while repointing the endpoint.
+							*violations = append(*violations, path+"."+k)
+						case incVal == nil:
+							// Resetting to deployment secret is only safe when origin also reverts to deployment.
+							if !matchesDepOrigin {
+								*violations = append(*violations, path+"."+k)
+							}
+						case incVal == Mask:
+							*violations = append(*violations, path+"."+k)
+						}
+					}
+				}
+			}
+		}
+
+		for name, incVal := range incDoc {
+			f, ok := fields[name]
+			if !ok || incVal == nil {
+				continue
+			}
+			ft := derefType(f.Type)
+			if ft == secretType {
+				continue
+			}
+			checkSecretOrigins(ft, path+"."+name, incVal, oldDoc[name], newDoc[name], depDoc[name], violations)
+		}
+
+	case reflect.Slice, reflect.Array:
+		incItems, ok := incoming.([]any)
+		if !ok {
+			return
+		}
+		oldItems, _ := oldEff.([]any)
+		newItems, _ := newEff.([]any)
+		depItems, _ := depEff.([]any)
+
+		oldByName := map[string]any{}
+		for _, item := range oldItems {
+			if name, ok := nameOf(item); ok {
+				oldByName[name] = item
+			}
+		}
+		depByName := map[string]any{}
+		for _, item := range depItems {
+			if name, ok := nameOf(item); ok {
+				depByName[name] = item
+			}
+		}
+
+		for i, incItem := range incItems {
+			var oldMatch, depMatch, newMatch any
+			at := fmt.Sprintf("%s[%d]", path, i)
+			if i < len(newItems) {
+				newMatch = newItems[i]
+			}
+			if name, ok := nameOf(incItem); ok {
+				oldMatch, depMatch, at = oldByName[name], depByName[name], fmt.Sprintf("%s[%s]", path, name)
+			} else if i < len(oldItems) {
+				oldMatch = oldItems[i]
+				if i < len(depItems) {
+					depMatch = depItems[i]
+				}
+			}
+			if oldMatch == nil {
+				// Brand-new element: no prior secret to preserve.
+				continue
+			}
+			checkSecretOrigins(t.Elem(), at, incItem, oldMatch, newMatch, depMatch, violations)
+		}
+	}
 }

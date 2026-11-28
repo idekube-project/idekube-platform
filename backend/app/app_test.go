@@ -286,3 +286,115 @@ CREATE TABLE gamma_items (
 		t.Fatalf("confined() on non-public schema got %v, want ON DELETE CASCADE or SET NULL error", err)
 	}
 }
+
+func TestHTTPServerHardeningLimits(t *testing.T) {
+	a, err := Assemble(config.Config{Host: "127.0.0.1", Port: 8080}, nil, nil, func(*module.Deps) []*module.Module { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := a.httpServer()
+	if srv.ReadHeaderTimeout <= 0 || srv.ReadHeaderTimeout > 15*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %v, want bounded positive value", srv.ReadHeaderTimeout)
+	}
+	if srv.IdleTimeout <= 0 || srv.IdleTimeout > 5*time.Minute {
+		t.Fatalf("IdleTimeout = %v, want bounded positive value", srv.IdleTimeout)
+	}
+	if srv.MaxHeaderBytes <= 0 || srv.MaxHeaderBytes > 1<<20 {
+		t.Fatalf("MaxHeaderBytes = %d, want bounded positive value", srv.MaxHeaderBytes)
+	}
+}
+
+func TestAppResealIncludesSettingsStore(t *testing.T) {
+	baseURL := os.Getenv("IDEKUBE_TEST_DATABASE_URL")
+	if baseURL == "" {
+		baseURL = "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	admin, err := pgxpool.New(ctx, baseURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	if err := admin.Ping(ctx); err != nil {
+		admin.Close()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	schema := fmt.Sprintf("app_reseal_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(baseURL)
+	if err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		admin.Close()
+	})
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE settings (
+			name varchar(64) PRIMARY KEY,
+			value jsonb DEFAULT '{}' NOT NULL,
+			updated_at timestamptz DEFAULT now() NOT NULL
+		)`); err != nil {
+		t.Fatal(err)
+	}
+
+	type testSecret struct {
+		Token settings.Secret `json:"token"`
+	}
+	sec := settings.New("test_reseal", "Test Reseal", func() testSecret { return testSecret{} })
+
+	oldKey := strings.Repeat("a", config.MinSecretKeyLen)
+	newKey := strings.Repeat("b", config.MinSecretKeyLen)
+	oldApp, err := Assemble(config.Config{SecretKey: oldKey}, pool, nil, func(*module.Deps) []*module.Module {
+		return []*module.Module{{Name: "test_reseal", Settings: []settings.Entry{sec}}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		_, err := oldApp.Deps.Settings.Update(ctx, tx, "test_reseal", settings.Doc{"token": "my-api-secret"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	newApp, err := Assemble(config.Config{SecretKey: newKey, PreviousSecretKeys: []string{oldKey}}, pool, nil, func(*module.Deps) []*module.Module {
+		return []*module.Module{{Name: "test_reseal", Settings: []settings.Entry{sec}}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := newApp.Reseal(ctx)
+	if err != nil {
+		t.Fatalf("App.Reseal: %v", err)
+	}
+	if len(results) != 1 || results[0] != (ResealResult{Module: "settings", Count: 1}) {
+		t.Fatalf("Reseal results = %+v, want [{settings 1}]", results)
+	}
+
+	// Verify rotated-only app (oldKey dropped) can still read the secret.
+	onlyNewApp, err := Assemble(config.Config{SecretKey: newKey}, pool, nil, func(*module.Deps) []*module.Module {
+		return []*module.Module{{Name: "test_reseal", Settings: []settings.Entry{sec}}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := onlyNewApp.Deps.Settings.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := sec.Of(onlyNewApp.Deps.Settings).Token; got != "my-api-secret" {
+		t.Fatalf("reloaded secret after App.Reseal = %q, want my-api-secret", got)
+	}
+}

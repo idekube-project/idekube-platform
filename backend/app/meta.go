@@ -233,6 +233,7 @@ func (app *App) openAPIRoute() {
 		return rendered{body: sorted, etag: fmt.Sprintf("W/%q", hex.EncodeToString(sum[:8]))}, nil
 	})
 	app.API.Mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		boundRawHandler(w)
 		doc, err := build()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

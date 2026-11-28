@@ -17,8 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
 
 func TestMergeIsShallow(t *testing.T) {
@@ -474,5 +477,393 @@ func TestReloadDiffSkipsNoopAndDetectsSecretChange(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, [][]string{{"secret_sec"}, {"secret_sec"}}) {
 		t.Fatalf("OnReload after secret rotation = %v", calls)
+	}
+}
+
+func setupSettingsPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	admin, err := db.Open(t.Context(), baseURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	if err := admin.Ping(t.Context()); err != nil {
+		admin.Close()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	schemaName := "settings_sec_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
+	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+schemaName); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
+		admin.Close()
+	})
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	q.Set("search_path", schemaName)
+	parsed.RawQuery = q.Encode()
+	pool, err := db.Open(t.Context(), parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(t.Context(), `
+		CREATE TABLE settings (
+			name varchar(64) PRIMARY KEY,
+			value jsonb DEFAULT '{}' NOT NULL,
+			updated_at timestamptz DEFAULT now() NOT NULL
+		)`); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func TestSettingsSecretsSealedAtRestResealCASAndLegacyPlaintext(t *testing.T) {
+	pool := setupSettingsPool(t)
+	type webhookCfg struct {
+		Name   string `json:"name"`
+		URL    Secret `json:"url"`
+		Secret Secret `json:"secret"`
+	}
+	type nestedCfg struct {
+		Key Secret `json:"key"`
+	}
+	type secSettings struct {
+		Endpoint  string       `json:"endpoint"`
+		SecretKey Secret       `json:"secret_key"`
+		Nested    nestedCfg    `json:"nested"`
+		Webhooks  []webhookCfg `json:"webhooks"`
+	}
+	sec := New("sec_store", "Sec Store", func() secSettings {
+		return secSettings{Webhooks: []webhookCfg{}}
+	})
+
+	oldSigner := security.NewSigner("old-settings-key-0123456789abcdef012345")
+	newSigner := security.NewSigner("new-settings-key-0123456789abcdef012345", "old-settings-key-0123456789abcdef012345")
+	onlyNew := security.NewSigner("new-settings-key-0123456789abcdef012345")
+
+	st := NewStore(pool, "")
+	st.SetSigner(oldSigner)
+	if err := st.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update persists all Secret fields encrypted with SealedPrefix; plaintext never appears in DB.
+	err := db.In(t.Context(), pool, func(tx *db.Tx) error {
+		_, err := st.Update(t.Context(), tx, "sec_store", Doc{
+			"endpoint":   "https://s3.example.org",
+			"secret_key": "top-secret-s3",
+			"nested":     Doc{"key": "nested-secret"},
+			"webhooks": []any{
+				Doc{"name": "ops", "url": "https://hooks.example.org/tok", "secret": "hmac-secret"},
+			},
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	var rawDB string
+	if err := pool.QueryRow(t.Context(), "SELECT value::text FROM settings WHERE name = 'sec_store'").Scan(&rawDB); err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"top-secret-s3", "nested-secret", "hooks.example.org/tok", "hmac-secret"} {
+		if strings.Contains(rawDB, leaked) {
+			t.Fatalf("plaintext secret %q leaked into PostgreSQL JSONB: %s", leaked, rawDB)
+		}
+	}
+	if !strings.Contains(rawDB, SealedPrefix) {
+		t.Fatalf("expected %q prefix in stored JSONB: %s", SealedPrefix, rawDB)
+	}
+
+	// Reload and Read transparently decrypt all sealed secrets.
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	got := sec.Of(st)
+	if got.SecretKey != "top-secret-s3" || got.Nested.Key != "nested-secret" ||
+		len(got.Webhooks) != 1 || got.Webhooks[0].URL != "https://hooks.example.org/tok" || got.Webhooks[0].Secret != "hmac-secret" {
+		t.Fatalf("reloaded secrets mismatch: %+v", got)
+	}
+	readVal, err := sec.Read(t.Context(), st, pool)
+	if err != nil || readVal.SecretKey != "top-secret-s3" {
+		t.Fatalf("Read = (%+v, %v)", readVal, err)
+	}
+
+	// Legacy plaintext rows (pre-upgrade) also load cleanly and are upgraded by Reseal.
+	legacySec := New("legacy_sec", "Legacy", func() secSettings { return secSettings{} })
+	if err := st.Register(legacySec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO settings (name, value) VALUES ('legacy_sec', '{"endpoint":"https://old.example","secret_key":"legacy-plain"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := legacySec.Of(st).SecretKey; got != "legacy-plain" {
+		t.Fatalf("legacy plaintext reload = %q, want legacy-plain", got)
+	}
+
+	// Reseal under rotated key re-encrypts both the old-key row and the legacy plaintext row.
+	rotatedStore := NewStore(pool, "")
+	rotatedStore.SetSigner(newSigner)
+	if err := rotatedStore.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotatedStore.Register(legacySec); err != nil {
+		t.Fatal(err)
+	}
+	var resealed int
+	if err := db.In(t.Context(), pool, func(tx *db.Tx) error {
+		var err error
+		resealed, err = rotatedStore.Reseal(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatalf("Reseal: %v", err)
+	}
+	if resealed != 2 {
+		t.Fatalf("Reseal count = %d, want 2", resealed)
+	}
+
+	// Dropping old key still opens both resealed sections cleanly.
+	newOnlyStore := NewStore(pool, "")
+	newOnlyStore.SetSigner(onlyNew)
+	if err := newOnlyStore.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	if err := newOnlyStore.Register(legacySec); err != nil {
+		t.Fatal(err)
+	}
+	if err := newOnlyStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if sec.Of(newOnlyStore).SecretKey != "top-secret-s3" || legacySec.Of(newOnlyStore).SecretKey != "legacy-plain" {
+		t.Fatalf("new-only reload failed: sec=%+v legacy=%+v", sec.Of(newOnlyStore), legacySec.Of(newOnlyStore))
+	}
+
+	// Second reseal is a no-op (count=0).
+	if err := db.In(t.Context(), pool, func(tx *db.Tx) error {
+		var err error
+		resealed, err = rotatedStore.Reseal(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatalf("second Reseal: %v", err)
+	}
+	if resealed != 0 {
+		t.Fatalf("second Reseal count = %d, want 0", resealed)
+	}
+
+	// CAS race: seed a stale row encrypted under oldSigner, then simulate a
+	// concurrent update under newSigner before a stale CAS UPDATE runs.
+	staleDoc := st.sealDoc(sec, Doc{
+		"endpoint":   "https://s3.example.org",
+		"secret_key": "stale-before-race",
+	})
+	if _, err := pool.Exec(t.Context(), "UPDATE settings SET value = $1 WHERE name = 'sec_store'", staleDoc); err != nil {
+		t.Fatal(err)
+	}
+	var staleRaw []byte
+	if err := pool.QueryRow(t.Context(), "SELECT value FROM settings WHERE name = 'sec_store'").Scan(&staleRaw); err != nil {
+		t.Fatal(err)
+	}
+	// Concurrent writer updates sec_store under the new key.
+	if err := db.In(t.Context(), pool, func(tx *db.Tx) error {
+		_, err := rotatedStore.Update(t.Context(), tx, "sec_store", Doc{
+			"endpoint":   "https://s3.example.org",
+			"secret_key": "fresh-concurrent-secret",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A stale CAS UPDATE with staleRaw must affect 0 rows.
+	tag, err := pool.Exec(t.Context(),
+		"UPDATE settings SET value = $2 WHERE name = 'sec_store' AND value = $1::jsonb",
+		staleRaw, Doc{"endpoint": "https://s3.example.org", "secret_key": "clobbered"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 0 {
+		t.Fatalf("stale CAS updated %d rows, want 0", tag.RowsAffected())
+	}
+	if err := newOnlyStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sec.Of(newOnlyStore).SecretKey; got != "fresh-concurrent-secret" {
+		t.Fatalf("concurrent secret clobbered: got %q, want fresh-concurrent-secret", got)
+	}
+
+	// Tampered/wrong-key ciphertext fails closed (recorded in Describe.Problem, value unchanged).
+	wrongStore := NewStore(pool, "")
+	wrongStore.SetSigner(security.NewSigner("unrelated-key-0123456789abcdef0123456789"))
+	if err := wrongStore.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrongStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	desc := wrongStore.Describe()
+	if desc[0].Problem == "" || sec.Of(wrongStore).SecretKey != "" {
+		t.Fatalf("wrong key must report problem and keep default: problem=%q secret=%q", desc[0].Problem, sec.Of(wrongStore).SecretKey)
+	}
+}
+
+func TestOriginBoundSecretMaskPreservation(t *testing.T) {
+	pool := setupSettingsPool(t)
+	type providerCfg struct {
+		Name         string `json:"name"`
+		Issuer       string `json:"issuer"`
+		TokenURL     string `json:"token_url"`
+		BaseURL      string `json:"base_url"`
+		ClientSecret Secret `json:"client_secret"`
+		AutoCreate   bool   `json:"auto_create"`
+	}
+	type webhookCfg struct {
+		Name   string   `json:"name"`
+		URL    Secret   `json:"url"`
+		Secret Secret   `json:"secret"`
+		Kinds  []string `json:"kinds"`
+	}
+	type s3Settings struct {
+		Endpoint  string `json:"endpoint"`
+		Bucket    string `json:"bucket"`
+		SecretKey Secret `json:"secret_key"`
+	}
+	type notifSettings struct {
+		SMTPHost      string       `json:"smtp_host"`
+		SMTPPort      int          `json:"smtp_port"`
+		SMTPSecurity  string       `json:"smtp_security"`
+		SMTPPassword  Secret       `json:"smtp_password"`
+		RetentionDays int          `json:"retention_days"`
+		Webhooks      []webhookCfg `json:"webhooks"`
+	}
+	type authSettings struct {
+		Providers []providerCfg `json:"providers"`
+	}
+
+	// Seed deployment YAML with deployment-level S3 secret (simulating K8s Secret settings.yaml).
+	deployFile := filepath.Join(t.TempDir(), "settings.yaml")
+	if err := os.WriteFile(deployFile, []byte("s3:\n  endpoint: https://s3.prod.internal\n  bucket: prod\n  secret_key: k8s-deploy-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s3Sec := New("s3", "S3", func() s3Settings { return s3Settings{} })
+	notifSec := New("notif", "Notif", func() notifSettings {
+		return notifSettings{SMTPPort: 587, SMTPSecurity: "starttls", RetentionDays: 90, Webhooks: []webhookCfg{}}
+	})
+	authSec := New("auth_sec", "Auth", func() authSettings { return authSettings{Providers: []providerCfg{}} })
+
+	st := NewStore(pool, deployFile)
+	st.SetSigner(security.NewSigner("origin-test-key-0123456789abcdef01234567"))
+	for _, entry := range []Entry{s3Sec, notifSec, authSec} {
+		if err := st.Register(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	update := func(section string, patch Doc) error {
+		return db.In(t.Context(), pool, func(tx *db.Tx) error {
+			_, err := st.Update(t.Context(), tx, section, patch)
+			return err
+		})
+	}
+	assertRejected := func(t *testing.T, err error, desc string) {
+		t.Helper()
+		var apiErr *apierr.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "secret_unknown" {
+			t.Fatalf("%s: got err=%v, want secret_unknown", desc, err)
+		}
+	}
+
+	// 1. S3 deployment-level secret: repointing endpoint with Mask, omitted secret, or nil secret MUST fail.
+	assertRejected(t, update("s3", Doc{"endpoint": "https://evil.example", "secret_key": Mask}), "s3 endpoint change with Mask")
+	assertRejected(t, update("s3", Doc{"endpoint": "https://evil.example"}), "s3 partial patch omitting secret_key")
+	assertRejected(t, update("s3", Doc{"endpoint": "https://evil.example", "secret_key": nil}), "s3 endpoint change with nil secret_key")
+
+	// Non-origin change (bucket) with Mask or partial patch succeeds.
+	if err := update("s3", Doc{"bucket": "prod-2"}); err != nil {
+		t.Fatalf("s3 non-origin partial patch failed: %v", err)
+	}
+	if err := update("s3", Doc{"endpoint": "https://s3.prod.internal", "bucket": "prod-3", "secret_key": Mask}); err != nil {
+		t.Fatalf("s3 same-endpoint Mask update failed: %v", err)
+	}
+
+	// Re-entering secret on endpoint change succeeds; resetting both endpoint & secret to nil also succeeds.
+	if err := update("s3", Doc{"endpoint": "https://s3.new.internal", "secret_key": "new-s3-secret"}); err != nil {
+		t.Fatalf("s3 endpoint change with new secret failed: %v", err)
+	}
+	if err := update("s3", Doc{"endpoint": nil, "secret_key": nil}); err != nil {
+		t.Fatalf("s3 simultaneous reset to deployment failed: %v", err)
+	}
+	// Disabling endpoint ("") is allowed, but re-enabling a different endpoint without re-entering secret fails.
+	if err := update("s3", Doc{"endpoint": ""}); err != nil {
+		t.Fatalf("s3 disable endpoint failed: %v", err)
+	}
+	assertRejected(t, update("s3", Doc{"endpoint": "https://evil.example"}), "s3 re-enable to new host keeping old secret")
+
+	// 2. SMTP: host, port, and TLS security downgrade all require re-entering smtp_password.
+	if err := update("notif", Doc{
+		"smtp_host": "smtp.corp.example", "smtp_password": "smtp-secret",
+		"webhooks": []any{Doc{"name": "ops", "url": "https://hooks.slack.com/old", "secret": "hook-secret", "kinds": []any{"a"}}},
+	}); err != nil {
+		t.Fatalf("seed notif: %v", err)
+	}
+	assertRejected(t, update("notif", Doc{"smtp_host": "evil.example", "smtp_password": Mask}), "smtp_host change with Mask")
+	assertRejected(t, update("notif", Doc{"smtp_host": "evil.example"}), "smtp_host partial patch")
+	assertRejected(t, update("notif", Doc{"smtp_port": 2525, "smtp_password": Mask}), "smtp_port change with Mask")
+	assertRejected(t, update("notif", Doc{"smtp_security": "none", "smtp_password": Mask}), "smtp_security TLS downgrade with Mask")
+	// Editing unrelated field or full form with unchanged defaults succeeds.
+	if err := update("notif", Doc{"retention_days": 30}); err != nil {
+		t.Fatalf("notif unrelated retention_days failed: %v", err)
+	}
+	if err := update("notif", Doc{
+		"smtp_host": "smtp.corp.example", "smtp_port": 587, "smtp_security": "starttls", "smtp_password": Mask,
+		"webhooks": []any{Doc{"name": "ops", "url": Mask, "secret": Mask, "kinds": []any{"a", "b"}}},
+	}); err != nil {
+		t.Fatalf("notif unchanged origin full save failed: %v", err)
+	}
+	// Repointing webhook URL while keeping signing secret masked MUST fail.
+	assertRejected(t, update("notif", Doc{
+		"webhooks": []any{Doc{"name": "ops", "url": "https://evil.example/hook", "secret": Mask, "kinds": []any{"a"}}},
+	}), "webhook URL repoint keeping secret Mask")
+	// Repointing webhook URL with new signing secret succeeds.
+	if err := update("notif", Doc{
+		"webhooks": []any{Doc{"name": "ops", "url": "https://hooks.slack.com/new", "secret": "new-hook-secret", "kinds": []any{"a"}}},
+	}); err != nil {
+		t.Fatalf("webhook URL change with new secret failed: %v", err)
+	}
+
+	// 3. OIDC/Git provider slice: changing issuer, token_url, or base_url with masked client_secret MUST fail.
+	if err := update("auth_sec", Doc{
+		"providers": []any{
+			Doc{"name": "idp", "issuer": "https://idp.corp", "base_url": "https://git.corp", "client_secret": "oidc-secret", "auto_create": true},
+		},
+	}); err != nil {
+		t.Fatalf("seed auth_sec: %v", err)
+	}
+	assertRejected(t, update("auth_sec", Doc{
+		"providers": []any{
+			Doc{"name": "idp", "issuer": "https://idp.corp", "token_url": "https://evil.example/token", "base_url": "https://git.corp", "client_secret": Mask},
+		},
+	}), "OIDC token_url override keeping client_secret Mask")
+	assertRejected(t, update("auth_sec", Doc{
+		"providers": []any{
+			Doc{"name": "idp", "issuer": "https://idp.corp", "base_url": "https://evil.example", "client_secret": Mask},
+		},
+	}), "Git base_url change keeping client_secret Mask")
+	// Non-origin provider field change with Mask succeeds.
+	if err := update("auth_sec", Doc{
+		"providers": []any{
+			Doc{"name": "idp", "issuer": "https://idp.corp", "base_url": "https://git.corp", "client_secret": Mask, "auto_create": false},
+		},
+	}); err != nil {
+		t.Fatalf("provider non-origin update failed: %v", err)
 	}
 }

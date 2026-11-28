@@ -91,6 +91,8 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
 	app := &App{Config: cfg, ReadPool: pool, metrics: metrics.New(), log: logging.For("app")}
 	store := settings.NewStore(pool, cfg.SettingsFile)
+	signer := security.NewSigner(cfg.SecretKey, cfg.PreviousSecretKeys...)
+	store.SetSigner(signer)
 	store.OnReload(func(context.Context, []string) {
 		app.invalidateMeta()
 	})
@@ -116,7 +118,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	plugins := plugin.New(store)
 	app.Deps = &module.Deps{
-		Config: cfg, Pool: pool, Errors: errs, Bus: b, Settings: store, Signer: security.NewSigner(cfg.SecretKey, cfg.PreviousSecretKeys...),
+		Config: cfg, Pool: pool, Errors: errs, Bus: b, Settings: store, Signer: signer,
 		Passwords: security.NewPasswords(security.DefaultArgon2),
 		Ownership: &ownership.Registry{}, Jobs: app.Jobs, Guard: protect, Metrics: app.metrics.Registerer(),
 		Plugins: plugins, Events: events.New(app.Jobs), Objects: objectstore.New(store),
@@ -328,16 +330,33 @@ func ownsItsNames(m *module.Module) error {
 	return nil
 }
 
+const (
+	// Bounds for lightweight probe and static document handlers registered on Mux.
+	rawHandlerReadTimeout  = 10 * time.Second
+	rawHandlerWriteTimeout = 30 * time.Second
+)
+
+func boundRawHandler(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	_ = rc.SetReadDeadline(now.Add(rawHandlerReadTimeout))
+	_ = rc.SetWriteDeadline(now.Add(rawHandlerWriteTimeout))
+}
+
 func (app *App) probes() {
 	ok := func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	}
-	app.API.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { ok(w) })
+	app.API.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		boundRawHandler(w)
+		ok(w)
+	})
 	// Whether this replica can serve. Valkey is left out: every replica
 	// shares it, so failing on it would take them all out of service at once,
 	// where only the requests that need it fail.
 	app.API.Mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		boundRawHandler(w)
 		err := errors.New("shutting down")
 		if app.ready.Load() {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
@@ -350,7 +369,11 @@ func (app *App) probes() {
 		}
 		ok(w)
 	})
-	app.API.Mux.Handle("GET /metrics", app.metrics.Handler(app.count))
+	metricsHandler := app.metrics.Handler(app.count)
+	app.API.Mux.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		boundRawHandler(w)
+		metricsHandler.ServeHTTP(w, r)
+	}))
 }
 
 func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
@@ -369,6 +392,19 @@ func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
 		counts = append(counts, metrics.Count{Kind: "job", Phase: status, N: n})
 	}
 	return counts, err
+}
+
+func (app *App) httpServer() *http.Server {
+	return &http.Server{
+		Addr:              net.JoinHostPort(app.Config.Host, strconv.Itoa(app.Config.Port)),
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies have their own deadline per operation (Huma, api.HandleFunc,
+		// raw handlers) so long-lived worker WebSockets and streams stay open;
+		// idle keep-alives do not linger.
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
+	}
 }
 
 // Handler serves the API, the probes and the metrics.
@@ -403,14 +439,7 @@ func (app *App) Serve(ctx context.Context) error {
 		work.Go(func() { r.Run(working) })
 	}
 
-	server := &http.Server{
-		Addr:              net.JoinHostPort(app.Config.Host, strconv.Itoa(app.Config.Port)),
-		Handler:           app.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// Bodies have their own deadline per operation; idle keep-alives do not linger.
-		IdleTimeout:    2 * time.Minute,
-		MaxHeaderBytes: 64 << 10,
-	}
+	server := app.httpServer()
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", server.Addr)
@@ -511,13 +540,26 @@ type ResealResult struct {
 	Count  int
 }
 
-// Reseal runs every module's Reseal hook inside its own database transaction,
-// re-encrypting rows sealed with previous secret keys under the current key.
+// Reseal runs settings resealing and every module's Reseal hook inside its own
+// database transaction, re-encrypting rows sealed with previous secret keys (or
+// legacy plaintext settings secrets) under the current key.
 func (app *App) Reseal(ctx context.Context) ([]ResealResult, error) {
 	if err := app.Config.ValidateSecretKey(); err != nil {
 		return nil, err
 	}
 	var results []ResealResult
+	if app.Deps.Pool != nil && app.Deps.Settings != nil {
+		var n int
+		err := db.In(ctx, app.Deps.Pool, func(tx *db.Tx) error {
+			var err error
+			n, err = app.Deps.Settings.Reseal(ctx, tx)
+			return err
+		})
+		if err != nil {
+			return results, fmt.Errorf("resealing settings: %w", err)
+		}
+		results = append(results, ResealResult{Module: "settings", Count: n})
+	}
 	for _, m := range app.Modules {
 		if m.Reseal == nil {
 			continue
