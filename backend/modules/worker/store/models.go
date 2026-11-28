@@ -95,6 +95,7 @@ type Worker struct {
 	CaKey               []byte
 	PrevCaCert          string
 	ResumedRestoreID    *uuid.UUID
+	MaxAgentEpoch       int64
 }
 
 type WorkerAgent struct {

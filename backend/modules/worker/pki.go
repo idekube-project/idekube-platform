@@ -21,6 +21,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -536,25 +537,64 @@ func (w *Workers) mintSidecarTLSWithCA(ca cachedCA, workerID uuid.UUID, workspac
 	return minted, nil
 }
 
+const resealCASAttempts = 5
+
+type workerCAKeyStore interface {
+	ListWorkerCAKeys(ctx context.Context) ([]store.ListWorkerCAKeysRow, error)
+	GetWorkerCAKey(ctx context.Context, id uuid.UUID) ([]byte, error)
+	UpdateWorkerCAKey(ctx context.Context, arg store.UpdateWorkerCAKeyParams) (int64, error)
+}
+
 func (w *Workers) reseal(ctx context.Context, tx *db.Tx) (int, error) {
-	q := store.New(tx)
+	return resealWorkerCAKeys(ctx, store.New(tx), w.d.Signer)
+}
+
+// resealWorkerCAKeys re-encrypts stale worker CA private keys using ciphertext
+// compare-and-swap so concurrent CA rotations or deletions are never clobbered.
+func resealWorkerCAKeys(ctx context.Context, q workerCAKeyStore, signer *security.Signer) (int, error) {
 	rows, err := q.ListWorkerCAKeys(ctx)
 	if err != nil {
 		return 0, err
 	}
 	updated := 0
 	for _, row := range rows {
-		sealed, changed, err := w.d.Signer.Reseal(row.CaKey)
-		if err != nil {
-			return updated, err
+		cur := row.CaKey
+		applied := false
+		for range resealCASAttempts {
+			sealed, changed, err := signer.Reseal(cur)
+			if err != nil {
+				return updated, err
+			}
+			if !changed {
+				applied = true
+				break
+			}
+			n, err := q.UpdateWorkerCAKey(ctx, store.UpdateWorkerCAKeyParams{
+				ID:       row.ID,
+				CaKey:    sealed,
+				OldCaKey: cur,
+			})
+			if err != nil {
+				return updated, err
+			}
+			if n > 0 {
+				updated++
+				applied = true
+				break
+			}
+			latest, err := q.GetWorkerCAKey(ctx, row.ID)
+			if db.IsNotFound(err) {
+				applied = true
+				break
+			}
+			if err != nil {
+				return updated, err
+			}
+			cur = latest
 		}
-		if !changed {
-			continue
+		if !applied {
+			return updated, fmt.Errorf("resealing worker %s CA key: exceeded %d CAS retries", row.ID, resealCASAttempts)
 		}
-		if err := q.UpdateWorkerCAKey(ctx, store.UpdateWorkerCAKeyParams{ID: row.ID, CaKey: sealed}); err != nil {
-			return updated, err
-		}
-		updated++
 	}
 	return updated, nil
 }

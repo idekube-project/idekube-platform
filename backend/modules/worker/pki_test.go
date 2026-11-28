@@ -1,12 +1,15 @@
 package worker
 
 import (
+	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
@@ -239,4 +242,141 @@ func TestSidecarTLSCacheReusesAndInvalidates(t *testing.T) {
 	if afterForget.Cert == rotated.Cert {
 		t.Fatal("expected fresh mint after ForgetSidecarTLS")
 	}
+}
+
+type fakeCAKeyStore struct {
+	initial []store.ListWorkerCAKeysRow
+	current map[uuid.UUID][]byte
+	onCAS   func(id uuid.UUID, attempt int)
+	calls   map[uuid.UUID]int
+}
+
+func (f *fakeCAKeyStore) ListWorkerCAKeys(context.Context) ([]store.ListWorkerCAKeysRow, error) {
+	return f.initial, nil
+}
+
+func (f *fakeCAKeyStore) GetWorkerCAKey(_ context.Context, id uuid.UUID) ([]byte, error) {
+	v, ok := f.current[id]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return v, nil
+}
+
+func (f *fakeCAKeyStore) UpdateWorkerCAKey(_ context.Context, arg store.UpdateWorkerCAKeyParams) (int64, error) {
+	if f.calls == nil {
+		f.calls = map[uuid.UUID]int{}
+	}
+	f.calls[arg.ID]++
+	if f.onCAS != nil {
+		f.onCAS(arg.ID, f.calls[arg.ID])
+	}
+	cur, ok := f.current[arg.ID]
+	if !ok || !bytes.Equal(cur, arg.OldCaKey) {
+		return 0, nil
+	}
+	f.current[arg.ID] = append([]byte(nil), arg.CaKey...)
+	return 1, nil
+}
+
+func TestResealWorkerCAKeysUsesCiphertextCAS(t *testing.T) {
+	oldSigner := security.NewSigner("old-secret-key")
+	newSigner := security.NewSigner("new-secret-key", "old-secret-key")
+
+	t.Run("concurrent CA rotation under new key is never clobbered", func(t *testing.T) {
+		id := uuid.New()
+		staleKey := oldSigner.Seal([]byte("ca-key-v1"))
+		rotatedKey := newSigner.Seal([]byte("ca-key-v2-rotated"))
+		st := &fakeCAKeyStore{
+			initial: []store.ListWorkerCAKeysRow{{ID: id, CaKey: staleKey}},
+			current: map[uuid.UUID][]byte{id: staleKey},
+		}
+		st.onCAS = func(wid uuid.UUID, attempt int) {
+			if attempt == 1 {
+				st.current[wid] = rotatedKey
+			}
+		}
+
+		updated, err := resealWorkerCAKeys(t.Context(), st, newSigner)
+		if err != nil {
+			t.Fatalf("resealWorkerCAKeys failed: %v", err)
+		}
+		if updated != 0 {
+			t.Fatalf("updated = %d, want 0 (rotated key already uses current key)", updated)
+		}
+		plain, err := newSigner.Open(st.current[id])
+		if err != nil || string(plain) != "ca-key-v2-rotated" {
+			t.Fatalf("CA key was clobbered: got %q, err=%v", plain, err)
+		}
+	})
+
+	t.Run("concurrent stale update retries CAS and succeeds", func(t *testing.T) {
+		id := uuid.New()
+		staleV1 := oldSigner.Seal([]byte("ca-key-v1"))
+		staleV2 := oldSigner.Seal([]byte("ca-key-v2-old-replica"))
+		st := &fakeCAKeyStore{
+			initial: []store.ListWorkerCAKeysRow{{ID: id, CaKey: staleV1}},
+			current: map[uuid.UUID][]byte{id: staleV1},
+		}
+		st.onCAS = func(wid uuid.UUID, attempt int) {
+			if attempt == 1 {
+				st.current[wid] = staleV2
+			}
+		}
+
+		updated, err := resealWorkerCAKeys(t.Context(), st, newSigner)
+		if err != nil {
+			t.Fatalf("resealWorkerCAKeys failed: %v", err)
+		}
+		if updated != 1 || st.calls[id] != 2 {
+			t.Fatalf("updated=%d calls=%d, want 1 and 2", updated, st.calls[id])
+		}
+		if newSigner.Stale(st.current[id]) {
+			t.Fatal("reloaded CA key is still stale after CAS retry")
+		}
+		plain, err := newSigner.Open(st.current[id])
+		if err != nil || string(plain) != "ca-key-v2-old-replica" {
+			t.Fatalf("got %q, want ca-key-v2-old-replica", plain)
+		}
+	})
+
+	t.Run("concurrent clear or worker deletion never resurrects old key", func(t *testing.T) {
+		clearedID := uuid.New()
+		deletedID := uuid.New()
+		staleA := oldSigner.Seal([]byte("ca-key-a"))
+		staleB := oldSigner.Seal([]byte("ca-key-b"))
+		st := &fakeCAKeyStore{
+			initial: []store.ListWorkerCAKeysRow{
+				{ID: clearedID, CaKey: staleA},
+				{ID: deletedID, CaKey: staleB},
+			},
+			current: map[uuid.UUID][]byte{
+				clearedID: staleA,
+				deletedID: staleB,
+			},
+		}
+		st.onCAS = func(wid uuid.UUID, attempt int) {
+			if attempt == 1 {
+				if wid == clearedID {
+					st.current[wid] = nil
+				} else {
+					delete(st.current, wid)
+				}
+			}
+		}
+
+		updated, err := resealWorkerCAKeys(t.Context(), st, newSigner)
+		if err != nil {
+			t.Fatalf("resealWorkerCAKeys failed: %v", err)
+		}
+		if updated != 0 {
+			t.Fatalf("updated = %d, want 0", updated)
+		}
+		if st.current[clearedID] != nil {
+			t.Fatal("cleared CA key was resurrected by reseal")
+		}
+		if _, exists := st.current[deletedID]; exists {
+			t.Fatal("deleted worker CA key was resurrected by reseal")
+		}
+	})
 }

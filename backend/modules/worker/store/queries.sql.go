@@ -24,18 +24,33 @@ func (q *Queries) AdvanceEpoch(ctx context.Context) (int64, error) {
 	return epoch, err
 }
 
-const advanceEpochPastAgent = `-- name: AdvanceEpochPastAgent :one
-UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch, restore_id
+const advanceEpochPastWorkerAgent = `-- name: AdvanceEpochPastWorkerAgent :one
+UPDATE worker_state
+SET epoch = GREATEST(
+    epoch,
+    LEAST(
+        coalesce((SELECT max_agent_epoch FROM workers WHERE id = $1), 0),
+        $2::bigint,
+        epoch + $3::bigint
+    )
+) + 1
+RETURNING epoch, restore_id
 `
 
-type AdvanceEpochPastAgentRow struct {
+type AdvanceEpochPastWorkerAgentParams struct {
+	WorkerID uuid.UUID
+	MaxEpoch int64
+	MaxLead  int64
+}
+
+type AdvanceEpochPastWorkerAgentRow struct {
 	Epoch     int64
 	RestoreID uuid.UUID
 }
 
-func (q *Queries) AdvanceEpochPastAgent(ctx context.Context) (AdvanceEpochPastAgentRow, error) {
-	row := q.db.QueryRow(ctx, advanceEpochPastAgent)
-	var i AdvanceEpochPastAgentRow
+func (q *Queries) AdvanceEpochPastWorkerAgent(ctx context.Context, arg AdvanceEpochPastWorkerAgentParams) (AdvanceEpochPastWorkerAgentRow, error) {
+	row := q.db.QueryRow(ctx, advanceEpochPastWorkerAgent, arg.WorkerID, arg.MaxEpoch, arg.MaxLead)
+	var i AdvanceEpochPastWorkerAgentRow
 	err := row.Scan(&i.Epoch, &i.RestoreID)
 	return i, err
 }
@@ -133,7 +148,7 @@ func (q *Queries) BeatAgent(ctx context.Context, arg BeatAgentParams) (int64, er
 }
 
 const candidates = `-- name: Candidates :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, worker_online(w.seen_at) AS online
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, w.max_agent_epoch, worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.state = 'active'
 ORDER BY w.name
@@ -181,6 +196,7 @@ func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
 			&i.Worker.CaKey,
 			&i.Worker.PrevCaCert,
 			&i.Worker.ResumedRestoreID,
+			&i.Worker.MaxAgentEpoch,
 			&i.Online,
 		); err != nil {
 			return nil, err
@@ -196,7 +212,7 @@ func (q *Queries) Candidates(ctx context.Context) ([]CandidatesRow, error) {
 const createWorker = `-- name: CreateWorker :one
 INSERT INTO workers (name, title, token_digest, token_prefix)
 VALUES ($1, $2, $3, $4)
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 type CreateWorkerParams struct {
@@ -242,6 +258,7 @@ func (q *Queries) CreateWorker(ctx context.Context, arg CreateWorkerParams) (Wor
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
@@ -299,7 +316,7 @@ func (q *Queries) FenceWorkersForRestore(ctx context.Context, reason string) err
 }
 
 const findWorker = `-- name: FindWorker :one
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, worker_online(w.seen_at) AS online
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, w.max_agent_epoch, worker_online(w.seen_at) AS online
 FROM workers w
 WHERE w.id = $1
 `
@@ -340,6 +357,7 @@ func (q *Queries) FindWorker(ctx context.Context, id uuid.UUID) (FindWorkerRow, 
 		&i.Worker.CaKey,
 		&i.Worker.PrevCaCert,
 		&i.Worker.ResumedRestoreID,
+		&i.Worker.MaxAgentEpoch,
 		&i.Online,
 	)
 	return i, err
@@ -361,7 +379,7 @@ func (q *Queries) FinishDrain(ctx context.Context, arg FinishDrainParams) error 
 }
 
 const getWorker = `-- name: GetWorker :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id FROM workers WHERE id = $1
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch FROM workers WHERE id = $1
 `
 
 func (q *Queries) GetWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -395,12 +413,13 @@ func (q *Queries) GetWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
 
 const getWorkerByName = `-- name: GetWorkerByName :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id FROM workers WHERE name = $1
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch FROM workers WHERE name = $1
 `
 
 func (q *Queries) GetWorkerByName(ctx context.Context, name string) (Worker, error) {
@@ -434,8 +453,20 @@ func (q *Queries) GetWorkerByName(ctx context.Context, name string) (Worker, err
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
+}
+
+const getWorkerCAKey = `-- name: GetWorkerCAKey :one
+SELECT ca_key FROM workers WHERE id = $1
+`
+
+func (q *Queries) GetWorkerCAKey(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWorkerCAKey, id)
+	var ca_key []byte
+	err := row.Scan(&ca_key)
+	return ca_key, err
 }
 
 const greet = `-- name: Greet :exec
@@ -461,7 +492,7 @@ func (q *Queries) Greet(ctx context.Context, arg GreetParams) error {
 }
 
 const heartbeat = `-- name: Heartbeat :one
-UPDATE workers SET seen_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+UPDATE workers SET seen_at = now() WHERE id = $1 RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -495,6 +526,7 @@ func (q *Queries) Heartbeat(ctx context.Context, id uuid.UUID) (Worker, error) {
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
@@ -704,7 +736,7 @@ func (q *Queries) ListWorkerCAKeys(ctx context.Context) ([]ListWorkerCAKeysRow, 
 }
 
 const listWorkers = `-- name: ListWorkers :many
-SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, worker_online(w.seen_at) AS online
+SELECT w.id, w.name, w.title, w.state, w.weight, w.token_digest, w.token_prefix, w.overrides, w.domain, w.scheme, w.agent_version, w.inventory, w.seen_at, w.created_at, w.updated_at, w.maintenance_reason, w.resumed_at, w.previous_token_digest, w.previous_token_until, w.strangers, w.offline_told_at, w.shortfall, w.drain_status, w.ca_cert, w.ca_key, w.prev_ca_cert, w.resumed_restore_id, w.max_agent_epoch, worker_online(w.seen_at) AS online
 FROM workers w
 ORDER BY w.name
 `
@@ -751,6 +783,7 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
 			&i.Worker.CaKey,
 			&i.Worker.PrevCaCert,
 			&i.Worker.ResumedRestoreID,
+			&i.Worker.MaxAgentEpoch,
 			&i.Online,
 		); err != nil {
 			return nil, err
@@ -764,7 +797,7 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]ListWorkersRow, error) {
 }
 
 const lockWorker = `-- name: LockWorker :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id FROM workers WHERE id = $1 FOR UPDATE
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch FROM workers WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) {
@@ -798,6 +831,7 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
@@ -843,12 +877,20 @@ func (q *Queries) MarkOffline(ctx context.Context, afterS float64) ([]MarkOfflin
 	return items, nil
 }
 
-const observeAgentEpoch = `-- name: ObserveAgentEpoch :exec
-UPDATE worker_state SET max_agent_epoch = GREATEST(max_agent_epoch, $1::bigint)
+const observeWorkerAgentEpoch = `-- name: ObserveWorkerAgentEpoch :exec
+UPDATE workers
+SET max_agent_epoch = GREATEST(max_agent_epoch, $1::bigint)
+WHERE id = $2 AND $1::bigint > 0 AND $1::bigint <= $3::bigint
 `
 
-func (q *Queries) ObserveAgentEpoch(ctx context.Context, epoch int64) error {
-	_, err := q.db.Exec(ctx, observeAgentEpoch, epoch)
+type ObserveWorkerAgentEpochParams struct {
+	Epoch      int64
+	ID         uuid.UUID
+	MaxAllowed int64
+}
+
+func (q *Queries) ObserveWorkerAgentEpoch(ctx context.Context, arg ObserveWorkerAgentEpochParams) error {
+	_, err := q.db.Exec(ctx, observeWorkerAgentEpoch, arg.Epoch, arg.ID, arg.MaxAllowed)
 	return err
 }
 
@@ -989,9 +1031,14 @@ func (q *Queries) ReportStrangers(ctx context.Context, arg ReportStrangersParams
 
 const resume = `-- name: Resume :one
 UPDATE workers
-SET state = $1, maintenance_reason = '', drain_status = '{}', resumed_at = now(), resumed_restore_id = $2
+SET state = $1,
+    maintenance_reason = '',
+    drain_status = '{}',
+    resumed_at = now(),
+    resumed_restore_id = $2,
+    max_agent_epoch = 0
 WHERE id = $3
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 type ResumeParams struct {
@@ -1031,6 +1078,7 @@ func (q *Queries) Resume(ctx context.Context, arg ResumeParams) (Worker, error) 
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
@@ -1095,7 +1143,7 @@ const setWorkerCA = `-- name: SetWorkerCA :one
 UPDATE workers
 SET ca_cert = $1, ca_key = $2, prev_ca_cert = $3
 WHERE id = $4
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 type SetWorkerCAParams struct {
@@ -1141,6 +1189,7 @@ func (q *Queries) SetWorkerCA(ctx context.Context, arg SetWorkerCAParams) (Worke
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
@@ -1173,7 +1222,7 @@ func (q *Queries) SetWorkerToken(ctx context.Context, arg SetWorkerTokenParams) 
 const startDrain = `-- name: StartDrain :one
 UPDATE workers SET state = 'draining', drain_status = $1
 WHERE id = $2 AND state = 'maintenance' AND maintenance_reason = ''
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 type StartDrainParams struct {
@@ -1212,30 +1261,25 @@ func (q *Queries) StartDrain(ctx context.Context, arg StartDrainParams) (Worker,
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
 
 const state = `-- name: State :one
-SELECT installation_id, epoch, max_agent_epoch, restore_id FROM worker_state
+SELECT installation_id, epoch, restore_id FROM worker_state
 `
 
 type StateRow struct {
 	InstallationID uuid.UUID
 	Epoch          int64
-	MaxAgentEpoch  int64
 	RestoreID      uuid.UUID
 }
 
 func (q *Queries) State(ctx context.Context) (StateRow, error) {
 	row := q.db.QueryRow(ctx, state)
 	var i StateRow
-	err := row.Scan(
-		&i.InstallationID,
-		&i.Epoch,
-		&i.MaxAgentEpoch,
-		&i.RestoreID,
-	)
+	err := row.Scan(&i.InstallationID, &i.Epoch, &i.RestoreID)
 	return i, err
 }
 
@@ -1319,7 +1363,7 @@ func (q *Queries) TrimOldLogs(ctx context.Context) error {
 const updateWorker = `-- name: UpdateWorker :one
 UPDATE workers SET title = $1, state = $2, weight = $3, overrides = $4
 WHERE id = $5
-RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id
+RETURNING id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch
 `
 
 type UpdateWorkerParams struct {
@@ -1367,22 +1411,28 @@ func (q *Queries) UpdateWorker(ctx context.Context, arg UpdateWorkerParams) (Wor
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }
 
-const updateWorkerCAKey = `-- name: UpdateWorkerCAKey :exec
-UPDATE workers SET ca_key = $1 WHERE id = $2
+const updateWorkerCAKey = `-- name: UpdateWorkerCAKey :execrows
+UPDATE workers SET ca_key = $1
+WHERE id = $2 AND ca_key IS NOT DISTINCT FROM $3
 `
 
 type UpdateWorkerCAKeyParams struct {
-	CaKey []byte
-	ID    uuid.UUID
+	CaKey    []byte
+	ID       uuid.UUID
+	OldCaKey []byte
 }
 
-func (q *Queries) UpdateWorkerCAKey(ctx context.Context, arg UpdateWorkerCAKeyParams) error {
-	_, err := q.db.Exec(ctx, updateWorkerCAKey, arg.CaKey, arg.ID)
-	return err
+func (q *Queries) UpdateWorkerCAKey(ctx context.Context, arg UpdateWorkerCAKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateWorkerCAKey, arg.CaKey, arg.ID, arg.OldCaKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const workerAgentFeatures = `-- name: WorkerAgentFeatures :one
@@ -1405,7 +1455,7 @@ func (q *Queries) WorkerAgentFeatures(ctx context.Context, workerID uuid.UUID) (
 }
 
 const workerByToken = `-- name: WorkerByToken :one
-SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id FROM workers
+SELECT id, name, title, state, weight, token_digest, token_prefix, overrides, domain, scheme, agent_version, inventory, seen_at, created_at, updated_at, maintenance_reason, resumed_at, previous_token_digest, previous_token_until, strangers, offline_told_at, shortfall, drain_status, ca_cert, ca_key, prev_ca_cert, resumed_restore_id, max_agent_epoch FROM workers
 WHERE token_digest = $1
    OR previous_token_digest = $1 AND previous_token_until > now()
 `
@@ -1441,6 +1491,7 @@ func (q *Queries) WorkerByToken(ctx context.Context, tokenDigest []byte) (Worker
 		&i.CaKey,
 		&i.PrevCaCert,
 		&i.ResumedRestoreID,
+		&i.MaxAgentEpoch,
 	)
 	return i, err
 }

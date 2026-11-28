@@ -132,6 +132,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
 	s.conn = link.New(w.ctx, ws, s.handle, w.observe, s.log)
+	s.conn.RequireHandshake(link.HandshakeTimeout)
 	w.mu.Lock()
 	w.sessions[s] = struct{}{}
 	w.mu.Unlock()
@@ -600,6 +601,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 		return nil, err
 	}
 	s.greeted, s.mtls, s.sent, s.instance, s.since, s.fresh = true, mtls, configure, hello.Instance, *since, hello.Fresh
+	s.conn.HandshakeDone()
 	s.workerHeld = row.State == "maintenance"
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
@@ -637,6 +639,13 @@ func validateWorkerDomain(domain string) error {
 	return nil
 }
 
+const (
+	// Bounds on agent-reported epochs so a compromised agent cannot inject
+	// INT64_MAX to overflow bigint on resume or inflate other workers' epochs.
+	maxAgentEpochLead int64 = 10_000_000
+	maxAgentEpoch     int64 = 1 << 50
+)
+
 func parseAgentEpoch(reason string) (int64, bool) {
 	m := agentEpochRe.FindStringSubmatch(reason)
 	if len(m) != 2 {
@@ -644,6 +653,23 @@ func parseAgentEpoch(reason string) (int64, bool) {
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	return n, err == nil && n > 0
+}
+
+// boundAgentEpoch validates that an agent-reported epoch is strictly positive
+// and within both the absolute ceiling and a plausible lead ahead of the
+// database's current epoch.
+func boundAgentEpoch(reported, currentEpoch int64) (int64, bool) {
+	if reported <= 0 || reported > maxAgentEpoch {
+		return 0, false
+	}
+	limit := maxAgentEpoch
+	if currentEpoch >= 0 && currentEpoch <= maxAgentEpoch-maxAgentEpochLead {
+		limit = currentEpoch + maxAgentEpochLead
+	}
+	if reported > limit {
+		return 0, false
+	}
+	return reported, true
 }
 
 // maintained records whether the agent holds its cluster as it is: while it
@@ -655,6 +681,24 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 		s.log.Warn("the agent holds its cluster as it is", "instance", s.instance, "reason", reason)
 	}
 	epoch, hasEpoch := parseAgentEpoch(reason)
+	var boundedEpoch int64
+	var maxAllowed int64
+	if hasEpoch {
+		state, err := s.workers.state(ctx)
+		if err != nil {
+			return err
+		}
+		if valid, ok := boundAgentEpoch(epoch, state.Epoch); ok {
+			boundedEpoch = valid
+			maxAllowed = maxAgentEpoch
+			if state.Epoch >= 0 && state.Epoch <= maxAgentEpoch-maxAgentEpochLead {
+				maxAllowed = state.Epoch + maxAgentEpochLead
+			}
+		} else {
+			s.log.Warn("ignoring implausible agent-reported epoch",
+				"instance", s.instance, "reported", epoch, "current_epoch", state.Epoch)
+		}
+	}
 	s.mu.Lock()
 	s.agentHolds = reason != ""
 	s.agentMaint = reason
@@ -663,19 +707,22 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 	} else {
 		s.agentRestoreID = ""
 	}
-	if hasEpoch {
-		s.agentEpoch = epoch
+	if boundedEpoch > 0 {
+		s.agentEpoch = boundedEpoch
 	} else if reason == "" {
 		s.agentEpoch = 0
 	}
 	s.mu.Unlock()
 	s.hold()
 	q := store.New(s.workers.d.Pool)
-	if hasEpoch {
-		if err := q.ObserveAgentEpoch(ctx, epoch); err != nil {
+	if boundedEpoch > 0 {
+		if err := q.ObserveWorkerAgentEpoch(ctx, store.ObserveWorkerAgentEpochParams{
+			ID:         s.worker,
+			Epoch:      boundedEpoch,
+			MaxAllowed: maxAllowed,
+		}); err != nil {
 			return err
 		}
-		s.workers.invalidateState()
 	}
 	if err := q.ReportMaintenance(ctx, store.ReportMaintenanceParams{
 		WorkerID: s.worker, Instance: s.instance, Session: s.id, Maintenance: reason,

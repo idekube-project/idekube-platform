@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -402,6 +403,26 @@ func TestParseAgentEpoch(t *testing.T) {
 	}
 	if got, ok := parseAgentEpoch(worker.ManualMaintenance); ok || got != 0 {
 		t.Fatalf("manual maintenance should not parse an epoch: (%d, %v)", got, ok)
+	}
+	// Malicious INT64_MAX or implausibly far-ahead epochs must be rejected so
+	// recovery cannot overflow bigint or inflate epochs platform-wide.
+	if got, ok := boundAgentEpoch(math.MaxInt64, 100); ok || got != 0 {
+		t.Fatalf("boundAgentEpoch(INT64_MAX) = (%d, %v), want rejected", got, ok)
+	}
+	if got, ok := boundAgentEpoch(maxAgentEpoch+1, 100); ok || got != 0 {
+		t.Fatalf("boundAgentEpoch(maxAgentEpoch+1) = (%d, %v), want rejected", got, ok)
+	}
+	if got, ok := boundAgentEpoch(100+maxAgentEpochLead+1, 100); ok || got != 0 {
+		t.Fatalf("boundAgentEpoch(current+lead+1) = (%d, %v), want rejected", got, ok)
+	}
+	if got, ok := boundAgentEpoch(0, 100); ok || got != 0 {
+		t.Fatalf("boundAgentEpoch(0) = (%d, %v), want rejected", got, ok)
+	}
+	if got, ok := boundAgentEpoch(100+maxAgentEpochLead, 100); !ok || got != 100+maxAgentEpochLead {
+		t.Fatalf("boundAgentEpoch(current+lead) = (%d, %v), want accepted", got, ok)
+	}
+	if got, ok := boundAgentEpoch(150, 100); !ok || got != 150 {
+		t.Fatalf("boundAgentEpoch(150, 100) = (%d, %v), want (150, true)", got, ok)
 	}
 }
 

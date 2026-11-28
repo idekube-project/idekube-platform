@@ -133,16 +133,27 @@ WHERE a.worker_id = @worker_id
 ORDER BY a.instance;
 
 -- name: State :one
-SELECT installation_id, epoch, max_agent_epoch, restore_id FROM worker_state;
+SELECT installation_id, epoch, restore_id FROM worker_state;
 
 -- name: AdvanceEpoch :one
 UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
 
--- name: ObserveAgentEpoch :exec
-UPDATE worker_state SET max_agent_epoch = GREATEST(max_agent_epoch, @epoch::bigint);
+-- name: ObserveWorkerAgentEpoch :exec
+UPDATE workers
+SET max_agent_epoch = GREATEST(max_agent_epoch, @epoch::bigint)
+WHERE id = @id AND @epoch::bigint > 0 AND @epoch::bigint <= @max_allowed::bigint;
 
--- name: AdvanceEpochPastAgent :one
-UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch, restore_id;
+-- name: AdvanceEpochPastWorkerAgent :one
+UPDATE worker_state
+SET epoch = GREATEST(
+    epoch,
+    LEAST(
+        coalesce((SELECT max_agent_epoch FROM workers WHERE id = @worker_id), 0),
+        @max_epoch::bigint,
+        epoch + @max_lead::bigint
+    )
+) + 1
+RETURNING epoch, restore_id;
 
 -- name: RotateRestoreFence :one
 UPDATE worker_state SET restore_id = gen_random_uuid() RETURNING restore_id;
@@ -156,8 +167,12 @@ SET state = 'maintenance',
 -- name: ListWorkerCAKeys :many
 SELECT id, ca_key FROM workers WHERE ca_key IS NOT NULL;
 
--- name: UpdateWorkerCAKey :exec
-UPDATE workers SET ca_key = @ca_key WHERE id = @id;
+-- name: GetWorkerCAKey :one
+SELECT ca_key FROM workers WHERE id = @id;
+
+-- name: UpdateWorkerCAKey :execrows
+UPDATE workers SET ca_key = @ca_key
+WHERE id = @id AND ca_key IS NOT DISTINCT FROM @old_ca_key;
 
 -- name: EnterMaintenance :exec
 -- The control plane found its own state behind the cluster's.
@@ -165,7 +180,12 @@ UPDATE workers SET state = 'maintenance', maintenance_reason = @reason WHERE id 
 
 -- name: Resume :one
 UPDATE workers
-SET state = @state, maintenance_reason = '', drain_status = '{}', resumed_at = now(), resumed_restore_id = @restore_id
+SET state = @state,
+    maintenance_reason = '',
+    drain_status = '{}',
+    resumed_at = now(),
+    resumed_restore_id = @restore_id,
+    max_agent_epoch = 0
 WHERE id = @id
 RETURNING *;
 

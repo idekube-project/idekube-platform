@@ -563,9 +563,13 @@ func (w *Workers) routes(a *api.API) {
 				return nil, apierr.Conflict("worker_draining",
 					"wait for the worker to finish draining before resuming it")
 			}
-			// The epoch moves past what any agent saw of the state the
-			// database had before, which the agents take from now on.
-			advanced, err := q.AdvanceEpochPastAgent(ctx)
+			// The epoch moves past what this worker's agents saw of the state the
+			// database had before (bounded and isolated per worker).
+			advanced, err := q.AdvanceEpochPastWorkerAgent(ctx, store.AdvanceEpochPastWorkerAgentParams{
+				WorkerID: row.ID,
+				MaxEpoch: maxAgentEpoch,
+				MaxLead:  maxAgentEpochLead,
+			})
 			if err != nil {
 				return nil, err
 			}
