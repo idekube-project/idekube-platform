@@ -465,6 +465,94 @@ func TestDownloadRejectsFIFOAndSymlinkWithoutBlocking(t *testing.T) {
 	if resp, _ := s.do(http.MethodGet, "/api/files/content", at(filepath.Join(s.home, "intra-link")), nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("symlink download status = %d, want 400", resp.StatusCode)
 	}
+
+	// Files.list must also reject a FIFO immediately without blocking (O_DIRECTORY|O_NONBLOCK).
+	listDone := make(chan int, 1)
+	go func() {
+		resp, _ := s.do(http.MethodGet, "/api/files", at(fifoPath), nil)
+		listDone <- resp.StatusCode
+	}()
+	select {
+	case code := <-listDone:
+		if code != http.StatusBadRequest {
+			t.Fatalf("FIFO list status = %d, want 400", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("FIFO list blocked instead of failing immediately with O_DIRECTORY|O_NONBLOCK")
+	}
+}
+
+func TestStreamingDownloadExceedingControlReadTimeoutCompletes(t *testing.T) {
+	home := t.TempDir()
+	// Make the file large enough that throttled reads span > 3x ControlReadTimeout.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 16<<10) // 256 KiB
+	target := filepath.Join(home, "stream.bin")
+	if err := os.WriteFile(target, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := &Files{
+		Mounts:             []string{home},
+		Token:              "t0ken",
+		ControlReadTimeout: 80 * time.Millisecond,
+	}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	srv := httptest.NewServer(files.Guard(mux))
+	defer srv.Close()
+
+	// Use one keep-alive client so a prior control request's deadline would leak
+	// onto the reused connection if Guard didn't clear it.
+	client := srv.Client()
+
+	listReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+Prefix+"/api/files?"+at(home).Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listReq.Header.Set(AccessHeader, "t0ken")
+	listResp, err := client.Do(listReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, listResp.Body)
+	_ = listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", listResp.StatusCode)
+	}
+
+	dlReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+Prefix+"/api/files/content?"+at(target).Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlReq.Header.Set(AccessHeader, "t0ken")
+	dlResp, err := client.Do(dlReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dlResp.Body.Close() }()
+	if dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("download status = %d, want 200", dlResp.StatusCode)
+	}
+
+	// Read slowly across >250ms (> 3x ControlReadTimeout=80ms) to prove
+	// backgroundRead does not cancel r.Context() mid-download.
+	var got bytes.Buffer
+	chunk := make([]byte, 32<<10)
+	for {
+		n, rerr := dlResp.Body.Read(chunk)
+		if n > 0 {
+			got.Write(chunk[:n])
+			time.Sleep(40 * time.Millisecond)
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("streaming download failed mid-stream: %v", rerr)
+		}
+	}
+	if !bytes.Equal(got.Bytes(), payload) {
+		t.Fatalf("downloaded %d bytes, want %d exact bytes", got.Len(), len(payload))
+	}
 }
 
 func TestZipDownloadAbortsStreamOnMidStreamReadError(t *testing.T) {

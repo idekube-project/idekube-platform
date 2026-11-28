@@ -36,18 +36,22 @@ const (
 	cloneDoneFile = "clone-done"
 
 	// Limits protecting the sidecar's memory and disk budgets against hostile
-	// remotes during clone_only fetches.
-	maxGitPktLine       = 65536
-	maxGitDiscovery     = 8 << 20
-	maxGitPackBytes     = 512 << 20
-	maxGitUnpackedBytes = 1 << 30
-	maxGitObjectBytes   = 64 << 20
-	maxGitObjects       = 200_000
-	maxGitTreeDepth     = 128
-	maxGitDeltaPasses   = 64
-	maxGitRedirects     = 5
-	cloneStepTimeout    = 5 * time.Minute
-	maxConcurrentClones = 2
+	// remotes during clone_only fetches (sidecar pod memory limit is 64Mi).
+	maxGitPktLine           = 65536
+	maxGitDiscovery         = 8 << 20
+	maxGitProgressBytes     = 1 << 20
+	maxGitPackBytes         = 512 << 20
+	maxGitUnpackedBytes     = 1 << 30
+	maxGitObjectBytes       = 16 << 20
+	maxGitPendingDeltaBytes = 8 << 20
+	maxGitObjects           = 200_000
+	maxGitCheckoutEntries   = 100_000
+	maxGitCheckoutBytes     = 512 << 20
+	maxGitTreeDepth         = 128
+	maxGitDeltaPasses       = 64
+	maxGitRedirects         = 5
+	cloneStepTimeout        = 5 * time.Minute
+	maxConcurrentClones     = 2
 	// Startup retry window when a fresh PVC root is still owned by root until
 	// the workspace container's startup hook chowns it to the workspace user.
 	clonePermRetryWindow = 45 * time.Second
@@ -339,25 +343,27 @@ func (r *cloneOnlyRunner) cloneIntoVolume(ctx context.Context, task *cloneOnlyTa
 	}
 	defer func() { _ = root.Close() }()
 
-	if _, err := root.Lstat(targetRel); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("checking target directory: %w", err)
-	}
-
 	parentRel := path.Dir(targetRel)
-	stageRel, err := createStagingDirWithStartupRetry(ctx, root, parentRel, r.started)
+	targetName := path.Base(targetRel)
+
+	parentRoot, stageName, alreadyExists, err := openParentAndCreateStagingWithStartupRetry(ctx, root, parentRel, targetName, r.started)
 	if err != nil {
 		return err
+	}
+	if parentRoot != nil && parentRoot != root {
+		defer func() { _ = parentRoot.Close() }()
+	}
+	if alreadyExists {
+		return nil
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			_ = root.RemoveAll(stageRel)
+			_ = parentRoot.RemoveAll(stageName)
 		}
 	}()
 
-	subRoot, err := root.OpenRoot(stageRel)
+	subRoot, err := openVerifiedSubRoot(parentRoot, stageName)
 	if err != nil {
 		return fmt.Errorf("opening staging root: %w", err)
 	}
@@ -378,13 +384,13 @@ func (r *cloneOnlyRunner) cloneIntoVolume(ctx context.Context, task *cloneOnlyTa
 		return cloneErr
 	}
 
-	// Re-verify target does not exist before atomic publish so we never
-	// overwrite files created concurrently in the workspace.
-	if _, err := root.Lstat(targetRel); err == nil {
+	// Re-verify target does not exist inside the pinned parentRoot before atomic
+	// publish so we never overwrite files created concurrently in the workspace.
+	if _, err := parentRoot.Lstat(targetName); err == nil {
 		return nil
 	}
-	if err := root.Rename(stageRel, targetRel); err != nil {
-		if _, statErr := root.Lstat(targetRel); statErr == nil {
+	if err := parentRoot.Rename(stageName, targetName); err != nil {
+		if _, statErr := parentRoot.Lstat(targetName); statErr == nil {
 			return nil
 		}
 		return fmt.Errorf("publishing cloned repository: %w", err)
@@ -393,97 +399,140 @@ func (r *cloneOnlyRunner) cloneIntoVolume(ctx context.Context, task *cloneOnlyTa
 	return nil
 }
 
-// createStagingDirWithStartupRetry creates parent directories (rejecting any
-// symlink component) and a random sibling staging directory inside root. On a
-// freshly started pod, Kubernetes PVCs may briefly be owned by root:root 0755
-// until the workspace container's startup hook chowns the mount root.
-func createStagingDirWithStartupRetry(ctx context.Context, root *os.Root, parentRel string, started time.Time) (string, error) {
+// openVerifiedSubRoot opens a single-component child directory as an *os.Root
+// after verifying via Lstat + SameFile that it is a real directory and was not
+// swapped for an intra-volume symlink.
+func openVerifiedSubRoot(parent *os.Root, name string) (*os.Root, error) {
+	info1, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if info1.Mode()&os.ModeSymlink != 0 || !info1.IsDir() {
+		return nil, fmt.Errorf("path %q is not a directory", name)
+	}
+	sub, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	dot, err := sub.Open(".")
+	if err != nil {
+		_ = sub.Close()
+		return nil, err
+	}
+	info2, statErr := dot.Stat()
+	_ = dot.Close()
+	if statErr != nil {
+		_ = sub.Close()
+		return nil, statErr
+	}
+	if !info2.IsDir() || !os.SameFile(info1, info2) {
+		_ = sub.Close()
+		return nil, fmt.Errorf("path %q changed during open", name)
+	}
+	return sub, nil
+}
+
+// openSafeParentRoot steps through parentRel one component at a time, creating
+// missing directories and pinning each verified real directory as an *os.Root
+// so subsequent operations use single-component names immune to parent-symlink
+// TOCTOU swaps by a hostile workspace container.
+func openSafeParentRoot(root *os.Root, parentRel string) (*os.Root, error) {
+	if parentRel == "" || parentRel == "." {
+		return root, nil
+	}
+	parts := strings.Split(parentRel, "/")
+	cur := root
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			if cur != root {
+				_ = cur.Close()
+			}
+			return nil, fmt.Errorf("invalid parent directory segment %q", part)
+		}
+		if _, err := cur.Lstat(part); errors.Is(err, os.ErrNotExist) {
+			if mkErr := cur.Mkdir(part, 0o755); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				if cur != root {
+					_ = cur.Close()
+				}
+				return nil, mkErr
+			}
+		} else if err != nil {
+			if cur != root {
+				_ = cur.Close()
+			}
+			return nil, err
+		}
+		next, err := openVerifiedSubRoot(cur, part)
+		if cur != root {
+			_ = cur.Close()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parent path %q: %w", part, err)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// openParentAndCreateStagingWithStartupRetry opens the verified parentRoot and
+// allocates a random single-component staging directory inside it. On a freshly
+// started pod, Kubernetes PVCs may briefly be owned by root:root 0755 until
+// the workspace container's startup hook chowns the mount root.
+func openParentAndCreateStagingWithStartupRetry(
+	ctx context.Context,
+	root *os.Root,
+	parentRel, targetName string,
+	started time.Time,
+) (parentRoot *os.Root, stageName string, alreadyExists bool, err error) {
 	deadline := started.Add(clonePermRetryWindow)
 	delay := 200 * time.Millisecond
 	for {
-		stageRel, err := createStagingDir(root, parentRel)
+		pr, err := openSafeParentRoot(root, parentRel)
 		if err == nil {
-			return stageRel, nil
+			if _, statErr := pr.Lstat(targetName); statErr == nil {
+				return pr, "", true, nil
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				if pr != root {
+					_ = pr.Close()
+				}
+				return nil, "", false, fmt.Errorf("checking target directory: %w", statErr)
+			}
+			stage, mkErr := createStagingName(pr)
+			if mkErr == nil {
+				return pr, stage, false, nil
+			}
+			if pr != root {
+				_ = pr.Close()
+			}
+			err = mkErr
 		}
 		// Never retry read-only volumes or symlink/path violations.
 		if !errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) || time.Now().After(deadline) {
-			return "", err
+			return nil, "", false, err
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return "", ctx.Err()
+			return nil, "", false, ctx.Err()
 		case <-timer.C:
 		}
 		delay = min(delay*2, 2*time.Second)
 	}
 }
 
-func createStagingDir(root *os.Root, parentRel string) (string, error) {
-	if err := ensureSafeParentDirs(root, parentRel); err != nil {
-		return "", err
-	}
+func createStagingName(parentRoot *os.Root) (string, error) {
 	for range 8 {
 		name := ".idekube-clone-" + rand.Text()
-		rel := name
-		if parentRel != "." {
-			rel = path.Join(parentRel, name)
-		}
-		if err := root.Mkdir(rel, 0o700); err != nil {
+		if err := parentRoot.Mkdir(name, 0o700); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
 			return "", err
 		}
-		return rel, nil
+		return name, nil
 	}
 	return "", errors.New("could not allocate unique staging directory")
-}
-
-// ensureSafeParentDirs walks each path component of parentRel inside root,
-// creating missing directories and rejecting any existing non-directory (such
-// as a symlink planted by a hostile workspace container).
-func ensureSafeParentDirs(root *os.Root, parentRel string) error {
-	if parentRel == "" || parentRel == "." {
-		return nil
-	}
-	parts := strings.Split(parentRel, "/")
-	cur := ""
-	for _, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return fmt.Errorf("invalid parent directory segment %q", part)
-		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = cur + "/" + part
-		}
-		info, err := root.Lstat(cur)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("parent path %q is not a directory", cur)
-			}
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := root.Mkdir(cur, 0o755); err != nil {
-			if errors.Is(err, os.ErrExist) {
-				info2, lerr := root.Lstat(cur)
-				if lerr != nil {
-					return lerr
-				}
-				if info2.Mode()&os.ModeSymlink != 0 || !info2.IsDir() {
-					return fmt.Errorf("parent path %q is not a directory", cur)
-				}
-				continue
-			}
-			return err
-		}
-	}
-	return nil
 }
 
 func isHomeMount(m string) bool {
@@ -854,9 +903,11 @@ func gitSmartHTTPClone(ctx context.Context, baseClient *http.Client, rawURL, wan
 		return err
 	}
 
-	// Checkout working tree strictly inside dst (*os.Root) and build .git/index.
+	// Checkout working tree strictly inside dst (*os.Root) with entry and byte
+	// budgets against exponential Git tree DAG bombs, and build .git/index.
 	var indexEntries []gitIndexEntry
-	if err := checkoutGitTree(dst, treeOID, "", 0, &indexEntries); err != nil {
+	budget := &gitCheckoutBudget{maxEntries: maxGitCheckoutEntries, maxBytes: maxGitCheckoutBytes}
+	if err := checkoutGitTree(ctx, dst, treeOID, "", 0, budget, &indexEntries); err != nil {
 		return err
 	}
 	return writeGitIndex(dst, indexEntries)
@@ -1112,20 +1163,26 @@ func gitFetchAndUnpackPack(
 		return nil, fmt.Errorf("unexpected upload-pack response line %q", line)
 	}
 
-	// Stream packfile to a temp file inside dst so memory stays bounded.
+	// Stream packfile to an unlinked temp file inside dst so memory stays
+	// bounded, the workspace container cannot tamper with it on the shared
+	// volume between verification and unpack, and the kernel reclaims it on crash.
 	packTmp := ".pack-" + rand.Text()
 	packFile, err := dst.OpenFile(packTmp, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = packFile.Close()
-		_ = dst.Remove(packTmp)
-	}()
+	defer func() { _ = packFile.Close() }()
+	if err := dst.Remove(packTmp); err != nil {
+		return nil, err
+	}
 
 	var packSize int64
+	var progressBytes int64
 	if useSideband {
 		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			pkt, flush, err := readPktLine(br)
 			if errors.Is(err, io.EOF) || flush {
 				break
@@ -1147,7 +1204,10 @@ func gitFetchAndUnpackPack(
 					return nil, err
 				}
 			case 2:
-				// Progress messages on channel 2 are ignored.
+				progressBytes += int64(len(pkt) - 1)
+				if progressBytes > maxGitProgressBytes {
+					return nil, fmt.Errorf("remote progress output exceeds limit (%d bytes)", maxGitProgressBytes)
+				}
 			case 3:
 				return nil, fmt.Errorf("remote git error: %s", strings.TrimSpace(string(pkt[1:])))
 			default:
@@ -1165,7 +1225,7 @@ func gitFetchAndUnpackPack(
 		packSize = n
 	}
 
-	if err := unpackGitPackFile(packFile, packSize, dst); err != nil {
+	if err := unpackGitPackFile(ctx, packFile, packSize, dst); err != nil {
 		return nil, err
 	}
 	return shallowCommits, nil
@@ -1197,13 +1257,15 @@ func readPktLine(r *bufio.Reader) (payload []byte, flush bool, err error) {
 	return payload, false, nil
 }
 
-type pendingRefDelta struct {
-	objOffset int64
-	baseOID   [20]byte
-	delta     []byte
+type pendingPackDelta struct {
+	objOffset  int64
+	isOFS      bool
+	baseOffset int64
+	baseOID    [20]byte
+	delta      []byte
 }
 
-func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
+func unpackGitPackFile(ctx context.Context, f *os.File, packSize int64, dst *os.Root) error {
 	if packSize < 32 {
 		return fmt.Errorf("packfile too small (%d bytes)", packSize)
 	}
@@ -1242,21 +1304,24 @@ func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
 		return fmt.Errorf("packfile exceeds maximum object count (%d)", maxGitObjects)
 	}
 
-	offsetToOID := make(map[int64][20]byte, numObjects)
-	var pending []pendingRefDelta
+	// Cap initial map pre-allocation hint against untrusted 4-byte headers.
+	offsetToOID := make(map[int64][20]byte, min(int(numObjects), 4096))
+	var pending []pendingPackDelta
+	var pendingBytes int64
 	var unpackedTotal int64
 
-	pos := int64(12)
 	bodyEnd := packSize - 20
+	cr := &countingReader{r: io.LimitReader(f, bodyEnd-12)}
+	br := bufio.NewReaderSize(cr, 32<<10)
+
 	for range numObjects {
-		if pos >= bodyEnd {
-			return errors.New("unexpected end of packfile")
-		}
-		objOffset := pos
-		if _, err := f.Seek(pos, io.SeekStart); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		br := bufio.NewReaderSize(io.LimitReader(f, bodyEnd-pos), 32<<10)
+		objOffset := int64(12) + cr.n - int64(br.Buffered())
+		if objOffset >= bodyEnd {
+			return errors.New("unexpected end of packfile")
+		}
 		b, err := br.ReadByte()
 		if err != nil {
 			return err
@@ -1326,13 +1391,6 @@ func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
 			return fmt.Errorf("pack object size mismatch: inflated %d bytes, header said %d", len(data), size)
 		}
 
-		// Compute exact next file offset from underlying file position minus unread buffer.
-		filePos, err := f.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return err
-		}
-		pos = filePos - int64(br.Buffered())
-
 		switch objType {
 		case 1, 2, 3, 4:
 			typeName := gitObjectTypeName(objType)
@@ -1346,27 +1404,31 @@ func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
 			}
 			offsetToOID[objOffset] = oid
 		case 6: // OBJ_OFS_DELTA
-			refOID, ok := offsetToOID[baseOffset]
-			if !ok {
-				return fmt.Errorf("OFS_DELTA references unknown base offset %d", baseOffset)
+			if refOID, ok := offsetToOID[baseOffset]; ok {
+				baseType, baseData, err := readLooseGitObject(dst, refOID)
+				if err != nil {
+					return err
+				}
+				resolved, err := applyGitDelta(baseData, data, maxGitObjectBytes)
+				if err != nil {
+					return err
+				}
+				unpackedTotal += int64(len(resolved))
+				if unpackedTotal > maxGitUnpackedBytes {
+					return fmt.Errorf("repository exceeds maximum unpacked size (%d bytes)", maxGitUnpackedBytes)
+				}
+				oid, err := writeLooseGitObject(dst, baseType, resolved)
+				if err != nil {
+					return err
+				}
+				offsetToOID[objOffset] = oid
+			} else {
+				pendingBytes += int64(len(data))
+				if pendingBytes > maxGitPendingDeltaBytes {
+					return fmt.Errorf("pending delta buffer exceeds limit (%d bytes)", maxGitPendingDeltaBytes)
+				}
+				pending = append(pending, pendingPackDelta{objOffset: objOffset, isOFS: true, baseOffset: baseOffset, delta: data})
 			}
-			baseType, baseData, err := readLooseGitObject(dst, refOID)
-			if err != nil {
-				return err
-			}
-			resolved, err := applyGitDelta(baseData, data, maxGitObjectBytes)
-			if err != nil {
-				return err
-			}
-			unpackedTotal += int64(len(resolved))
-			if unpackedTotal > maxGitUnpackedBytes {
-				return fmt.Errorf("repository exceeds maximum unpacked size (%d bytes)", maxGitUnpackedBytes)
-			}
-			oid, err := writeLooseGitObject(dst, baseType, resolved)
-			if err != nil {
-				return err
-			}
-			offsetToOID[objOffset] = oid
 		case 7: // OBJ_REF_DELTA
 			if gitObjectExists(dst, baseOID) {
 				baseType, baseData, err := readLooseGitObject(dst, baseOID)
@@ -1387,21 +1449,40 @@ func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
 				}
 				offsetToOID[objOffset] = oid
 			} else {
-				pending = append(pending, pendingRefDelta{objOffset: objOffset, baseOID: baseOID, delta: data})
+				pendingBytes += int64(len(data))
+				if pendingBytes > maxGitPendingDeltaBytes {
+					return fmt.Errorf("pending delta buffer exceeds limit (%d bytes)", maxGitPendingDeltaBytes)
+				}
+				pending = append(pending, pendingPackDelta{objOffset: objOffset, baseOID: baseOID, delta: data})
 			}
 		}
 	}
 
-	// Resolve any out-of-order REF_DELTA objects in bounded passes.
+	// Resolve any out-of-order REF_DELTA (and OFS_DELTA chains built on top of
+	// them) in bounded passes, wiring resolved offsets back into offsetToOID.
 	for pass := 0; len(pending) > 0 && pass < maxGitDeltaPasses; pass++ {
-		var next []pendingRefDelta
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var next []pendingPackDelta
 		progressed := false
 		for _, p := range pending {
-			if !gitObjectExists(dst, p.baseOID) {
-				next = append(next, p)
-				continue
+			var targetBase [20]byte
+			if p.isOFS {
+				oid, ok := offsetToOID[p.baseOffset]
+				if !ok {
+					next = append(next, p)
+					continue
+				}
+				targetBase = oid
+			} else {
+				if !gitObjectExists(dst, p.baseOID) {
+					next = append(next, p)
+					continue
+				}
+				targetBase = p.baseOID
 			}
-			baseType, baseData, err := readLooseGitObject(dst, p.baseOID)
+			baseType, baseData, err := readLooseGitObject(dst, targetBase)
 			if err != nil {
 				return err
 			}
@@ -1413,13 +1494,15 @@ func unpackGitPackFile(f *os.File, packSize int64, dst *os.Root) error {
 			if unpackedTotal > maxGitUnpackedBytes {
 				return fmt.Errorf("repository exceeds maximum unpacked size (%d bytes)", maxGitUnpackedBytes)
 			}
-			if _, err := writeLooseGitObject(dst, baseType, resolved); err != nil {
+			oid, err := writeLooseGitObject(dst, baseType, resolved)
+			if err != nil {
 				return err
 			}
+			offsetToOID[p.objOffset] = oid
 			progressed = true
 		}
 		if !progressed {
-			return errors.New("unresolved REF_DELTA base object in packfile")
+			return errors.New("unresolved delta base object in packfile")
 		}
 		pending = next
 	}
@@ -1613,7 +1696,7 @@ func writeLooseGitObject(dst *os.Root, typeName string, data []byte) ([20]byte, 
 
 func readLooseGitObject(dst *os.Root, oid [20]byte) (string, []byte, error) {
 	_, full := gitObjectRelPath(oid)
-	f, err := dst.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, _, err := openRegularInRoot(dst, full, os.O_RDONLY)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1687,18 +1770,42 @@ func parseGitHeaderOID(data []byte, prefix string) ([20]byte, bool) {
 }
 
 func writeGitFile(dst *os.Root, rel, content string) error {
-	if dir := path.Dir(rel); dir != "." {
+	dir := path.Dir(rel)
+	if dir != "." {
 		if err := dst.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	f, err := dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
+	if info, err := dst.Lstat(rel); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return errNotRegular
+	}
+	tmp := path.Join(dir, ".tmp-"+rand.Text())
+	f, err := dst.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return err
 	}
-	_, werr := f.WriteString(content)
-	cerr := f.Close()
-	return errors.Join(werr, cerr)
+	renamed := false
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		if !renamed {
+			_ = dst.Remove(tmp)
+		}
+	}()
+	if _, err := f.WriteString(content); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		f = nil
+		return err
+	}
+	f = nil
+	if err := dst.Rename(tmp, rel); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
 
 func writeGitRef(dst *os.Root, refName, oidHex string) error {
@@ -1709,8 +1816,13 @@ func writeGitRef(dst *os.Root, refName, oidHex string) error {
 }
 
 func isSafeGitRef(ref string) bool {
-	if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") || strings.ContainsAny(ref, "\x00\r\n\\~^:?*[") {
+	if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.ContainsAny(ref, "\\~^:?*[") {
 		return false
+	}
+	for _, r := range ref {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
 	}
 	for seg := range strings.SplitSeq(ref, "/") {
 		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
@@ -1781,7 +1893,33 @@ func isSafeTreeEntryName(name string) bool {
 	return !strings.ContainsAny(name, "/\\\x00")
 }
 
-func checkoutGitTree(dst *os.Root, treeOID [20]byte, prefix string, depth int, entries *[]gitIndexEntry) error {
+type gitCheckoutBudget struct {
+	entries    int
+	bytes      int64
+	maxEntries int
+	maxBytes   int64
+}
+
+func (b *gitCheckoutBudget) addEntry() error {
+	b.entries++
+	if b.maxEntries > 0 && b.entries > b.maxEntries {
+		return fmt.Errorf("git checkout exceeds maximum entry count (%d)", b.maxEntries)
+	}
+	return nil
+}
+
+func (b *gitCheckoutBudget) addBytes(n int64) error {
+	b.bytes += n
+	if b.maxBytes > 0 && b.bytes > b.maxBytes {
+		return fmt.Errorf("git checkout exceeds maximum size (%d bytes)", b.maxBytes)
+	}
+	return nil
+}
+
+func checkoutGitTree(ctx context.Context, dst *os.Root, treeOID [20]byte, prefix string, depth int, budget *gitCheckoutBudget, entries *[]gitIndexEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if depth > maxGitTreeDepth {
 		return errors.New("git tree depth limit exceeded")
 	}
@@ -1795,6 +1933,12 @@ func checkoutGitTree(dst *os.Root, treeOID [20]byte, prefix string, depth int, e
 
 	pos := 0
 	for pos < len(data) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := budget.addEntry(); err != nil {
+			return err
+		}
 		sp := bytes.IndexByte(data[pos:], ' ')
 		if sp <= 0 {
 			return errors.New("malformed git tree entry mode")
@@ -1833,7 +1977,7 @@ func checkoutGitTree(dst *os.Root, treeOID [20]byte, prefix string, depth int, e
 			if err := dst.Mkdir(rel, 0o755); err != nil {
 				return fmt.Errorf("creating directory %q: %w", rel, err)
 			}
-			if err := checkoutGitTree(dst, oid, rel, depth+1, entries); err != nil {
+			if err := checkoutGitTree(ctx, dst, oid, rel, depth+1, budget, entries); err != nil {
 				return err
 			}
 		case 0o100644, 0o100755:
@@ -1843,6 +1987,9 @@ func checkoutGitTree(dst *os.Root, treeOID [20]byte, prefix string, depth int, e
 			}
 			if blobType != "blob" {
 				return fmt.Errorf("tree entry %q is not a blob (%q)", rel, blobType)
+			}
+			if err := budget.addBytes(int64(len(blobData))); err != nil {
+				return err
 			}
 			perm := os.FileMode(0o644)
 			if modeVal == 0o100755 {
@@ -1871,6 +2018,9 @@ func checkoutGitTree(dst *os.Root, treeOID [20]byte, prefix string, depth int, e
 			}
 			if blobType != "blob" {
 				return fmt.Errorf("symlink entry %q is not a blob", rel)
+			}
+			if err := budget.addBytes(int64(len(linkData))); err != nil {
+				return err
 			}
 			if err := dst.Symlink(string(linkData), rel); err != nil {
 				return fmt.Errorf("creating symlink %q: %w", rel, err)

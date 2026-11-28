@@ -3,6 +3,7 @@ package sidecar
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha1" //nolint:gosec // Test helper constructs synthetic git packfile objects.
 	"encoding/base64"
 	"encoding/binary"
@@ -419,11 +420,51 @@ func TestCloneOnlyRejectsSymlinkEscapesCrossOriginRedirectsAndUnsafeTree(t *test
 	}
 	t.Cleanup(func() { _ = root.Close() })
 
-	if err := ensureSafeParentDirs(root, "escape-parent/sub"); err == nil {
-		t.Fatal("ensureSafeParentDirs followed symlink escaping volume")
+	if pr, err := openSafeParentRoot(root, "escape-parent/sub"); err == nil {
+		if pr != root {
+			_ = pr.Close()
+		}
+		t.Fatal("openSafeParentRoot followed symlink escaping volume")
 	}
-	if err := ensureSafeParentDirs(root, "intra-parent/sub"); err == nil {
-		t.Fatal("ensureSafeParentDirs followed intra-volume symlink parent")
+	if pr, err := openSafeParentRoot(root, "intra-parent/sub"); err == nil {
+		if pr != root {
+			_ = pr.Close()
+		}
+		t.Fatal("openSafeParentRoot followed intra-volume symlink parent")
+	}
+
+	// Verify FIFO planted inside staging dir fails immediately without blocking
+	// in both readLooseGitObject and writeGitFile.
+	fifoStageDir := t.TempDir()
+	fifoRoot, err := os.OpenRoot(fifoStageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fifoRoot.Close() }()
+	if err := fifoRoot.MkdirAll(".git/objects/aa", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var fakeOID [20]byte
+	fakeOID[0] = 0xaa
+	_, fakeObjRel := gitObjectRelPath(fakeOID)
+	if err := syscall.Mkfifo(filepath.Join(fifoStageDir, fakeObjRel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifoStageDir, ".git/HEAD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readLooseGitObject(fifoRoot, fakeOID); !errors.Is(err, errNotRegular) {
+		t.Fatalf("readLooseGitObject on FIFO = %v, want errNotRegular", err)
+	}
+	if err := writeGitFile(fifoRoot, ".git/HEAD", "ref: refs/heads/main\n"); !errors.Is(err, errNotRegular) {
+		t.Fatalf("writeGitFile on FIFO = %v, want errNotRegular", err)
+	}
+
+	// Verify isSafeGitRef rejects control characters, spaces, and reflog syntax.
+	for _, badRef := range []string{"refs/heads/a b", "refs/heads/a\x01b", "refs/heads/a\x7fb", "refs/heads/main@{0}"} {
+		if isSafeGitRef(badRef) {
+			t.Errorf("isSafeGitRef accepted unsafe ref %q", badRef)
+		}
 	}
 
 	// 2. Hostile TasksDir symlink is never overwritten.
@@ -494,7 +535,8 @@ func TestCloneOnlyRejectsSymlinkEscapesCrossOriginRedirectsAndUnsafeTree(t *test
 		t.Fatal(err)
 	}
 	var entries []gitIndexEntry
-	if err := checkoutGitTree(badRoot, treeOID, "", 0, &entries); err == nil {
+	budget := &gitCheckoutBudget{maxEntries: maxGitCheckoutEntries, maxBytes: maxGitCheckoutBytes}
+	if err := checkoutGitTree(t.Context(), badRoot, treeOID, "", 0, budget, &entries); err == nil {
 		t.Fatal("checkoutGitTree accepted unsafe .git tree entry")
 	}
 
@@ -514,17 +556,148 @@ func TestCloneOnlyRejectsSymlinkEscapesCrossOriginRedirectsAndUnsafeTree(t *test
 			time.Sleep(250 * time.Millisecond)
 			_ = os.Chmod(permVol, 0o755)
 		}()
-		stage, err := createStagingDirWithStartupRetry(t.Context(), permRoot, "work", time.Now())
-		if err != nil {
-			t.Fatalf("createStagingDirWithStartupRetry failed after chmod recovery: %v", err)
+		pr, stage, exists, err := openParentAndCreateStagingWithStartupRetry(t.Context(), permRoot, "work", "repo", time.Now())
+		if err != nil || exists {
+			t.Fatalf("openParentAndCreateStagingWithStartupRetry failed after chmod recovery: exists=%v err=%v", exists, err)
 		}
-		_ = permRoot.RemoveAll(stage)
+		_ = pr.RemoveAll(stage)
+		if pr != permRoot {
+			_ = pr.Close()
+		}
+	}
+}
+
+func TestCheckoutGitTreeRejectsDAGBombAndHonorsContext(t *testing.T) {
+	dstDir := t.TempDir()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	// Build a 20-level binary tree DAG: only 21 objects in .git/objects, yet
+	// expanding it produces 2^20 = 1,048,576 files.
+	curOID, err := writeLooseGitObject(dstRoot, "blob", bytes.Repeat([]byte("X"), 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafEntry := func(name string, mode string, oid [20]byte) []byte {
+		var b bytes.Buffer
+		b.WriteString(mode + " " + name + "\x00")
+		b.Write(oid[:])
+		return b.Bytes()
+	}
+	for lvl := range 20 {
+		mode := "40000"
+		if lvl == 0 {
+			mode = "100644"
+		}
+		var tb bytes.Buffer
+		tb.Write(leafEntry("a", mode, curOID))
+		tb.Write(leafEntry("b", mode, curOID))
+		curOID, err = writeLooseGitObject(dstRoot, "tree", tb.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Entry cap halts exponential DAG expansion immediately.
+	var entries []gitIndexEntry
+	err = checkoutGitTree(t.Context(), dstRoot, curOID, "", 0, &gitCheckoutBudget{maxEntries: 64, maxBytes: maxGitCheckoutBytes}, &entries)
+	if err == nil || !strings.Contains(err.Error(), "entry count") {
+		t.Fatalf("DAG bomb entry cap = %v, want entry count limit error", err)
+	}
+
+	// 2. Byte cap halts expansion cleanly in a fresh root.
+	dstDir2 := t.TempDir()
+	dstRoot2, err := os.OpenRoot(dstDir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dstRoot2.Close() }()
+	// Copy .git/objects into dstDir2 by reusing a small 4-level DAG.
+	blobOID, err := writeLooseGitObject(dstRoot2, "blob", bytes.Repeat([]byte("Y"), 200))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tOID := blobOID
+	for lvl := range 4 {
+		mode := "40000"
+		if lvl == 0 {
+			mode = "100644"
+		}
+		var tb bytes.Buffer
+		tb.Write(leafEntry("a", mode, tOID))
+		tb.Write(leafEntry("b", mode, tOID))
+		tOID, err = writeLooseGitObject(dstRoot2, "tree", tb.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var entries2 []gitIndexEntry
+	err = checkoutGitTree(t.Context(), dstRoot2, tOID, "", 0, &gitCheckoutBudget{maxEntries: 1000, maxBytes: 500}, &entries2)
+	if err == nil || !strings.Contains(err.Error(), "maximum size") {
+		t.Fatalf("DAG bomb byte cap = %v, want maximum size error", err)
+	}
+
+	// 3. Canceled context aborts checkout immediately.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var entries3 []gitIndexEntry
+	if err := checkoutGitTree(canceledCtx, dstRoot, curOID, "", 0, &gitCheckoutBudget{maxEntries: 1000, maxBytes: 1 << 20}, &entries3); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled checkout = %v, want context.Canceled", err)
+	}
+}
+
+func TestGitFetchRejectsExcessiveSidebandProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/info/refs"):
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			var b bytes.Buffer
+			writePktLine(&b, "# service=git-upload-pack\n")
+			b.WriteString("0000")
+			oid := strings.Repeat("a", 40)
+			writePktLine(&b, oid+" HEAD\x00side-band-64k symref=HEAD:refs/heads/main\n")
+			writePktLine(&b, oid+" refs/heads/main\n")
+			b.WriteString("0000")
+			_, _ = w.Write(b.Bytes())
+		case strings.HasSuffix(r.URL.Path, "/git-upload-pack"):
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			var b bytes.Buffer
+			writePktLine(&b, "NAK\n")
+			_, _ = w.Write(b.Bytes())
+			chunk := "\x02" + strings.Repeat("P", 32<<10)
+			for range (maxGitProgressBytes / (32 << 10)) + 4 {
+				var p bytes.Buffer
+				writePktLine(&p, chunk)
+				if _, err := w.Write(p.Bytes()); err != nil {
+					return
+				}
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dstDir := t.TempDir()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dstRoot.Close() }()
+	err = gitSmartHTTPClone(t.Context(), srv.Client(), srv.URL+"/flood.git", "", false, nil, dstRoot)
+	if err == nil || !strings.Contains(err.Error(), "progress output exceeds limit") {
+		t.Fatalf("progress flood clone = %v, want progress output limit error", err)
 	}
 }
 
 func TestUnpackGitPackFileRejectsCorruptChecksumAndAppliesRefDelta(t *testing.T) {
-	// Construct a minimal valid packfile containing a blob + REF_DELTA object
-	// (with REF_DELTA appearing BEFORE its base to exercise deferred resolution).
+	// Construct a packfile containing:
+	//   obj 0: REF_DELTA referencing obj 2 (out of order -> deferred)
+	//   obj 1: OFS_DELTA referencing obj 0 (chained on top of deferred REF_DELTA!)
+	//   obj 2: base blob
 	baseData := []byte("hello world from base blob\n")
 	header := fmt.Sprintf("blob %d\x00", len(baseData))
 	baseHash := sha1.New() //nolint:gosec // Git object SHA-1.
@@ -533,14 +706,23 @@ func TestUnpackGitPackFileRejectsCorruptChecksumAndAppliesRefDelta(t *testing.T)
 	var baseOID [20]byte
 	copy(baseOID[:], baseHash.Sum(nil))
 
-	// Delta: copy "hello " (off 0, len 6), insert "delta!" (6 bytes).
-	var delta bytes.Buffer
-	delta.WriteByte(byte(len(baseData))) // src size
-	delta.WriteByte(12)                  // dst size
-	delta.WriteByte(0x80 | 0x10)         // copy, size byte follows (off=0)
-	delta.WriteByte(6)
-	delta.WriteByte(6) // insert 6 bytes
-	delta.WriteString("delta!")
+	// Delta 1 (on baseData): copy "hello " (off 0, len 6), insert "delta!" -> "hello delta!" (12 bytes).
+	var delta1 bytes.Buffer
+	delta1.WriteByte(byte(len(baseData))) // src size
+	delta1.WriteByte(12)                  // dst size
+	delta1.WriteByte(0x80 | 0x10)         // copy, size byte follows (off=0)
+	delta1.WriteByte(6)
+	delta1.WriteByte(6) // insert 6 bytes
+	delta1.WriteString("delta!")
+
+	// Delta 2 (OFS_DELTA on delta1 output "hello delta!"): copy "hello delta!" + insert "+ofs" -> "hello delta!+ofs" (16 bytes).
+	var delta2 bytes.Buffer
+	delta2.WriteByte(12)          // src size
+	delta2.WriteByte(16)          // dst size
+	delta2.WriteByte(0x80 | 0x10) // copy 12 bytes from off 0
+	delta2.WriteByte(12)
+	delta2.WriteByte(4) // insert 4 bytes
+	delta2.WriteString("+ofs")
 
 	encodeObj := func(buf *bytes.Buffer, objType byte, extra []byte, payload []byte) {
 		n := len(payload)
@@ -567,8 +749,16 @@ func TestUnpackGitPackFileRejectsCorruptChecksumAndAppliesRefDelta(t *testing.T)
 	var pack bytes.Buffer
 	pack.WriteString("PACK")
 	_ = binary.Write(&pack, binary.BigEndian, uint32(2))
-	_ = binary.Write(&pack, binary.BigEndian, uint32(2))
-	encodeObj(&pack, 7, baseOID[:], delta.Bytes())
+	_ = binary.Write(&pack, binary.BigEndian, uint32(3))
+	refDeltaOff := pack.Len()
+	encodeObj(&pack, 7, baseOID[:], delta1.Bytes())
+	ofsDeltaOff := pack.Len()
+	// OFS distance from ofsDeltaOff back to refDeltaOff (< 128 so single byte).
+	ofsDist := ofsDeltaOff - refDeltaOff
+	if ofsDist >= 128 {
+		t.Fatalf("unexpected ofsDist %d", ofsDist)
+	}
+	encodeObj(&pack, 6, []byte{byte(ofsDist)}, delta2.Bytes())
 	encodeObj(&pack, 3, nil, baseData)
 	sum := sha1.Sum(pack.Bytes()) //nolint:gosec // Git packfile SHA-1 trailer.
 	pack.Write(sum[:])
@@ -588,21 +778,52 @@ func TestUnpackGitPackFileRejectsCorruptChecksumAndAppliesRefDelta(t *testing.T)
 	if _, err := pf.Write(pack.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	if err := unpackGitPackFile(pf, int64(pack.Len()), dstRoot); err != nil {
-		t.Fatalf("unpackGitPackFile valid REF_DELTA failed: %v", err)
+	if err := unpackGitPackFile(t.Context(), pf, int64(pack.Len()), dstRoot); err != nil {
+		t.Fatalf("unpackGitPackFile valid REF_DELTA+OFS_DELTA chain failed: %v", err)
 	}
 
-	// Verify resolved delta blob exists with exact content "hello delta!".
-	wantData := []byte("hello delta!")
-	wantHdr := fmt.Sprintf("blob %d\x00", len(wantData))
-	wh := sha1.New() //nolint:gosec // Git object SHA-1.
-	_, _ = wh.Write([]byte(wantHdr))
-	_, _ = wh.Write(wantData)
-	var wantOID [20]byte
-	copy(wantOID[:], wh.Sum(nil))
-	typ, got, err := readLooseGitObject(dstRoot, wantOID)
-	if err != nil || typ != "blob" || string(got) != "hello delta!" {
-		t.Fatalf("resolved REF_DELTA = (%q, %q, %v), want (blob, hello delta!, nil)", typ, got, err)
+	// Verify both the deferred REF_DELTA and the OFS_DELTA built on top of it resolved cleanly.
+	for _, want := range []string{"hello delta!", "hello delta!+ofs"} {
+		wantData := []byte(want)
+		wantHdr := fmt.Sprintf("blob %d\x00", len(wantData))
+		wh := sha1.New() //nolint:gosec // Git object SHA-1.
+		_, _ = wh.Write([]byte(wantHdr))
+		_, _ = wh.Write(wantData)
+		var wantOID [20]byte
+		copy(wantOID[:], wh.Sum(nil))
+		typ, got, err := readLooseGitObject(dstRoot, wantOID)
+		if err != nil || typ != "blob" || string(got) != want {
+			t.Fatalf("resolved delta = (%q, %q, %v), want (blob, %q, nil)", typ, got, err, want)
+		}
+	}
+
+	// Canceled context must abort unpack promptly.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := unpackGitPackFile(canceledCtx, pf, int64(pack.Len()), dstRoot); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled unpackGitPackFile = %v, want context.Canceled", err)
+	}
+
+	// Unresolvable REF_DELTA payload exceeding maxGitPendingDeltaBytes must fail closed.
+	var bombPack bytes.Buffer
+	bombPack.WriteString("PACK")
+	_ = binary.Write(&bombPack, binary.BigEndian, uint32(2))
+	_ = binary.Write(&bombPack, binary.BigEndian, uint32(2))
+	var missingBase [20]byte
+	missingBase[0] = 0xde
+	chunk := bytes.Repeat([]byte("D"), (maxGitPendingDeltaBytes/2)+1024)
+	encodeObj(&bombPack, 7, missingBase[:], chunk)
+	encodeObj(&bombPack, 7, missingBase[:], chunk)
+	bombSum := sha1.Sum(bombPack.Bytes()) //nolint:gosec // Git packfile SHA-1 trailer.
+	bombPack.Write(bombSum[:])
+	bf, err := dstRoot.OpenFile(".bomb.pack", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bf.Close() }()
+	_, _ = bf.Write(bombPack.Bytes())
+	if err := unpackGitPackFile(t.Context(), bf, int64(bombPack.Len()), dstRoot); err == nil || !strings.Contains(err.Error(), "pending delta buffer exceeds limit") {
+		t.Fatalf("pending REF_DELTA bomb = %v, want pending delta buffer limit error", err)
 	}
 
 	// Corrupt checksum must fail.
@@ -614,7 +835,7 @@ func TestUnpackGitPackFileRejectsCorruptChecksumAndAppliesRefDelta(t *testing.T)
 	}
 	defer func() { _ = cf.Close() }()
 	_, _ = cf.Write(corrupt)
-	if err := unpackGitPackFile(cf, int64(len(corrupt)), dstRoot); err == nil {
+	if err := unpackGitPackFile(t.Context(), cf, int64(len(corrupt)), dstRoot); err == nil {
 		t.Fatal("unpackGitPackFile accepted corrupted SHA-1 packfile")
 	}
 }

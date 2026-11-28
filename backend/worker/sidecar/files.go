@@ -99,10 +99,11 @@ type Files struct {
 	TasksDir string
 	// The names of the template's tasks.
 	Tasks func() []string
-	// Optional overrides for upload bounds; 0 uses production defaults.
-	MaxUploadBytes    int64
-	UploadIdleTimeout time.Duration
-	UploadMaxDuration time.Duration
+	// Optional overrides for request bounds; 0 uses production defaults.
+	MaxUploadBytes     int64
+	UploadIdleTimeout  time.Duration
+	UploadMaxDuration  time.Duration
+	ControlReadTimeout time.Duration
 
 	zipOnce sync.Once
 	zipSem  chan struct{}
@@ -131,6 +132,13 @@ func (f *Files) uploadMaxDuration() time.Duration {
 		return f.UploadMaxDuration
 	}
 	return defaultUploadMaxDuration
+}
+
+func (f *Files) controlReadTimeout() time.Duration {
+	if f.ControlReadTimeout > 0 {
+		return f.ControlReadTimeout
+	}
+	return defaultControlReadTimeout
 }
 
 func normalizeMounts(mapped []Mount, legacy []string) []Mount {
@@ -276,13 +284,20 @@ func (f *Files) Routes(api huma.API, mux *http.ServeMux) {
 
 // Guard refuses every request that did not come through the gateway.
 func (f *Files) Guard(next http.Handler) http.Handler {
+	contentPath := Prefix + "/api/files/content"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get(AccessHeader)), []byte(f.Token)) != 1 {
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodPut {
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(defaultControlReadTimeout))
+		// Bound short control requests without poisoning streaming uploads or
+		// downloads (Go's connReader.backgroundRead aborts r.Context on read
+		// deadline expiry during long response streaming) or reused keep-alive
+		// connections.
+		if r.URL.Path != contentPath {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(f.controlReadTimeout()))
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -374,7 +389,7 @@ func (f *Files) list(p string) (Listing, error) {
 		return Listing{}, err
 	}
 	defer func() { _ = root.Close() }()
-	dir, err := root.Open(rel)
+	dir, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Listing{}, refused(err)
 	}
@@ -439,6 +454,9 @@ func (z *zipStreamWriter) Write(p []byte) (int, error) {
 
 // download sends a regular file, or a folder as a zip archive made as it is sent.
 func (f *Files) download(w http.ResponseWriter, r *http.Request) {
+	// Ensure no stale read deadline from an earlier keep-alive request aborts
+	// backgroundRead during long streaming downloads.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	root, rel, err := f.resolve(r.URL.Query().Get("path"))
 	if err != nil {
 		fail(w, err)
