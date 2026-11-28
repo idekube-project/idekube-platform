@@ -782,6 +782,7 @@
           "auth.login",
           "auth.login_failed",
           "auth.mfa_failed",
+          "backup.download",
           "backup.take",
           "branding.image_delete",
           "branding.image_set",
@@ -1883,6 +1884,10 @@
             "description": "Whether the teacher allowed the platform to read their course files.",
             "type": "boolean"
           },
+          "base_url": {
+            "description": "Origin URL of the registered LMS platform.",
+            "type": "string"
+          },
           "connected": {
             "description": "Whether the teacher connected an account of the platform; until then they can do nothing else.",
             "type": "boolean"
@@ -1914,6 +1919,7 @@
         },
         "required": [
           "course",
+          "base_url",
           "person",
           "connected",
           "authorized",
@@ -4687,6 +4693,10 @@
       "Placed": {
         "additionalProperties": false,
         "properties": {
+          "base_url": {
+            "description": "Origin URL of the registered LMS platform.",
+            "type": "string"
+          },
           "jwt": {
             "type": "string"
           },
@@ -4697,6 +4707,7 @@
         },
         "required": [
           "return_url",
+          "base_url",
           "jwt"
         ],
         "type": "object"

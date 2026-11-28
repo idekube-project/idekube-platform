@@ -437,6 +437,8 @@ type Worker struct {
 	CaCert              string
 	CaKey               []byte
 	PrevCaCert          string
+	ResumedRestoreID    *uuid.UUID
+	MaxAgentEpoch       int64
 }
 
 type WorkerAgent struct {
@@ -474,6 +476,7 @@ type WorkerState struct {
 	InstallationID uuid.UUID
 	Epoch          int64
 	MaxAgentEpoch  int64
+	RestoreID      uuid.UUID
 }
 
 type Workspace struct {
