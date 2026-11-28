@@ -61,12 +61,23 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 }
 
 func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	if err := ValidateName(in.Name); err != nil {
+		return Workspace{}, err
+	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
 	}
 	locked, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
 		return Workspace{}, err
+	}
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	if in.Group == 0 {
+		if _, err := s.IdleTimeout(ctx, tx, teamID, in.IdleTimeoutS); err != nil {
+			return Workspace{}, err
+		}
 	}
 	published, err := template.Usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
@@ -78,11 +89,17 @@ func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Princip
 func (s *Workspaces) createFrom(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID,
 	published template.Published, in WorkspaceCreate,
 ) (Workspace, error) {
+	if err := ValidateName(in.Name); err != nil {
+		return Workspace{}, err
+	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
 	}
 	locked, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
+		return Workspace{}, err
+	}
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
 	}
 	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
@@ -96,16 +113,33 @@ func (s *Workspaces) createFrom(ctx context.Context, tx *db.Tx, actor *authz.Pri
 // made the other: who may open one opens all. in names it and says what to
 // ask of plugins.
 func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Principal, like string, in WorkspaceCreate) (Workspace, error) {
+	if err := ValidateName(in.Name); err != nil {
+		return Workspace{}, err
+	}
+	initial, err := read(ctx, tx, like, false)
+	if db.IsNotFound(err) || err == nil && initial.Workspace.DeletedAt != nil {
+		return Workspace{}, apierr.NotFound("not_found", "workspace not found")
+	}
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := team.MayCreate(ctx, tx, actor, initial.Workspace.TeamID, Manage); err != nil {
+		return Workspace{}, err
+	}
+	// Lock order: teams -> workspace.
+	locked, err := s.teams.Lock(ctx, tx, initial.Workspace.TeamID)
+	if err != nil {
+		if apierr.IsNotFound(err) {
+			return Workspace{}, apierr.NotFound("not_found", "workspace not found")
+		}
+		return Workspace{}, err
+	}
 	other, err := s.held(ctx, tx, like)
 	if err != nil {
 		return Workspace{}, err
 	}
 	o := other.Workspace
 	if err := team.MayCreate(ctx, tx, actor, o.TeamID, Manage); err != nil {
-		return Workspace{}, err
-	}
-	locked, err := s.teams.Lock(ctx, tx, o.TeamID)
-	if err != nil {
 		return Workspace{}, err
 	}
 	spec, err := template.Decode(o.Spec)
@@ -337,6 +371,9 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		}
 	}
 	if in.Name != nil {
+		if err := ValidateName(*in.Name); err != nil {
+			return ws, err
+		}
 		w.Name = *in.Name
 	}
 	if in.Description != nil {
@@ -468,7 +505,7 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if w.Desired != "running" {
 		return ws, apierr.Conflict("conflict", "only a running workspace can be restarted")
 	}
-	held := load(*w)
+	before, held := holdings(*w), load(*w)
 	if err := refresh(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -485,8 +522,19 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err != nil {
 		return ws, err
 	}
+	after := holdings(*w)
+	deltas := make([]team.Delta, 0, len(after))
+	for _, dim := range slices.Sorted(maps.Keys(after)) {
+		deltas = append(deltas, team.Delta{Dimension: dim, N: after[dim] - before[dim], Held: before[dim]})
+	}
+	if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, true, deltas...); err != nil {
+		return ws, err
+	}
 	now := time.Now()
-	w.StartedAt, w.LastActiveAt, w.DisconnectedAt = &now, now, nil
+	if w.StartedAt == nil {
+		w.StartedAt = &now
+	}
+	w.LastActiveAt, w.DisconnectedAt = now, nil
 	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
@@ -883,15 +931,21 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 	if err != nil {
 		return workers.DrainResult{}, err
 	}
-	if len(ids) > 0 {
-		rows, err := q.GetWorkspacesByIDs(ctx, ids)
+	for _, id := range ids {
+		stopped, err := q.StopDrainingWorkspace(ctx, id)
+		if db.IsNotFound(err) {
+			continue
+		}
 		if err != nil {
 			return workers.DrainResult{}, err
 		}
-		for _, row := range rows {
-			if _, err := s.stop(ctx, tx, nil, Workspace(row), ReasonWorkerDrain); err != nil {
-				return workers.DrainResult{}, err
-			}
+		s.NudgeRevisions(tx)
+		if err := reconcile.Request(ctx, tx, table, stopped.ID, s.d.Bus.PublishAfter(reconcile.Topic)); err != nil {
+			return workers.DrainResult{}, err
+		}
+		if err := s.d.Audit.Record(ctx, tx, nil, "workspace.stop", stopped.ID,
+			audit.Detail{"name": stopped.Name, "reason": ReasonWorkerDrain, "message": stopped.StatusMessage}); err != nil {
+			return workers.DrainResult{}, err
 		}
 	}
 	remaining, err := q.ActiveOnWorker(ctx, workerID)

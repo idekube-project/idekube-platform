@@ -364,7 +364,16 @@ SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
 SELECT id FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'running'
 ORDER BY team_id, id
-LIMIT @lim;
+LIMIT @lim
+FOR UPDATE SKIP LOCKED;
+
+-- name: StopDrainingWorkspace :one
+UPDATE workspaces
+SET desired = 'stopped',
+    disconnected_at = NULL,
+    phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END
+WHERE id = @id AND deleted_at IS NULL AND desired = 'running'
+RETURNING id, name, status_message;
 
 -- name: ActiveOnWorker :one
 SELECT count(*)::bigint FROM workspaces

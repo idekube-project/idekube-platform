@@ -192,17 +192,26 @@ func (s *Workspaces) IdleAfter(ctx context.Context, q db.DBTX, teamID uuid.UUID,
 }
 
 func (s *Workspaces) setIdle(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in IdleLimits) (IdleOut, error) {
-	level, err := team.LevelOf(ctx, tx, actor, teamID)
-	switch {
-	case err != nil:
+	checkAdmin := func() error {
+		level, err := team.LevelOf(ctx, tx, actor, teamID)
+		switch {
+		case err != nil:
+			return err
+		case level == team.None:
+			return apierr.NotFound("not_found", "team not found")
+		case level < team.Admin:
+			return apierr.Forbidden("forbidden", "only the team's admins set how long its workspaces may stay idle")
+		}
+		return nil
+	}
+	if err := checkAdmin(); err != nil {
 		return IdleOut{}, err
-	case level == team.None:
-		return IdleOut{}, apierr.NotFound("not_found", "team not found")
-	case level < team.Admin:
-		return IdleOut{}, apierr.Forbidden("forbidden", "only the team's admins set how long its workspaces may stay idle")
 	}
 	locked, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
+		return IdleOut{}, err
+	}
+	if err := checkAdmin(); err != nil {
 		return IdleOut{}, err
 	}
 	// Its owner is whom the platform's most holds to.

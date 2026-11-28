@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -109,6 +110,18 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		o.Endpoints = append(o.Endpoints, e)
 	}
 	return o, err
+}
+
+// ValidateName rejects ASCII and Unicode control characters in workspace and
+// cluster names so names cannot inject newlines, escape sequences, or config
+// directives into CLI tools and SSH configs.
+func ValidateName(name string) error {
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return apierr.Invalid("name: must not contain control characters")
+		}
+	}
+	return nil
 }
 
 type WorkspaceCreate struct {
@@ -322,9 +335,6 @@ func (s *Workspaces) routes(a *api.API) {
 				if teamID, err = team.Personal(ctx, r.Tx, r.Actor.ID); err != nil {
 					return nil, err
 				}
-			}
-			if _, err := s.IdleTimeout(ctx, r.Tx, teamID, in.Body.IdleTimeoutS); err != nil {
-				return nil, err
 			}
 			ws, err := s.create(ctx, r.Tx, r.Actor, teamID, in.Body)
 			return s.reply(ctx, r.Tx, ws, err)

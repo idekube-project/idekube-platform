@@ -301,6 +301,7 @@ SELECT id FROM workspaces
 WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'running'
 ORDER BY team_id, id
 LIMIT $2
+FOR UPDATE SKIP LOCKED
 `
 
 type DrainableOnWorkerParams struct {
@@ -1448,6 +1449,28 @@ func (q *Queries) StartingTooLong(ctx context.Context, arg StartingTooLongParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const stopDrainingWorkspace = `-- name: StopDrainingWorkspace :one
+UPDATE workspaces
+SET desired = 'stopped',
+    disconnected_at = NULL,
+    phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END
+WHERE id = $1 AND deleted_at IS NULL AND desired = 'running'
+RETURNING id, name, status_message
+`
+
+type StopDrainingWorkspaceRow struct {
+	ID            string
+	Name          string
+	StatusMessage string
+}
+
+func (q *Queries) StopDrainingWorkspace(ctx context.Context, id string) (StopDrainingWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, stopDrainingWorkspace, id)
+	var i StopDrainingWorkspaceRow
+	err := row.Scan(&i.ID, &i.Name, &i.StatusMessage)
+	return i, err
 }
 
 const updateWorkspace = `-- name: UpdateWorkspace :exec
