@@ -40,8 +40,10 @@ func TestRepliesGoFirst(t *testing.T) {
 	}
 }
 
-// What waits is bounded: past it, a frame is refused busy rather than
-// growing memory; replies are not, as at most so many are served at once.
+// What waits is bounded on both lanes: past max, frames are refused busy
+// rather than growing memory; replies have their own urgent lane separate
+// from normal traffic so a full normal queue does not block replies, while
+// urgent itself is strictly capped against a stalled peer.
 func TestWhatWaitsIsBounded(t *testing.T) {
 	request := &workerv1.Frame{Id: 1, Body: command("x").Body}
 	q := newFIFO(2 * len(request.String()))
@@ -55,7 +57,21 @@ func TestWhatWaitsIsBounded(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	if err := q.push(&workerv1.Frame{ReplyTo: 1}, true); err != nil {
-		t.Fatal("a reply was refused:", err)
+		t.Fatal("a reply was refused while urgent lane had room:", err)
+	}
+	// Flooding urgent replies past q.max must return ErrBusy instead of OOM.
+	reply := &workerv1.Frame{ReplyTo: 2, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY}
+	var urgentErr error
+	for range 100 {
+		if urgentErr = q.push(reply, true); urgentErr != nil {
+			break
+		}
+	}
+	if !errors.Is(urgentErr, ErrBusy) {
+		t.Fatalf("urgent queue overflow got %v, want ErrBusy", urgentErr)
+	}
+	if q.urgent.bytes > q.max {
+		t.Fatalf("urgent bytes %d exceeded cap %d", q.urgent.bytes, q.max)
 	}
 }
 

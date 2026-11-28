@@ -535,6 +535,144 @@ func TestSlowUsageNoticeDoesNotStallChangedAndMetricsNormalizeDeleteKind(t *test
 	expectEqual(t, usageOrder, []string{"page", "last"})
 }
 
+func TestUrgentQueueOverflowClosesConnection(t *testing.T) {
+	// Set up a server link with a tiny urgent byte cap where the writer goroutine
+	// is not started yet (simulating a peer that stopped draining its TCP window).
+	serverClosed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c := New(context.Background(), ws, func(context.Context, *workerv1.Frame) (*workerv1.Frame, error) {
+			return observe(workerv1.Phase_PHASE_ABSENT), nil
+		}, nil, slog.New(slog.DiscardHandler))
+		c.out = newFIFO(64)
+		// Fill all inFlight request slots so incoming requests generate urgent BUSY replies.
+		for range inFlight {
+			c.slots <- struct{}{}
+		}
+		// Flood urgent busy replies via c.request without running the writer goroutine.
+		for i := uint64(1); i <= 20; i++ {
+			c.request(&workerv1.Frame{Id: i, Body: command("x").Body})
+		}
+		if c.out.urgent.bytes > c.out.max {
+			t.Errorf("urgent bytes %d exceeded cap %d", c.out.urgent.bytes, c.out.max)
+		}
+		<-c.Done()
+		close(serverClosed)
+	}))
+	defer srv.Close()
+
+	ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Body != nil {
+		_ = upgraded.Body.Close()
+	}
+	defer func() { _ = ws.CloseNow() }()
+
+	select {
+	case <-serverClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("urgent queue overflow did not close the connection")
+	}
+}
+
+func TestHandshakeDeadlineClosesSilentOrStallingPeer(t *testing.T) {
+	runServer := func(t *testing.T, timeout time.Duration, completeOnCommand bool) (*httptest.Server, chan *Conn) {
+		t.Helper()
+		accepted := make(chan *Conn, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var c *Conn
+			c = New(context.Background(), ws, func(_ context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+				if completeOnCommand {
+					c.HandshakeDone()
+					return observe(workerv1.Phase_PHASE_ABSENT), nil
+				}
+				return nil, errors.New("say hello first")
+			}, nil, slog.New(slog.DiscardHandler))
+			c.RequireHandshake(timeout)
+			accepted <- c
+			_ = c.Run()
+		}))
+		t.Cleanup(srv.Close)
+		return srv, accepted
+	}
+
+	t.Run("silent peer closed after deadline", func(t *testing.T) {
+		srv, accepted := runServer(t, 80*time.Millisecond, false)
+		ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if upgraded.Body != nil {
+			_ = upgraded.Body.Close()
+		}
+		defer func() { _ = ws.CloseNow() }()
+		far := <-accepted
+		select {
+		case <-far.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("silent peer link was not closed after handshake deadline")
+		}
+	})
+
+	t.Run("non-hello traffic does not extend handshake deadline", func(t *testing.T) {
+		srv, accepted := runServer(t, 80*time.Millisecond, false)
+		ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if upgraded.Body != nil {
+			_ = upgraded.Body.Close()
+		}
+		client := New(context.Background(), ws, nil, nil, slog.New(slog.DiscardHandler))
+		go func() { _ = client.Run() }()
+		defer client.Close(websocket.StatusNormalClosure, "")
+		far := <-accepted
+		// Send a rejected non-hello request; deadline must still fire.
+		_, _ = client.Call(t.Context(), command("not-hello"))
+		select {
+		case <-far.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("stalling peer link was not closed after handshake deadline")
+		}
+	})
+
+	t.Run("completed handshake disarms deadline", func(t *testing.T) {
+		srv, accepted := runServer(t, 80*time.Millisecond, true)
+		ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if upgraded.Body != nil {
+			_ = upgraded.Body.Close()
+		}
+		client := New(context.Background(), ws, nil, nil, slog.New(slog.DiscardHandler))
+		go func() { _ = client.Run() }()
+		defer client.Close(websocket.StatusNormalClosure, "")
+		far := <-accepted
+		defer far.Close(websocket.StatusNormalClosure, "")
+		if _, err := client.Call(t.Context(), command("hello")); err != nil {
+			t.Fatalf("handshake call failed: %v", err)
+		}
+		time.Sleep(140 * time.Millisecond)
+		select {
+		case <-far.Done():
+			t.Fatal("link closed even though handshake completed in time")
+		default:
+		}
+	})
+}
+
 func expectEqual(t *testing.T, got, want []string) {
 	t.Helper()
 	if strings.Join(got, ",") != strings.Join(want, ",") {

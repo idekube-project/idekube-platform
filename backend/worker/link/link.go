@@ -34,9 +34,10 @@ const (
 	// speaks: that of the previous release, once there was one.
 	Oldest = 3
 	// MaxFrame bounds one message; a spec or an inventory is far smaller.
-	MaxFrame    = 4 << 20
-	pingEvery   = 20 * time.Second
-	pingTimeout = 10 * time.Second
+	MaxFrame         = 4 << 20
+	HandshakeTimeout = 30 * time.Second
+	pingEvery        = 20 * time.Second
+	pingTimeout      = 10 * time.Second
 	// Requests served at once; beyond that, they are answered busy.
 	inFlight = 64
 	// Slow background notices (e.g. Usage) dispatched off the serial notice lane.
@@ -156,8 +157,11 @@ type Conn struct {
 	// Requests waiting for their reply, by id.
 	pending map[uint64]chan *workerv1.Frame
 	// Requests being served, by id, for their callers to cancel.
-	serving map[uint64]context.CancelFunc
-	running sync.WaitGroup
+	serving          map[uint64]context.CancelFunc
+	handshakeTimeout time.Duration
+	handshakeDone    chan struct{}
+	handshakeOnce    sync.Once
+	running          sync.WaitGroup
 }
 
 // New wraps an open WebSocket. The link lives until ctx ends, the peer goes
@@ -188,11 +192,52 @@ func (c *Conn) Close(code websocket.StatusCode, reason string) {
 	_ = c.ws.Close(code, reason)
 }
 
+// RequireHandshake closes the link if HandshakeDone is not called within d of
+// Run starting. Must be called before Run.
+func (c *Conn) RequireHandshake(d time.Duration) {
+	c.handshakeTimeout = d
+	c.handshakeDone = make(chan struct{})
+}
+
+// HandshakeDone marks the initial handshake complete, disarming RequireHandshake.
+func (c *Conn) HandshakeDone() {
+	if c.handshakeDone != nil {
+		c.handshakeOnce.Do(func() { close(c.handshakeDone) })
+	}
+}
+
+// closeNow tears down the underlying WebSocket immediately without waiting for
+// a peer close handshake, used when a peer stalls or violates handshake/queue limits.
+func (c *Conn) closeNow() {
+	c.cancel(ErrClosed)
+	_ = c.ws.CloseNow()
+}
+
+// pushUrgent queues a reply or cancel frame, closing the link immediately if
+// the peer is not draining replies fast enough to stay within the urgent queue cap.
+func (c *Conn) pushUrgent(frame *workerv1.Frame) {
+	if err := c.out.push(frame, true); err != nil {
+		c.closeNow()
+	}
+}
+
 // Run serves the link until it ends, then waits for what serves it to stop,
 // and returns why it ended.
 func (c *Conn) Run() error {
 	defer c.running.Wait()
 	defer c.fail()
+	if c.handshakeTimeout > 0 && c.handshakeDone != nil {
+		c.running.Go(func() {
+			timer := time.NewTimer(c.handshakeTimeout)
+			defer timer.Stop()
+			select {
+			case <-c.handshakeDone:
+			case <-c.ctx.Done():
+			case <-timer.C:
+				c.closeNow()
+			}
+		})
+	}
 	c.running.Go(c.ping)
 	c.running.Go(func() { c.out.each(c.ctx, c.write) })
 	c.running.Go(func() { c.notices.each(c.ctx, c.notice) })
@@ -274,7 +319,7 @@ func (c *Conn) request(in *workerv1.Frame) {
 	select {
 	case c.slots <- struct{}{}:
 	default:
-		_ = c.out.push(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY}, true)
+		c.pushUrgent(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY})
 		return
 	}
 	var ctx context.Context
@@ -303,7 +348,7 @@ func (c *Conn) request(in *workerv1.Frame) {
 		case out != nil:
 			reply.Body = out.Body
 		}
-		_ = c.out.push(reply, true)
+		c.pushUrgent(reply)
 	})
 }
 
@@ -372,7 +417,7 @@ func (c *Conn) malformed(data []byte, err error) {
 	case replyTo != 0:
 		c.deliver(&workerv1.Frame{ReplyTo: replyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
 	case id != 0:
-		_ = c.out.push(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID}, true)
+		c.pushUrgent(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
 	}
 }
 
@@ -486,7 +531,7 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		_ = c.out.push(&workerv1.Frame{Cancel: id}, true)
+		c.pushUrgent(&workerv1.Frame{Cancel: id})
 		switch {
 		case c.ctx.Err() != nil:
 			return nil, ErrClosed

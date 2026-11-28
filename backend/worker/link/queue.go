@@ -26,8 +26,8 @@ func (busy) Public() (code, message string) { return slow{}.Public() }
 
 // fifo is frames in order, pushed without waiting: a link's reading must
 // not wait on its writing, nor on how fast notices are served. Urgent
-// frames, replies and cancels, are taken before the others, which are
-// bounded by max bytes.
+// frames, replies and cancels, are taken before the others; both lanes are
+// bounded by max bytes so a stalled peer cannot exhaust memory.
 type fifo struct {
 	mu     sync.Mutex
 	urgent lane
@@ -44,7 +44,7 @@ func (q *fifo) push(frame *workerv1.Frame, urgent bool) error {
 	q.mu.Lock()
 	var err error
 	if urgent {
-		_ = q.urgent.add(frame, 0) // unbounded: at most so many are served at once
+		err = q.urgent.add(frame, q.max)
 	} else {
 		err = q.rest.add(frame, q.max)
 	}
