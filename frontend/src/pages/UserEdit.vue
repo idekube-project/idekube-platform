@@ -30,7 +30,8 @@ const { me, can } = useMe()
 const id = route.params.id as string | undefined
 const path = { user_id: id! }
 
-const { data: roles } = useQuery(rolesQuery)
+const canReadRoles = computed(() => can('role:read'))
+const { data: roles } = useQuery({ ...rolesQuery, enabled: canReadRoles })
 const { data: user, error } = useQuery({
   ...apiQuery('/v1/users/{user_id}', () => ({ params: { path } })),
   enabled: !!id,
@@ -116,7 +117,10 @@ const save = useAction(
               ...common,
               tags,
               note,
-              ...(!isSelf.value && { roles, status: active ? 'active' : 'disabled' }),
+              ...(!isSelf.value && {
+                ...(canReadRoles.value && { roles }),
+                status: active ? 'active' : 'disabled',
+              }),
             },
           }),
         )
@@ -178,7 +182,7 @@ const save = useAction(
           />
         </FormField>
         <template v-if="!isSelf">
-          <fieldset>
+          <fieldset v-if="canReadRoles">
             <legend class="mb-1.5 text-[13px] font-medium">{{ t('user.roles') }}</legend>
             <label
               v-for="role in roles ?? []"

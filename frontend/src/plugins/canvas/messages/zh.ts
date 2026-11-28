@@ -112,6 +112,13 @@ export default {
     fields: {
       canvas: {
         max_files_mb: '每个活动的课程文件上限',
+        allow_private_networks: '允许访问私网学习平台',
+      },
+    },
+    hints: {
+      canvas: {
+        allow_private_networks:
+          '允许向私网或环回地址发起学习平台出站请求（适用于部署在内网的自建 Canvas 实例）。',
       },
     },
   },

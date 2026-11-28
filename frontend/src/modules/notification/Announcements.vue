@@ -71,7 +71,15 @@ if (handed?.length) {
 
 // Who an announcement may go to: teams are found by name, people as on the
 // Users page.
-const { data: roles } = useQuery({ ...rolesQuery, enabled: () => draft.kind === 'roles' })
+const canReadRoles = computed(() => can('role:read'))
+const audienceKinds = computed(
+  () =>
+    ['all', 'teams', ...(canReadRoles.value ? (['roles'] as const) : []), 'tags', 'users'] as const,
+)
+const { data: roles } = useQuery({
+  ...rolesQuery,
+  enabled: () => composing.value && draft.kind === 'roles' && canReadRoles.value,
+})
 const { data: tags } = useQuery({
   ...apiQuery('/v1/users/tags'),
   enabled: () => composing.value && draft.kind === 'tags',
@@ -204,7 +212,7 @@ const audienceOf = (a: Schemas['Audience']) =>
       <OptionSelect
         v-model="draft.kind"
         :options="
-          (['all', 'teams', 'roles', 'tags', 'users'] as const).map((value) => ({
+          audienceKinds.map((value) => ({
             value,
             label: t(`modules.notification.audiences.${value}`),
           }))

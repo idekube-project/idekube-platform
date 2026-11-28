@@ -20,7 +20,7 @@ export default {
   restoreTitle: 'Restauration',
   restoreHint:
     'Restaurez avec la même version de la plateforme, services arrêtés : cela remplace toute la base de données. La même clé secrète doit être configurée pour relire les données chiffrées.',
-  audit: { take: 'A demandé une sauvegarde' },
+  audit: { take: 'A demandé une sauvegarde', download: 'A téléchargé une sauvegarde' },
   settings: {
     sections: { backup: 'Sauvegardes' },
     fields: {

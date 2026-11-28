@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { reauthenticated } from '@/composables/reauth'
 import { usePaging } from '@/composables/urlState'
 import { bytes, dateTime } from '@/lib/format'
 
@@ -44,7 +45,9 @@ const take = useAction(() => unwrap(api.POST('/v1/backups')), {
 })
 const download = useAction(
   (id: number) =>
-    unwrap(api.GET('/v1/backups/{backup_id}/download', { params: { path: { backup_id: id } } })),
+    reauthenticated(() =>
+      unwrap(api.GET('/v1/backups/{backup_id}/download', { params: { path: { backup_id: id } } })),
+    ),
   { invalidate: [] },
 )
 function fetch(id: number) {

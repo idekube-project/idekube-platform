@@ -86,9 +86,20 @@ export function remember(me: Me) {
   save([...list, account])
 }
 
-// The lock makes the rotation single-flight across tabs too; it only exists in secure contexts.
-const exclusive = <T>(run: () => Promise<T>): Promise<T> =>
-  navigator.locks ? (navigator.locks.request(REFRESH_KEY, run) as Promise<T>) : run()
+let queue: Promise<unknown> = Promise.resolve()
+
+// Serializes session mutations in this tab and, in secure contexts, across tabs
+// so park/switchTo/signInAs/logout never race with an in-flight token rotation.
+const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
+  const step = () =>
+    navigator.locks ? (navigator.locks.request(REFRESH_KEY, run) as Promise<T>) : run()
+  const next = queue.then(step, step)
+  queue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
 
 // A rotation settles only the session it rotated: one signed out, or
 // replaced by a new sign-in, while it was on the way stays as it now is.
@@ -130,11 +141,7 @@ export function refresh(): Promise<boolean> {
   return pending
 }
 
-/**
- * Sets the session in use aside, to sign in as another account or act as
- * one; it waits among the accounts to be switched back to.
- */
-export function park() {
+function parkNow() {
   const active = localStorage.getItem(ACCOUNT_KEY)
   const token = localStorage.getItem(REFRESH_KEY)
   save(read().map((a) => (a.id === active && token ? { ...a, refresh: token } : a)))
@@ -146,24 +153,38 @@ export function park() {
 }
 
 /**
+ * Sets the session in use aside, to sign in as another account or act as
+ * one; it waits among the accounts to be switched back to.
+ */
+export function park(): Promise<void> {
+  return exclusive(async () => {
+    parkNow()
+  })
+}
+
+/**
  * Acts as another account signed in in this browser, in every tab; the page
  * starts again, at where, as that account.
  */
-export function switchTo(id: string, where = '/') {
-  const target = read().find((a) => a.id === id)
-  if (!target?.refresh) return
-  park()
-  localStorage.setItem(REFRESH_KEY, target.refresh)
-  localStorage.setItem(ACCOUNT_KEY, id)
-  save(read().map((a) => (a.id === id ? { ...a, refresh: undefined } : a)))
-  window.location.assign(where)
+export function switchTo(id: string, where = '/'): Promise<void> {
+  return exclusive(async () => {
+    const target = read().find((a) => a.id === id)
+    if (!target?.refresh) return
+    parkNow()
+    localStorage.setItem(REFRESH_KEY, target.refresh)
+    localStorage.setItem(ACCOUNT_KEY, id)
+    save(read().map((a) => (a.id === id ? { ...a, refresh: undefined } : a)))
+    window.location.assign(where)
+  })
 }
 
 /** Starts a session that was just signed in to, setting the one in use aside. */
-export function signInAs(tokens: Tokens, where = '/') {
-  park()
-  setTokens(tokens)
-  window.location.assign(where)
+export function signInAs(tokens: Tokens, where = '/'): Promise<void> {
+  return exclusive(async () => {
+    parkNow()
+    setTokens(tokens)
+    window.location.assign(where)
+  })
 }
 
 /**
@@ -171,9 +192,12 @@ export function signInAs(tokens: Tokens, where = '/') {
  * acted as it, or another one still signed in, if any.
  */
 export async function logout() {
-  const refresh_token = localStorage.getItem(REFRESH_KEY)
-  const leaving = read().find((a) => a.id === localStorage.getItem(ACCOUNT_KEY))
-  clearTokens()
+  const { refresh_token, leaving } = await exclusive(async () => {
+    const token = localStorage.getItem(REFRESH_KEY)
+    const active = read().find((a) => a.id === localStorage.getItem(ACCOUNT_KEY))
+    clearTokens()
+    return { refresh_token: token, leaving: active }
+  })
   if (refresh_token)
     await fetch('/v1/auth/logout', {
       method: 'POST',
@@ -182,5 +206,5 @@ export async function logout() {
     }).catch(() => undefined)
   const waiting = read().filter((a) => a.refresh)
   const next = waiting.find((a) => a.id === leaving?.impersonator) ?? waiting[0]
-  if (next) switchTo(next.id)
+  if (next) await switchTo(next.id)
 }

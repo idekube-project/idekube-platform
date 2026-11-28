@@ -49,7 +49,8 @@ const actable = (user: User) =>
   user.status === 'active' &&
   user.id !== me.value?.id &&
   !me.value?.impersonator
-const { data: roles } = useQuery(rolesQuery)
+const canReadRoles = computed(() => can('role:read'))
+const { data: roles } = useQuery({ ...rolesQuery, enabled: canReadRoles })
 
 const q = useFilter('q')
 const role = useFilter('role')
@@ -171,7 +172,7 @@ const tagSelected = useAction(
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('user.search')" />
-      <div class="w-36">
+      <div v-if="canReadRoles" class="w-36">
         <OptionSelect
           v-model="role"
           :aria-label="t('user.roles')"

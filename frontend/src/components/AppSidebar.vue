@@ -71,9 +71,9 @@ const others = computed(() =>
   accounts.value.filter((a) => a.id !== activeAccount.value && a.refresh),
 )
 // Signing in as one more sets the account in use aside, to switch back to.
-function addAccount() {
-  park()
-  router.push({ name: 'login', query: { next: route.fullPath } })
+async function addAccount() {
+  await park()
+  await router.push({ name: 'login', query: { next: route.fullPath } })
 }
 
 // On a phone the sidebar is a sheet over the page, gone once a page is chosen.

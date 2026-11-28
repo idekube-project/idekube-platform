@@ -15,8 +15,10 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { workspaceFloor } from '@/composables/resourceForm'
 import { useAction } from '@/composables/action'
+import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
 import { bytes } from '@/lib/format'
+import { isSafeLmsUrl } from './deepLink'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -81,6 +83,10 @@ const size = computed(() =>
     .reduce((n, f) => n + f.size, 0),
 )
 
+const sessionBaseUrl = computed(
+  () => (session.data.value as { base_url?: string } | undefined)?.base_url,
+)
+
 // The teacher allows reading their files in a window of the LMS, which tells
 // this page once it is done.
 const authorize = useAction(
@@ -89,7 +95,13 @@ const authorize = useAction(
 )
 function allow() {
   authorize.mutate(undefined, {
-    onSuccess: ({ url }) => window.open(url, 'idekube-canvas', 'popup,width=640,height=720'),
+    onSuccess: ({ url }) => {
+      if (!isSafeLmsUrl(url, sessionBaseUrl.value)) {
+        toast.error(t('modules.canvas.errors.lms_failed'))
+        return
+      }
+      window.open(url, 'idekube-canvas', 'popup,width=640,height=720')
+    },
   })
 }
 function told(event: MessageEvent) {
@@ -120,7 +132,13 @@ const place = useAction(
 // The LMS takes the activity as a form posted back to it, in this frame.
 function submit() {
   place.mutate(undefined, {
-    onSuccess: ({ return_url, jwt }) => {
+    onSuccess: (placed) => {
+      const { return_url, jwt } = placed
+      const baseUrl = (placed as { base_url?: string }).base_url ?? sessionBaseUrl.value
+      if (!isSafeLmsUrl(return_url, baseUrl)) {
+        toast.error(t('modules.canvas.errors.lti_token'))
+        return
+      }
       placing.value = true
       const form = document.createElement('form')
       form.method = 'POST'

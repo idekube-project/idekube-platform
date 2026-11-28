@@ -20,7 +20,7 @@ export default {
   restoreTitle: '恢复',
   restoreHint:
     '恢复时请使用产生该备份的同一版本，先停止平台服务再执行下面的命令：它会替换数据库中的全部内容。必须配置相同的加密密钥，以便还原加密存储的数据。',
-  audit: { take: '发起备份' },
+  audit: { take: '发起备份', download: '下载备份' },
   settings: {
     sections: { backup: '备份' },
     fields: {

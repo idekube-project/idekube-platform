@@ -118,6 +118,13 @@ export default {
     fields: {
       canvas: {
         max_files_mb: 'Course files of an activity at most',
+        allow_private_networks: 'Allow private LMS networks',
+      },
+    },
+    hints: {
+      canvas: {
+        allow_private_networks:
+          'Allow outbound LMS requests to private or loopback addresses (for self-hosted Canvas instances on internal networks).',
       },
     },
   },

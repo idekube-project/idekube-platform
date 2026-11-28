@@ -20,7 +20,7 @@ export default {
   restoreTitle: 'Restoring',
   restoreHint:
     'Restore using the same platform version that took the backup, with the platform stopped: it replaces the entire database. The same secret key must be configured so encrypted data can be read.',
-  audit: { take: 'Asked for a backup' },
+  audit: { take: 'Asked for a backup', download: 'Downloaded a backup' },
   settings: {
     sections: { backup: 'Backups' },
     fields: {
