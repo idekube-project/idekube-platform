@@ -74,6 +74,14 @@ type JobSchedule struct {
 	UpdatedAt time.Time
 }
 
+type PasswordResetToken struct {
+	Digest             []byte
+	UserID             uuid.UUID
+	CredentialsVersion int64
+	CreatedAt          time.Time
+	ExpiresAt          time.Time
+}
+
 type Setting struct {
 	Name      string
 	Value     json.RawMessage

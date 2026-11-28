@@ -607,6 +607,17 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 	return i, err
 }
 
+const getUserTOTP = `-- name: GetUserTOTP :one
+SELECT totp_secret FROM users WHERE id = $1
+`
+
+func (q *Queries) GetUserTOTP(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getUserTOTP, id)
+	var totp_secret []byte
+	err := row.Scan(&totp_secret)
+	return totp_secret, err
+}
+
 const grantsOf = `-- name: GrantsOf :many
 SELECT r.name, r.builtin, r.permissions
 FROM user_roles ur JOIN roles r ON r.name = ur.role
@@ -1168,6 +1179,25 @@ type ReplaceRecoveryCodesParams struct {
 func (q *Queries) ReplaceRecoveryCodes(ctx context.Context, arg ReplaceRecoveryCodesParams) error {
 	_, err := q.db.Exec(ctx, replaceRecoveryCodes, arg.UserID, arg.Hashes)
 	return err
+}
+
+const resealTOTP = `-- name: ResealTOTP :execrows
+UPDATE users SET totp_secret = $1
+WHERE id = $2 AND totp_secret IS NOT DISTINCT FROM $3
+`
+
+type ResealTOTPParams struct {
+	NewSealed []byte
+	ID        uuid.UUID
+	OldSealed []byte
+}
+
+func (q *Queries) ResealTOTP(ctx context.Context, arg ResealTOTPParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resealTOTP, arg.NewSealed, arg.ID, arg.OldSealed)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const rolesOfUsers = `-- name: RolesOfUsers :many

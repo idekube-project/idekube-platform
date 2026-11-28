@@ -183,6 +183,13 @@ RETURNING avatar_version;
 -- name: SetTOTP :exec
 UPDATE users SET totp_secret = $2 WHERE id = $1;
 
+-- name: GetUserTOTP :one
+SELECT totp_secret FROM users WHERE id = $1;
+
+-- name: ResealTOTP :execrows
+UPDATE users SET totp_secret = @new_sealed
+WHERE id = @id AND totp_secret IS NOT DISTINCT FROM @old_sealed;
+
 -- name: ListUsersWithTOTP :many
 SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL ORDER BY id;
 

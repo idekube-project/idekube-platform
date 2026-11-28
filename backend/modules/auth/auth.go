@@ -28,6 +28,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	authstore "github.com/idekube-project/idekube-platform/backend/modules/auth/store"
@@ -160,7 +161,7 @@ type Auth struct {
 
 func New(d *module.Deps, users *user.Users) *Auth {
 	return &Auth{
-		d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second},
+		d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second, CheckRedirect: outbound.NoRedirect},
 		// Made on first use, with the cost of the hashes it stands for.
 		dummyHash: sync.OnceValues(func() (string, error) {
 			return d.Passwords.Hash(context.Background(), security.Token(16))
@@ -186,9 +187,10 @@ func (a *Auth) tokens(u store.User, session, refresh string, by *security.Actor)
 	if by != nil {
 		ttl = min(ttl, time.Until(time.Unix(by.Until, 0)))
 	}
+	version := u.CredentialsVersion
 	return Tokens{
 		AccessToken: a.d.Signer.EncodeClaims(user.Access,
-			security.Claims{Subject: u.ID.String(), Session: session, Actor: by}, ttl),
+			security.Claims{Subject: u.ID.String(), Session: session, CredentialsVersion: &version, Actor: by}, ttl),
 		RefreshToken: refresh,
 		TokenType:    "bearer",
 		ExpiresIn:    int(ttl.Seconds()),
@@ -445,12 +447,19 @@ func (a *Auth) Module() *module.Module {
 				job.Result = map[string]int64{"pruned": pruned}
 				return err
 			}},
+			{Name: "auth.prune_password_resets", Every: 15 * time.Minute, Priority: jobs.PriorityLow, Run: func(ctx context.Context, job *jobs.Job) error {
+				pruned, err := authstore.New(a.d.Pool).PrunePasswordResetTokens(ctx)
+				job.Result = map[string]int64{"pruned": pruned}
+				return err
+			}},
 		},
 		Events:  []string{resetKind},
 		Notices: []notice.Kind{a.resetNotice()},
 		Reseal:  a.reseal,
 	}
 }
+
+const resealMaxRetries = 5
 
 func (a *Auth) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
@@ -460,17 +469,42 @@ func (a *Auth) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	}
 	count := 0
 	for _, row := range rows {
-		sealed, changed, err := a.d.Signer.Reseal(row.TotpSecret)
-		if err != nil {
-			return count, err
+		current := row.TotpSecret
+		for attempt := range resealMaxRetries {
+			sealed, changed, err := a.d.Signer.Reseal(current)
+			if err != nil {
+				return count, err
+			}
+			if !changed {
+				break
+			}
+			n, err := q.ResealTOTP(ctx, store.ResealTOTPParams{
+				ID:        row.ID,
+				OldSealed: current,
+				NewSealed: sealed,
+			})
+			if err != nil {
+				return count, err
+			}
+			if n == 1 {
+				count++
+				break
+			}
+			fresh, err := q.GetUserTOTP(ctx, row.ID)
+			if db.IsNotFound(err) || len(fresh) == 0 {
+				break
+			}
+			if err != nil {
+				return count, err
+			}
+			if !a.d.Signer.Stale(fresh) {
+				break
+			}
+			if attempt == resealMaxRetries-1 {
+				return count, fmt.Errorf("reseal totp for user %s: concurrent updates", row.ID)
+			}
+			current = fresh
 		}
-		if !changed {
-			continue
-		}
-		if err := q.SetTOTP(ctx, store.SetTOTPParams{ID: row.ID, TotpSecret: sealed}); err != nil {
-			return count, err
-		}
-		count++
 	}
 	return count, nil
 }

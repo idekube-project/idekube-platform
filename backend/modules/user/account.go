@@ -421,7 +421,7 @@ func (u *Users) accountRoutes(a *api.API) {
 
 	upload := op(http.MethodPut, "/v1/users/me/avatar", "set_my_avatar")
 	upload.Description = "Upload a PNG, JPEG, GIF or WebP image of at most 4 MiB; it is cropped to a square and stored as a PNG of at most 256 pixels."
-	api.Register(a, upload, api.Authenticated,
+	api.Register(a, upload, api.Personal.WithScope("account:write"),
 		func(ctx context.Context, r *api.Request, in *avatarIn) (*api.Body[Me], error) {
 			if len(in.RawBody) > avatarMaxIn {
 				return nil, apierr.Invalid("the image is larger than 4 MiB")
@@ -433,7 +433,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			return u.setAvatar(ctx, r, image)
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/users/me/avatar", "delete_my_avatar"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/users/me/avatar", "delete_my_avatar"), api.Personal.WithScope("account:write"),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[Me], error) {
 			return u.setAvatar(ctx, r, nil)
 		})

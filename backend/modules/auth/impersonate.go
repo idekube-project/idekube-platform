@@ -24,18 +24,15 @@ import (
 // names them.
 const impersonationFor = time.Hour
 
-// mayImpersonate checks that someone may act as an account: that they hold
-// user:impersonate and every permission it holds, now.
+// mayImpersonate checks that someone may still act as an account: active,
+// bound to a live parent session at their current credentials_version, within
+// Until, and still holding user:impersonate plus every permission of target.
 func (a *Auth) mayImpersonate(ctx context.Context, tx *db.Tx, by *security.Actor, target uuid.UUID) error {
-	id, err := uuid.Parse(by.Subject)
+	targetPrincipal, err := user.PrincipalOf(ctx, tx, target)
 	if err != nil {
 		return err
 	}
-	actor, err := user.PrincipalOf(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	_, err = mayActAs(ctx, tx, actor, target)
+	_, err = user.VerifyImpersonator(ctx, tx, nil, a.users.Sessions(), by, targetPrincipal, true)
 	return err
 }
 
@@ -78,13 +75,21 @@ func (a *Auth) impersonateRoutes(r *api.API) {
 			if err := a.users.Confirmed(ctx, req.Actor); err != nil {
 				return nil, err
 			}
-			u, err := mayActAs(ctx, req.Tx, req.Actor, in.UserID)
+			impersonator, impVersion, err := user.PrincipalWithVersion(ctx, req.Tx, req.Actor.ID)
 			if err != nil {
 				return nil, err
 			}
+			u, err := mayActAs(ctx, req.Tx, impersonator, in.UserID)
+			if err != nil {
+				return nil, err
+			}
+			ver := impVersion
 			by := security.Actor{
-				Subject: req.Actor.ID.String(), Username: req.Actor.Username,
-				Until: time.Now().Add(impersonationFor).Unix(),
+				Subject:            req.Actor.ID.String(),
+				Username:           req.Actor.Username,
+				Until:              time.Now().Add(impersonationFor).Unix(),
+				Session:            req.Actor.Session,
+				CredentialsVersion: &ver,
 			}
 			refresh, session, err := a.users.Sessions().Impersonate(ctx, u.ID, u.CredentialsVersion, by)
 			if err != nil {

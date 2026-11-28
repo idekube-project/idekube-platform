@@ -37,7 +37,24 @@ const (
 	// committed write when a separate read replica pool is configured.
 	readAfterWriteTTL     = 2 * time.Second
 	readAfterWriteTimeout = 500 * time.Millisecond
+	// Default bounds on raw HTTP routes registered via API.HandleFunc.
+	defaultRawMaxBodyBytes = 1 << 20
+	defaultRawReadDeadline = 30 * time.Second
 )
+
+type freshAuthKey struct{}
+
+// WithFreshAuth marks ctx so authenticators bypass in-memory caches and
+// validate live credentials against primary state.
+func WithFreshAuth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshAuthKey{}, true)
+}
+
+// FreshAuth reports whether ctx requires bypassing in-memory auth caches.
+func FreshAuth(ctx context.Context) bool {
+	fresh, _ := ctx.Value(freshAuthKey{}).(bool)
+	return fresh
+}
 
 func init() {
 	// Lists are never null in this API.
@@ -79,6 +96,7 @@ type Access struct {
 	permissions   []string
 	scopes        []string
 	personal      bool
+	fresh         bool
 }
 
 var (
@@ -110,6 +128,15 @@ func Scoped(scopes ...string) Access {
 func (a Access) WithScope(scopes ...string) Access {
 	a.authenticated = true
 	a.scopes = append(slices.Clone(a.scopes), scopes...)
+	return a
+}
+
+// Fresh forces authentication to bypass in-memory auth caches and validate live
+// primary state in the request's transaction (always enabled for mutating
+// operations and api.Personal).
+func (a Access) Fresh() Access {
+	a.authenticated = true
+	a.fresh = true
 	return a
 }
 
@@ -238,8 +265,8 @@ func (a *API) AfterCommit(fn func(context.Context)) {
 	a.afterCommit = append(a.afterCommit, fn)
 }
 
-// HandleFunc serves a route outside of Huma, e.g. a form post or a
-// WebSocket, behind the view's gate.
+// HandleFunc serves a route outside of Huma, e.g. a form post or raw HTTP
+// endpoint, behind the view's gate with default body size and read deadline bounds.
 func (a *API) HandleFunc(pattern string, handler http.HandlerFunc) {
 	gate := a.gate
 	a.Mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +276,10 @@ func (a *API) HandleFunc(pattern string, handler http.HandlerFunc) {
 				return
 			}
 		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, defaultRawMaxBodyBytes)
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(defaultRawReadDeadline))
 		handler(w, r)
 	})
 }
@@ -269,6 +300,11 @@ func (a *API) Authenticate(authenticator Authenticator) {
 }
 
 type requestKey struct{}
+
+type requestState struct {
+	req        *Request
+	authHeader string
+}
 
 // Register adds an operation whose handler runs inside the request's transaction.
 func Register[I, O any](a *API, op Op, access Access,
@@ -294,6 +330,7 @@ func Register[I, O any](a *API, op Op, access Access,
 		}
 	}
 	isRead := op.Method == http.MethodGet || op.Method == http.MethodHead
+	needsFresh := !isRead || access.personal || access.fresh
 	gate := a.gate
 	onMutate := slices.Clone(a.onMutate)
 	op.Middlewares = append(op.Middlewares, func(ctx huma.Context, next func(huma.Context)) {
@@ -304,20 +341,15 @@ func Register[I, O any](a *API, op Op, access Access,
 			}
 		}
 		var actor *authz.Principal
+		var authHeader string
 		if access.authenticated {
-			var err error
-			actor, err = a.principal(ctx.Context(), ctx.Header("Authorization"), access)
-			if err == nil {
-				var allowed bool
-				if len(access.scopes) > 0 {
-					allowed = actor.AllowsAnyScope(access.scopes...)
-				} else {
-					allowed = actor.MayAccessRoute(op.Method, op.Path, access.primaryPermission())
-				}
-				if !allowed {
-					err = apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", op.Method, op.Path)
-				}
+			authHeader = ctx.Header("Authorization")
+			authCtx := ctx.Context()
+			if needsFresh {
+				authCtx = WithFreshAuth(authCtx)
 			}
+			var err error
+			actor, err = a.authorizeRequest(authCtx, a.pool, authHeader, op.Method, op.Path, access)
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
@@ -325,16 +357,28 @@ func Register[I, O any](a *API, op Op, access Access,
 		}
 		var tx *db.Tx
 		if isRead {
-			tx = db.BeginRead(a.pool, a.readPoolFor(ctx.Context(), actor))
+			if needsFresh {
+				tx = db.BeginRead(a.pool, a.pool)
+			} else {
+				tx = db.BeginRead(a.pool, a.readPoolFor(ctx.Context(), actor))
+			}
 		} else {
 			tx = db.Begin(a.pool)
 		}
 		r := &Request{Tx: tx, Actor: actor}
 		defer r.Tx.Rollback(ctx.Context())
-		next(huma.WithValue(ctx, requestKey{}, r))
+		next(huma.WithValue(ctx, requestKey{}, &requestState{req: r, authHeader: authHeader}))
 	})
 	huma.Register(a.API, op, func(ctx context.Context, in *I) (*O, error) {
-		r := ctx.Value(requestKey{}).(*Request)
+		st := ctx.Value(requestKey{}).(*requestState)
+		r := st.req
+		if access.authenticated && !isRead {
+			actor, err := a.authorizeRequest(WithFreshAuth(ctx), r.Tx, st.authHeader, op.Method, op.Path, access)
+			if err != nil {
+				return nil, a.fail(ctx, err)
+			}
+			r.Actor = actor
+		}
 		out, err := handler(ctx, r, in)
 		wrote := r.Tx.Active()
 		if err == nil {
@@ -461,14 +505,14 @@ func (s *stickyWrites) has(id uuid.UUID) bool {
 	return true
 }
 
-// Principal authenticates an HTTP Authorization header outside Huma, returning
-// the resolved principal and raw bearer token.
+// Principal authenticates an HTTP Authorization header outside Huma, bypassing
+// in-memory auth caches and returning the resolved principal and raw bearer token.
 func (a *API) Principal(ctx context.Context, header string) (*authz.Principal, string, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
 		return nil, "", apierr.Unauthorized("unauthorized", "missing bearer token")
 	}
-	actor, err := a.authenticate(ctx, a.pool, token)
+	actor, err := a.authenticate(WithFreshAuth(ctx), a.pool, token)
 	if err != nil {
 		return nil, "", err
 	}
@@ -480,8 +524,12 @@ func (a *API) WriteError(w http.ResponseWriter, ctx context.Context, err error) 
 	writeError(w, a.fail(ctx, err))
 }
 
-func (a *API) principal(ctx context.Context, header string, access Access) (*authz.Principal, error) {
-	actor, _, err := a.Principal(ctx, header)
+func (a *API) authorizeRequest(ctx context.Context, q db.DBTX, header, method, path string, access Access) (*authz.Principal, error) {
+	token, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || token == "" {
+		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
+	}
+	actor, err := a.authenticate(ctx, q, token)
 	if err != nil {
 		return nil, err
 	}
@@ -490,6 +538,15 @@ func (a *API) principal(ctx context.Context, header string, access Access) (*aut
 	}
 	if access.personal && actor.Impersonator != nil {
 		return nil, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
+	}
+	var allowed bool
+	if len(access.scopes) > 0 {
+		allowed = actor.AllowsAnyScope(access.scopes...)
+	} else {
+		allowed = actor.MayAccessRoute(method, path, access.primaryPermission())
+	}
+	if !allowed {
+		return nil, apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", method, path)
 	}
 	return actor, nil
 }

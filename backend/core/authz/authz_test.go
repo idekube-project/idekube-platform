@@ -257,3 +257,23 @@ func TestDeclarativeDomainScopesAndAllowsAnyScope(t *testing.T) {
 		t.Fatal("revoked permission must not pass AllowsAnyScope even if listed in token scopes")
 	}
 }
+
+func TestMayAccessRouteDoesNotBypassRolesEndpoint(t *testing.T) {
+	t.Parallel()
+	Declare(Permission{Name: "role:read"}, Permission{Name: "user:read"})
+	admin := NewPrincipal(uuid.New(), "admin", []string{SuperAdmin}, nil)
+
+	for _, scopes := range [][]string{{"workspaces:read"}, {"account:read"}, {"user:read"}} {
+		tok := admin.WithToken("idk_test", scopes)
+		if tok.MayAccessRoute(http.MethodGet, "/v1/roles", "") {
+			t.Errorf("scoped token %v unexpectedly passed MayAccessRoute for GET /v1/roles", scopes)
+		}
+		if tok.Can("role:read") {
+			t.Errorf("scoped token %v unexpectedly holds role:read", scopes)
+		}
+	}
+	roleTok := admin.WithToken("idk_role", []string{"role:read"})
+	if !roleTok.Can("role:read") || !roleTok.MayAccessRoute(http.MethodGet, "/v1/roles", "role:read") {
+		t.Fatal("token scoped to role:read should be allowed on GET /v1/roles")
+	}
+}

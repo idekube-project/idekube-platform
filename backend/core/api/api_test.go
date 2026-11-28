@@ -418,6 +418,131 @@ func TestStickyWritesHardCap(t *testing.T) {
 	}
 }
 
+func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "test")
+	alice := authz.NewPrincipal(uuid.New(), "alice", []string{authz.Default}, nil)
+
+	type authCall struct {
+		fresh bool
+		inTx  bool
+	}
+	var mu sync.Mutex
+	var calls []authCall
+	var failSecondCall bool
+
+	a.Authenticate(func(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error) {
+		if token != "tok" {
+			return nil, apierr.Unauthorized("invalid_token", "invalid token")
+		}
+		_, inTx := q.(*db.Tx)
+		mu.Lock()
+		calls = append(calls, authCall{fresh: FreshAuth(ctx), inTx: inTx})
+		shouldFail := failSecondCall && inTx
+		mu.Unlock()
+		if shouldFail {
+			return nil, apierr.Unauthorized("invalid_token", "revoked mid-request")
+		}
+		return alice, nil
+	})
+
+	var handlerRan bool
+	Register(a, Operation(http.MethodGet, "/v1/read-cached", "read_cached", "test"), Authenticated,
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+	Register(a, Operation(http.MethodPost, "/v1/mutate", "mutate", "test"), Authenticated,
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			handlerRan = true
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+	Register(a, Operation(http.MethodGet, "/v1/personal-read", "personal_read", "test"), Personal,
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+	Register(a, Operation(http.MethodGet, "/v1/fresh-read", "fresh_read", "test"), Authenticated.Fresh(),
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+
+	// Ordinary GET uses cached path (FreshAuth == false, once before handler).
+	calls = nil
+	if rec := doReq(t, a.Mux, http.MethodGet, "/v1/read-cached", "tok"); rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/read-cached = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(calls) != 1 || calls[0].fresh || calls[0].inTx {
+		t.Fatalf("GET /v1/read-cached calls = %+v, want single non-fresh pool call", calls)
+	}
+
+	// Mutating POST bypasses authCache before body read AND re-validates inside the primary request tx.
+	calls = nil
+	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/mutate", "tok"); rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/mutate = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(calls) != 2 || !calls[0].fresh || calls[0].inTx || !calls[1].fresh || !calls[1].inTx {
+		t.Fatalf("POST /v1/mutate calls = %+v, want [fresh pool, fresh tx]", calls)
+	}
+
+	// Personal GET and Fresh GET bypass authCache against the primary pool without opening a write tx.
+	for _, path := range []string{"/v1/personal-read", "/v1/fresh-read"} {
+		calls = nil
+		if rec := doReq(t, a.Mux, http.MethodGet, path, "tok"); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if len(calls) != 1 || !calls[0].fresh || calls[0].inTx {
+			t.Fatalf("GET %s calls = %+v, want single fresh primary pool call", path, calls)
+		}
+	}
+
+	// Revocation taking effect between middleware and primary tx stops handler execution.
+	calls = nil
+	handlerRan = false
+	failSecondCall = true
+	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/mutate", "tok"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("mid-request revocation status = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+	if handlerRan {
+		t.Fatal("handler must not run when fresh tx re-validation fails")
+	}
+	failSecondCall = false
+
+	// External Principal() helper always sets FreshAuth(ctx) == true.
+	calls = nil
+	if _, _, err := a.Principal(t.Context(), "Bearer tok"); err != nil {
+		t.Fatalf("Principal: %v", err)
+	}
+	if len(calls) != 1 || !calls[0].fresh {
+		t.Fatalf("Principal calls = %+v, want single fresh call", calls)
+	}
+}
+
+func TestHandleFuncEnforcesDefaultBodyCap(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "test")
+	a.HandleFunc("POST /v1/raw", func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	okReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/raw", bytes.NewReader(bytes.Repeat([]byte("a"), 1024)))
+	okRec := httptest.NewRecorder()
+	a.Mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("small raw body status = %d, want 200", okRec.Code)
+	}
+
+	tooBig := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/raw", bytes.NewReader(bytes.Repeat([]byte("a"), defaultRawMaxBodyBytes+1)))
+	bigRec := httptest.NewRecorder()
+	a.Mux.ServeHTTP(bigRec, tooBig)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized raw body status = %d, want 413", bigRec.Code)
+	}
+}
+
 func TestHandlerNormalizesMethodsAndRedactsPaths(t *testing.T) {
 	store := settings.NewStore(nil, "")
 	if err := store.Register(Logging); err != nil {

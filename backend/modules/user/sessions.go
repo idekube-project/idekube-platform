@@ -50,6 +50,7 @@ type stored struct {
 	Session
 	Refresh   string `json:"refresh"`
 	Version   int64  `json:"version"`
+	KeptFrom  *int64 `json:"kept_from,omitempty"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	SeenUnix  int64  `json:"seen_unix,omitempty"`
 	// Who acts as the account in the session, and until when it lasts,
@@ -72,7 +73,7 @@ const (
 
 // storeSession saves a new refresh grant and session entry, prunes expired
 // hash entries, enforces maxSessionsPerUser by evicting the least recently
-// seen sessions, and returns the evicted refresh token digests for cleanup.
+// seen sessions, and returns evicted (session_id, refresh_digest) pairs for cleanup.
 //
 // KEYS: refresh key, user's sessions hash.
 // ARGV: grant JSON, ttl seconds, session ID, meta JSON, now unix, max sessions.
@@ -91,8 +92,11 @@ for i = 1, #all, 2 do
   if sid ~= ARGV[3] then
     if not ok or (item.expires_at and tonumber(item.expires_at) <= now) then
       redis.call('HDEL', KEYS[2], sid)
+      table.insert(evicted, sid)
       if ok and item.refresh and item.refresh ~= '' then
         table.insert(evicted, item.refresh)
+      else
+        table.insert(evicted, '')
       end
     else
       local seen = tonumber(item.seen_unix) or 0
@@ -105,9 +109,8 @@ if #live + 1 > cap then
   local drop = (#live + 1) - cap
   for i = 1, drop do
     redis.call('HDEL', KEYS[2], live[i].sid)
-    if live[i].refresh ~= '' then
-      table.insert(evicted, live[i].refresh)
-    end
+    table.insert(evicted, live[i].sid)
+    table.insert(evicted, live[i].refresh)
   end
 end
 if redis.call('TTL', KEYS[2]) < ttl then
@@ -137,6 +140,7 @@ if not grant.rotated then
   redis.call('SET', KEYS[1], cjson.encode(grant), 'EX', ARGV[1])
   local meta = cjson.decode(stored)
   meta.refresh, meta.ip, meta.user_agent, meta.seen_at = ARGV[3], ARGV[4], ARGV[5], ARGV[6]
+  meta.kept_from = nil
   meta.seen_unix = tonumber(ARGV[8])
   meta.expires_at = tonumber(ARGV[9])
   redis.call('HSET', KEYS[3], grant.session, cjson.encode(meta))
@@ -217,13 +221,20 @@ func (s *Sessions) store(ctx context.Context, user uuid.UUID, meta stored, ttl t
 	if err != nil {
 		return "", "", err
 	}
-	if len(evicted) > 0 {
-		keys := make([]string, len(evicted))
-		for i, digest := range evicted {
-			keys[i] = s.refreshKey(digest)
+	if len(evicted) >= 2 {
+		keys := make([]string, 0, len(evicted))
+		for i := 0; i+1 < len(evicted); i += 2 {
+			if evicted[i] != "" {
+				keys = append(keys, s.confirmed(evicted[i]))
+			}
+			if evicted[i+1] != "" {
+				keys = append(keys, s.refreshKey(evicted[i+1]))
+			}
 		}
-		if err := s.client.Do(ctx, s.client.B().Del().Key(keys...).Build()).Error(); err != nil {
-			return "", "", err
+		if len(keys) > 0 {
+			if err := s.client.Do(ctx, s.client.B().Del().Key(keys...).Build()).Error(); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	return token, meta.ID, nil
@@ -238,6 +249,33 @@ func (s *Sessions) Active(ctx context.Context, userID uuid.UUID, sessionID strin
 	meta, err := s.get(ctx, userID, sessionID)
 	if err != nil || meta == nil {
 		return false, err
+	}
+	if meta.ExpiresAt > 0 && time.Now().Unix() >= meta.ExpiresAt {
+		return false, nil
+	}
+	alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
+	return alive > 0, err
+}
+
+// Verify reports whether sessionID is a live, non-expired session of userID
+// stamped at liveVersion. When claimVersion is non-nil it must match
+// liveVersion (or kept_from on a session explicitly preserved by Keep across a
+// self-password-change when allowKept is true).
+func (s *Sessions) Verify(ctx context.Context, userID uuid.UUID, sessionID string, liveVersion int64, claimVersion *int64, allowKept bool) (bool, error) {
+	if sessionID == "" {
+		return false, nil
+	}
+	meta, err := s.get(ctx, userID, sessionID)
+	if err != nil || meta == nil {
+		return false, err
+	}
+	if meta.Version != liveVersion {
+		return false, nil
+	}
+	if claimVersion != nil && *claimVersion != liveVersion {
+		if !allowKept || meta.KeptFrom == nil || *meta.KeptFrom != *claimVersion {
+			return false, nil
+		}
 	}
 	if meta.ExpiresAt > 0 && time.Now().Unix() >= meta.ExpiresAt {
 		return false, nil
@@ -321,14 +359,20 @@ func (s *Sessions) Rotate(ctx context.Context, token string, ttl time.Duration) 
 	return Rotated{User: g.user, Session: g.Session, Refresh: next, Version: meta.Version, Impersonator: meta.Impersonator}, true, nil
 }
 
-// restamp moves a session to a credentials version, if it is still there.
+// restamp moves a session to a credentials version, if it is still there,
+// remembering its previous version so its current access token stays valid
+// until rotated while all other sessions end immediately.
 //
 // KEYS: the user's sessions. ARGV: the session, the version.
 var restamp = valkey.NewLuaScript(`
 local raw = redis.call('HGET', KEYS[1], ARGV[1])
 if not raw then return 0 end
 local meta = cjson.decode(raw)
-meta.version = tonumber(ARGV[2])
+local next_ver = tonumber(ARGV[2])
+if meta.version ~= next_ver then
+  meta.kept_from = meta.version
+  meta.version = next_ver
+end
 redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(meta))
 return 1
 `)
@@ -426,51 +470,66 @@ func (s *Sessions) List(ctx context.Context, user uuid.UUID, current string) ([]
 	return out, nil
 }
 
-// Revoke ends one session; it reports whether there was one.
+// Revoke ends one session and clears its step-up confirmation; it reports
+// whether there was a live session entry.
 func (s *Sessions) Revoke(ctx context.Context, user uuid.UUID, session string) (bool, error) {
+	if session == "" {
+		return false, nil
+	}
 	meta, err := s.get(ctx, user, session)
-	if err != nil || meta == nil {
+	if err != nil {
 		return false, err
 	}
 	c := s.client
-	for _, err := range c.DoMulti(ctx,
-		c.B().Del().Key(s.refreshKey(meta.Refresh)).Build(),
+	if meta == nil {
+		if err := c.Do(ctx, c.B().Del().Key(s.confirmed(session)).Build()).Error(); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	delKeys := []string{s.confirmed(session)}
+	if meta.Refresh != "" {
+		delKeys = append(delKeys, s.refreshKey(meta.Refresh))
+	}
+	for _, r := range c.DoMulti(ctx,
+		c.B().Del().Key(delKeys...).Build(),
 		c.B().Hdel().Key(s.sessionsKey(user)).Field(session).Build(),
 	) {
-		if err.Error() != nil {
-			return false, err.Error()
+		if r.Error() != nil {
+			return false, r.Error()
 		}
 	}
 	return true, nil
 }
 
-// RevokeAll ends every session of a user but keep, e.g. after a password change.
+// RevokeAll ends every session of a user but keep, e.g. after a password change,
+// deleting each revoked session's refresh token and step-up confirmation key.
 func (s *Sessions) RevokeAll(ctx context.Context, user uuid.UUID, keep string) error {
 	all, err := s.client.Do(ctx, s.client.B().Hgetall().Key(s.sessionsKey(user)).Build()).AsStrMap()
 	if err != nil || len(all) == 0 {
 		return err
 	}
-	delRefresh := make([]string, 0, len(all))
+	delKeys := make([]string, 0, len(all)*2)
 	delFields := make([]string, 0, len(all))
 	for id, raw := range all {
 		if id == keep {
 			continue
 		}
 		delFields = append(delFields, id)
+		delKeys = append(delKeys, s.confirmed(id))
 		var meta stored
 		if err := json.Unmarshal([]byte(raw), &meta); err == nil && meta.Refresh != "" {
-			delRefresh = append(delRefresh, s.refreshKey(meta.Refresh))
+			delKeys = append(delKeys, s.refreshKey(meta.Refresh))
 		}
 	}
 	if len(delFields) == 0 {
 		return nil
 	}
 	c := s.client
-	cmds := make([]valkey.Completed, 0, 2)
-	if len(delRefresh) > 0 {
-		cmds = append(cmds, c.B().Del().Key(delRefresh...).Build())
+	cmds := []valkey.Completed{
+		c.B().Del().Key(delKeys...).Build(),
+		c.B().Hdel().Key(s.sessionsKey(user)).Field(delFields...).Build(),
 	}
-	cmds = append(cmds, c.B().Hdel().Key(s.sessionsKey(user)).Field(delFields...).Build())
 	for _, r := range c.DoMulti(ctx, cmds...) {
 		if r.Error() != nil {
 			return r.Error()
@@ -507,7 +566,7 @@ func (s *Sessions) ConfirmedUntil(ctx context.Context, session string) (time.Tim
 	return time.Unix(until, 0), err
 }
 
-// Confirmed fails unless the actor signed in through a session whose
+// Confirmed fails unless the actor signed in through a live session whose
 // account proved again who it is within ConfirmedFor: what an API token
 // or a stolen session could not do then is make another way in.
 func (u *Users) Confirmed(ctx context.Context, actor *authz.Principal) error {
@@ -517,7 +576,15 @@ func (u *Users) Confirmed(ctx context.Context, actor *authz.Principal) error {
 	if actor.Session == "" {
 		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
 	}
-	until, err := u.Sessions().ConfirmedUntil(ctx, actor.Session)
+	sessions := u.Sessions()
+	active, err := sessions.Active(ctx, actor.ID, actor.Session)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return apierr.Unauthorized("invalid_token", "invalid or expired token")
+	}
+	until, err := sessions.ConfirmedUntil(ctx, actor.Session)
 	if err == nil && until.IsZero() {
 		err = apierr.Forbidden("reauth_required", "confirm who you are first")
 	}

@@ -265,14 +265,25 @@ func (u *Users) FlushTokenUsage(ctx context.Context, job *jobs.Job) error {
 }
 
 // Authenticate resolves an access token, or an API token, to an active
-// account, serving warm principals from cache and buffering API token usage in
-// Valkey.
+// account. Mutating, personal and fresh requests bypass the in-memory cache and
+// validate live status, credentials_version, session liveness, and impersonator
+// state directly against q; read-only GET/HEAD may use the short principal
+// cache while still verifying Valkey session liveness and credentials version.
 func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*authz.Principal, error) {
 	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
+	fresh := api.FreshAuth(ctx)
 	if strings.HasPrefix(token, TokenPrefix) {
 		var digest [32]byte
 		copy(digest[:], security.Digest(token))
-		entry, err := u.cache.loadToken(ctx, q, digest)
+		var (
+			entry cachedToken
+			err   error
+		)
+		if fresh {
+			entry, err = loadTokenLive(ctx, q, digest)
+		} else {
+			entry, err = u.cache.loadToken(ctx, q, digest)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -290,22 +301,112 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 		return nil, err
 	}
 	id, err := uuid.Parse(claims.Subject)
-	if err != nil {
+	if err != nil || claims.Session == "" {
 		return nil, invalid
 	}
-	p, err := u.cache.loadUser(ctx, q, id)
+	var (
+		p       *authz.Principal
+		version int64
+	)
+	if fresh {
+		p, version, err = PrincipalWithVersion(ctx, q, id)
+	} else {
+		p, version, err = u.cache.loadUserVersionAtLeast(ctx, q, id, claims.CredentialsVersion)
+	}
 	if err != nil {
 		return nil, err
 	}
-	p.Session = claims.Session
-	if act := claims.Actor; act != nil {
-		by, err := uuid.Parse(act.Subject)
+	var sessions *Sessions
+	if u.d != nil && u.d.Bus != nil {
+		sessions = u.Sessions()
+	}
+	if sessions != nil {
+		active, err := sessions.Verify(ctx, id, claims.Session, version, claims.CredentialsVersion, claims.Actor == nil)
 		if err != nil {
+			return nil, err
+		}
+		if !active {
 			return nil, invalid
 		}
-		p.Impersonator = &authz.Impersonator{ID: by, Username: act.Username, Until: time.Unix(act.Until, 0)}
+	} else if claims.CredentialsVersion != nil && *claims.CredentialsVersion != version {
+		return nil, invalid
+	}
+	p.Session = claims.Session
+	if act := claims.Actor; act != nil {
+		imp, err := verifyImpersonator(ctx, q, u.cache, sessions, act, p, fresh)
+		if err != nil {
+			return nil, err
+		}
+		p.Impersonator = imp
 	}
 	return p, nil
+}
+
+// VerifyImpersonator checks that an impersonator is still active, within Until,
+// bound to a live parent session at their current credentials_version, and
+// still holds user:impersonate plus every permission of target.
+func VerifyImpersonator(ctx context.Context, q db.DBTX, cache *PrincipalCache, sessions *Sessions, by *security.Actor, target *authz.Principal, fresh bool) (*authz.Impersonator, error) {
+	var c *authCache
+	if cache != nil {
+		c = cache.cache
+	}
+	return verifyImpersonator(ctx, q, c, sessions, by, target, fresh)
+}
+
+func verifyImpersonator(ctx context.Context, q db.DBTX, cache *authCache, sessions *Sessions, by *security.Actor, target *authz.Principal, fresh bool) (*authz.Impersonator, error) {
+	if by == nil {
+		return nil, nil
+	}
+	invalid := apierr.Unauthorized("invalid_token", "invalid or expired token")
+	until := time.Unix(by.Until, 0)
+	if !until.After(time.Now()) {
+		return nil, invalid
+	}
+	impID, err := uuid.Parse(by.Subject)
+	if err != nil || target == nil || impID == target.ID {
+		return nil, invalid
+	}
+	if by.CredentialsVersion == nil || by.Session == "" {
+		return nil, invalid
+	}
+	var (
+		imp        *authz.Principal
+		impVersion int64
+	)
+	if fresh || cache == nil {
+		imp, impVersion, err = PrincipalWithVersion(ctx, q, impID)
+	} else {
+		imp, impVersion, err = cache.loadUserVersionAtLeast(ctx, q, impID, by.CredentialsVersion)
+	}
+	if err != nil {
+		if _, denied := errors.AsType[*apierr.Error](err); denied {
+			return nil, invalid
+		}
+		return nil, err
+	}
+	if impVersion != *by.CredentialsVersion {
+		return nil, invalid
+	}
+	if sessions != nil {
+		active, err := sessions.Verify(ctx, impID, by.Session, impVersion, by.CredentialsVersion, false)
+		if err != nil {
+			return nil, err
+		}
+		if !active {
+			return nil, invalid
+		}
+	}
+	if !imp.Can(Impersonate) || !imp.Covers(target.Permissions()) {
+		return nil, invalid
+	}
+	ver := *by.CredentialsVersion
+	return &authz.Impersonator{
+		ID:                 impID,
+		Username:           by.Username,
+		Until:              until,
+		Session:            by.Session,
+		CredentialsVersion: &ver,
+	}, nil
 }
 
 // PrincipalOf is who an active account is, with what it may do.
@@ -588,10 +689,20 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 	}
 	// The row stays until everything it owns is torn down; see CollectDeleted.
 	user.Status = "deleting"
+	if version, err := store.New(tx).SignOut(ctx, user.ID); err != nil {
+		return err
+	} else {
+		user.CredentialsVersion = version
+	}
 	if _, err := save(ctx, tx, user); err != nil {
 		return err
 	}
 	u.notifyAuthz(tx, user.ID)
+	tx.OnCommit(func(ctx context.Context) {
+		if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
+			slog.ErrorContext(ctx, "signing an account out failed", "logger", "user", "error", err)
+		}
+	})
 	for _, hook := range u.deleting {
 		if err := hook(ctx, tx, user); err != nil {
 			return err

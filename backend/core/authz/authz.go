@@ -205,9 +205,11 @@ type Principal struct {
 // Impersonator is someone acting as another account, with its permissions,
 // until a time; what they do is recorded as theirs too.
 type Impersonator struct {
-	ID       uuid.UUID
-	Username string
-	Until    time.Time
+	ID                 uuid.UUID
+	Username           string
+	Until              time.Time
+	Session            string
+	CredentialsVersion *int64
 }
 
 // NewPrincipal resolves roles to permissions; custom holds the permissions
@@ -338,7 +340,7 @@ func (p *Principal) MayAccessRoute(method, path, requiredPermission string) bool
 		return true
 	}
 	isGet := method == http.MethodGet || method == http.MethodHead
-	if isGet && (path == "/v1/users/me" || path == "/v1/permissions" || path == "/v1/roles") {
+	if isGet && (path == "/v1/users/me" || path == "/v1/permissions") {
 		return true
 	}
 	// Environment variable endpoints return decrypted secret values, so reading

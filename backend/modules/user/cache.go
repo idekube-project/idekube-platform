@@ -264,6 +264,17 @@ func (c *authCache) loadUserVersion(ctx context.Context, q db.DBTX, id uuid.UUID
 	return clonePrincipal(loaded.principal), loaded.version, nil
 }
 
+func (c *authCache) loadUserVersionAtLeast(ctx context.Context, q db.DBTX, id uuid.UUID, minVersion *int64) (*authz.Principal, int64, error) {
+	p, version, err := c.loadUserVersion(ctx, q, id)
+	if err != nil || minVersion == nil || *minVersion <= version {
+		return p, version, err
+	}
+	// A server-signed credential carries a higher credentials_version than the
+	// local cache entry, so this replica is behind the database; reload once.
+	c.invalidateUser(id)
+	return c.loadUserVersion(ctx, q, id)
+}
+
 func (c *authCache) loadUser(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, error) {
 	p, _, err := c.loadUserVersion(ctx, q, id)
 	return p, err
@@ -351,6 +362,31 @@ func (c *authCache) markTokenUsed(digest [32]byte, at time.Time) {
 	c.mu.Unlock()
 }
 
+func loadTokenLive(ctx context.Context, q db.DBTX, digest [32]byte) (cachedToken, error) {
+	rows, err := store.New(q).APITokenOwner(ctx, digest[:])
+	if err != nil {
+		return cachedToken{}, err
+	}
+	if len(rows) == 0 {
+		return cachedToken{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
+	}
+	first := rows[0]
+	if first.Status != "active" {
+		return cachedToken{}, apierr.Unauthorized("account_inactive", "account is not active")
+	}
+	grants := make([]holding, len(rows))
+	for i, row := range rows {
+		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
+	}
+	return cachedToken{
+		tokenID:   first.TokenID,
+		userID:    first.UserID,
+		expiresAt: cloneTimePtr(first.TokenExpiresAt),
+		usedAt:    cloneTimePtr(first.TokenUsedAt),
+		principal: principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes),
+	}, nil
+}
+
 func (c *authCache) loadToken(ctx context.Context, q db.DBTX, digest [32]byte) (cachedToken, error) {
 	if entry, ok := c.getToken(digest); ok {
 		return entry, nil
@@ -363,27 +399,9 @@ func (c *authCache) loadToken(ctx context.Context, q db.DBTX, digest [32]byte) (
 			return entry, nil
 		}
 		startEpoch := c.currentEpoch()
-		rows, err := store.New(q).APITokenOwner(ctx, digest[:])
+		entry, err := loadTokenLive(ctx, q, digest)
 		if err != nil {
 			return cachedToken{}, err
-		}
-		if len(rows) == 0 {
-			return cachedToken{}, apierr.Unauthorized("invalid_token", "invalid or expired token")
-		}
-		first := rows[0]
-		if first.Status != "active" {
-			return cachedToken{}, apierr.Unauthorized("account_inactive", "account is not active")
-		}
-		grants := make([]holding, len(rows))
-		for i, row := range rows {
-			grants[i] = holding{row.Role, row.Builtin, row.Permissions}
-		}
-		entry := cachedToken{
-			tokenID:   first.TokenID,
-			userID:    first.UserID,
-			expiresAt: cloneTimePtr(first.TokenExpiresAt),
-			usedAt:    cloneTimePtr(first.TokenUsedAt),
-			principal: principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes),
 		}
 		c.setToken(digest, entry, startEpoch)
 		return entry, nil
@@ -445,4 +463,10 @@ func (c *PrincipalCache) Get(ctx context.Context, q db.DBTX, id uuid.UUID) (*aut
 // credentials_version, serving both from cache when fresh.
 func (c *PrincipalCache) GetVersion(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.Principal, int64, error) {
 	return c.cache.loadUserVersion(ctx, q, id)
+}
+
+// GetVersionMin is like GetVersion, reloading once from q if a signed token's
+// credentials_version is already ahead of a lagging local cache entry.
+func (c *PrincipalCache) GetVersionMin(ctx context.Context, q db.DBTX, id uuid.UUID, minVersion *int64) (*authz.Principal, int64, error) {
+	return c.cache.loadUserVersionAtLeast(ctx, q, id, minVersion)
 }

@@ -43,3 +43,16 @@ WHERE digest = @digest AND status = 'approved';
 -- name: PruneDeviceAuthorizations :execrows
 DELETE FROM device_authorizations
 WHERE expires_at <= now() OR status = 'consumed';
+
+-- name: CreatePasswordResetToken :exec
+INSERT INTO password_reset_tokens (digest, user_id, credentials_version, expires_at)
+VALUES (@digest, @user_id, @credentials_version, @expires_at);
+
+-- name: ConsumePasswordResetToken :one
+DELETE FROM password_reset_tokens
+WHERE digest = @digest AND expires_at > now()
+RETURNING user_id, credentials_version;
+
+-- name: PrunePasswordResetTokens :execrows
+DELETE FROM password_reset_tokens
+WHERE expires_at <= now();

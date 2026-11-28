@@ -119,7 +119,7 @@ func (u *Users) roleRoutes(a *api.API) {
 			return api.Reply(out), nil
 		})
 
-	api.Register(a, op(http.MethodGet, "/v1/roles", "list_roles"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/roles", "list_roles"), api.Require(RoleRead),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[[]RoleOut], error) {
 			rows, err := store.New(r.Tx).ListRoles(ctx)
 			if err != nil {

@@ -50,17 +50,23 @@ func TestAuth_LoginRefreshLogout(t *testing.T) {
 	}
 	expect(t, valkey.Do(e.ctx, valkey.B().Del().Key(original).Build()).Error(), nil)
 	expect(t, refresh(tokens.get("refresh_token")).status, 401)
-	// Signing out ends the session, whichever of its tokens is presented.
-	e.POST("/v1/auth/logout", nil, map[string]any{"refresh_token": rotated.get("refresh_token")})
-	expect(t, refresh(rotated.get("refresh_token")).status, 401)
-	expect(t, refresh(next.get("refresh_token")).status, 401)
-
+	// An active session's access token reaches /v1/users/me before logout.
 	me := e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)})
+	expect(t, me.status, 200)
 	expect(t, len(me.get("permissions").([]any)), 1)
 	expect(t, me.get("permissions", 0).(string), "*")
 	if me.get("personal_team_id") == nil {
 		t.Fatal("the bootstrap administrator has no personal team")
 	}
+
+	// Signing out ends the session, whichever of its tokens is presented,
+	// and immediately revokes its access tokens too.
+	e.POST("/v1/auth/logout", nil, map[string]any{"refresh_token": rotated.get("refresh_token")})
+	expect(t, refresh(rotated.get("refresh_token")).status, 401)
+	expect(t, refresh(next.get("refresh_token")).status, 401)
+	expect(t, e.GET("/v1/users/me", headers{"Authorization": "Bearer " + tokens.get("access_token").(string)}).status, 401)
+	expect(t, e.GET("/v1/users/me", headers{"Authorization": "Bearer " + next.get("access_token").(string)}).status, 401)
+
 	failures := e.GET("/v1/audit?action=auth.login_failed", e.admin())
 	expect(t, num(failures.get("total")), 1)
 }

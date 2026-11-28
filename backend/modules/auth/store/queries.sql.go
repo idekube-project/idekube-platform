@@ -8,6 +8,8 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const approveDeviceAuthorization = `-- name: ApproveDeviceAuthorization :exec
@@ -41,6 +43,24 @@ func (q *Queries) ConsumeDeviceAuthorization(ctx context.Context, digest []byte)
 	return err
 }
 
+const consumePasswordResetToken = `-- name: ConsumePasswordResetToken :one
+DELETE FROM password_reset_tokens
+WHERE digest = $1 AND expires_at > now()
+RETURNING user_id, credentials_version
+`
+
+type ConsumePasswordResetTokenRow struct {
+	UserID             uuid.UUID
+	CredentialsVersion int64
+}
+
+func (q *Queries) ConsumePasswordResetToken(ctx context.Context, digest []byte) (ConsumePasswordResetTokenRow, error) {
+	row := q.db.QueryRow(ctx, consumePasswordResetToken, digest)
+	var i ConsumePasswordResetTokenRow
+	err := row.Scan(&i.UserID, &i.CredentialsVersion)
+	return i, err
+}
+
 const createDeviceAuthorization = `-- name: CreateDeviceAuthorization :exec
 INSERT INTO device_authorizations (
     digest, user_code, name, scopes, expires_in_days, client_ip, expires_at
@@ -67,6 +87,28 @@ func (q *Queries) CreateDeviceAuthorization(ctx context.Context, arg CreateDevic
 		arg.Scopes,
 		arg.ExpiresInDays,
 		arg.ClientIP,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const createPasswordResetToken = `-- name: CreatePasswordResetToken :exec
+INSERT INTO password_reset_tokens (digest, user_id, credentials_version, expires_at)
+VALUES ($1, $2, $3, $4)
+`
+
+type CreatePasswordResetTokenParams struct {
+	Digest             []byte
+	UserID             uuid.UUID
+	CredentialsVersion int64
+	ExpiresAt          time.Time
+}
+
+func (q *Queries) CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) error {
+	_, err := q.db.Exec(ctx, createPasswordResetToken,
+		arg.Digest,
+		arg.UserID,
+		arg.CredentialsVersion,
 		arg.ExpiresAt,
 	)
 	return err
@@ -171,6 +213,19 @@ WHERE expires_at <= now() OR status = 'consumed'
 
 func (q *Queries) PruneDeviceAuthorizations(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneDeviceAuthorizations)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const prunePasswordResetTokens = `-- name: PrunePasswordResetTokens :execrows
+DELETE FROM password_reset_tokens
+WHERE expires_at <= now()
+`
+
+func (q *Queries) PrunePasswordResetTokens(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, prunePasswordResetTokens)
 	if err != nil {
 		return 0, err
 	}

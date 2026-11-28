@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -22,15 +23,17 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	authstore "github.com/idekube-project/idekube-platform/backend/modules/auth/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
 
 // A local account that forgot its password is sent a link to set another,
 // at its email address: whoever reads it is taken for its owner. The link
-// holds a token Valkey keeps the digest of, for half an hour and one use,
-// with the account's credentials version, so that a password changed since
-// makes it void. Accounts of a provider have no password to forget.
+// holds a token whose digest is stored in PostgreSQL for half an hour and
+// consumed inside the same transaction as the password update, with the
+// account's credentials version so that a password changed since makes it
+// void. Accounts of a provider have no password to forget.
 
 const (
 	resetKind = "auth.password_reset"
@@ -106,8 +109,12 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 			return err
 		}
 		token := security.Token(32)
-		raw, _ := json.Marshal(resetting{User: u.ID, Version: u.CredentialsVersion})
-		if err := c.Do(ctx, c.B().Set().Key(a.resetKey(token)).Value(string(raw)).Ex(resetTTL).Build()).Error(); err != nil {
+		if err := authstore.New(tx).CreatePasswordResetToken(ctx, authstore.CreatePasswordResetTokenParams{
+			Digest:             security.Digest(token),
+			UserID:             u.ID,
+			CredentialsVersion: u.CredentialsVersion,
+			ExpiresAt:          time.Now().UTC().Add(resetTTL),
+		}); err != nil {
 			return err
 		}
 		sealed := base64.RawURLEncoding.EncodeToString(a.d.Signer.Seal([]byte(token)))
@@ -116,10 +123,8 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 			Detail: map[string]any{
 				"address":      *u.Email,
 				"token_sealed": sealed,
-				// -- contract: drop once no release prior to token_sealed runs; older replicas read only "token".
-				"token":    token,
-				"locale":   u.Locale,
-				"username": u.Username,
+				"locale":       u.Locale,
+				"username":     u.Username,
 			},
 		}); err != nil {
 			return err
@@ -128,29 +133,55 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 	return nil
 }
 
-// reset sets the password of the account a link was sent to, once.
+// reset sets the password of the account a link was sent to, consuming the
+// token atomically inside the same database transaction as the password update.
 func (a *Auth) reset(ctx context.Context, tx *db.Tx, in PasswordReset) error {
-	c := a.d.Bus.Client
-	raw, err := c.Do(ctx, c.B().Getdel().Key(a.resetKey(in.Token)).Build()).ToString()
-	if valkey.IsValkeyNil(err) {
-		return apierr.BadRequest("reset_link_invalid", "the link is no longer valid: ask for another")
-	}
-	if err != nil {
-		return err
-	}
 	var r resetting
-	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+	var legacyKey string
+	rec, err := authstore.New(tx).ConsumePasswordResetToken(ctx, security.Digest(in.Token))
+	switch {
+	case err == nil:
+		r = resetting{User: rec.UserID, Version: rec.CredentialsVersion}
+	case db.IsNotFound(err):
+		if a.d.Bus == nil {
+			return apierr.BadRequest("reset_link_invalid", "the link is no longer valid: ask for another")
+		}
+		// Rolling-upgrade fallback: read without deleting before commit so a
+		// failed password update or rollback does not burn an in-flight token.
+		key := a.resetKey(in.Token)
+		raw, verr := a.d.Bus.Client.Do(ctx, a.d.Bus.Client.B().Get().Key(key).Build()).ToString()
+		if valkey.IsValkeyNil(verr) {
+			return apierr.BadRequest("reset_link_invalid", "the link is no longer valid: ask for another")
+		}
+		if verr != nil {
+			return verr
+		}
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return err
+		}
+		legacyKey = key
+	default:
 		return err
 	}
 	u, err := a.users.Reset(ctx, tx, r.User, r.Version, in.Password)
 	if err != nil {
 		return err
 	}
-	// Who proved they read the account's email is let guess again.
-	if err := a.d.Guard.Forgive(ctx, u.Username); err != nil {
+	if err := a.d.Audit.Record(ctx, tx, nil, "user.password_reset", u.ID.String(), audit.Detail{"username": u.Username}); err != nil {
 		return err
 	}
-	return a.d.Audit.Record(ctx, tx, nil, "user.password_reset", u.ID.String(), audit.Detail{"username": u.Username})
+	tx.OnCommit(func(ctx context.Context) {
+		if legacyKey != "" && a.d.Bus != nil {
+			_ = a.d.Bus.Client.Do(ctx, a.d.Bus.Client.B().Del().Key(legacyKey).Build()).Error()
+		}
+		// Who proved they read the account's email is let guess again.
+		if a.d.Guard != nil {
+			if err := a.d.Guard.Forgive(ctx, u.Username); err != nil {
+				slog.ErrorContext(ctx, "forgiving sign-in failures after password reset failed", "logger", "auth", "error", err)
+			}
+		}
+	})
+	return nil
 }
 
 // resetNotice sends the link to the account's address.

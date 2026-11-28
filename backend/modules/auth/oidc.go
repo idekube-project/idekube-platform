@@ -441,7 +441,14 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), nil
 	}
 	if flow.Confirm != nil {
-		_, err := a.confirm(ctx, tx, u, flow.Confirm.Session, "sso:"+name)
+		active, err := a.users.Sessions().Verify(ctx, u.ID, flow.Confirm.Session, u.CredentialsVersion, nil, true)
+		if err != nil {
+			return "", err
+		}
+		if !active {
+			return "", apierr.Unauthorized("invalid_token", "invalid or expired token")
+		}
+		_, err = a.confirm(ctx, tx, u, flow.Confirm.Session, "sso:"+name)
 		return ui + flow.Next, err
 	}
 	ticket, err := a.signIn(ctx, tx, u, name)
