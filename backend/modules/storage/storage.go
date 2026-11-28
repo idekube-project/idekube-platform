@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -242,6 +243,18 @@ type Volumes struct {
 	loadGroup singleflight.Group
 	loadMap   map[uuid.UUID]workers.Load
 	loadAt    time.Time
+
+	gcMu     sync.Mutex
+	gcCursor string
+}
+
+func validateVolumeName(name string) error {
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return apierr.Invalid("name: must not contain control characters")
+		}
+	}
+	return nil
 }
 
 const volumeLoadCacheTTL = 5 * time.Second
@@ -510,11 +523,17 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 }
 
 func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in VolumeCreate) (store.Volume, error) {
+	if err := validateVolumeName(in.Name); err != nil {
+		return store.Volume{}, err
+	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return store.Volume{}, err
 	}
 	locked, err := v.teams.Lock(ctx, tx, teamID)
 	if err != nil {
+		return store.Volume{}, err
+	}
+	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return store.Volume{}, err
 	}
 	if err := v.teams.Admit(ctx, tx, locked, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
@@ -819,6 +838,9 @@ func (v *Volumes) Leave(ctx context.Context, tx *db.Tx, workspace string) error 
 func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume, in VolumeUpdate) (store.Volume, error) {
 	resized := false
 	if in.Name != nil && *in.Name != "" {
+		if err := validateVolumeName(*in.Name); err != nil {
+			return volume, err
+		}
 		volume.Name = *in.Name
 	}
 	if in.SizeMB != nil && *in.SizeMB != volume.SizeMB {

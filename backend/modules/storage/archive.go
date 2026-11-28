@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/valkey-io/valkey-go"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -58,6 +59,7 @@ const (
 	gcGraceWindow       = 2 * time.Hour
 	gcMaxPrefixesPerRun = 5000
 	gcLookupBatchSize   = 200
+	gcCursorTTL         = 7 * 24 * time.Hour
 
 	drainBatchSize   = 50
 	drainMaxInFlight = 16
@@ -192,10 +194,11 @@ func parseArchivePrefix(name string) (pfx string, transferID uuid.UUID, ok bool)
 
 // gcArchives scans object storage under archives/ and deletes archive prefixes
 // older than gcGraceWindow whose transfer_id is no longer referenced by any
-// volume row.
+// volume row on the primary database. A persisted cursor advances across runs
+// so orphans beyond gcMaxPrefixesPerRun active prefixes are never starved.
 func (v *Volumes) gcArchives(ctx context.Context, job *jobs.Job) error {
 	return v.gcArchivesWith(ctx, job, time.Now(), func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
-		rows, err := store.New(v.readPool()).ActiveArchiveTransfers(ctx, ids)
+		rows, err := store.New(v.d.Pool).ActiveArchiveTransfers(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -209,29 +212,71 @@ func (v *Volumes) gcArchives(ctx context.Context, job *jobs.Job) error {
 	})
 }
 
-func (v *Volumes) gcArchivesWith(ctx context.Context, job *jobs.Job, now time.Time, lookup func(context.Context, []uuid.UUID) (map[uuid.UUID]struct{}, error)) error {
-	if !v.d.Objects.Configured() || !v.d.Objects.Available() {
-		return nil
+func (v *Volumes) loadGCCursor(ctx context.Context) string {
+	if v.d != nil && v.d.Bus != nil && v.d.Bus.Client != nil {
+		key := v.d.Bus.Key("storage", "gc_archives", "cursor")
+		val, err := v.d.Bus.Client.Do(ctx, v.d.Bus.Client.B().Get().Key(key).Build()).ToString()
+		if err == nil {
+			return val
+		}
+		if valkey.IsValkeyNil(err) {
+			return ""
+		}
+		logging.For("storage").WarnContext(ctx, "read archive gc cursor failed; falling back to local cursor", "error", err)
 	}
-	type archiveCandidate struct {
-		prefix     string
-		transferID uuid.UUID
-		latest     time.Time
+	v.gcMu.Lock()
+	defer v.gcMu.Unlock()
+	return v.gcCursor
+}
+
+func (v *Volumes) saveGCCursor(ctx context.Context, cursor string) {
+	v.gcMu.Lock()
+	v.gcCursor = cursor
+	v.gcMu.Unlock()
+	if v.d != nil && v.d.Bus != nil && v.d.Bus.Client != nil {
+		key := v.d.Bus.Key("storage", "gc_archives", "cursor")
+		var err error
+		if cursor == "" {
+			err = v.d.Bus.Client.Do(ctx, v.d.Bus.Client.B().Del().Key(key).Build()).Error()
+		} else {
+			err = v.d.Bus.Client.Do(ctx, v.d.Bus.Client.B().Set().Key(key).Value(cursor).Ex(gcCursorTTL).Build()).Error()
+		}
+		if err != nil {
+			logging.For("storage").WarnContext(ctx, "save archive gc cursor failed", "error", err)
+		}
 	}
+}
+
+type archiveCandidate struct {
+	prefix     string
+	transferID uuid.UUID
+	latest     time.Time
+}
+
+func (v *Volumes) scanArchivePrefixes(ctx context.Context, cursor string, maxPrefixes int) (map[string]*archiveCandidate, string, bool, error) {
 	seen := map[string]*archiveCandidate{}
+	lastPrefix := ""
+	truncated := false
 	errStop := errors.New("gc prefix cap reached")
 	err := v.d.Objects.WalkPrefix(ctx, "archives/", func(obj objectstore.Object) error {
 		pfx, id, ok := parseArchivePrefix(obj.Name)
 		if !ok {
 			return nil
 		}
+		if cursor != "" && pfx <= cursor {
+			return nil
+		}
 		cand, exists := seen[pfx]
 		if !exists {
-			if len(seen) >= gcMaxPrefixesPerRun {
+			if len(seen) >= maxPrefixes {
+				truncated = true
 				return errStop
 			}
 			cand = &archiveCandidate{prefix: pfx, transferID: id, latest: obj.LastModified}
 			seen[pfx] = cand
+			if pfx > lastPrefix {
+				lastPrefix = pfx
+			}
 			return nil
 		}
 		if obj.LastModified.After(cand.latest) {
@@ -240,7 +285,30 @@ func (v *Volumes) gcArchivesWith(ctx context.Context, job *jobs.Job, now time.Ti
 		return nil
 	})
 	if err != nil && !errors.Is(err, errStop) {
+		return nil, "", false, err
+	}
+	return seen, lastPrefix, truncated, nil
+}
+
+func (v *Volumes) gcArchivesWith(ctx context.Context, job *jobs.Job, now time.Time, lookup func(context.Context, []uuid.UUID) (map[uuid.UUID]struct{}, error)) error {
+	return v.gcArchivesPage(ctx, job, now, gcMaxPrefixesPerRun, lookup)
+}
+
+func (v *Volumes) gcArchivesPage(ctx context.Context, job *jobs.Job, now time.Time, maxPrefixes int, lookup func(context.Context, []uuid.UUID) (map[uuid.UUID]struct{}, error)) error {
+	if !v.d.Objects.Configured() || !v.d.Objects.Available() {
+		return nil
+	}
+	cursor := v.loadGCCursor(ctx)
+	seen, lastPrefix, truncated, err := v.scanArchivePrefixes(ctx, cursor, maxPrefixes)
+	if err != nil {
 		return err
+	}
+	// If everything past the saved cursor was already removed, wrap immediately.
+	if cursor != "" && len(seen) == 0 && !truncated {
+		seen, lastPrefix, truncated, err = v.scanArchivePrefixes(ctx, "", maxPrefixes)
+		if err != nil {
+			return err
+		}
 	}
 	var candidates []*archiveCandidate
 	for _, cand := range seen {
@@ -268,6 +336,11 @@ func (v *Volumes) gcArchivesWith(ctx context.Context, job *jobs.Job, now time.Ti
 			deleted++
 		}
 	}
+	nextCursor := ""
+	if truncated {
+		nextCursor = lastPrefix
+	}
+	v.saveGCCursor(ctx, nextCursor)
 	if job != nil {
 		job.Result = map[string]int{"scanned": len(seen), "candidates": len(candidates), "deleted": deleted}
 	}

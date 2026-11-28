@@ -184,6 +184,23 @@ func (v *Volumes) shareRoutes(a *api.API) {
 			Body ShareIn
 		},
 		) (*api.Body[VolumeOut], error) {
+			initial, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, false)
+			if err != nil {
+				return nil, err
+			}
+			if initial.TeamID != in.TeamID && team.Authorize(ctx, r.Tx, r.Actor, initial.TeamID, initial.CreatedBy, true, override) == nil {
+				// Lock source and target teams in ascending UUID order before v.Get locks volume.
+				locked, lerr := team.LockAll(ctx, r.Tx, initial.TeamID, in.TeamID)
+				if lerr != nil {
+					return nil, lerr
+				}
+				if _, ok := locked[initial.TeamID]; !ok {
+					return nil, apierr.NotFound("not_found", "volume not found")
+				}
+				if _, ok := locked[in.TeamID]; !ok {
+					return nil, apierr.NotFound("not_found", "team not found")
+				}
+			}
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, true)
 			if err == nil {
 				err = v.share(ctx, r.Tx, r.Actor, volume, in.TeamID, in.Body.Access)

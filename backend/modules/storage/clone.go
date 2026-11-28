@@ -27,16 +27,56 @@ func cloneOf(volume store.Volume) string {
 }
 
 func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, in VolumeClone) (store.Volume, error) {
-	source, err := v.Get(ctx, tx, actor, id, false)
+	if err := validateVolumeName(in.Name); err != nil {
+		return store.Volume{}, err
+	}
+	initial, err := v.Get(ctx, tx, actor, id, false)
 	if err != nil {
-		return source, err
+		return initial, err
+	}
+	teamID := in.TeamID.Value
+	if !in.TeamID.Valid {
+		if teamID, err = team.Personal(ctx, tx, actor.ID); err != nil {
+			return initial, err
+		}
+	}
+	// Lock both source and target teams in ascending UUID order, then lock the
+	// source volume row, before checking authorization and mutable volume state.
+	lockedTeams, err := team.LockAll(ctx, tx, initial.TeamID, teamID)
+	if err != nil {
+		return store.Volume{}, err
+	}
+	if _, ok := lockedTeams[initial.TeamID]; !ok {
+		return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+	}
+	lockedTarget, ok := lockedTeams[teamID]
+	if !ok {
+		return store.Volume{}, apierr.NotFound("not_found", "team not found")
+	}
+	source, err := store.New(tx).LockVolume(ctx, id)
+	if db.IsNotFound(err) {
+		return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+	}
+	if err != nil {
+		return store.Volume{}, err
 	}
 	if err := team.Authorize(ctx, tx, actor, source.TeamID, source.CreatedBy, true, override); err != nil {
-		shared, err := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
-		if err != nil {
-			return source, err
+		shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+		if serr != nil {
+			return source, serr
 		}
 		if !shared {
+			canSee := actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage)
+			if !canSee {
+				level, lerr := team.LevelOf(ctx, tx, actor, source.TeamID)
+				if lerr != nil {
+					return source, lerr
+				}
+				canSee = level >= team.Admin || (level != team.None && (source.CreatedBy == nil || *source.CreatedBy == actor.ID))
+			}
+			if !canSee {
+				return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+			}
 			return source, apierr.Forbidden("forbidden", "you may not clone this volume")
 		}
 	}
@@ -58,12 +98,6 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 				"volume %s is in use by a running workspace and cannot be cloned while mounted; stop that workspace first", source.Name)
 		}
 	}
-	teamID := in.TeamID.Value
-	if !in.TeamID.Valid {
-		if teamID, err = team.Personal(ctx, tx, actor.ID); err != nil {
-			return source, err
-		}
-	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return source, err
 	}
@@ -75,11 +109,7 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 		}
 		size = *in.SizeMB
 	}
-	locked, err := v.teams.Lock(ctx, tx, teamID)
-	if err != nil {
-		return source, err
-	}
-	if err := v.teams.Admit(ctx, tx, locked, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: size}); err != nil {
+	if err := v.teams.Admit(ctx, tx, lockedTarget, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: size}); err != nil {
 		return source, err
 	}
 	made, err := v.Insert(ctx, tx, NewVolume{
