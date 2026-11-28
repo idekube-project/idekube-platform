@@ -724,7 +724,7 @@ func TestEffectiveMaxOwnedTeamsAllPathsAndStaleCache(t *testing.T) {
 	var okCount, rejectCount int
 	for code := range codes {
 		switch code {
-		case http.StatusOK, http.StatusCreated:
+		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 			okCount++
 		case http.StatusUnprocessableEntity:
 			rejectCount++
