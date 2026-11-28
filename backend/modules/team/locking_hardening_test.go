@@ -825,3 +825,173 @@ func TestTeamAdmitWithHeldDelta(t *testing.T) {
 		t.Fatalf("Admit over tightened member quota with Held = %v, want member_quota_exceeded.cpu_m", err)
 	}
 }
+
+func TestAdmitOwnedTeamDisabledUserAndLeaveAllSuccession(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool, teams, apiSrv, principals := setupLockingTeamDB(t)
+	ctx := t.Context()
+
+	personalKind := "personal"
+	if _, err := store.New(pool).CreatePlan(ctx, store.CreatePlanParams{
+		Name: "cap-one", DefaultFor: &personalKind, MaxOwnedTeams: new(int32(1)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	aliceID, _, alice := seedUserWithPersonal(t, pool, teams, "alice", Create)
+	disabledID, _, _ := seedUserWithPersonal(t, pool, teams, "disabled_u", Create)
+	disabledMgrID, _, _ := seedUserWithPersonal(t, pool, teams, "disabled_mgr", Manage)
+	carolID, _, _ := seedUserWithPersonal(t, pool, teams, "carol", Create)
+	_, _, manager := seedUserWithPersonal(t, pool, teams, "manager", Manage)
+	principals["alice"], principals["manager"] = alice, manager
+
+	// Disable disabled_u and disabled_mgr.
+	if _, err := pool.Exec(ctx, `UPDATE users SET status = 'disabled' WHERE id IN ($1, $2)`, disabledID, disabledMgrID); err != nil {
+		t.Fatal(err)
+	}
+
+	var team1, team2 store.Team
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		var err error
+		team1, err = teams.Create(ctx, tx, "team-1", "", aliceID)
+		if err != nil {
+			return err
+		}
+		team2, err = teams.Create(ctx, tx, "team-2", "", aliceID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Adding a disabled user as owner within limit (0/1) succeeds (201, NOT 401).
+	rec := doJSON(t, apiSrv.Mux, http.MethodPost, "/v1/teams/"+team1.ID.String()+"/members", "manager",
+		map[string]any{"username": "disabled_u", "role": "owner"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add disabled user as owner within limit = %d: %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	// 2. Adding the same disabled user as owner of team2 (now at 1/1) returns 422 quota_exceeded.teams (NOT 401).
+	rec = doJSON(t, apiSrv.Mux, http.MethodPost, "/v1/teams/"+team2.ID.String()+"/members", "manager",
+		map[string]any{"username": "disabled_u", "role": "owner"})
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "quota_exceeded.teams") {
+		t.Fatalf("add disabled user as owner over limit = %d: %s, want 422 quota_exceeded.teams", rec.Code, rec.Body.String())
+	}
+
+	// 3. Promoting a disabled admin to owner of team2 (already at 1/1) returns 422 quota_exceeded.teams (NOT 401).
+	rec = doJSON(t, apiSrv.Mux, http.MethodPost, "/v1/teams/"+team2.ID.String()+"/members", "manager",
+		map[string]any{"username": "disabled_u", "role": "admin"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add disabled user as admin = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, apiSrv.Mux, http.MethodPatch, "/v1/teams/"+team2.ID.String()+"/members/"+disabledID.String(), "alice",
+		map[string]any{"role": "owner"})
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "quota_exceeded.teams") {
+		t.Fatalf("promote disabled user to owner over limit = %d: %s, want 422 quota_exceeded.teams", rec.Code, rec.Body.String())
+	}
+
+	// 4. Disabled user holding team:manage bypasses effectiveMaxOwnedTeams without returning 401.
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		_, err := teams.Create(ctx, tx, "mgr-owned-1", "", disabledMgrID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, apiSrv.Mux, http.MethodPost, "/v1/teams/"+team2.ID.String()+"/members", "manager",
+		map[string]any{"username": "disabled_mgr", "role": "owner"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add disabled team:manage user as owner = %d: %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	// 5. leaveLocked skips a concurrently disabled senior candidate without returning 401 and promotes carol.
+	var team3 store.Team
+	seniorID, _, _ := seedUserWithPersonal(t, pool, teams, "senior", Create)
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		var err error
+		team3, err = teams.Create(ctx, tx, "team-3", "", aliceID)
+		if err != nil {
+			return err
+		}
+		if err := teams.Join(ctx, tx, team3.ID, seniorID, "admin"); err != nil {
+			return err
+		}
+		return teams.Join(ctx, tx, team3.ID, carolID, "member")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE team_members SET created_at = now() - interval '2 hours' WHERE team_id = $1 AND user_id = $2`, team3.ID, seniorID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET status = 'disabled' WHERE id = $1`, seniorID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, team3.ID)
+		if err != nil {
+			return err
+		}
+		return teams.leaveLocked(ctx, tx, locked, aliceID)
+	}); err != nil {
+		t.Fatalf("leaveLocked with disabled senior candidate: %v", err)
+	}
+	carolRole, err := store.New(pool).MemberRole(ctx, store.MemberRoleParams{TeamID: team3.ID, UserID: carolID})
+	if err != nil || carolRole != "owner" {
+		t.Fatalf("carol role after skipping disabled senior = (%q, %v), want owner", carolRole, err)
+	}
+
+	// 6. Concurrent non-owner -> sole-owner promotion right before leaveAll acquires LockAll:
+	// leaveAll pre-locks candidate personal teams for ALL shared memberships so succession stays serialized.
+	delUserID, _, _ := seedUserWithPersonal(t, pool, teams, "del_member", Create)
+	origOwnerID, _, _ := seedUserWithPersonal(t, pool, teams, "orig_owner", Create)
+	candID, _, _ := seedUserWithPersonal(t, pool, teams, "cand_member", Create)
+	var team4 store.Team
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		var err error
+		team4, err = teams.Create(ctx, tx, "team-4", "", origOwnerID)
+		if err != nil {
+			return err
+		}
+		if err := teams.Join(ctx, tx, team4.ID, delUserID, "member"); err != nil {
+			return err
+		}
+		return teams.Join(ctx, tx, team4.ID, candID, "admin")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	txProm := db.Begin(pool)
+	defer txProm.Rollback(ctx)
+	var holderPID int
+	if err := txProm.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(ctx, txProm, team4.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Promote del_member to sole owner and remove orig_owner while holding team4 lock.
+	if err := store.New(txProm).SetMemberRole(ctx, store.SetMemberRoleParams{TeamID: team4.ID, UserID: delUserID, Role: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.New(txProm).RemoveMember(ctx, store.RemoveMemberParams{TeamID: team4.ID, UserID: origOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+
+	leaveCh := make(chan error, 1)
+	go func() {
+		leaveCh <- db.In(ctx, pool, func(tx *db.Tx) error {
+			return teams.leaveAll(ctx, tx, userstore.User{ID: delUserID})
+		})
+	}()
+	waitTeamBlockedOnPID(t, pool, holderPID)
+	if err := txProm.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-leaveCh; err != nil {
+		t.Fatalf("leaveAll after concurrent promotion to sole owner: %v", err)
+	}
+	candRole, err := store.New(pool).MemberRole(ctx, store.MemberRoleParams{TeamID: team4.ID, UserID: candID})
+	if err != nil || candRole != "owner" {
+		t.Fatalf("cand role after concurrent promotion + leaveAll = (%q, %v), want owner", candRole, err)
+	}
+}

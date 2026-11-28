@@ -508,14 +508,20 @@ func personalTeamID(ctx context.Context, q db.DBTX, userID uuid.UUID) (uuid.UUID
 
 // admitOwnedTeam enforces effectiveMaxOwnedTeams for userID becoming the owner
 // of another shared team. Pass target when already resolved (e.g. actor == userID);
-// otherwise it checks userID's live permissions on tx.
+// otherwise it resolves userID's live grants on tx without rejecting disabled accounts.
 func (t *Teams) admitOwnedTeam(ctx context.Context, tx *db.Tx, userID uuid.UUID, target *authz.Principal) error {
 	if target == nil {
-		p, err := user.PrincipalOf(ctx, tx, userID)
+		u, err := user.Get(ctx, tx, userID, false)
 		if err != nil && !apierr.IsNotFound(err) {
 			return err
 		}
-		target = p
+		if err == nil {
+			p, err := user.Principal(ctx, tx, u)
+			if err != nil {
+				return err
+			}
+			target = p
+		}
 	}
 	if target != nil && target.Can(Manage) {
 		return nil
@@ -719,16 +725,17 @@ func (t *Teams) leaveAll(ctx context.Context, tx *db.Tx, u userstore.User) error
 	if personalErr == nil && personal.Status == "active" {
 		lockIDs = append(lockIDs, personal.ID)
 	}
-	var ownedShared []uuid.UUID
+	// Pre-lock candidate successors' personal teams across all shared memberships
+	// so a concurrent promotion of u to sole owner before LockAll still has its
+	// candidates serialized in ascending UUID order.
+	sharedIDs := make([]uuid.UUID, 0, len(memberships))
 	for _, m := range memberships {
 		lockIDs = append(lockIDs, m.TeamID)
-		if m.Role == "owner" {
-			ownedShared = append(ownedShared, m.TeamID)
-		}
+		sharedIDs = append(sharedIDs, m.TeamID)
 	}
-	if len(ownedShared) > 0 {
+	if len(sharedIDs) > 0 {
 		candidates, err := q.CandidateMembersOfTeams(ctx, store.CandidateMembersOfTeamsParams{
-			TeamIds: ownedShared, UserID: u.ID,
+			TeamIds: sharedIDs, UserID: u.ID,
 		})
 		if err != nil {
 			return err
@@ -788,7 +795,18 @@ func (t *Teams) leaveLocked(ctx context.Context, tx *db.Tx, team store.Team, use
 			}
 			promoted := false
 			for _, successor := range candidates {
-				err := t.admitOwnedTeam(ctx, tx, successor, nil)
+				u, err := user.Get(ctx, tx, successor, false)
+				if apierr.IsNotFound(err) || err == nil && u.Status != "active" {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				p, err := user.Principal(ctx, tx, u)
+				if err != nil {
+					return err
+				}
+				err = t.admitOwnedTeam(ctx, tx, successor, p)
 				if err == nil {
 					if err := q.SetMemberRole(ctx, store.SetMemberRoleParams{TeamID: team.ID, UserID: successor, Role: "owner"}); err != nil {
 						return err
