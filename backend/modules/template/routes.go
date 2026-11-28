@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -231,13 +230,11 @@ func (s *Templates) saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Princ
 	return q.RefreshName(ctx, t.ID)
 }
 
-// revision gets a revision of a template the actor sees inside, locking the template.
-func revision(ctx context.Context, tx *db.Tx, actor *authz.Principal, in *RevisionPath) (Template, Revision, error) {
-	t, err := get(ctx, tx, actor, in.TemplateID, inside)
+// revision gets a revision of a template the actor sees inside, locking its
+// team (if any) and then the template, and re-verifying authorization post-lock.
+func revision(ctx context.Context, tx *db.Tx, actor *authz.Principal, in *RevisionPath, requireWrite bool) (Template, Revision, error) {
+	t, err := lockTemplate(ctx, tx, actor, in.TemplateID, requireWrite)
 	if err != nil {
-		return t, Revision{}, err
-	}
-	if _, err := store.New(tx).LockTemplate(ctx, t.ID); err != nil {
 		return t, Revision{}, err
 	}
 	r, err := store.New(tx).GetRevision(ctx, store.GetRevisionParams{TemplateID: t.ID, Number: in.Number})
@@ -331,6 +328,9 @@ func (s *Templates) routes(a *api.API) {
 				if _, err := s.teams.Lock(ctx, r.Tx, teamID); err != nil {
 					return nil, err
 				}
+				if err := team.MayCreate(ctx, r.Tx, r.Actor, teamID, Manage); err != nil {
+					return nil, err
+				}
 				owner = &teamID
 			}
 			parsed, err := s.parse(ctx, r.Tx, in.Body.Source)
@@ -370,16 +370,53 @@ func (s *Templates) routes(a *api.API) {
 			if !r.Actor.Can(team.Manage) {
 				return nil, apierr.Forbidden("forbidden", "moving templates between teams needs %s", team.Manage)
 			}
-			t, err := writable(ctx, r.Tx, r.Actor, in.TemplateID)
+			q := store.New(r.Tx)
+			initial, err := q.GetTemplate(ctx, in.TemplateID)
+			if db.IsNotFound(err) {
+				return nil, notFound()
+			}
 			if err != nil {
 				return nil, err
 			}
-			if to := in.Body.TeamID; to != nil {
-				if _, err := s.teams.Lock(ctx, r.Tx, *to); err != nil {
-					return nil, err
+			// Lock order: teams (ascending UUID) -> templates (matches Templates.release).
+			var lockIDs []uuid.UUID
+			if initial.TeamID != nil {
+				lockIDs = append(lockIDs, *initial.TeamID)
+			}
+			if in.Body.TeamID != nil {
+				lockIDs = append(lockIDs, *in.Body.TeamID)
+			}
+			lockedTeams, err := team.LockAll(ctx, r.Tx, lockIDs...)
+			if err != nil {
+				return nil, err
+			}
+			if initial.TeamID != nil {
+				if _, ok := lockedTeams[*initial.TeamID]; !ok {
+					return nil, notFound()
 				}
 			}
-			if err := store.New(r.Tx).MoveTemplate(ctx, store.MoveTemplateParams{ID: t.ID, TeamID: in.Body.TeamID}); err != nil {
+			if in.Body.TeamID != nil {
+				if _, ok := lockedTeams[*in.Body.TeamID]; !ok {
+					return nil, apierr.NotFound("not_found", "team not found")
+				}
+			}
+			if _, err := q.LockTemplate(ctx, in.TemplateID); err != nil {
+				if db.IsNotFound(err) {
+					return nil, notFound()
+				}
+				return nil, err
+			}
+			t, err := q.GetTemplate(ctx, in.TemplateID)
+			if db.IsNotFound(err) {
+				return nil, notFound()
+			}
+			if err != nil {
+				return nil, err
+			}
+			if (t.TeamID == nil) != (initial.TeamID == nil) || (t.TeamID != nil && *t.TeamID != *initial.TeamID) {
+				return nil, apierr.Conflict("conflict", "template was moved concurrently; try again")
+			}
+			if err := q.MoveTemplate(ctx, store.MoveTemplateParams{ID: t.ID, TeamID: in.Body.TeamID}); err != nil {
 				return nil, err
 			}
 			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.move", t.ID.String(),
@@ -419,8 +456,12 @@ func (s *Templates) routes(a *api.API) {
 	batch.Description = "Enable, disable or delete templates, each as alone: what one cannot do leaves the others done."
 	api.Register(a, batch, writeScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body TemplateBatch }) (*api.Body[api.BatchResult], error) {
-			ids := slices.Clone(in.Body.IDs)
-			slices.SortFunc(ids, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+			// By team, as each locks its team before the template: two batches never wait on each other in a cycle.
+			ids, err := store.New(r.Tx).TemplatesByTeam(ctx, in.Body.IDs)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id uuid.UUID) bool { return slices.Contains(ids, id) })...)
 			result, err := api.Batch(ctx, r.Tx, ids, uuid.UUID.String, func(tx *db.Tx, id uuid.UUID) error {
 				if in.Body.Action == "delete" {
 					return s.remove(ctx, tx, r.Actor, id)
@@ -504,11 +545,8 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, revisionOp("submit"), writeScope,
 		func(ctx context.Context, r *api.Request, in *RevisionPath) (*api.Body[TemplateOut], error) {
-			t, rev, err := revision(ctx, r.Tx, r.Actor, in)
+			t, rev, err := revision(ctx, r.Tx, r.Actor, in, true)
 			if err != nil {
-				return nil, err
-			}
-			if err := mayWrite(ctx, r.Tx, r.Actor, t); err != nil {
 				return nil, err
 			}
 			// What the cluster offers may have changed since the draft was saved.
@@ -528,11 +566,8 @@ func (s *Templates) routes(a *api.API) {
 
 	api.Register(a, revisionOp("withdraw"), writeScope,
 		func(ctx context.Context, r *api.Request, in *RevisionPath) (*api.Body[TemplateOut], error) {
-			t, rev, err := revision(ctx, r.Tx, r.Actor, in)
+			t, rev, err := revision(ctx, r.Tx, r.Actor, in, true)
 			if err != nil {
-				return nil, err
-			}
-			if err := mayWrite(ctx, r.Tx, r.Actor, t); err != nil {
 				return nil, err
 			}
 			rows, err := store.New(r.Tx).WithdrawRevision(ctx, store.WithdrawRevisionParams{TemplateID: t.ID, Number: rev.Number})
@@ -552,7 +587,7 @@ func (s *Templates) routes(a *api.API) {
 	}
 	review := func(approve bool) func(context.Context, *api.Request, *reviewInput) (*api.Body[TemplateOut], error) {
 		return func(ctx context.Context, r *api.Request, in *reviewInput) (*api.Body[TemplateOut], error) {
-			t, rev, err := revision(ctx, r.Tx, r.Actor, &in.RevisionPath)
+			t, rev, err := revision(ctx, r.Tx, r.Actor, &in.RevisionPath, false)
 			if err != nil {
 				return nil, err
 			}

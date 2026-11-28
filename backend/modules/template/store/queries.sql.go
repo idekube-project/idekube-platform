@@ -374,7 +374,7 @@ func (q *Queries) ListRevisions(ctx context.Context, templateID uuid.UUID) ([]Li
 }
 
 const listTeamTemplates = `-- name: ListTeamTemplates :many
-SELECT id FROM templates WHERE team_id = $1
+SELECT id FROM templates WHERE team_id = $1 ORDER BY id
 `
 
 func (q *Queries) ListTeamTemplates(ctx context.Context, teamID *uuid.UUID) ([]uuid.UUID, error) {
@@ -607,6 +607,30 @@ func (q *Queries) SubmitRevision(ctx context.Context, arg SubmitRevisionParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const templatesByTeam = `-- name: TemplatesByTeam :many
+SELECT id FROM templates WHERE id = ANY($1::uuid[]) ORDER BY team_id NULLS FIRST, id
+`
+
+func (q *Queries) TemplatesByTeam(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, templatesByTeam, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateDraft = `-- name: UpdateDraft :exec

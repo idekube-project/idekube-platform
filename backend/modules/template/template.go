@@ -148,19 +148,63 @@ func mayWrite(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template
 	return team.Authorize(ctx, tx, actor, *t.TeamID, t.CreatedBy, true, override)
 }
 
-// writable gets a template to change and locks it.
-func writable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (Template, error) {
-	t, err := get(ctx, tx, actor, id, inside)
+// lockTemplate acquires locks in fixed order (owning team -> template) and
+// re-checks visibility and optional write authorization against the locked row.
+func lockTemplate(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, requireWrite bool) (Template, error) {
+	initial, err := get(ctx, tx, actor, id, inside)
 	if err != nil {
-		return t, err
+		return Template{}, err
 	}
-	if err := mayWrite(ctx, tx, actor, t); err != nil {
-		return t, err
+	if requireWrite {
+		if err := mayWrite(ctx, tx, actor, initial); err != nil {
+			return Template{}, err
+		}
+	}
+	// Lock order: teams -> templates (matches Templates.release and move_template).
+	if initial.TeamID != nil {
+		if _, err := team.Lock(ctx, tx, *initial.TeamID); err != nil {
+			if apierr.IsNotFound(err) {
+				return Template{}, notFound()
+			}
+			return Template{}, err
+		}
 	}
 	if _, err := store.New(tx).LockTemplate(ctx, id); err != nil {
-		return t, err
+		if db.IsNotFound(err) {
+			return Template{}, notFound()
+		}
+		return Template{}, err
 	}
-	return store.New(tx).GetTemplate(ctx, id)
+	t, err := store.New(tx).GetTemplate(ctx, id)
+	if db.IsNotFound(err) {
+		return Template{}, notFound()
+	}
+	if err != nil {
+		return Template{}, err
+	}
+	seen, err := viewOf(ctx, tx, actor, t)
+	if err != nil {
+		return Template{}, err
+	}
+	if seen < inside {
+		return Template{}, notFound()
+	}
+	if requireWrite {
+		if err := mayWrite(ctx, tx, actor, t); err != nil {
+			return Template{}, err
+		}
+	}
+	// If moved concurrently to a different team whose lock we do not hold,
+	// fail cleanly rather than mutating unlocked or inverting lock order.
+	if t.TeamID != nil && (initial.TeamID == nil || *t.TeamID != *initial.TeamID) {
+		return Template{}, apierr.Conflict("conflict", "template was moved concurrently; try again")
+	}
+	return t, nil
+}
+
+// writable gets a template to change and locks it under its owning team.
+func writable(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) (Template, error) {
+	return lockTemplate(ctx, tx, actor, id, true)
 }
 
 // Published is a template revision workspaces are created from.

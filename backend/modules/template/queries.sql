@@ -60,7 +60,10 @@ UPDATE templates SET team_id = $2 WHERE id = $1;
 DELETE FROM templates WHERE id = $1;
 
 -- name: ListTeamTemplates :many
-SELECT id FROM templates WHERE team_id = $1;
+SELECT id FROM templates WHERE team_id = $1 ORDER BY id;
+
+-- name: TemplatesByTeam :many
+SELECT id FROM templates WHERE id = ANY(@ids::uuid[]) ORDER BY team_id NULLS FIRST, id;
 
 -- name: GetRevision :one
 SELECT r.*, a.username AS author_name, v.username AS reviewer_name
