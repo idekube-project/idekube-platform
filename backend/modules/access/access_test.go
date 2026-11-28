@@ -410,3 +410,313 @@ func TestAdmitsUsesPrimaryPoolAndOpenURLReadsTxDirectly(t *testing.T) {
 		}
 	}
 }
+
+func TestDecideReadsPrimaryPoolAndImpersonationLifecycle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	primaryPool := openAccessTestSchema(t, baseURL, "access_decide_pri")
+	replicaPool := openAccessTestSchema(t, baseURL, "access_decide_rep")
+
+	valkeyURL := cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15")
+	b, err := bus.Open(valkeyURL, "test-access-imp-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+	if err != nil {
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	if err := b.Client.Do(t.Context(), b.Client.B().Ping().Build()).Error(); err != nil {
+		b.Close()
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	t.Cleanup(b.Close)
+
+	ctx := t.Context()
+	// Add minimal teams, templates, workers, workspaces tables + worker_online function
+	// so a.workspaces.Get runs unmodified against primaryPool and replicaPool.
+	wsDDL := `
+		CREATE FUNCTION worker_online(seen_at timestamptz) RETURNS boolean LANGUAGE sql STABLE AS $$
+			SELECT seen_at IS NOT NULL AND seen_at > now() - interval '90 seconds'
+		$$;
+		CREATE TABLE teams (
+			id uuid PRIMARY KEY,
+			name varchar(128) NOT NULL DEFAULT 'team',
+			personal_user_id uuid
+		);
+		CREATE TABLE templates (
+			id uuid PRIMARY KEY,
+			enabled boolean NOT NULL DEFAULT true,
+			published integer
+		);
+		CREATE TABLE workers (
+			id uuid PRIMARY KEY,
+			name varchar(64) NOT NULL DEFAULT 'w',
+			title varchar(128) NOT NULL DEFAULT '',
+			state varchar(16) NOT NULL DEFAULT 'active',
+			weight integer NOT NULL DEFAULT 1,
+			token_digest bytea NOT NULL DEFAULT '\x00',
+			token_prefix varchar(16) NOT NULL DEFAULT 'idkw',
+			overrides jsonb NOT NULL DEFAULT '{}',
+			domain varchar(255) NOT NULL DEFAULT 'ws.example.org',
+			scheme varchar(8) NOT NULL DEFAULT 'https',
+			agent_version varchar(64) NOT NULL DEFAULT '',
+			inventory jsonb NOT NULL DEFAULT '{}',
+			seen_at timestamptz,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			maintenance_reason text NOT NULL DEFAULT '',
+			resumed_at timestamptz,
+			previous_token_digest bytea,
+			previous_token_until timestamptz,
+			strangers jsonb NOT NULL DEFAULT '[]',
+			offline_told_at timestamptz,
+			shortfall text NOT NULL DEFAULT '',
+			drain_status jsonb NOT NULL DEFAULT '{}',
+			ca_cert text NOT NULL DEFAULT '',
+			ca_key bytea,
+			prev_ca_cert text NOT NULL DEFAULT ''
+		);
+		CREATE TABLE workspaces (
+			id varchar(32) PRIMARY KEY,
+			name varchar(128) NOT NULL DEFAULT 'dev',
+			description text NOT NULL DEFAULT '',
+			template_id uuid,
+			spec jsonb NOT NULL DEFAULT '{}',
+			cpu_m integer NOT NULL DEFAULT 1000,
+			memory_mb integer NOT NULL DEFAULT 1024,
+			gpu integer NOT NULL DEFAULT 0,
+			desired varchar(16) NOT NULL DEFAULT 'running',
+			idle_timeout_s integer NOT NULL DEFAULT 0,
+			last_active_at timestamptz NOT NULL DEFAULT now(),
+			started_at timestamptz,
+			created_at timestamptz NOT NULL DEFAULT now(),
+			updated_at timestamptz NOT NULL DEFAULT now(),
+			generation integer NOT NULL DEFAULT 1,
+			observed_generation integer NOT NULL DEFAULT 1,
+			reconcile_at timestamptz,
+			deleted_at timestamptz,
+			phase varchar(16) NOT NULL DEFAULT 'running',
+			status_message text NOT NULL DEFAULT '',
+			team_id uuid NOT NULL REFERENCES teams(id),
+			created_by uuid,
+			template_revision integer,
+			accelerator varchar(64) NOT NULL DEFAULT '',
+			shm_mb integer NOT NULL DEFAULT 64,
+			worker_id uuid NOT NULL REFERENCES workers(id),
+			access_token text NOT NULL DEFAULT '',
+			config_revision bigint NOT NULL DEFAULT 0,
+			sidecar_image text NOT NULL DEFAULT '',
+			lease_until timestamptz,
+			claims integer NOT NULL DEFAULT 0,
+			failures integer NOT NULL DEFAULT 0,
+			status_code varchar(64) NOT NULL DEFAULT '',
+			sidecar_token text NOT NULL DEFAULT '',
+			auto_upgrade boolean NOT NULL DEFAULT false,
+			required_revision integer,
+			bandwidth_mbps integer NOT NULL DEFAULT 0,
+			accelerators jsonb NOT NULL DEFAULT '{}',
+			disconnected_at timestamptz
+		);
+	`
+	for _, p := range []*pgxpool.Pool{primaryPool, replicaPool} {
+		if _, err := p.Exec(ctx, wsDDL); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	workerID := uuid.New()
+	teamOld, teamNew := uuid.New(), uuid.New()
+	aliceID, adminID := uuid.New(), uuid.New()
+	authz.Declare(authz.Permission{Name: user.Impersonate}, authz.Permission{Name: user.Read})
+
+	seedUsersAndWorker := func(p *pgxpool.Pool, wsTeam uuid.UUID, deleted bool) {
+		t.Helper()
+		for _, stmt := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO roles (name, builtin, permissions) VALUES ('user', true, '{}'), ('imp', false, ARRAY['user:impersonate', 'user:read'])`, nil},
+			{`INSERT INTO users (id, username, status, credentials_version) VALUES ($1, 'alice', 'active', 1), ($2, 'impadmin', 'active', 2)`, []any{aliceID, adminID}},
+			{`INSERT INTO user_roles (user_id, role) VALUES ($1, 'user'), ($2, 'imp')`, []any{aliceID, adminID}},
+			{`INSERT INTO teams (id, name) VALUES ($1, 'old'), ($2, 'new')`, []any{teamOld, teamNew}},
+			{`INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'admin')`, []any{teamOld, aliceID}},
+			{`INSERT INTO workers (id) VALUES ($1)`, []any{workerID}},
+		} {
+			if _, err := p.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var delAt *time.Time
+		if deleted {
+			now := time.Now().UTC()
+			delAt = &now
+		}
+		if _, err := p.Exec(ctx, `INSERT INTO workspaces (id, team_id, created_by, worker_id, deleted_at) VALUES ('ws-live', $1, $2, $3, $4)`,
+			wsTeam, aliceID, workerID, delAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Primary moved ws-live to teamNew, while lagging replica still shows ws-live in teamOld!
+	seedUsersAndWorker(primaryPool, teamNew, false)
+	seedUsersAndWorker(replicaPool, teamOld, false)
+
+	signer := security.NewSigner("access-decide-impersonation-secret!")
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	apiInst := api.New(primaryPool, st, apierr.NewErrors(), "test")
+	apiInst.SetReadPool(replicaPool)
+
+	sessions := user.NewSessions(b, signer)
+	a := &Access{
+		d:          &module.Deps{Pool: primaryPool, Bus: b, Signer: signer, Settings: st},
+		workspaces: &workspace.Workspaces{},
+		principals: user.NewPrincipalCache(b),
+		sessions:   sessions,
+	}
+	a.api.Store(apiInst)
+
+	_, aliceSID, err := sessions.Issue(ctx, aliceID, 1, "", "password", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCookie := signer.EncodeClaims(Audience("ws-live"), security.Claims{
+		Subject: aliceID.String(),
+		Session: encodeAccessMeta(1, aliceSID, ""),
+	}, time.Hour)
+
+	// P0-04: decide MUST query primaryPool, denying alice after workspace moved to teamNew
+	// even though lagging replicaPool still shows ws-live in teamOld!
+	res, err := a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: aliceCookie})
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if res.Allowed {
+		t.Fatal("decide read lagging replica and allowed former team member after workspace team transfer")
+	}
+
+	// Move ws-live back to teamOld on primary -> alice is now allowed.
+	if _, err := primaryPool.Exec(ctx, `UPDATE workspaces SET team_id = $1 WHERE id = 'ws-live'`, teamOld); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: aliceCookie})
+	if err != nil || !res.Allowed {
+		t.Fatalf("decide on primary teamOld = (%+v, %v), want allowed", res, err)
+	}
+
+	// Soft-deleting on primary (still live on lagging replica) immediately denies!
+	if _, err := primaryPool.Exec(ctx, `UPDATE workspaces SET deleted_at = now() WHERE id = 'ws-live'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: aliceCookie})
+	if err != nil || res.Allowed {
+		t.Fatalf("decide allowed soft-deleted workspace from lagging replica: (%+v, %v)", res, err)
+	}
+	if _, err := primaryPool.Exec(ctx, `UPDATE workspaces SET deleted_at = NULL WHERE id = 'ws-live'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// P0-01: Impersonation lifecycle across openURL ticket -> session cookie -> gateway decide/admits.
+	_, parentSID, err := sessions.Issue(ctx, adminID, 2, "", "password", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impVer := int64(2)
+	until := time.Now().Add(20 * time.Minute)
+	impActor := security.Actor{
+		Subject:            adminID.String(),
+		Username:           "impadmin",
+		Until:              until.Unix(),
+		Session:            parentSID,
+		CredentialsVersion: &impVer,
+	}
+	_, impSID, err := sessions.Impersonate(ctx, aliceID, 1, impActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsObj := workspace.Workspace{
+		Workspace: wsstore.Workspace{ID: "ws-live", TeamID: teamOld, CreatedBy: &aliceID, WorkerID: workerID},
+		Worker:    wsstore.Worker{Scheme: "https", Domain: "ws.example.org"},
+	}
+	impPrincipal := &authz.Principal{
+		ID:       aliceID,
+		Username: "alice",
+		Session:  impSID,
+		Impersonator: &authz.Impersonator{
+			ID:                 adminID,
+			Username:           "impadmin",
+			Until:              until,
+			Session:            parentSID,
+			CredentialsVersion: &impVer,
+		},
+	}
+
+	var opened string
+	if err := db.In(ctx, primaryPool, func(tx *db.Tx) error {
+		var err error
+		opened, err = a.openURL(ctx, tx, impPrincipal, wsObj, "/")
+		return err
+	}); err != nil {
+		t.Fatalf("openURL(impersonated): %v", err)
+	}
+	parsedURL, _ := url.Parse(opened)
+	ticket := parsedURL.Query().Get(worker.TicketParam)
+
+	// Trading ticket succeeds and returns a cookie preserving impersonator binding and clamped MaxAge.
+	decided, err := a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Ticket: ticket})
+	if err != nil || !decided.Allowed || decided.SetCookie == "" {
+		t.Fatalf("decide(impersonated ticket) = (%+v, %v), want allowed with SetCookie", decided, err)
+	}
+	cookieVal := strings.TrimPrefix(strings.Split(decided.SetCookie, ";")[0], worker.SessionCookie+"=")
+	cookieHeld, ok := a.holder("ws-live", cookieVal)
+	if !ok || cookieHeld.meta.impersonator == nil || cookieHeld.meta.impersonator.Session != parentSID ||
+		cookieHeld.meta.impersonator.CredentialsVersion == nil || *cookieHeld.meta.impersonator.CredentialsVersion != 2 {
+		t.Fatalf("session cookie lost impersonator binding: (%+v, %v)", cookieHeld, ok)
+	}
+
+	// Cookie works while impersonator is active, holds user:impersonate, and parent session is live.
+	decided, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: cookieVal})
+	if err != nil || !decided.Allowed {
+		t.Fatalf("decide(impersonated cookie) = (%+v, %v), want allowed", decided, err)
+	}
+
+	// Impersonator loses user:impersonate -> gateway IMMEDIATELY denies!
+	if _, err := primaryPool.Exec(ctx, `UPDATE roles SET permissions = ARRAY['user:read'] WHERE name = 'imp'`); err != nil {
+		t.Fatal(err)
+	}
+	decided, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: cookieVal})
+	if err != nil || decided.Allowed {
+		t.Fatalf("gateway allowed impersonator after losing user:impersonate: (%+v, %v)", decided, err)
+	}
+	if _, err := primaryPool.Exec(ctx, `UPDATE roles SET permissions = ARRAY['user:impersonate', 'user:read'] WHERE name = 'imp'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Impersonator password bump (credentials_version 2 -> 3) -> gateway IMMEDIATELY denies!
+	if _, err := primaryPool.Exec(ctx, `UPDATE users SET credentials_version = 3 WHERE id = $1`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Keep(ctx, adminID, parentSID, 3); err != nil {
+		t.Fatal(err)
+	}
+	decided, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: cookieVal})
+	if err != nil || decided.Allowed {
+		t.Fatalf("gateway allowed impersonator after credentials_version bump: (%+v, %v)", decided, err)
+	}
+
+	// Restore impersonator version, then revoke parent session -> gateway IMMEDIATELY denies!
+	if _, err := primaryPool.Exec(ctx, `UPDATE users SET credentials_version = 2 WHERE id = $1`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Keep(ctx, adminID, parentSID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Revoke(ctx, adminID, parentSID); err != nil {
+		t.Fatal(err)
+	}
+	decided, err = a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-live", Session: cookieVal})
+	if err != nil || decided.Allowed {
+		t.Fatalf("gateway allowed impersonator after parent session revocation: (%+v, %v)", decided, err)
+	}
+}

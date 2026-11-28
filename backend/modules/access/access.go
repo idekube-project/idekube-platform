@@ -306,12 +306,14 @@ type candidate struct {
 
 // accessMeta binds workspace tickets, cookies and sidecar tokens to the
 // account's credentials_version and sign-in session ID (plus a single-use
-// ticket ID for tickets), packed into Claims.Session as "v<ver>|<sid>[|<jti>]".
+// ticket ID for tickets), packed into Claims.Session as "v<ver>|<sid>[|<jti>]",
+// alongside any impersonator claim carried in Claims.Actor.
 type accessMeta struct {
-	credVersion int64
-	hasVersion  bool
-	sessionID   string
-	ticketID    string
+	credVersion  int64
+	hasVersion   bool
+	sessionID    string
+	ticketID     string
+	impersonator *security.Actor
 }
 
 func encodeAccessMeta(credVersion int64, sessionID, ticketID string) string {
@@ -391,8 +393,7 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 	if n == 0 {
 		return denied, nil
 	}
-	pool := a.readPool()
-	ws, err := a.workspaces.Get(ctx, pool, in.Workspace)
+	ws, err := a.workspaces.Get(ctx, a.d.Pool, in.Workspace)
 	if db.IsNotFound(err) || err == nil && (ws.Workspace.WorkerID != worker || ws.Workspace.DeletedAt != nil) {
 		return denied, nil
 	}
@@ -410,7 +411,13 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 		if c.isTicket && !a.consumeTicket(ctx, c.held.meta.ticketID) {
 			continue
 		}
-		out := &workerv1.Authorized{Allowed: true, ExpiresAt: c.held.expires.UnixMilli()}
+		expires := c.held.expires
+		if c.held.meta.impersonator != nil {
+			if until := time.Unix(c.held.meta.impersonator.Until, 0); until.Before(expires) {
+				expires = until
+			}
+		}
+		out := &workerv1.Authorized{Allowed: true, ExpiresAt: expires.UnixMilli()}
 		if c.isTicket {
 			out.SetCookie = a.session(ws, c.held.account, c.held.meta).String()
 		}
@@ -441,30 +448,37 @@ func (a *Access) holder(workspaceID, token string) (held, bool) {
 	if !ok {
 		return held{}, false
 	}
+	meta.impersonator = claims.Actor
 	return held{account: id, expires: claims.Expires, meta: meta}, true
 }
 
-func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID) (*authz.Principal, int64, error) {
+func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID, minVersion *int64) (*authz.Principal, int64, error) {
 	if a.principals != nil {
-		return a.principals.GetVersion(ctx, q, account)
+		return a.principals.GetVersionMin(ctx, q, account, minVersion)
 	}
 	return user.PrincipalWithVersion(ctx, q, account)
 }
 
-func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID string) (bool, error) {
+func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID string, liveVersion int64, claimVersion *int64) (bool, error) {
 	if sessionID == "" || a.sessions == nil {
 		return true, nil
 	}
-	return a.sessions.Active(ctx, account, sessionID)
+	return a.sessions.Verify(ctx, account, sessionID, liveVersion, claimVersion, false)
 }
 
-// admits tells whether an account is active, its bound credentials version and
-// sign-in session are still valid, and it is still allowed to open the
-// workspace. It reads autocommit on the primary pool with no transaction so
-// replication lag cannot poison PrincipalCache or admit revoked access.
+// admits tells whether an account is active, its bound credentials version,
+// sign-in session, and any impersonator are still valid, and it is still
+// allowed to open the workspace. It reads autocommit on the primary pool with
+// no transaction so replication lag cannot poison PrincipalCache or admit
+// revoked access.
 func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bool, error) {
 	pool := a.d.Pool
-	principal, version, err := a.principalAndVersion(ctx, pool, h.account)
+	var minVersion *int64
+	if h.meta.hasVersion {
+		v := h.meta.credVersion
+		minVersion = &v
+	}
+	principal, version, err := a.principalAndVersion(ctx, pool, h.account, minVersion)
 	if _, gone := errors.AsType[*apierr.Error](err); gone {
 		return false, nil
 	}
@@ -475,12 +489,26 @@ func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bo
 		return false, nil
 	}
 	if h.meta.sessionID != "" {
-		active, err := a.sessionActive(ctx, h.account, h.meta.sessionID)
+		var claimVer *int64
+		if h.meta.hasVersion {
+			v := h.meta.credVersion
+			claimVer = &v
+		}
+		active, err := a.sessionActive(ctx, h.account, h.meta.sessionID, version, claimVer)
 		if err != nil {
 			return false, err
 		}
 		if !active {
 			return false, nil
+		}
+	}
+	if h.meta.impersonator != nil {
+		_, err := user.VerifyImpersonator(ctx, pool, nil, a.sessions, h.meta.impersonator, principal, true)
+		if _, gone := errors.AsType[*apierr.Error](err); gone {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
 		}
 	}
 	if principal.Can(workspace.Manage) || principal.Can(team.Manage) {
@@ -495,22 +523,30 @@ func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bo
 }
 
 // session is the cookie a ticket is traded for, preserving the ticket's
-// credentials_version and sign-in session binding.
+// credentials_version, sign-in session, and impersonator binding.
 func (a *Access) session(ws workspace.Workspace, account uuid.UUID, meta accessMeta) *http.Cookie {
-	ttl := Section.Of(a.d.Settings).SessionTTLS
+	ttl := time.Duration(Section.Of(a.d.Settings).SessionTTLS) * time.Second
+	if meta.impersonator != nil {
+		ttl = max(time.Second, min(ttl, time.Until(time.Unix(meta.impersonator.Until, 0))))
+	}
 	var value string
-	if meta.hasVersion {
+	if meta.hasVersion || meta.impersonator != nil {
+		session := ""
+		if meta.hasVersion {
+			session = encodeAccessMeta(meta.credVersion, meta.sessionID, "")
+		}
 		value = a.d.Signer.EncodeClaims(Audience(ws.Workspace.ID), security.Claims{
 			Subject: account.String(),
-			Session: encodeAccessMeta(meta.credVersion, meta.sessionID, ""),
-		}, time.Duration(ttl)*time.Second)
+			Session: session,
+			Actor:   meta.impersonator,
+		}, ttl)
 	} else {
-		value = a.d.Signer.Encode(Audience(ws.Workspace.ID), account.String(), time.Duration(ttl)*time.Second)
+		value = a.d.Signer.Encode(Audience(ws.Workspace.ID), account.String(), ttl)
 	}
 	return &http.Cookie{
 		Name:     worker.SessionCookie,
 		Value:    value,
-		MaxAge:   ttl,
+		MaxAge:   int(ttl.Seconds()),
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -644,6 +680,24 @@ type SessionOut struct {
 	URL string `json:"url"`
 }
 
+func actorFromPrincipal(p *authz.Principal) *security.Actor {
+	if p == nil || p.Impersonator == nil {
+		return nil
+	}
+	var ver *int64
+	if p.Impersonator.CredentialsVersion != nil {
+		v := *p.Impersonator.CredentialsVersion
+		ver = &v
+	}
+	return &security.Actor{
+		Subject:            p.Impersonator.ID.String(),
+		Username:           p.Impersonator.Username,
+		Until:              p.Impersonator.Until.Unix(),
+		Session:            p.Impersonator.Session,
+		CredentialsVersion: ver,
+	}
+}
+
 func (a *Access) routes(r *api.API) {
 	a.api.Store(r)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workspaces") }
@@ -677,21 +731,30 @@ func (a *Access) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			expires := time.Now().Add(tokenTTL)
+			ttl := tokenTTL
+			wsActor := actorFromPrincipal(r.Actor)
+			if wsActor != nil {
+				ttl = min(ttl, time.Until(time.Unix(wsActor.Until, 0)))
+				if ttl < time.Second {
+					return nil, apierr.Unauthorized("invalid_token", "invalid or expired token")
+				}
+			}
+			expires := time.Now().Add(ttl)
 			meta := encodeAccessMeta(version, r.Actor.Session, "")
 			return api.Reply(WorkspaceToken{
 				Token: a.d.Signer.EncodeClaims(Audience(ws.Workspace.ID), security.Claims{
 					Subject: r.Actor.ID.String(),
 					Session: meta,
-				}, tokenTTL),
+					Actor:   wsActor,
+				}, ttl),
 				URL: strings.TrimSuffix(*base, "/"), ExpiresAt: expires,
 			}), nil
 		})
 }
 
 // openURL signs the actor into a workspace: the URL carries a short-lived
-// single-use ticket bound to the actor's credentials version and sign-in
-// session, which the ingress auth endpoint trades for a session cookie.
+// single-use ticket bound to the actor's credentials version, sign-in session,
+// and any impersonator, which the ingress auth endpoint trades for a session cookie.
 func (a *Access) openURL(ctx context.Context, q db.DBTX, actor *authz.Principal, ws workspace.Workspace, path string) (string, error) {
 	w := ws.Workspace
 	base := workspace.URL(w.ID, ws.Worker)
@@ -718,6 +781,14 @@ func (a *Access) openURL(ctx context.Context, q db.DBTX, actor *authz.Principal,
 	if err != nil {
 		return "", err
 	}
+	ttl := ticketTTL
+	wsActor := actorFromPrincipal(actor)
+	if wsActor != nil {
+		ttl = min(ttl, time.Until(time.Unix(wsActor.Until, 0)))
+		if ttl < time.Second {
+			return "", apierr.Unauthorized("invalid_token", "invalid or expired token")
+		}
+	}
 	jti := security.Token(16)
 	if err := a.registerTicket(ctx, jti); err != nil {
 		return "", err
@@ -725,7 +796,8 @@ func (a *Access) openURL(ctx context.Context, q db.DBTX, actor *authz.Principal,
 	ticket := a.d.Signer.EncodeClaims(Audience(w.ID), security.Claims{
 		Subject: actor.ID.String(),
 		Session: encodeAccessMeta(version, actor.Session, jti),
-	}, ticketTTL)
+		Actor:   wsActor,
+	}, ttl)
 	query = append(query, worker.TicketParam+"="+url.QueryEscape(ticket))
 	served, _ := url.Parse(*base)
 	return served.Scheme + "://" + served.Host + target.EscapedPath() + "?" + strings.Join(query, "&"), nil
