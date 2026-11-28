@@ -105,7 +105,9 @@ func fail(w http.ResponseWriter, r *http.Request, status int, err error) {
 
 // parseLaunchForm bounds read time and body size on unauthenticated LTI form endpoints.
 func parseLaunchForm(w http.ResponseWriter, r *http.Request) error {
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(launchReadDeadline))
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(launchReadDeadline))
+	defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxLaunchBodyBytes)
 	}

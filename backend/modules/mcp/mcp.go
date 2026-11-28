@@ -3,7 +3,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -57,10 +61,6 @@ func routes(d *module.Deps) func(*api.API) {
 		})
 
 		serve := func(w http.ResponseWriter, r *http.Request) {
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(mcpReadDeadline))
-			if r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, maxMCPBodyBytes)
-			}
 			cfg := Section.Of(d.Settings)
 			if !cfg.Enabled {
 				a.WriteError(w, r.Context(), apierr.Forbidden("mcp_disabled", "the MCP endpoint is turned off"))
@@ -70,6 +70,30 @@ func routes(d *module.Deps) func(*api.API) {
 			if err != nil {
 				a.WriteError(w, r.Context(), err)
 				return
+			}
+			// Bound request body read time and size, then clear the read deadline so
+			// net/http's backgroundRead does not cancel long-running MCP tool calls.
+			rc := http.NewResponseController(w)
+			if r.Body != nil && r.Body != http.NoBody {
+				_ = rc.SetReadDeadline(time.Now().Add(mcpReadDeadline))
+				raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBodyBytes))
+				_ = rc.SetReadDeadline(time.Time{})
+				if err != nil {
+					if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+						a.WriteError(w, r.Context(), apierr.New(http.StatusRequestEntityTooLarge, "request_entity_too_large", "the MCP request is too large"))
+						return
+					}
+					if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+						a.WriteError(w, r.Context(), apierr.New(http.StatusRequestTimeout, "timeout", "the MCP request timed out"))
+						return
+					}
+					a.WriteError(w, r.Context(), apierr.BadRequest("invalid", "invalid MCP request body"))
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				r.ContentLength = int64(len(raw))
+			} else {
+				_ = rc.SetReadDeadline(time.Time{})
 			}
 			ip, ua := api.ClientIP(r.Context()), api.UserAgent(r.Context())
 			sub := http.HandlerFunc(func(sw http.ResponseWriter, sr *http.Request) {

@@ -72,8 +72,8 @@ func TestMCPEnforcesBodyLimitAndReadTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		t.Fatalf("oversized /v1/mcp body returned HTTP 200, expected rejection")
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized /v1/mcp body status = %d, want 413", resp.StatusCode)
 	}
 
 	// 2. Slow-body client must be cut short by SetReadDeadline.
@@ -112,8 +112,42 @@ func TestMCPEnforcesBodyLimitAndReadTimeout(t *testing.T) {
 	if elapsed > time.Second {
 		t.Fatalf("slow /v1/mcp body took %v, expected read deadline enforcement", elapsed)
 	}
-	if slowErr == nil && slowResp.StatusCode == http.StatusOK {
-		t.Fatalf("slow /v1/mcp body unexpectedly succeeded with 200")
+	if slowErr == nil && slowResp.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("slow /v1/mcp body status = %d, want 408 or connection error", slowResp.StatusCode)
+	}
+
+	// 3. Clearing the read deadline after reading the body ensures long-running
+	// tool calls exceeding mcpReadDeadline are not killed by net/http backgroundRead.
+	aSlow, _ := newTestMCPAPI(t, nil)
+	aSlow.Mux.HandleFunc("GET /v1/workspaces/ws1", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(180 * time.Millisecond):
+		case <-r.Context().Done():
+			http.Error(w, "canceled", http.StatusRequestTimeout)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "ws1", "name": "dev", "phase": "running"})
+	})
+	slowToolSrv := httptest.NewServer(aSlow.Mux)
+	t.Cleanup(slowToolSrv.Close)
+
+	callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_workspace","arguments":{"workspace":"ws1"}}}`
+	toolReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, slowToolSrv.URL+"/v1/mcp", strings.NewReader(callBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolReq.Header.Set("Authorization", "Bearer idk_test")
+	toolReq.Header.Set("Content-Type", "application/json")
+	toolReq.Header.Set("Accept", "application/json, text/event-stream")
+	toolResp, err := slowToolSrv.Client().Do(toolReq)
+	if err != nil {
+		t.Fatalf("long-running MCP tool call failed: %v", err)
+	}
+	toolBody, _ := io.ReadAll(toolResp.Body)
+	_ = toolResp.Body.Close()
+	if toolResp.StatusCode != http.StatusOK || !strings.Contains(string(toolBody), "ws1") || strings.Contains(string(toolBody), `"isError":true`) {
+		t.Fatalf("long-running MCP tool call = (%d, %s), want 200 containing ws1", toolResp.StatusCode, toolBody)
 	}
 }
 
