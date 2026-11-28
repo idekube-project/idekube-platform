@@ -35,12 +35,13 @@ const { t } = useI18n()
 const { me, can } = useMe()
 const { roleOf } = useTeamRoles()
 
-// Retain previously seen volumes so searching in one row never clears labels
-// or access metadata for volumes already picked in other rows.
+// Retain previously seen volumes for the current team so searching in one row
+// never clears labels or access metadata for volumes already picked in other rows.
 const known = shallowReactive(new Map<string, Volume>())
 watch(
-  () => props.volumes,
-  (list) => {
+  [() => props.team, () => props.volumes] as const,
+  ([team, list], prev) => {
+    if (team !== prev?.[0]) known.clear()
     for (const volume of list) known.set(volume.id, volume)
   },
   { immediate: true },

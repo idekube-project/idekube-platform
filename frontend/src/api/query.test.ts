@@ -83,4 +83,14 @@ test('apiInfiniteQuery keys by resource and advances offsets until total is reac
       ] as never,
     ),
   ).toBeUndefined()
+  // An empty page stops pagination even if total still exceeds loaded (e.g. concurrent deletions).
+  expect(
+    query.getNextPageParam(
+      { items: [], total: 70 } as never,
+      [
+        { items: Array(50).fill({}), total: 70 },
+        { items: [], total: 70 },
+      ] as never,
+    ),
+  ).toBeUndefined()
 })

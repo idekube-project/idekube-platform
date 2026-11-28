@@ -31,7 +31,9 @@ const id = route.params.id as string | undefined
 // Tracks a newly created template and saved draft revision so a failed submit
 // retry updates/submits the existing template instead of creating a duplicate.
 const createdId = ref<string>()
+const createdName = ref<string>()
 const effectiveId = computed(() => id ?? createdId.value)
+const templateName = computed(() => template.value?.name ?? createdName.value ?? '')
 const savedDraft = ref<{ id: string; number: number; source: string }>()
 const submitPartialError = ref(false)
 
@@ -100,10 +102,12 @@ const save = useAction(
         api.POST('/v1/templates', { body: global ? { global, source } : { team_id, source } }),
       )
       createdId.value = created.id
+      createdName.value = created.name
       targetId = created.id
       openNumber = created.open?.number
       if (openNumber !== undefined) savedDraft.value = { id: targetId, number: openNumber, source }
       saved = created
+      settle()
     } else if (openNumber === undefined) {
       const updated = await unwrap(
         api.PUT('/v1/templates/{template_id}/draft', {
@@ -111,9 +115,11 @@ const save = useAction(
           body: { source },
         }),
       )
+      createdName.value = updated.name
       openNumber = updated.open?.number
       if (openNumber !== undefined) savedDraft.value = { id: targetId, number: openNumber, source }
       saved = updated
+      settle()
     }
 
     if (submit.value && openNumber !== undefined) {
@@ -144,11 +150,9 @@ const save = useAction(
 
 <template>
   <FormPage
-    :title="
-      effectiveId ? t('template.editTitle', { name: template?.name ?? '' }) : t('template.create')
-    "
+    :title="effectiveId ? t('template.editTitle', { name: templateName }) : t('template.create')"
     :back="effectiveId ? { name: 'template', params: { id: effectiveId } } : { name: 'templates' }"
-    :back-label="effectiveId ? (template?.name ?? t('nav.templates')) : t('nav.templates')"
+    :back-label="effectiveId ? templateName || t('nav.templates') : t('nav.templates')"
     :action="submit ? t('template.saveSubmit') : t('template.saveDraft')"
     :ready="!!draft"
     :dirty

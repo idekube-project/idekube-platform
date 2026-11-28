@@ -92,6 +92,7 @@ export function apiInfiniteQuery<P extends PagedGets>(
       ) as Promise<PagedAnswer<P>>
     },
     getNextPageParam: (lastPage: PagedAnswer<P>, allPages: PagedAnswer<P>[]) => {
+      if (lastPage.items.length === 0) return undefined
       const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0)
       return loaded < lastPage.total ? loaded : undefined
     },

@@ -18,7 +18,7 @@ import {
   Undo2,
   X,
 } from 'lucide-vue-next'
-import { computed, defineAsyncComponent, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -141,9 +141,19 @@ const moveTeamOptions = computed<TeamPickerItem[]>(() =>
     label: team.personal ? t('team.personalOf', { name: team.name }) : team.name,
   })),
 )
+const seenMoveTeams = shallowReactive(new Map<string, TeamPickerItem>())
+watch(
+  moveTeamOptions,
+  (list) => {
+    for (const item of list) seenMoveTeams.set(item.id, item)
+  },
+  { immediate: true },
+)
 const moveSelectedTeam = computed<TeamPickerItem | undefined>(() => {
   if (moving.to === GLOBAL)
     return { id: GLOBAL, name: t('template.global'), global: true, label: t('template.global') }
+  const seen = seenMoveTeams.get(moving.to)
+  if (seen) return seen
   if (template.value?.team_id && moving.to === template.value.team_id) {
     return {
       id: template.value.team_id,
