@@ -26,11 +26,20 @@ func parseMountSpec(c *client.Client, ctx context.Context, spec, defaultTeam str
 	if len(parts) < 2 || len(parts) > 3 {
 		return client.Mount{}, fmt.Errorf("invalid mount %q (expected volume:/mount/path[:ro])", spec)
 	}
+	ro := false
+	if len(parts) == 3 {
+		if parts[2] != "ro" {
+			return client.Mount{}, fmt.Errorf("invalid mount option %q in %q (only \"ro\" is supported)", parts[2], spec)
+		}
+		ro = true
+	}
+	if strings.TrimSpace(parts[0]) == "" || !strings.HasPrefix(parts[1], "/") {
+		return client.Mount{}, fmt.Errorf("invalid mount %q (expected volume:/mount/path[:ro])", spec)
+	}
 	vol, err := c.ResolveVolume(ctx, parts[0], defaultTeam)
 	if err != nil {
 		return client.Mount{}, err
 	}
-	ro := len(parts) == 3 && parts[2] == "ro"
 	return client.Mount{VolumeID: vol.ID, MountPath: parts[1], ReadOnly: ro}, nil
 }
 
@@ -402,10 +411,14 @@ func cmdWorkspace(ctx context.Context, env *cliEnv, args []string) error {
 		if err != nil {
 			return err
 		}
-		if !*noBrowser {
-			_ = openBrowser(ctx, session.URL)
+		targetURL, err := validateBrowserURL(session.URL)
+		if err != nil {
+			return fmt.Errorf("server returned unsafe workspace URL: %w", err)
 		}
-		_, err = fmt.Fprintln(env.stdout, session.URL)
+		if !*noBrowser {
+			_ = openBrowser(ctx, targetURL)
+		}
+		_, err = fmt.Fprintln(env.stdout, targetURL)
 		return err
 
 	case "usage":

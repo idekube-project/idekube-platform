@@ -188,6 +188,52 @@ func adminWorker(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 	}
 }
 
+func paginateAdminList[T any](limit, offset int, allPages bool, fetch func(opts client.ListOptions) (client.Page[T], error)) ([]T, int64, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		return nil, 0, errors.New("--offset must be >= 0")
+	}
+	if !allPages {
+		page, err := fetch(client.ListOptions{Limit: limit, Offset: offset})
+		return page.Items, page.Total, err
+	}
+	var all []T
+	cur := offset
+	var total int64
+	for {
+		page, err := fetch(client.ListOptions{Limit: limit, Offset: cur})
+		if err != nil {
+			return nil, 0, err
+		}
+		total = page.Total
+		all = append(all, page.Items...)
+		cur += len(page.Items)
+		if len(page.Items) == 0 {
+			break
+		}
+		if page.Total > 0 {
+			if int64(cur) >= page.Total {
+				break
+			}
+		} else if len(page.Items) < limit {
+			break
+		}
+	}
+	return all, total, nil
+}
+
+func warnMorePages(env *cliEnv, offset, shown int, total int64) {
+	if env.structured() || env.quiet {
+		return
+	}
+	end := int64(offset + shown)
+	if total > end {
+		_, _ = fmt.Fprintf(env.stderr, "Showing %d-%d of %d (pass --offset %d or --all-pages for more)\n", offset+1, end, total, end)
+	}
+}
+
 func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string) error {
 	sub := "ls"
 	if len(args) > 0 {
@@ -198,11 +244,14 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		if id, err := uuid.Parse(ref); err == nil {
 			return c.GetUser(ctx, id)
 		}
-		page, err := c.ListUsers(ctx, client.ListOptions{Limit: 100, Q: ref}, "", "")
+		users, _, err := paginateAdminList(200, 0, true, func(opts client.ListOptions) (client.Page[client.User], error) {
+			opts.Q = ref
+			return c.ListUsers(ctx, opts, "", "")
+		})
 		if err != nil {
 			return client.User{}, err
 		}
-		for _, u := range page.Items {
+		for _, u := range users {
 			if strings.EqualFold(u.Username, ref) {
 				return u, nil
 			}
@@ -215,20 +264,32 @@ func adminUser(ctx context.Context, env *cliEnv, c *client.Client, args []string
 		query := fs.String("search", "", "Search query")
 		role := fs.String("role", "", "Filter by role")
 		status := fs.String("status", "", "Filter by status")
+		limit := fs.Int("limit", 100, "Maximum entries per page")
+		offset := fs.Int("offset", 0, "Pagination offset")
+		allPages := fs.Bool("all-pages", false, "Fetch all pages")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		page, err := c.ListUsers(ctx, client.ListOptions{Limit: 100, Q: *query}, *role, *status)
+		items, total, err := paginateAdminList(*limit, *offset, *allPages, func(opts client.ListOptions) (client.Page[client.User], error) {
+			opts.Q = *query
+			return c.ListUsers(ctx, opts, *role, *status)
+		})
 		if err != nil {
 			return err
 		}
-		return env.render(page.Items, func(w *tabwriter.Writer) {
+		if err := env.render(items, func(w *tabwriter.Writer) {
 			_, _ = fmt.Fprintln(w, "ID\tUSERNAME\tSTATUS\tSOURCE\tROLES")
-			for _, u := range page.Items {
+			for _, u := range items {
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
 					u.ID, u.Username, u.Status, u.Source, strings.Join(u.Roles, ","))
 			}
-		})
+		}); err != nil {
+			return err
+		}
+		if !*allPages {
+			warnMorePages(env, *offset, len(items), total)
+		}
+		return nil
 	case "get":
 		if len(args) == 0 {
 			return errors.New("usage: idkctl admin user get <username-or-id>")
@@ -407,20 +468,31 @@ func adminJob(ctx context.Context, env *cliEnv, c *client.Client, args []string)
 		fs := newFlagSet(env, "idkctl admin job ls")
 		status := fs.String("status", "", "Status filter")
 		kind := fs.String("kind", "", "Job kind filter")
+		limit := fs.Int("limit", 100, "Maximum entries per page")
+		offset := fs.Int("offset", 0, "Pagination offset")
+		allPages := fs.Bool("all-pages", false, "Fetch all pages")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		page, err := c.ListJobs(ctx, client.ListOptions{Limit: 100}, *status, *kind)
+		items, total, err := paginateAdminList(*limit, *offset, *allPages, func(opts client.ListOptions) (client.Page[client.Job], error) {
+			return c.ListJobs(ctx, opts, *status, *kind)
+		})
 		if err != nil {
 			return err
 		}
-		return env.render(page.Items, func(w *tabwriter.Writer) {
+		if err := env.render(items, func(w *tabwriter.Writer) {
 			_, _ = fmt.Fprintln(w, "ID\tKIND\tSTATUS\tATTEMPTS\tERROR")
-			for _, j := range page.Items {
+			for _, j := range items {
 				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d/%d\t%s\n",
 					j.ID, j.Kind, j.Status, j.Attempts, j.MaxAttempts, j.Error)
 			}
-		})
+		}); err != nil {
+			return err
+		}
+		if !*allPages {
+			warnMorePages(env, *offset, len(items), total)
+		}
+		return nil
 	case "get":
 		if len(args) == 0 {
 			return errors.New("usage: idkctl admin job get <id>")
@@ -492,17 +564,32 @@ func adminBackup(ctx context.Context, env *cliEnv, c *client.Client, args []stri
 	}
 	switch sub {
 	case "ls", "list":
-		page, err := c.ListBackups(ctx, client.ListOptions{Limit: 50})
+		fs := newFlagSet(env, "idkctl admin backup ls")
+		limit := fs.Int("limit", 50, "Maximum entries per page")
+		offset := fs.Int("offset", 0, "Pagination offset")
+		allPages := fs.Bool("all-pages", false, "Fetch all pages")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		items, total, err := paginateAdminList(*limit, *offset, *allPages, func(opts client.ListOptions) (client.Page[client.Backup], error) {
+			return c.ListBackups(ctx, opts)
+		})
 		if err != nil {
 			return err
 		}
-		return env.render(page.Items, func(w *tabwriter.Writer) {
+		if err := env.render(items, func(w *tabwriter.Writer) {
 			_, _ = fmt.Fprintln(w, "ID\tSTATUS\tSIZE\tSTARTED\tKEY")
-			for _, b := range page.Items {
+			for _, b := range items {
 				_, _ = fmt.Fprintf(w, "%d\t%s\t%d B\t%s\t%s\n",
 					b.ID, b.Status, b.SizeBytes, b.StartedAt.Format("2006-01-02 15:04"), b.Key)
 			}
-		})
+		}); err != nil {
+			return err
+		}
+		if !*allPages {
+			warnMorePages(env, *offset, len(items), total)
+		}
+		return nil
 	case "create", "take":
 		job, err := c.TakeBackup(ctx)
 		if err != nil {
@@ -538,13 +625,15 @@ func adminAudit(ctx context.Context, env *cliEnv, c *client.Client, args []strin
 	fs := newFlagSet(env, "idkctl admin audit "+sub)
 	action := fs.String("action", "", "Filter by audit action")
 	query := fs.String("search", "", "Search actor or target")
-	limit := fs.Int("limit", 100, "Max entries")
+	limit := fs.Int("limit", 100, "Max entries per page")
+	offset := fs.Int("offset", 0, "Pagination offset")
+	allPages := fs.Bool("all-pages", false, "Fetch all pages")
 	outFile := fs.String("file", "-", "Output file for export")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	opts := client.AuditListOptions{
-		ListOptions: client.ListOptions{Limit: *limit, Q: *query},
+		ListOptions: client.ListOptions{Limit: *limit, Offset: *offset, Q: *query},
 		Action:      *action,
 	}
 	if sub == "export" {
@@ -558,17 +647,26 @@ func adminAudit(ctx context.Context, env *cliEnv, c *client.Client, args []strin
 		}
 		return c.ExportAuditLogs(ctx, opts, env.stdout)
 	}
-	page, err := c.ListAuditLogs(ctx, opts)
+	items, total, err := paginateAdminList(*limit, *offset, *allPages, func(lo client.ListOptions) (client.Page[client.AuditLog], error) {
+		lo.Q = *query
+		return c.ListAuditLogs(ctx, client.AuditListOptions{ListOptions: lo, Action: *action})
+	})
 	if err != nil {
 		return err
 	}
-	return env.render(page.Items, func(w *tabwriter.Writer) {
+	if err := env.render(items, func(w *tabwriter.Writer) {
 		_, _ = fmt.Fprintln(w, "AT\tACTOR\tACTION\tTARGET\tIP")
-		for _, a := range page.Items {
+		for _, a := range items {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
 				a.At.Format("2006-01-02 15:04:05"), a.ActorName, a.Action, a.Target, a.IP)
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	if !*allPages {
+		warnMorePages(env, *offset, len(items), total)
+	}
+	return nil
 }
 
 func adminUsage(ctx context.Context, env *cliEnv, c *client.Client, args []string) error {

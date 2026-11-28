@@ -36,21 +36,44 @@ func normalizeServerURL(raw string) (string, error) {
 		raw = "https://" + raw
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("invalid server URL %q", raw)
 	}
 	return strings.TrimRight(parsed.Scheme+"://"+parsed.Host+parsed.Path, "/"), nil
 }
 
+func validateBrowserURL(targetURL string) (string, error) {
+	if targetURL == "" || strings.HasPrefix(targetURL, "-") {
+		return "", fmt.Errorf("refusing to open invalid URL %q", targetURL)
+	}
+	for _, r := range targetURL {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("refusing to open URL containing control characters")
+		}
+	}
+	if strings.TrimSpace(targetURL) != targetURL {
+		return "", fmt.Errorf("refusing to open invalid URL %q", targetURL)
+	}
+	parsed, err := url.Parse(targetURL)
+	if err != nil || parsed.Opaque != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
+		return "", fmt.Errorf("refusing to open non-http(s) URL %q", targetURL)
+	}
+	return parsed.String(), nil
+}
+
 func openBrowser(ctx context.Context, targetURL string) error {
+	validated, err := validateBrowserURL(targetURL)
+	if err != nil {
+		return err
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.CommandContext(ctx, "open", targetURL)
+		cmd = exec.CommandContext(ctx, "open", validated)
 	case "windows":
-		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", targetURL)
+		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", validated)
 	default:
-		cmd = exec.CommandContext(ctx, "xdg-open", targetURL)
+		cmd = exec.CommandContext(ctx, "xdg-open", validated)
 	}
 	return cmd.Start()
 }
@@ -113,9 +136,13 @@ func cmdLogin(ctx context.Context, env *cliEnv, args []string) error {
 		if strings.HasPrefix(verifyURL, "/") {
 			verifyURL = serverURL + verifyURL
 		}
-		_, _ = fmt.Fprintf(env.stderr, "Device confirmation code: %s\nOpen this URL to authorize:\n  %s\n", challenge.UserCode, verifyURL)
+		validVerifyURL, err := validateBrowserURL(verifyURL)
+		if err != nil {
+			return fmt.Errorf("server returned unsafe verification URL: %w", err)
+		}
+		_, _ = fmt.Fprintf(env.stderr, "Device confirmation code: %s\nOpen this URL to authorize:\n  %s\n", challenge.UserCode, validVerifyURL)
 		if !*noBrowser {
-			_ = openBrowser(ctx, verifyURL)
+			_ = openBrowser(ctx, validVerifyURL)
 		}
 		interval := time.Duration(max(1, challenge.Interval)) * time.Second
 		deadline := time.Now().Add(time.Duration(challenge.ExpiresIn) * time.Second)
@@ -146,20 +173,18 @@ func cmdLogin(ctx context.Context, env *cliEnv, args []string) error {
 		return fmt.Errorf("verifying token: %w", err)
 	}
 
-	cfg, err := env.loadConfig()
-	if err != nil {
-		return err
-	}
 	ctxName := cmp.Or(*ctxFlag, env.contextFlag, contextNameFromURL(serverURL))
-	entry := cfg.Contexts[ctxName]
-	entry.URL = serverURL
-	entry.Token = issuedToken
-	if env.teamFlag != "" {
-		entry.Team = env.teamFlag
-	}
-	cfg.Contexts[ctxName] = entry
-	cfg.CurrentContext = ctxName
-	if err := env.saveConfig(cfg); err != nil {
+	if err := env.updateConfig(func(cfg *FileConfig) error {
+		entry := cfg.Contexts[ctxName]
+		entry.URL = serverURL
+		entry.Token = issuedToken
+		if env.teamFlag != "" {
+			entry.Team = env.teamFlag
+		}
+		cfg.Contexts[ctxName] = entry
+		cfg.CurrentContext = ctxName
+		return nil
+	}); err != nil {
 		return err
 	}
 	if env.quiet {
@@ -171,32 +196,30 @@ func cmdLogin(ctx context.Context, env *cliEnv, args []string) error {
 }
 
 func cmdLogout(env *cliEnv, args []string) error {
-	cfg, err := env.loadConfig()
-	if err != nil {
-		return err
-	}
 	target := env.contextFlag
 	if len(args) > 0 {
 		target = args[0]
 	}
-	if target == "" {
-		target = cfg.CurrentContext
-	}
-	if target == "" {
-		return errors.New("no active context")
-	}
-	delete(cfg.Contexts, target)
-	if cfg.CurrentContext == target {
-		cfg.CurrentContext = ""
-		for _, next := range sortedContextNames(cfg.Contexts) {
-			cfg.CurrentContext = next
-			break
+	if err := env.updateConfig(func(cfg *FileConfig) error {
+		if target == "" {
+			target = cfg.CurrentContext
 		}
-	}
-	if err := env.saveConfig(cfg); err != nil {
+		if target == "" {
+			return errors.New("no active context")
+		}
+		delete(cfg.Contexts, target)
+		if cfg.CurrentContext == target {
+			cfg.CurrentContext = ""
+			for _, next := range sortedContextNames(cfg.Contexts) {
+				cfg.CurrentContext = next
+				break
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(env.stdout, "Removed context %q\n", target)
+	_, err := fmt.Fprintf(env.stdout, "Removed context %q\n", target)
 	return err
 }
 
@@ -267,11 +290,13 @@ func cmdContext(env *cliEnv, args []string) error {
 		if len(args) == 0 {
 			return errors.New("usage: idkctl context use <name>")
 		}
-		if _, ok := cfg.Contexts[args[0]]; !ok {
-			return fmt.Errorf("context %q does not exist", args[0])
-		}
-		cfg.CurrentContext = args[0]
-		if err := env.saveConfig(cfg); err != nil {
+		if err := env.updateConfig(func(cfg *FileConfig) error {
+			if _, ok := cfg.Contexts[args[0]]; !ok {
+				return fmt.Errorf("context %q does not exist", args[0])
+			}
+			cfg.CurrentContext = args[0]
+			return nil
+		}); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(env.stdout, "Switched to context %q\n", args[0])

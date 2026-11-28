@@ -164,7 +164,10 @@ func TestSSHInvocationForwardsTokenViaEnvAndPortForwardStopsWithActiveConn(t *te
 	}
 	c := client.New("https://idekube.example.org", "idk_explicit_secret")
 	ws := client.Workspace{ID: "ws123", Name: "devbox"}
-	sshArgs, extraEnv := buildSSHInvocation("/usr/local/bin/idkctl", env, c, ws, "idekube", "", nil)
+	sshArgs, extraEnv, err := buildSSHInvocation("/usr/local/bin/idkctl", env, c, ws, "idekube", "", nil)
+	if err != nil {
+		t.Fatalf("buildSSHInvocation: %v", err)
+	}
 	joinedArgs := strings.Join(sshArgs, " ")
 	if strings.Contains(joinedArgs, "idk_explicit_secret") {
 		t.Fatalf("ProxyCommand leaked secret token in argv: %s", joinedArgs)

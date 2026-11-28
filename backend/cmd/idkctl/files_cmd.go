@@ -123,24 +123,8 @@ func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
 		if closeErr != nil {
 			return closeErr
 		}
-		if *overwrite {
-			if err := os.Rename(tmpName, outPath); err != nil {
-				return err
-			}
-		} else {
-			if err := os.Link(tmpName, outPath); err != nil {
-				if errors.Is(err, os.ErrExist) {
-					return fmt.Errorf("%s already exists (pass --overwrite to replace)", outPath)
-				}
-				if _, statErr := os.Stat(outPath); statErr == nil {
-					return fmt.Errorf("%s already exists (pass --overwrite to replace)", outPath)
-				}
-				if err := os.Rename(tmpName, outPath); err != nil {
-					return err
-				}
-			} else {
-				_ = os.Remove(tmpName)
-			}
+		if err := publishDownloadedFile(tmpName, outPath, *overwrite, os.Link); err != nil {
+			return err
 		}
 		tmpName = ""
 		_, err = fmt.Fprintf(env.stdout, "Downloaded %s:%s -> %s\n", ws.Name, srcRemote, outPath)
@@ -171,6 +155,41 @@ func cmdFilesCP(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	_, err = fmt.Fprintf(env.stdout, "Uploaded %s -> %s:%s\n", src, ws.Name, dstRemote)
 	return err
+}
+
+func publishDownloadedFile(tmpPath, outPath string, overwrite bool, linkFn func(string, string) error) error {
+	if overwrite {
+		return os.Rename(tmpPath, outPath)
+	}
+	if err := linkFn(tmpPath, outPath); err == nil {
+		_ = os.Remove(tmpPath)
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%s already exists (pass --overwrite to replace)", outPath)
+	}
+	// Filesystems without hard links (e.g. FAT/FUSE): fall back to atomic O_CREAT|O_EXCL.
+	dst, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists (pass --overwrite to replace)", outPath)
+		}
+		return err
+	}
+	src, err := os.Open(tmpPath)
+	if err != nil {
+		_ = dst.Close()
+		_ = os.Remove(outPath)
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	srcCloseErr := src.Close()
+	dstCloseErr := dst.Close()
+	if copyErr != nil || srcCloseErr != nil || dstCloseErr != nil {
+		_ = os.Remove(outPath)
+		return errors.Join(copyErr, srcCloseErr, dstCloseErr)
+	}
+	_ = os.Remove(tmpPath)
+	return nil
 }
 
 func cmdFilesMkdir(ctx context.Context, env *cliEnv, args []string) error {

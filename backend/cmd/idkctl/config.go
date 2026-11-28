@@ -154,20 +154,74 @@ func (e *cliEnv) loadConfig() (FileConfig, error) {
 	return cfg, nil
 }
 
-func (e *cliEnv) saveConfig(cfg FileConfig) error {
-	if err := os.MkdirAll(filepath.Dir(e.configPath), 0o700); err != nil {
-		return err
-	}
+func (e *cliEnv) writeConfigUnlocked(cfg FileConfig) error {
+	dir := filepath.Dir(e.configPath)
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := e.configPath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, e.configPath)
+	tmpPath := tmpFile.Name()
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, e.configPath); err != nil {
+		return err
+	}
+	tmpPath = ""
+	return nil
+}
+
+func (e *cliEnv) saveConfig(cfg FileConfig) error {
+	if err := os.MkdirAll(filepath.Dir(e.configPath), 0o700); err != nil {
+		return err
+	}
+	unlock, err := lockConfigFile(e.configPath + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return e.writeConfigUnlocked(cfg)
+}
+
+func (e *cliEnv) updateConfig(fn func(*FileConfig) error) error {
+	if err := os.MkdirAll(filepath.Dir(e.configPath), 0o700); err != nil {
+		return err
+	}
+	unlock, err := lockConfigFile(e.configPath + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, err := e.loadConfig()
+	if err != nil {
+		return err
+	}
+	if err := fn(&cfg); err != nil {
+		return err
+	}
+	return e.writeConfigUnlocked(cfg)
 }
 
 func (e *cliEnv) resolveEndpoint() (baseURL, token, team, ctxName string, err error) {

@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -30,6 +32,55 @@ const (
 	sshBeginMarker = "# --- BEGIN IDEKUBE ---"
 	sshEndMarker   = "# --- END IDEKUBE ---"
 )
+
+var (
+	validWorkspaceID = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
+	validSSHHostName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	validSSHUsername = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+	validContextName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+)
+
+func validateProxyURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid --url %q: contains whitespace or control characters", raw)
+		}
+		if strings.ContainsRune("$`\"'\\;|&()<>*?{}!#~%", r) {
+			return fmt.Errorf("invalid --url %q: contains unsafe characters", raw)
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil {
+		return fmt.Errorf("invalid --url %q: must be an http(s) URL without credentials", raw)
+	}
+	return nil
+}
+
+// shDoubleQuote quotes s for an OpenSSH ProxyCommand executed by /bin/sh -c,
+// escaping POSIX double-quote metacharacters and OpenSSH % token expansion.
+func shDoubleQuote(s string) (string, error) {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		if r == 0 || r == '\r' || r == '\n' {
+			return "", fmt.Errorf("value contains forbidden control character")
+		}
+		switch r {
+		case '\\', '"', '$', '`':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '%':
+			b.WriteString("%%")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String(), nil
+}
 
 func stripSSHPrefix(ref string) string {
 	if trimmed, ok := strings.CutPrefix(ref, "idekube."); ok && trimmed != "" {
@@ -124,7 +175,10 @@ func cmdSSH(ctx context.Context, env *cliEnv, args []string) error {
 	if err != nil {
 		return err
 	}
-	sshArgs, extraEnv := buildSSHInvocation(selfExe, env, c, ws, *user, *identity, remoteCmd)
+	sshArgs, extraEnv, err := buildSSHInvocation(selfExe, env, c, ws, *user, *identity, remoteCmd)
+	if err != nil {
+		return err
+	}
 
 	sshBin, err := exec.LookPath("ssh")
 	if err != nil {
@@ -166,26 +220,58 @@ func bridgeStdio(ctx context.Context, conn net.Conn, in io.Reader, out io.Writer
 	}
 }
 
-func proxyCommandPrefix(selfExe string, env *cliEnv, explicitConfig bool) string {
-	parts := []string{fmt.Sprintf("%q", selfExe)}
+func proxyCommandPrefix(selfExe string, env *cliEnv, explicitConfig bool) (string, error) {
+	qExe, err := shDoubleQuote(selfExe)
+	if err != nil {
+		return "", fmt.Errorf("executable path: %w", err)
+	}
+	parts := []string{qExe}
 	if explicitConfig && env.configPath != "" {
 		cfgPath := env.configPath
 		if abs, err := filepath.Abs(cfgPath); err == nil {
 			cfgPath = abs
 		}
-		parts = append(parts, "--config", fmt.Sprintf("%q", cfgPath))
+		qCfg, err := shDoubleQuote(cfgPath)
+		if err != nil {
+			return "", fmt.Errorf("--config path: %w", err)
+		}
+		parts = append(parts, "--config", qCfg)
 	}
 	if env.contextFlag != "" {
-		parts = append(parts, "--context", fmt.Sprintf("%q", env.contextFlag))
+		if !validContextName.MatchString(env.contextFlag) {
+			return "", fmt.Errorf("invalid --context %q", env.contextFlag)
+		}
+		qCtx, err := shDoubleQuote(env.contextFlag)
+		if err != nil {
+			return "", fmt.Errorf("--context: %w", err)
+		}
+		parts = append(parts, "--context", qCtx)
 	}
 	if env.urlFlag != "" {
-		parts = append(parts, "--url", fmt.Sprintf("%q", env.urlFlag))
+		if err := validateProxyURL(env.urlFlag); err != nil {
+			return "", err
+		}
+		qURL, err := shDoubleQuote(env.urlFlag)
+		if err != nil {
+			return "", fmt.Errorf("--url: %w", err)
+		}
+		parts = append(parts, "--url", qURL)
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), nil
 }
 
-func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client.Workspace, user, identity string, remoteCmd []string) (sshArgs []string, extraEnv []string) {
-	proxyCmd := fmt.Sprintf("%s ssh --stdio %s", proxyCommandPrefix(selfExe, env, true), ws.ID)
+func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client.Workspace, user, identity string, remoteCmd []string) (sshArgs []string, extraEnv []string, err error) {
+	if !validWorkspaceID.MatchString(ws.ID) {
+		return nil, nil, fmt.Errorf("server returned invalid workspace ID %q", ws.ID)
+	}
+	if !validSSHUsername.MatchString(user) {
+		return nil, nil, fmt.Errorf("invalid SSH username %q", user)
+	}
+	prefix, err := proxyCommandPrefix(selfExe, env, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	proxyCmd := fmt.Sprintf("%s ssh --stdio %s", prefix, ws.ID)
 	sshArgs = []string{
 		"-o", "ProxyCommand=" + proxyCmd,
 		"-o", "StrictHostKeyChecking=accept-new",
@@ -195,7 +281,11 @@ func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client
 	if identity != "" {
 		sshArgs = append(sshArgs, "-i", identity)
 	}
-	sshArgs = append(sshArgs, fmt.Sprintf("%s@idekube.%s", user, ws.Name))
+	hostLabel := ws.Name
+	if !validSSHHostName.MatchString(hostLabel) {
+		hostLabel = ws.ID
+	}
+	sshArgs = append(sshArgs, "--", fmt.Sprintf("%s@idekube.%s", user, hostLabel))
 	sshArgs = append(sshArgs, remoteCmd...)
 	// Pass effective credentials via environment rather than ProxyCommand argv
 	// so tokens are forwarded to the child without appearing in process listings.
@@ -203,7 +293,7 @@ func buildSSHInvocation(selfExe string, env *cliEnv, c *client.Client, ws client
 		"IDEKUBE_URL=" + c.BaseURL,
 		"IDEKUBE_TOKEN=" + c.Token,
 	}
-	return sshArgs, extraEnv
+	return sshArgs, extraEnv, nil
 }
 
 func cmdConfigSSH(ctx context.Context, env *cliEnv, args []string) error {
@@ -247,17 +337,27 @@ func cmdConfigSSH(ctx context.Context, env *cliEnv, args []string) error {
 	}
 	_ = defaultTeam
 
+	if !validSSHUsername.MatchString(*user) {
+		return fmt.Errorf("invalid SSH username %q", *user)
+	}
+
 	selfExe, err := os.Executable()
 	if err != nil {
 		selfExe = "idkctl"
 	}
-	baseProxy := proxyCommandPrefix(selfExe, env, env.configExplicit)
+	baseProxy, err := proxyCommandPrefix(selfExe, env, env.configExplicit)
+	if err != nil {
+		return err
+	}
 
 	var block strings.Builder
 	block.WriteString(sshBeginMarker + "\n")
 	seenNames := map[string]bool{}
 	for _, ws := range page.Items {
-		if seenNames[ws.Name] || strings.ContainsAny(ws.Name, " \t\n") {
+		if !validWorkspaceID.MatchString(ws.ID) {
+			return fmt.Errorf("server returned invalid workspace ID %q", ws.ID)
+		}
+		if seenNames[ws.Name] || !validSSHHostName.MatchString(ws.Name) {
 			continue
 		}
 		seenNames[ws.Name] = true
@@ -545,12 +645,15 @@ func servePortForwards(
 }
 
 type limitedBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	max       int
 	truncated bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	total := len(p)
 	remaining := l.max - l.buf.Len()
 	if remaining <= 0 {
@@ -563,6 +666,12 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	_, _ = l.buf.Write(p)
 	return total, nil
+}
+
+func (l *limitedBuffer) snapshot() (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String(), l.truncated
 }
 
 func execOverSSH(ctx context.Context, c *client.Client, wsID, sshUser, identityPath, command string, maxBytes int) (stdout, stderr string, exitCode int, truncated bool, err error) {
@@ -579,6 +688,10 @@ func execOverSSH(ctx context.Context, c *client.Client, wsID, sshUser, identityP
 			_ = agentCloser.Close()
 		}
 	}()
+	return runSSHSession(ctx, sshClient, command, maxBytes)
+}
+
+func runSSHSession(ctx context.Context, sshClient *ssh.Client, command string, maxBytes int) (stdout, stderr string, exitCode int, truncated bool, err error) {
 	session, err := sshClient.NewSession()
 	if err != nil {
 		return "", "", -1, false, err
@@ -590,25 +703,40 @@ func execOverSSH(ctx context.Context, c *client.Client, wsID, sshUser, identityP
 	session.Stdout = outBuf
 	session.Stderr = errBuf
 
-	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
-
 	var runErr error
+	done := make(chan struct{})
+	go func() {
+		runErr = session.Run(command)
+		close(done)
+	}()
+
 	select {
 	case <-ctx.Done():
 		_ = session.Signal(ssh.SIGTERM)
 		_ = session.Close()
-		return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, ctx.Err()
-	case runErr = <-done:
+		// Wait for session.Run (and its stdout/stderr copy goroutines) to exit
+		// before reading the output buffers; force-close the transport if stuck.
+		select {
+		case <-done:
+		case <-time.After(250 * time.Millisecond):
+			_ = sshClient.Close()
+			<-done
+		}
+		outStr, outTrunc := outBuf.snapshot()
+		errStr, errTrunc := errBuf.snapshot()
+		return outStr, errStr, -1, outTrunc || errTrunc, ctx.Err()
+	case <-done:
 	}
 
+	outStr, outTrunc := outBuf.snapshot()
+	errStr, errTrunc := errBuf.snapshot()
 	code := 0
 	if runErr != nil {
 		if exitErr, ok := errors.AsType[*ssh.ExitError](runErr); ok {
 			code = exitErr.ExitStatus()
 		} else {
-			return outBuf.buf.String(), errBuf.buf.String(), -1, outBuf.truncated || errBuf.truncated, runErr
+			return outStr, errStr, -1, outTrunc || errTrunc, runErr
 		}
 	}
-	return outBuf.buf.String(), errBuf.buf.String(), code, outBuf.truncated || errBuf.truncated, nil
+	return outStr, errStr, code, outTrunc || errTrunc, nil
 }
