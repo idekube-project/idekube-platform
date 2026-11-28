@@ -490,7 +490,10 @@ func (a *Agent) session(ctx context.Context) error {
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
 	a.attach(conn)
 	defer a.attach(nil)
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: a.Held()}}}); err != nil {
+	a.mu.Lock()
+	held, heldRestoreID := a.memory.Maintenance, a.memory.RestoreID
+	a.mu.Unlock()
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: held, RestoreId: heldRestoreID}}}); err != nil {
 		return err
 	}
 
@@ -961,34 +964,51 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 	if conn == nil {
 		return nil
 	}
-	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance}}})
+	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance, RestoreId: next.RestoreID}}})
 }
 
 // assess compares what the control plane says of its state with what the
-// agent saw before. An epoch lower than one it saw means the control
-// plane's database went back, e.g. was restored: the agent then holds its
-// cluster as it is until an administrator resumes the worker, as the rows
-// it would act on may be stale. Another installation or worker starts
-// afresh. While an administrator drains a worker from manual maintenance,
-// stop and archive commands are allowed while safety holds stay intact.
+// agent saw before. A rotated restore fence or an epoch lower than one it saw
+// means the control plane's database went back, e.g. was restored: the agent
+// then holds its cluster as it is until an administrator resumes the worker,
+// as the rows it would act on may be stale. Another installation or worker
+// starts afresh. While an administrator drains a worker from manual
+// maintenance, stop and archive commands are allowed while safety holds stay
+// intact.
 func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
 	var draining bool
 	err := a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
 		next := before
 		switch {
 		case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
-			next = worker.Memory{Installation: configure.Installation, Worker: configure.WorkerId, Epoch: configure.Epoch}
+			next = worker.Memory{
+				Installation: configure.Installation,
+				Worker:       configure.WorkerId,
+				Epoch:        configure.Epoch,
+				RestoreID:    configure.RestoreId,
+			}
+		case before.RestoreID != "" && configure.RestoreId != "" && configure.RestoreId != before.RestoreID:
+			if next.Maintenance == "" || next.Maintenance == worker.ManualMaintenance {
+				next.Maintenance = fmt.Sprintf("the control plane's database was restored (restore fence changed from %s to %s): "+
+					"holding the cluster as it is", before.RestoreID, configure.RestoreId)
+			}
 		case configure.Epoch < before.Epoch:
-			if next.Maintenance == "" {
+			if next.Maintenance == "" || next.Maintenance == worker.ManualMaintenance {
 				next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
 					"its database may have been restored", configure.Epoch, before.Epoch)
 			}
 		case configure.Draining && !configure.Maintenance && (before.Maintenance == "" || before.Maintenance == worker.ManualMaintenance):
 			next.Maintenance = ""
 			next.Epoch = configure.Epoch
+			if configure.RestoreId != "" {
+				next.RestoreID = configure.RestoreId
+			}
 		case before.Maintenance != "":
 		default:
 			next.Epoch = configure.Epoch
+			if configure.RestoreId != "" {
+				next.RestoreID = configure.RestoreId
+			}
 		}
 		if configure.Maintenance && next.Maintenance == "" {
 			next.Maintenance = worker.ManualMaintenance
@@ -1003,12 +1023,15 @@ func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error
 	return nil
 }
 
-// resume leaves maintenance, as an administrator asked, and takes epoch as
-// the control plane's state from now on.
-func (a *Agent) resume(ctx context.Context, epoch uint64) error {
+// resume leaves maintenance, as an administrator asked, and takes epoch and
+// restoreID as the control plane's state from now on.
+func (a *Agent) resume(ctx context.Context, epoch uint64, restoreID string) error {
 	return a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
 		next := before
 		next.Maintenance, next.Epoch = "", epoch
+		if restoreID != "" {
+			next.RestoreID = restoreID
+		}
 		return next
 	})
 }
@@ -1026,7 +1049,7 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 	case *workerv1.Frame_Configure:
 		return nil, a.apply(ctx, body.Configure)
 	case *workerv1.Frame_Resume:
-		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch)
+		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch, body.Resume.RestoreId)
 	case *workerv1.Frame_Revisions:
 		a.revisions.update(body.Revisions.Workspaces)
 		a.signal()

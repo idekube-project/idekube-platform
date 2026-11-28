@@ -187,6 +187,10 @@ message Configure {
   // Client certificate and CA bundle for authenticating to workspace sidecars
   // over mTLS (feature sidecar.mtls.v1).
   SidecarAgentTLS sidecar_tls = 10;
+  // Rotated on every database restore: an agent that sees a different
+  // restore_id for the same installation and worker holds its cluster as it
+  // is, even when epoch has not decreased.
+  string restore_id = 11;
 }
 
 // Client credentials and worker CA bundle the agent uses for mTLS to workspace
@@ -204,6 +208,8 @@ message SidecarAgentTLS {
 // until the worker is resumed; empty when it does not.
 message Maintenance {
   string reason = 1;
+  // The restore_id the agent remembers while holding the cluster.
+  string restore_id = 2;
 }
 
 // What an agent logged, for the control plane to show its administrators.
@@ -235,9 +241,11 @@ message Health {
   bool leaving = 4;
 }
 
-// The agent leaves maintenance and takes the epoch as the one it saw last.
+// The agent leaves maintenance and takes the epoch and restore_id as the ones
+// it saw last.
 message Resume {
   uint64 epoch = 1;
+  string restore_id = 2;
 }
 
 message Command {

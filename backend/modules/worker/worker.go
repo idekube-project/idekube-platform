@@ -760,6 +760,24 @@ func (w *Workers) trimLogs(ctx context.Context, _ *jobs.Job) error {
 	return nil
 }
 
+const restoreFenceReason = "the database was restored from a backup; verify cluster state before resuming"
+
+// RotateRestoreFence rotates the installation's persistent restore fence and
+// places workers into maintenance so every agent that observed pre-restore
+// state (including pre-upgrade agents without restore_id support) holds its
+// cluster as it is until an administrator explicitly resumes it.
+func RotateRestoreFence(ctx context.Context, q db.DBTX) (uuid.UUID, error) {
+	st := store.New(q)
+	id, err := st.RotateRestoreFence(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := st.FenceWorkersForRestore(ctx, restoreFenceReason); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
 func (w *Workers) advanceEpoch(ctx context.Context, _ *jobs.Job) error {
 	_, err := store.New(w.d.Pool).AdvanceEpoch(ctx)
 	if err == nil {

@@ -565,17 +565,18 @@ func (w *Workers) routes(a *api.API) {
 			}
 			// The epoch moves past what any agent saw of the state the
 			// database had before, which the agents take from now on.
-			epoch, err := q.AdvanceEpochPastAgent(ctx)
+			advanced, err := q.AdvanceEpochPastAgent(ctx)
 			if err != nil {
 				return nil, err
 			}
-			if _, err := q.Resume(ctx, store.ResumeParams{ID: row.ID, State: targetState}); err != nil {
+			restoreID := advanced.RestoreID
+			if _, err := q.Resume(ctx, store.ResumeParams{ID: row.ID, State: targetState, RestoreID: &restoreID}); err != nil {
 				return nil, err
 			}
 			r.Tx.OnCommit(func(context.Context) { w.invalidateState() })
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.resume", row.ID.String(),
-				audit.Detail{"name": row.Name, "state": targetState, "reason": row.MaintenanceReason, "epoch": epoch}); err != nil {
+				audit.Detail{"name": row.Name, "state": targetState, "reason": row.MaintenanceReason, "epoch": advanced.Epoch}); err != nil {
 				return nil, err
 			}
 			resumed, err := w.find(ctx, r.Tx, row.ID)

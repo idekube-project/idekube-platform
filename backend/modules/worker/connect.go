@@ -77,6 +77,7 @@ type session struct {
 	agentHolds, workerHeld bool
 	agentMaint             string
 	agentEpoch             int64
+	agentRestoreID         string
 	removed                atomic.Bool
 	detach                 func()
 	// What the agent was last told, by the module that tells it.
@@ -279,36 +280,53 @@ func (s *session) beat(ctx context.Context) error {
 }
 
 // resume tells the agent that an administrator resumed the worker since the
-// link was accepted, once: it leaves maintenance at the epoch of now. It also
-// recovers an agent that reconnected still holding maintenance from before the
-// last resume once the database epoch has advanced past what the agent saw.
+// link was accepted, once: it leaves maintenance at the epoch and restore
+// fence of now. It also recovers an agent that reconnected still holding
+// maintenance from before the last resume once the database epoch and restore
+// fence match what the administrator resumed.
 func (s *session) resume(ctx context.Context, row store.Worker) error {
 	s.mu.Lock()
 	resumedNew := row.ResumedAt != nil && row.ResumedAt.After(s.resumed)
 	due := resumedNew && row.ResumedAt.After(s.since)
-	agentHolds, agentEpoch, agentMaint := s.agentHolds, s.agentEpoch, s.agentMaint
+	agentHolds, agentEpoch, agentMaint, agentRestoreID := s.agentHolds, s.agentEpoch, s.agentMaint, s.agentRestoreID
 	s.mu.Unlock()
-	reconnectRecover := resumedNew && !due && row.State != "maintenance" && agentHolds &&
-		(agentEpoch > 0 || agentMaint == worker.ManualMaintenance)
-	if !due && !reconnectRecover {
+	maybeRecover := resumedNew && !due && row.State != "maintenance" && agentHolds
+	if !due && !maybeRecover {
 		return nil
 	}
 	state, err := s.workers.freshState(ctx)
 	if err != nil {
 		return err
 	}
-	if reconnectRecover && agentEpoch > 0 && state.Epoch <= agentEpoch {
+	if !due && !canReconnectRecover(row, state, agentEpoch, agentMaint, agentRestoreID) {
 		return nil
 	}
 	call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
 	defer cancel()
-	if _, err := s.conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Resume{Resume: &workerv1.Resume{Epoch: uint64(state.Epoch)}}}); err != nil {
+	if _, err := s.conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Resume{Resume: &workerv1.Resume{
+		Epoch:     uint64(state.Epoch),
+		RestoreId: state.RestoreID.String(),
+	}}}); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.resumed = *row.ResumedAt
 	s.mu.Unlock()
 	return nil
+}
+
+func canReconnectRecover(row store.Worker, state store.StateRow, agentEpoch int64, agentMaint, agentRestoreID string) bool {
+	if row.State == "maintenance" {
+		return false
+	}
+	restoreMismatch := agentRestoreID != "" && agentRestoreID != state.RestoreID.String()
+	if restoreMismatch && (row.ResumedRestoreID == nil || *row.ResumedRestoreID != state.RestoreID) {
+		return false
+	}
+	if agentEpoch > 0 && state.Epoch <= agentEpoch {
+		return false
+	}
+	return restoreMismatch || agentEpoch > 0 || agentMaint == worker.ManualMaintenance
 }
 
 // configure is what the agent is told of its worker and the installation:
@@ -331,8 +349,8 @@ func (s *session) configure(ctx context.Context, row store.Worker, fresh, mtls b
 	}
 	out := &workerv1.Configure{
 		Worker: row.Name, Config: raw, ExternalUrl: platform.ExternalURL(s.workers.d.Settings), WorkerId: row.ID.String(),
-		Installation: state.InstallationID.String(), Epoch: uint64(state.Epoch), Maintenance: row.State == "maintenance",
-		Version: config.Version, Draining: row.State == "draining",
+		Installation: state.InstallationID.String(), Epoch: uint64(state.Epoch), RestoreId: state.RestoreID.String(),
+		Maintenance: row.State == "maintenance", Version: config.Version, Draining: row.State == "draining",
 	}
 	if mtls {
 		sidecarTLS, err := s.ensureAgentTLS(ctx, row, instance)
@@ -422,7 +440,7 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 		}
 		return nil, nil
 	case *workerv1.Frame_Maintenance:
-		return nil, s.maintained(ctx, body.Maintenance.Reason)
+		return nil, s.maintained(ctx, body.Maintenance)
 	case *workerv1.Frame_Health:
 		var synced *time.Time
 		if body.Health.SyncedAt > 0 {
@@ -630,7 +648,9 @@ func parseAgentEpoch(reason string) (int64, bool) {
 
 // maintained records whether the agent holds its cluster as it is: while it
 // does, the worker's rows are not claimed here.
-func (s *session) maintained(ctx context.Context, reason string) error {
+func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error {
+	reason := m.GetReason()
+	restoreID := m.GetRestoreId()
 	if reason != "" {
 		s.log.Warn("the agent holds its cluster as it is", "instance", s.instance, "reason", reason)
 	}
@@ -638,6 +658,11 @@ func (s *session) maintained(ctx context.Context, reason string) error {
 	s.mu.Lock()
 	s.agentHolds = reason != ""
 	s.agentMaint = reason
+	if reason != "" {
+		s.agentRestoreID = restoreID
+	} else {
+		s.agentRestoreID = ""
+	}
 	if hasEpoch {
 		s.agentEpoch = epoch
 	} else if reason == "" {

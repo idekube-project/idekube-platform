@@ -144,7 +144,7 @@ func TestDrainingReleasesManualMaintenanceButPreservesSafetyHold(t *testing.T) {
 		t.Fatalf("post-drain did not return to manual maintenance: held=%q draining=%v", a.Held(), a.draining.Load())
 	}
 	// Safety hold (epoch rollback) must never be released by draining.
-	if err := a.resume(t.Context(), 12); err != nil {
+	if err := a.resume(t.Context(), 12, ""); err != nil {
 		t.Fatal(err)
 	}
 	told(5, false, false)
@@ -198,7 +198,7 @@ func TestAnEpochGoneBackHoldsTheClusterUntilAResume(t *testing.T) {
 	if a.Held() == "" || cluster.kept.Epoch != 12 {
 		t.Fatalf("held %q at epoch %d", a.Held(), cluster.kept.Epoch)
 	}
-	if err := a.resume(t.Context(), 8); err != nil || a.Held() != "" || cluster.kept.Epoch != 8 {
+	if err := a.resume(t.Context(), 8, ""); err != nil || a.Held() != "" || cluster.kept.Epoch != 8 {
 		t.Fatalf("held %q at epoch %d after a resume, %v", a.Held(), cluster.kept.Epoch, err)
 	}
 	told("i1", "w1", 9, true)
@@ -208,6 +208,65 @@ func TestAnEpochGoneBackHoldsTheClusterUntilAResume(t *testing.T) {
 	told("i2", "w2", 1, false)
 	if a.Held() != "" || cluster.kept.Installation != "i2" {
 		t.Fatalf("another installation was not started afresh: %+v", cluster.kept)
+	}
+}
+
+func TestRestoreFenceHoldsWithinSameEpochAndAcrossRepeatedRestores(t *testing.T) {
+	cluster := &remembering{}
+	a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+	told := func(epoch uint64, restoreID string, maintenance, draining bool) {
+		t.Helper()
+		if err := a.assess(t.Context(), &workerv1.Configure{
+			Installation: "i1", WorkerId: "w1", Epoch: epoch, RestoreId: restoreID,
+			Maintenance: maintenance, Draining: draining,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Pre-upgrade agent memory with empty RestoreID adopts the first fence cleanly.
+	cluster.kept = worker.Memory{Installation: "i1", Worker: "w1", Epoch: 10}
+	told(10, "r0", false, false)
+	if a.Held() != "" || cluster.kept.RestoreID != "r0" {
+		t.Fatalf("pre-upgrade adopt: held=%q kept=%+v", a.Held(), cluster.kept)
+	}
+
+	// Database restored within the SAME epoch window (epoch == 10): fence rotated r0 -> r1.
+	told(10, "r1", false, false)
+	if a.Held() == "" || a.Held() == worker.ManualMaintenance {
+		t.Fatalf("same-epoch restore fence did not trigger safety hold: held=%q", a.Held())
+	}
+	if cluster.kept.RestoreID != "r0" {
+		t.Fatalf("restore hold overwrote remembered restore_id: %+v", cluster.kept)
+	}
+
+	// Epoch advancing or attempting to drain must never clear the restore fence hold.
+	told(15, "r1", false, true)
+	if a.Held() == "" || a.draining.Load() {
+		t.Fatalf("epoch advance / drain bypassed restore fence hold: held=%q draining=%v", a.Held(), a.draining.Load())
+	}
+
+	// Admin resumes worker: agent adopts r1 and leaves maintenance.
+	if err := a.resume(t.Context(), 16, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Held() != "" || cluster.kept.RestoreID != "r1" || cluster.kept.Epoch != 16 {
+		t.Fatalf("after resume: held=%q kept=%+v", a.Held(), cluster.kept)
+	}
+
+	// Even if worker was in manual maintenance when restored again (r1 -> r2),
+	// hold upgrades to a safety hold that drain cannot bypass.
+	told(16, "r1", true, false)
+	if a.Held() != worker.ManualMaintenance {
+		t.Fatalf("expected manual maintenance, got %q", a.Held())
+	}
+	told(16, "r2", true, false)
+	if a.Held() == "" || a.Held() == worker.ManualMaintenance {
+		t.Fatalf("restore during manual maintenance did not upgrade to safety hold: %q", a.Held())
+	}
+	told(17, "r2", false, true)
+	if a.Held() == "" || a.draining.Load() {
+		t.Fatalf("drain bypassed upgraded restore fence hold: held=%q draining=%v", a.Held(), a.draining.Load())
 	}
 }
 

@@ -525,3 +525,66 @@ func TestSettingsReloadNudgesSessionsWithoutFlushingPKI(t *testing.T) {
 			w.stateAt.IsZero(), len(w.caCache), len(w.sidecarCache))
 	}
 }
+
+func TestCanReconnectRecoverRespectsRestoreFence(t *testing.T) {
+	r0, r1 := uuid.New(), uuid.New()
+	state := store.StateRow{Epoch: 100, RestoreID: r1}
+
+	cases := []struct {
+		name           string
+		row            store.Worker
+		agentEpoch     int64
+		agentMaint     string
+		agentRestoreID string
+		want           bool
+	}{
+		{
+			name:           "worker in maintenance never auto-recovers",
+			row:            store.Worker{State: "maintenance", ResumedRestoreID: &r1},
+			agentRestoreID: r0.String(),
+			want:           false,
+		},
+		{
+			name:           "pre-restore resume cannot auto-recover restore fence mismatch",
+			row:            store.Worker{State: "active", ResumedRestoreID: &r0},
+			agentMaint:     "the control plane's database was restored",
+			agentRestoreID: r0.String(),
+			want:           false,
+		},
+		{
+			name:           "nil resumed_restore_id cannot auto-recover restore fence mismatch",
+			row:            store.Worker{State: "active"},
+			agentMaint:     "the control plane's database was restored",
+			agentRestoreID: r0.String(),
+			want:           false,
+		},
+		{
+			name:           "post-restore resume recovers reconnecting agent holding old restore_id",
+			row:            store.Worker{State: "active", ResumedRestoreID: &r1},
+			agentMaint:     "the control plane's database was restored",
+			agentRestoreID: r0.String(),
+			want:           true,
+		},
+		{
+			name:           "epoch rollback still waits for epoch to advance past agent",
+			row:            store.Worker{State: "active", ResumedRestoreID: &r1},
+			agentEpoch:     100,
+			agentRestoreID: r0.String(),
+			want:           false,
+		},
+		{
+			name:           "manual maintenance recovers once worker resumed",
+			row:            store.Worker{State: "active", ResumedRestoreID: &r1},
+			agentMaint:     worker.ManualMaintenance,
+			agentRestoreID: r1.String(),
+			want:           true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := canReconnectRecover(tc.row, state, tc.agentEpoch, tc.agentMaint, tc.agentRestoreID); got != tc.want {
+				t.Fatalf("canReconnectRecover = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

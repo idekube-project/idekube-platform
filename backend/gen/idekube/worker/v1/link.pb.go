@@ -1024,7 +1024,11 @@ type Configure struct {
 	Draining bool `protobuf:"varint,9,opt,name=draining,proto3" json:"draining,omitempty"`
 	// Client certificate and CA bundle for authenticating to workspace sidecars
 	// over mTLS (feature sidecar.mtls.v1).
-	SidecarTls    *SidecarAgentTLS `protobuf:"bytes,10,opt,name=sidecar_tls,json=sidecarTls,proto3" json:"sidecar_tls,omitempty"`
+	SidecarTls *SidecarAgentTLS `protobuf:"bytes,10,opt,name=sidecar_tls,json=sidecarTls,proto3" json:"sidecar_tls,omitempty"`
+	// Rotated on every database restore: an agent that sees a different
+	// restore_id for the same installation and worker holds its cluster as it
+	// is, even when epoch has not decreased.
+	RestoreId     string `protobuf:"bytes,11,opt,name=restore_id,json=restoreId,proto3" json:"restore_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1129,6 +1133,13 @@ func (x *Configure) GetSidecarTls() *SidecarAgentTLS {
 	return nil
 }
 
+func (x *Configure) GetRestoreId() string {
+	if x != nil {
+		return x.RestoreId
+	}
+	return ""
+}
+
 // Client credentials and worker CA bundle the agent uses for mTLS to workspace
 // sidecars on SidecarAgentPort.
 type SidecarAgentTLS struct {
@@ -1197,8 +1208,10 @@ func (x *SidecarAgentTLS) GetKey() string {
 // Why the agent holds its cluster as it is, applying and removing nothing
 // until the worker is resumed; empty when it does not.
 type Maintenance struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Reason string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// The restore_id the agent remembers while holding the cluster.
+	RestoreId     string `protobuf:"bytes,2,opt,name=restore_id,json=restoreId,proto3" json:"restore_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1236,6 +1249,13 @@ func (*Maintenance) Descriptor() ([]byte, []int) {
 func (x *Maintenance) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *Maintenance) GetRestoreId() string {
+	if x != nil {
+		return x.RestoreId
 	}
 	return ""
 }
@@ -1438,10 +1458,12 @@ func (x *Health) GetLeaving() bool {
 	return false
 }
 
-// The agent leaves maintenance and takes the epoch as the one it saw last.
+// The agent leaves maintenance and takes the epoch and restore_id as the ones
+// it saw last.
 type Resume struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Epoch         uint64                 `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	RestoreId     string                 `protobuf:"bytes,2,opt,name=restore_id,json=restoreId,proto3" json:"restore_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1481,6 +1503,13 @@ func (x *Resume) GetEpoch() uint64 {
 		return x.Epoch
 	}
 	return 0
+}
+
+func (x *Resume) GetRestoreId() string {
+	if x != nil {
+		return x.RestoreId
+	}
+	return ""
 }
 
 type Command struct {
@@ -2361,7 +2390,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generationB\x06\n" +
-	"\x04spec\"\xd2\x02\n" +
+	"\x04spec\"\xf1\x02\n" +
 	"\tConfigure\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06config\x18\x02 \x01(\fR\x06config\x12!\n" +
@@ -2374,13 +2403,17 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bdraining\x18\t \x01(\bR\bdraining\x12C\n" +
 	"\vsidecar_tls\x18\n" +
 	" \x01(\v2\".idekube.worker.v1.SidecarAgentTLSR\n" +
-	"sidecarTls\"P\n" +
+	"sidecarTls\x12\x1d\n" +
+	"\n" +
+	"restore_id\x18\v \x01(\tR\trestoreId\"P\n" +
 	"\x0fSidecarAgentTLS\x12\x17\n" +
 	"\aca_cert\x18\x01 \x01(\tR\x06caCert\x12\x12\n" +
 	"\x04cert\x18\x02 \x01(\tR\x04cert\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\tR\x03key\"%\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\"D\n" +
 	"\vMaintenance\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"R\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x1d\n" +
+	"\n" +
+	"restore_id\x18\x02 \x01(\tR\trestoreId\"R\n" +
 	"\x04Logs\x120\n" +
 	"\x05lines\x18\x01 \x03(\v2\x1a.idekube.worker.v1.LogLineR\x05lines\x12\x18\n" +
 	"\adropped\x18\x02 \x01(\rR\adropped\"i\n" +
@@ -2395,9 +2428,11 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\aunready\x18\x01 \x01(\tR\aunready\x12\x1b\n" +
 	"\tsynced_at\x18\x02 \x01(\x03R\bsyncedAt\x12\x18\n" +
 	"\aleading\x18\x03 \x01(\bR\aleading\x12\x18\n" +
-	"\aleaving\x18\x04 \x01(\bR\aleaving\"\x1e\n" +
+	"\aleaving\x18\x04 \x01(\bR\aleaving\"=\n" +
 	"\x06Resume\x12\x14\n" +
-	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\"\xbe\x01\n" +
+	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1d\n" +
+	"\n" +
+	"restore_id\x18\x02 \x01(\tR\trestoreId\"\xbe\x01\n" +
 	"\aCommand\x120\n" +
 	"\x05apply\x18\x05 \x01(\v2\x18.idekube.worker.v1.ApplyH\x00R\x05apply\x123\n" +
 	"\x06delete\x18\x06 \x01(\v2\x19.idekube.worker.v1.ObjectH\x00R\x06deleteB\x06\n" +

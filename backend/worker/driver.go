@@ -318,7 +318,10 @@ type Memory struct {
 	Installation string `json:"installation"`
 	Worker       string `json:"worker"`
 	Epoch        uint64 `json:"epoch"`
-	Maintenance  string `json:"maintenance,omitempty"`
+	// Durable fence rotated on every database restore so an agent detects a
+	// rollback even within the same periodic epoch window.
+	RestoreID   string `json:"restore_id,omitempty"`
+	Maintenance string `json:"maintenance,omitempty"`
 	// An image the agents failed to roll out to, which they do not try again.
 	FailedImage string `json:"failed_image,omitempty"`
 	// What they ran before the rollout under way, to roll back to.

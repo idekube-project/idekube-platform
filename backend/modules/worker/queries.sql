@@ -133,7 +133,7 @@ WHERE a.worker_id = @worker_id
 ORDER BY a.instance;
 
 -- name: State :one
-SELECT installation_id, epoch, max_agent_epoch FROM worker_state;
+SELECT installation_id, epoch, max_agent_epoch, restore_id FROM worker_state;
 
 -- name: AdvanceEpoch :one
 UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
@@ -142,7 +142,16 @@ UPDATE worker_state SET epoch = epoch + 1 RETURNING epoch;
 UPDATE worker_state SET max_agent_epoch = GREATEST(max_agent_epoch, @epoch::bigint);
 
 -- name: AdvanceEpochPastAgent :one
-UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch;
+UPDATE worker_state SET epoch = GREATEST(epoch, max_agent_epoch) + 1 RETURNING epoch, restore_id;
+
+-- name: RotateRestoreFence :one
+UPDATE worker_state SET restore_id = gen_random_uuid() RETURNING restore_id;
+
+-- name: FenceWorkersForRestore :exec
+UPDATE workers
+SET state = 'maintenance',
+    maintenance_reason = CASE WHEN maintenance_reason = '' THEN @reason ELSE maintenance_reason END,
+    resumed_restore_id = NULL;
 
 -- name: ListWorkerCAKeys :many
 SELECT id, ca_key FROM workers WHERE ca_key IS NOT NULL;
@@ -155,7 +164,10 @@ UPDATE workers SET ca_key = @ca_key WHERE id = @id;
 UPDATE workers SET state = 'maintenance', maintenance_reason = @reason WHERE id = @id AND state <> 'maintenance';
 
 -- name: Resume :one
-UPDATE workers SET state = @state, maintenance_reason = '', drain_status = '{}', resumed_at = now() WHERE id = @id RETURNING *;
+UPDATE workers
+SET state = @state, maintenance_reason = '', drain_status = '{}', resumed_at = now(), resumed_restore_id = @restore_id
+WHERE id = @id
+RETURNING *;
 
 -- name: StartDrain :one
 UPDATE workers SET state = 'draining', drain_status = @drain_status
