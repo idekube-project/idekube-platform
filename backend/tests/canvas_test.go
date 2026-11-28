@@ -143,6 +143,7 @@ func (e *env) connectLMS(l *lms) string {
 	admin := e.admin()
 	e.PATCH("/v1/settings/platform", admin, map[string]any{"external_url": "https://idekube.example.org"})
 	expect(e.t, e.turn("canvas", true).status, http.StatusOK)
+	expect(e.t, e.PATCH("/v1/settings/canvas", admin, map[string]any{"allow_private_networks": true}).status, http.StatusOK)
 	added := e.POST("/v1/canvas/platforms", admin, map[string]any{
 		"title": "Canvas", "issuer": canvasIssuer, "client_id": "10000000000077", "base_url": l.URL,
 		"auth_url": l.URL + "/api/lti/authorize_redirect", "token_url": l.URL + "/login/oauth2/token",

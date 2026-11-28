@@ -2,6 +2,12 @@
   "name": "canvas",
   "schema": {
     "properties": {
+      "allow_private_networks": {
+        "description": "Allow connecting to self-hosted LMS installations on private or loopback network addresses.",
+        "title": "Allow Private Networks",
+        "type": "boolean",
+        "x-advanced": true
+      },
       "max_files_mb": {
         "description": "The course files of an activity may add up to this much.",
         "maximum": 10240,
@@ -14,11 +20,13 @@
     "title": "Settings",
     "type": "object",
     "x-order": [
-      "max_files_mb"
+      "max_files_mb",
+      "allow_private_networks"
     ]
   },
   "title": "Canvas",
   "value": {
+    "allow_private_networks": false,
     "max_files_mb": 200
   }
 }
