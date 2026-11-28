@@ -358,8 +358,8 @@ func (g *Git) keep(ctx context.Context, tx *db.Tx, account store.SaveAccountPara
 // browser that started it, the code is traded for a token, and the provider
 // says whose it is.
 func (g *Git) connected(ctx context.Context, nonce, code, browser string) (string, error) {
-	client := g.d.Bus.Client
-	raw, err := client.Do(ctx, client.B().Getdel().Key(g.stateKey(nonce)).Build()).ToString()
+	busClient := g.d.Bus.Client
+	raw, err := busClient.Do(ctx, busClient.B().Getdel().Key(g.stateKey(nonce)).Build()).ToString()
 	if err != nil || nonce == "" {
 		return "", apierr.BadRequest("connection_expired", "the connection expired; start again")
 	}

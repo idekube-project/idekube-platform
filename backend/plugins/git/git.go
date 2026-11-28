@@ -10,6 +10,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -35,7 +36,11 @@ const (
 	// A token is refreshed once it runs out within this long.
 	refreshAhead   = 15 * time.Minute
 	refreshBackoff = 30 * time.Minute
-	stateTTL       = 10 * time.Minute
+	// Short lease held while an external OAuth refresh HTTP call is in flight
+	// (strictly longer than the 15s HTTP client timeout).
+	refreshLease      = 30 * time.Second
+	maxResealAttempts = 5
+	stateTTL          = 10 * time.Minute
 )
 
 //go:embed migrations/*.sql
@@ -78,26 +83,57 @@ func (g *Git) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	}
 	count := 0
 	for _, row := range rows {
-		access, changedA, err := g.d.Signer.Reseal(row.AccessToken)
-		if err != nil {
-			return count, err
-		}
-		refresh := row.RefreshToken
-		changedR := false
-		if len(row.RefreshToken) > 0 {
-			if refresh, changedR, err = g.d.Signer.Reseal(row.RefreshToken); err != nil {
+		cur := row
+		updated := false
+		for range maxResealAttempts {
+			access, changedA, err := g.d.Signer.Reseal(cur.AccessToken)
+			if err != nil {
 				return count, err
 			}
+			refresh := cur.RefreshToken
+			changedR := false
+			if len(cur.RefreshToken) > 0 {
+				if refresh, changedR, err = g.d.Signer.Reseal(cur.RefreshToken); err != nil {
+					return count, err
+				}
+			}
+			if !changedA && !changedR {
+				updated = true
+				break
+			}
+			n, err := q.UpdateAccountSealed(ctx, store.UpdateAccountSealedParams{
+				ID:              cur.ID,
+				AccessToken:     access,
+				RefreshToken:    refresh,
+				OldAccessToken:  cur.AccessToken,
+				OldRefreshToken: cur.RefreshToken,
+			})
+			if err != nil {
+				return count, err
+			}
+			if n == 1 {
+				count++
+				updated = true
+				break
+			}
+			// Row changed concurrently; reload and re-reseal only if still stale.
+			reloaded, err := q.GetAccountForReseal(ctx, cur.ID)
+			if db.IsNotFound(err) {
+				updated = true
+				break
+			}
+			if err != nil {
+				return count, err
+			}
+			if !g.d.Signer.Stale(reloaded.AccessToken) && !g.d.Signer.Stale(reloaded.RefreshToken) {
+				updated = true
+				break
+			}
+			cur = store.ListAccountsForResealRow(reloaded)
 		}
-		if !changedA && !changedR {
-			continue
+		if !updated {
+			return count, fmt.Errorf("git account %s changed concurrently during reseal", cur.ID)
 		}
-		if err := q.UpdateAccountSealed(ctx, store.UpdateAccountSealedParams{
-			ID: row.ID, AccessToken: access, RefreshToken: refresh,
-		}); err != nil {
-			return count, err
-		}
-		count++
 	}
 	return count, nil
 }
@@ -243,60 +279,84 @@ func isPermanentRefreshError(err error) bool {
 	return false
 }
 
-// refreshAccount renews a single account's OAuth token inside a locked
-// transaction so a single-use refresh token is never spent concurrently.
+// refreshAccount renews a single account's OAuth token using a short DB lease
+// so single-use refresh tokens are never spent concurrently, while keeping the
+// external HTTP call strictly outside any database transaction or row lock.
 func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Duration) (store.GitAccount, bool, error) {
 	var updated store.GitAccount
+	a, err := store.New(g.d.Pool).ClaimAccountForRefresh(ctx, store.ClaimAccountForRefreshParams{
+		ID:      id,
+		WithinS: within.Seconds(),
+		LeaseS:  refreshLease.Seconds(),
+	})
+	if db.IsNotFound(err) {
+		return updated, false, nil
+	}
+	if err != nil {
+		return updated, false, err
+	}
+	p, ok := g.provider(a.Provider)
+	if !ok || a.RefreshToken == nil {
+		return updated, false, nil
+	}
+	refresh, err := g.d.Signer.Open(a.RefreshToken)
+	if err != nil {
+		return updated, false, err
+	}
+
+	// Without an access token, the source spends the refresh token strictly
+	// outside any DB transaction or connection.
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	token, refreshErr := oauthForScope(p, g.callback(), a.Scope).TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+
 	var did bool
-	var refreshErr error
-	err := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
+	txErr := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
-		a, err := q.LockAccount(ctx, store.LockAccountParams{ID: id, WithinS: within.Seconds()})
-		if db.IsNotFound(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		p, ok := g.provider(a.Provider)
-		if !ok || a.RefreshToken == nil {
-			return nil
-		}
-		refresh, err := g.d.Signer.Open(a.RefreshToken)
-		if err != nil {
-			return err
-		}
-		// Without an access token, the source spends the refresh token.
-		httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
-		token, err := oauthForScope(p, g.callback(), a.Scope).TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
-		if err != nil {
-			refreshErr = err
+		if refreshErr != nil {
 			// Commit the terminal clear or transient backoff so a failing
 			// account cannot block healthy accounts in subsequent batches.
-			if isPermanentRefreshError(err) {
-				return q.ClearRefreshToken(ctx, a.ID)
+			if isPermanentRefreshError(refreshErr) {
+				return q.ClearRefreshToken(ctx, store.ClearRefreshTokenParams{
+					ID:              a.ID,
+					OldRefreshToken: a.RefreshToken,
+				})
 			}
-			return q.DeferRefresh(ctx, store.DeferRefreshParams{ID: a.ID, DelayS: refreshBackoff.Seconds()})
+			return q.DeferRefresh(ctx, store.DeferRefreshParams{
+				ID:              a.ID,
+				DelayS:          refreshBackoff.Seconds(),
+				OldRefreshToken: a.RefreshToken,
+			})
 		}
 		access, renewal, expires := g.sealed(token)
-		if err := q.Refreshed(ctx, store.RefreshedParams{
-			ID: a.ID, AccessToken: access, RefreshToken: renewal, ExpiresAt: expires,
-		}); err != nil {
+		n, err := q.RefreshedIfTokensMatch(ctx, store.RefreshedIfTokensMatchParams{
+			ID:              a.ID,
+			AccessToken:     access,
+			RefreshToken:    renewal,
+			ExpiresAt:       expires,
+			OldAccessToken:  a.AccessToken,
+			OldRefreshToken: a.RefreshToken,
+		})
+		if err != nil {
 			return err
+		}
+		if n == 0 {
+			// Account was deleted or concurrently reconnected during HTTP.
+			return nil
 		}
 		a.AccessToken = access
 		if renewal != nil {
 			a.RefreshToken = renewal
 		}
 		a.ExpiresAt = expires
+		a.RefreshRetryAt = nil
 		updated, did = a, true
 		if g.workspaces != nil {
 			return g.workspaces.Revise(ctx, tx, a.UserID)
 		}
 		return nil
 	})
-	if err != nil {
-		return updated, did, err
+	if txErr != nil {
+		return updated, did, txErr
 	}
 	return updated, did, refreshErr
 }

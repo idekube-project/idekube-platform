@@ -1,14 +1,20 @@
 package git
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -150,5 +156,326 @@ func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 	}
 	if plain, err := signer2Only.Open(reloaded2.RefreshToken); err != nil || string(plain) != "flaky-refresh" {
 		t.Fatalf("resealed refresh token = (%q, %v)", string(plain), err)
+	}
+}
+
+func testMultiConnPool(t *testing.T, maxConns int) *pgxpool.Pool {
+	t.Helper()
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	adminPool, err := pgxpool.New(t.Context(), baseURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	if err := adminPool.Ping(t.Context()); err != nil {
+		adminPool.Close()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	schema := "test_git_cas_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := adminPool.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
+		adminPool.Close()
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		adminPool.Close()
+	})
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse db url: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	q.Set("pool_max_conns", fmt.Sprintf("%d", maxConns))
+	u.RawQuery = q.Encode()
+
+	pool, err := db.Open(t.Context(), u.String())
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	var migSQL strings.Builder
+	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql", "migrations/00004_refresh_retry.sql"} {
+		migration, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		up, _, _ := strings.Cut(string(migration), "-- +goose Down")
+		up = strings.TrimPrefix(up, "-- +goose Up")
+		migSQL.WriteString(up)
+		migSQL.WriteByte('\n')
+	}
+	if _, err := pool.Exec(t.Context(), `
+		CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS trigger AS $$
+		BEGIN NEW.updated_at = now(); RETURN NEW; END;
+		$$ LANGUAGE plpgsql;
+		CREATE TABLE settings (
+			name varchar(64) PRIMARY KEY,
+			value jsonb NOT NULL DEFAULT '{}',
+			updated_at timestamptz NOT NULL DEFAULT now()
+		);
+		CREATE TABLE users (
+			id uuid PRIMARY KEY,
+			username varchar(64) NOT NULL DEFAULT '',
+			display_name varchar(128) NOT NULL DEFAULT '',
+			email varchar(254)
+		);
+		CREATE TABLE workspaces (id varchar(16) PRIMARY KEY);
+	`+migSQL.String()); err != nil {
+		t.Fatalf("apply schema: %v", err)
+	}
+	return pool
+}
+
+func TestResealCASProtectsConcurrentRotationRevocationAndDeletion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool := testMultiConnPool(t, 4)
+	signerOld := security.NewSigner("old-key")
+	signerNew := security.NewSigner("new-key", "old-key")
+	signerNewOnly := security.NewSigner("new-key")
+
+	u1, u2, u3 := uuid.New(), uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{u1, u2, u3} {
+		if _, err := pool.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// acct1: concurrently rotated to fresh tokens under new-key during reseal.
+	acct1, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID: u1, Host: "https://gh.example.test", Provider: "gh", Login: "u1", Username: "u1",
+		AccessToken: signerOld.Seal([]byte("old-acc-1")), RefreshToken: signerOld.Seal([]byte("old-ref-1")), Scope: ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// acct2: refresh_token concurrently cleared (NULL) while access_token stays stale under old-key.
+	acct2, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID: u2, Host: "https://gh.example.test", Provider: "gh", Login: "u2", Username: "u2",
+		AccessToken: signerOld.Seal([]byte("old-acc-2")), RefreshToken: signerOld.Seal([]byte("revoked-ref-2")), Scope: ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// acct3: concurrently deleted during reseal.
+	acct3, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID: u3, Host: "https://gh.example.test", Provider: "gh", Login: "u3", Username: "u3",
+		AccessToken: signerOld.Seal([]byte("old-acc-3")), RefreshToken: signerOld.Seal([]byte("old-ref-3")), Scope: ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := &Git{d: &module.Deps{Pool: pool, Signer: signerNew}}
+
+	// Hold FOR UPDATE locks on all three rows in txBlocker so g.reseal's
+	// ListAccountsForReseal reads the old ciphertexts and then blocks on
+	// UpdateAccountSealed until txBlocker mutates & commits!
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	blockerDone := make(chan error, 1)
+	go func() {
+		blockerDone <- db.In(t.Context(), pool, func(tx *db.Tx) error {
+			if _, err := tx.Exec(t.Context(), "SELECT id FROM git_accounts ORDER BY id FOR UPDATE"); err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			// 1. Rotate acct1 under new key.
+			if err := store.New(tx).Refreshed(t.Context(), store.RefreshedParams{
+				ID:           acct1.ID,
+				AccessToken:  signerNew.Seal([]byte("fresh-acc-1")),
+				RefreshToken: signerNew.Seal([]byte("fresh-ref-1")),
+			}); err != nil {
+				return err
+			}
+			// 2. Clear refresh_token on acct2 (invalid_grant) while access_token stays old-key sealed.
+			if err := store.New(tx).ClearRefreshToken(t.Context(), store.ClearRefreshTokenParams{
+				ID: acct2.ID, OldRefreshToken: acct2.RefreshToken,
+			}); err != nil {
+				return err
+			}
+			// 3. Delete acct3.
+			_, err := store.New(tx).DeleteAccount(t.Context(), store.DeleteAccountParams{ID: acct3.ID, UserID: u3})
+			return err
+		})
+	}()
+	<-locked
+
+	resealErr := make(chan error, 1)
+	var resealed int
+	go func() {
+		resealErr <- db.In(t.Context(), pool, func(tx *db.Tx) error {
+			var err error
+			resealed, err = g.reseal(t.Context(), tx)
+			return err
+		})
+	}()
+
+	// Wait briefly so g.reseal completes ListAccountsForReseal and blocks on the first UPDATE.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	if err := <-blockerDone; err != nil {
+		t.Fatalf("blocker tx: %v", err)
+	}
+	if err := <-resealErr; err != nil {
+		t.Fatalf("reseal tx: %v", err)
+	}
+
+	// Only acct2 needed resealing after concurrent changes (acct1 was already
+	// fresh under new-key, acct3 was deleted).
+	if resealed != 1 {
+		t.Fatalf("resealed = %d, want 1", resealed)
+	}
+
+	// acct1 must retain the newly rotated tokens (not clobbered by old-acc-1).
+	got1, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct1.ID, UserID: u1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := signerNewOnly.Open(got1.AccessToken); err != nil || string(p) != "fresh-acc-1" {
+		t.Fatalf("acct1 access_token = (%q, %v), want fresh-acc-1", p, err)
+	}
+	if p, err := signerNewOnly.Open(got1.RefreshToken); err != nil || string(p) != "fresh-ref-1" {
+		t.Fatalf("acct1 refresh_token = (%q, %v), want fresh-ref-1", p, err)
+	}
+
+	// acct2 must have access_token resealed under new-key AND refresh_token kept NULL!
+	got2, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct2.ID, UserID: u2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := signerNewOnly.Open(got2.AccessToken); err != nil || string(p) != "old-acc-2" {
+		t.Fatalf("acct2 access_token = (%q, %v), want old-acc-2 resealed under new-key", p, err)
+	}
+	if got2.RefreshToken != nil {
+		t.Fatal("acct2 revoked refresh_token was resurrected by Reseal!")
+	}
+
+	// acct3 must remain deleted.
+	if _, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct3.ID, UserID: u3}); !db.IsNotFound(err) {
+		t.Fatalf("acct3 should remain deleted, got err = %v", err)
+	}
+}
+
+func TestRefreshAccountRunsHTTPOutsideDBTxPreventsDoubleSpendAndRespectsReconnect(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	// pool_max_conns=1 mathematically proves ZERO DB connection or row lock is
+	// held across the OAuth token refresh HTTP request.
+	pool := testPool(t)
+	signer := security.NewSigner("refresh-test-key")
+	u1, u2 := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{u1, u2} {
+		if _, err := pool.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var calls atomic.Int32
+	var acquiredDuringHTTP int32
+	var pingErrDuringHTTP error
+	var concurrentDid bool
+	var concurrentErr error
+	var acct1ID, acct2ID uuid.UUID
+	var g *Git
+
+	forgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		rt := r.Form.Get("refresh_token")
+		switch rt {
+		case "single-use-1":
+			calls.Add(1)
+			acquiredDuringHTTP = pool.Stat().AcquiredConns()
+			pingErrDuringHTTP = pool.Ping(r.Context())
+			// Attempt a concurrent refresh for the same account while HTTP is in flight.
+			// Must observe the active lease and NOT hit the OAuth server a second time!
+			_, concurrentDid, concurrentErr = g.refreshAccount(r.Context(), acct1ID, refreshAhead)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"new-acc-1","refresh_token":"new-ref-1","token_type":"bearer","expires_in":3600}`))
+		case "single-use-2":
+			// Simulate user reconnecting the account with fresh tokens mid-HTTP.
+			if _, err := store.New(pool).SaveAccount(r.Context(), store.SaveAccountParams{
+				UserID: u2, Host: "http://" + r.Host, Provider: "forge", Login: "u2", Username: "u2",
+				AccessToken: signer.Seal([]byte("reconnected-acc-2")), RefreshToken: signer.Seal([]byte("reconnected-ref-2")),
+				Scope: ModeRW,
+			}); err != nil {
+				t.Errorf("concurrent SaveAccount failed: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"stale-refresh-acc-2","refresh_token":"stale-refresh-ref-2","token_type":"bearer","expires_in":3600}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer forgeSrv.Close()
+
+	cfgFile := t.TempDir() + "/settings.yaml"
+	cfg := fmt.Sprintf("platform:\n  external_url: https://idekube.test\ngit:\n  allow_insecure_http: true\n  providers:\n    - name: forge\n      kind: gitea\n      base_url: %s\n      client_id: cid\n      client_secret: csec\n", forgeSrv.URL)
+	if err := os.WriteFile(cfgFile, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := settings.NewStore(pool, cfgFile)
+	_ = st.Register(platform.Section)
+	_ = st.Register(Section)
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	past := time.Now().Add(-time.Minute)
+	acct1, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID: u1, Host: forgeSrv.URL, Provider: "forge", Login: "u1", Username: "u1",
+		AccessToken: signer.Seal([]byte("old-acc-1")), RefreshToken: signer.Seal([]byte("single-use-1")),
+		ExpiresAt: &past, Scope: ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct1ID = acct1.ID
+	acct2, err := store.New(pool).SaveAccount(t.Context(), store.SaveAccountParams{
+		UserID: u2, Host: forgeSrv.URL, Provider: "forge", Login: "u2", Username: "u2",
+		AccessToken: signer.Seal([]byte("old-acc-2")), RefreshToken: signer.Seal([]byte("single-use-2")),
+		ExpiresAt: &past, Scope: ModeRW,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct2ID = acct2.ID
+
+	g = &Git{d: &module.Deps{Pool: pool, Settings: st, Signer: signer}}
+
+	// Case 1: Refresh succeeds without holding DB conn/tx, and concurrent caller does not double-spend.
+	updated, did, err := g.refreshAccount(t.Context(), acct1ID, refreshAhead)
+	if err != nil || !did {
+		t.Fatalf("refreshAccount acct1 = (did=%v, err=%v), want (true, nil)", did, err)
+	}
+	if acquiredDuringHTTP != 0 || pingErrDuringHTTP != nil {
+		t.Fatalf("DB connection held during OAuth refresh HTTP call: acquired=%d ping=%v", acquiredDuringHTTP, pingErrDuringHTTP)
+	}
+	if calls.Load() != 1 || concurrentDid || concurrentErr != nil {
+		t.Fatalf("concurrent refresh double-spent or errored: calls=%d concurrentDid=%v concurrentErr=%v", calls.Load(), concurrentDid, concurrentErr)
+	}
+	if p, err := signer.Open(updated.AccessToken); err != nil || string(p) != "new-acc-1" {
+		t.Fatalf("updated access token = (%q, %v), want new-acc-1", p, err)
+	}
+
+	// Case 2: Concurrent reconnect mid-HTTP is not overwritten by stale refresh response.
+	_, did2, err2 := g.refreshAccount(t.Context(), acct2ID, refreshAhead)
+	if err2 != nil || did2 {
+		t.Fatalf("refreshAccount acct2 during reconnect = (did=%v, err=%v), want (false, nil)", did2, err2)
+	}
+	got2, err := store.New(pool).GetAccount(t.Context(), store.GetAccountParams{ID: acct2ID, UserID: u2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := signer.Open(got2.AccessToken); err != nil || string(p) != "reconnected-acc-2" {
+		t.Fatalf("reconnected access token overwritten: (%q, %v)", p, err)
+	}
+	if p, err := signer.Open(got2.RefreshToken); err != nil || string(p) != "reconnected-ref-2" {
+		t.Fatalf("reconnected refresh token overwritten: (%q, %v)", p, err)
 	}
 }
