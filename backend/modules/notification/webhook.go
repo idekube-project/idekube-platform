@@ -16,7 +16,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -29,6 +28,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/notification/store"
@@ -219,52 +219,26 @@ func answered(format string, r *http.Response) error {
 // public addresses, so that nobody makes the platform call into its own
 // network; the platform's are set by administrators, who may.
 var (
-	platformClient = &http.Client{Timeout: hookTimeout, CheckRedirect: noRedirect}
-	peopleClient   = &http.Client{
-		Timeout: hookTimeout, CheckRedirect: noRedirect,
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}).DialContext,
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
-	}
-)
-
-func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
-var (
-	blockedPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("64:ff9b::/96"),
-	}
+	platformClient = outbound.NewClient(outbound.Options{
+		AllowPrivate: true,
+		Timeout:      hookTimeout,
+		DialTimeout:  5 * time.Second,
+	})
+	peopleClient = outbound.NewClient(outbound.Options{
+		Timeout:     hookTimeout,
+		DialTimeout: 5 * time.Second,
+	})
 	errNotPublic = errors.New("the webhook host is not a public address")
 )
 
 // publicOnly refuses to connect anywhere but a public address, checked once
 // the name is resolved, so that a name that resolves inside is refused too.
-func publicOnly(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return err
-	}
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return errNotPublic
-	}
-	for _, prefix := range blockedPrefixes {
-		if prefix.Contains(ip) {
+func publicOnly(network, address string, raw syscall.RawConn) error {
+	if err := outbound.PublicOnlyControl(network, address, raw); err != nil {
+		if errors.Is(err, outbound.ErrNotPublic) {
 			return errNotPublic
 		}
+		return err
 	}
 	return nil
 }
@@ -272,7 +246,7 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 // sanitizeWebhookTransport maps raw dial, DNS and TLS errors to clean messages
 // without echoing internal IP addresses or DNS server addresses.
 func sanitizeWebhookTransport(err error) error {
-	if errors.Is(err, errNotPublic) {
+	if errors.Is(err, errNotPublic) || errors.Is(err, outbound.ErrNotPublic) {
 		return errNotPublic
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -317,7 +291,7 @@ func post(ctx context.Context, client *http.Client, target, format, secret strin
 			// Its message repeats the URL, which may hold a token.
 			err = u.Err
 		}
-		if !errors.Is(err, errNotPublic) {
+		if !errors.Is(err, errNotPublic) && !errors.Is(err, outbound.ErrNotPublic) {
 			logging.For("notification").WarnContext(ctx, "webhook delivery failed", "error", err)
 		}
 		return sanitizeWebhookTransport(err)

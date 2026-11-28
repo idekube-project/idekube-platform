@@ -7,6 +7,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -331,15 +332,29 @@ func (n *Notifications) prune(ctx context.Context, job *jobs.Job) error {
 	days := int32(Section.Of(n.d.Settings).RetentionDays)
 	q := store.New(n.d.Pool)
 	total := int64(0)
+	announcements := int64(0)
 	for {
 		deleted, err := q.PruneInbox(ctx, store.PruneInboxParams{Days: days, Batch: pruneBatch})
 		total += deleted
-		job.Result = map[string]int64{"deleted": total}
+		job.Result = map[string]int64{"deleted": total, "announcements_deleted": announcements}
+		if err != nil {
+			return err
+		}
+		if deleted < pruneBatch {
+			break
+		}
+	}
+	for {
+		deleted, err := q.PruneAnnouncements(ctx, store.PruneAnnouncementsParams{Days: days, Batch: pruneBatch})
+		announcements += deleted
+		job.Result = map[string]int64{"deleted": total, "announcements_deleted": announcements}
 		if err != nil || deleted < pruneBatch {
 			return err
 		}
 	}
 }
+
+const resealMaxRetries = 5
 
 func (n *Notifications) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
@@ -349,19 +364,42 @@ func (n *Notifications) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	}
 	count := 0
 	for _, row := range rows {
-		sealed, changed, err := n.d.Signer.Reseal(row.UrlSealed)
-		if err != nil {
-			return count, err
+		current := row.UrlSealed
+		for attempt := range resealMaxRetries {
+			sealed, changed, err := n.d.Signer.Reseal(current)
+			if err != nil {
+				return count, err
+			}
+			if !changed {
+				break
+			}
+			updated, err := q.UpdateUserWebhookSealed(ctx, store.UpdateUserWebhookSealedParams{
+				UserID:    row.UserID,
+				OldSealed: current,
+				NewSealed: sealed,
+			})
+			if err != nil {
+				return count, err
+			}
+			if updated == 1 {
+				count++
+				break
+			}
+			fresh, err := q.GetUserWebhook(ctx, row.UserID)
+			if db.IsNotFound(err) {
+				break
+			}
+			if err != nil {
+				return count, err
+			}
+			if !n.d.Signer.Stale(fresh.UrlSealed) {
+				break
+			}
+			if attempt == resealMaxRetries-1 {
+				return count, fmt.Errorf("reseal user webhook for user %s: concurrent updates", row.UserID)
+			}
+			current = fresh.UrlSealed
 		}
-		if !changed {
-			continue
-		}
-		if err := q.UpdateUserWebhookSealed(ctx, store.UpdateUserWebhookSealedParams{
-			UserID: row.UserID, UrlSealed: sealed,
-		}); err != nil {
-			return count, err
-		}
-		count++
 	}
 	return count, nil
 }

@@ -916,6 +916,28 @@ func (q *Queries) Notify(ctx context.Context, arg NotifyParams) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const pruneAnnouncements = `-- name: PruneAnnouncements :execrows
+DELETE FROM notification_announcements WHERE id IN (
+    SELECT id FROM notification_announcements
+    WHERE created_at < now() - make_interval(days => $1::int)
+    ORDER BY created_at, id
+    LIMIT $2
+)
+`
+
+type PruneAnnouncementsParams struct {
+	Days  int32
+	Batch int32
+}
+
+func (q *Queries) PruneAnnouncements(ctx context.Context, arg PruneAnnouncementsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAnnouncements, arg.Days, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pruneInbox = `-- name: PruneInbox :execrows
 DELETE FROM notification_inbox WHERE id IN (
     SELECT id FROM notification_inbox
@@ -1040,18 +1062,23 @@ func (q *Queries) SetUserWebhook(ctx context.Context, arg SetUserWebhookParams) 
 	return i, err
 }
 
-const updateUserWebhookSealed = `-- name: UpdateUserWebhookSealed :exec
-UPDATE notification_user_webhooks SET url_sealed = $2 WHERE user_id = $1
+const updateUserWebhookSealed = `-- name: UpdateUserWebhookSealed :execrows
+UPDATE notification_user_webhooks SET url_sealed = $1
+WHERE user_id = $2 AND url_sealed IS NOT DISTINCT FROM $3
 `
 
 type UpdateUserWebhookSealedParams struct {
+	NewSealed []byte
 	UserID    uuid.UUID
-	UrlSealed []byte
+	OldSealed []byte
 }
 
-func (q *Queries) UpdateUserWebhookSealed(ctx context.Context, arg UpdateUserWebhookSealedParams) error {
-	_, err := q.db.Exec(ctx, updateUserWebhookSealed, arg.UserID, arg.UrlSealed)
-	return err
+func (q *Queries) UpdateUserWebhookSealed(ctx context.Context, arg UpdateUserWebhookSealedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserWebhookSealed, arg.NewSealed, arg.UserID, arg.OldSealed)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const userWebhookTried = `-- name: UserWebhookTried :exec

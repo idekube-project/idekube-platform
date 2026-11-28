@@ -186,7 +186,7 @@ func (n *Notifications) routes(a *api.API) {
 
 	setting := op(http.MethodPut, "/v1/notifications/preferences", "update_notification_preferences")
 	setting.Description = "Choose, kind by kind, which notifications are sent by email or to one's webhook as well."
-	api.Register(a, setting, api.Authenticated,
+	api.Register(a, setting, api.Personal.WithScope("account:write"),
 		func(ctx context.Context, r *api.Request, in *struct{ Body []Preference }) (*api.Body[[]Preference], error) {
 			q := store.New(r.Tx)
 			for _, p := range in.Body {
@@ -273,7 +273,7 @@ func (n *Notifications) routes(a *api.API) {
 func (n *Notifications) webhookRoutes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "notifications") }
 
-	api.Register(a, op(http.MethodGet, "/v1/notifications/webhook", "get_notification_webhook"), api.Authenticated,
+	api.Register(a, op(http.MethodGet, "/v1/notifications/webhook", "get_notification_webhook"), api.Personal.WithScope("account:read"),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*api.Body[WebhookOut], error) {
 			row, err := store.New(r.Tx).GetUserWebhook(ctx, r.Actor.ID)
 			if db.IsNotFound(err) {
@@ -284,7 +284,7 @@ func (n *Notifications) webhookRoutes(a *api.API) {
 
 	set := op(http.MethodPut, "/v1/notifications/webhook", "set_notification_webhook")
 	set.Description = "Have what reaches one's inbox posted to a webhook too, after trying it: a webhook that does not answer is not set."
-	api.Register(a, set, api.Authenticated,
+	api.Register(a, set, api.Personal.WithScope("account:write"),
 		func(ctx context.Context, r *api.Request, in *struct{ Body WebhookIn }) (*api.Body[WebhookOut], error) {
 			if !Section.Of(n.d.Settings).UserWebhooks {
 				return nil, apierr.Conflict("webhooks_off", "people may not set webhooks")
@@ -306,7 +306,7 @@ func (n *Notifications) webhookRoutes(a *api.API) {
 			return api.Reply(webhookOut(row)), err
 		})
 
-	api.Register(a, op(http.MethodDelete, "/v1/notifications/webhook", "delete_notification_webhook"), api.Authenticated,
+	api.Register(a, op(http.MethodDelete, "/v1/notifications/webhook", "delete_notification_webhook"), api.Personal.WithScope("account:write"),
 		func(ctx context.Context, r *api.Request, _ *struct{}) (*struct{}, error) {
 			deleted, err := store.New(r.Tx).DeleteUserWebhook(ctx, r.Actor.ID)
 			if err != nil || deleted == 0 {

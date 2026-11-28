@@ -122,6 +122,14 @@ DELETE FROM notification_inbox WHERE id IN (
     LIMIT @batch
 );
 
+-- name: PruneAnnouncements :execrows
+DELETE FROM notification_announcements WHERE id IN (
+    SELECT id FROM notification_announcements
+    WHERE created_at < now() - make_interval(days => @days::int)
+    ORDER BY created_at, id
+    LIMIT @batch
+);
+
 -- name: EmailOwed :one
 SELECT email_due FROM notification_inbox WHERE user_id = $1 AND source = $2;
 
@@ -207,8 +215,9 @@ SELECT * FROM notification_user_webhooks WHERE user_id = $1;
 -- name: ListUserWebhooksForReseal :many
 SELECT user_id, url_sealed FROM notification_user_webhooks ORDER BY user_id;
 
--- name: UpdateUserWebhookSealed :exec
-UPDATE notification_user_webhooks SET url_sealed = $2 WHERE user_id = $1;
+-- name: UpdateUserWebhookSealed :execrows
+UPDATE notification_user_webhooks SET url_sealed = @new_sealed
+WHERE user_id = @user_id AND url_sealed IS NOT DISTINCT FROM @old_sealed;
 
 -- name: SetUserWebhook :one
 INSERT INTO notification_user_webhooks (user_id, url_sealed, host, format) VALUES ($1, $2, $3, $4)

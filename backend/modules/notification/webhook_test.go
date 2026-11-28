@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +29,7 @@ func TestOnlyPublicAddressesAreReached(t *testing.T) {
 		"[::ffff:127.0.0.1]:80": false, "0.0.0.0:80": false,
 		"0.1.2.3:80": false, "192.0.0.1:80": false, "198.18.0.1:80": false, "198.19.255.254:80": false,
 		"[64:ff9b::1]:80": false,
+		"240.0.0.1:80":    false, "[2002::1]:80": false, "[64:ff9b:1::1]:80": false, "[100::1]:80": false,
 	} {
 		err := publicOnly("tcp", address, nil)
 		if got := err == nil; got != public {
@@ -112,5 +116,33 @@ func TestPrivateNoticesAndUnknownFutureKinds(t *testing.T) {
 	}
 	if n.canRender("ticket.replied", "", "") {
 		t.Error("unknown future kind with empty title/body must be skipped")
+	}
+}
+
+func TestWebhookClientsRefuseRedirectsAndPrivateTargets(t *testing.T) {
+	var hitTarget atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitTarget.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	h := hook{Source: "e1", Kind: "test", Title: "T", Body: "B", Site: "IDEKube", At: time.Now()}
+	if err := post(t.Context(), platformClient, redirector.URL, "json", "", h); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("platformClient redirect error = %v, want 302 rejection", err)
+	}
+	if hitTarget.Load() {
+		t.Fatal("platformClient followed HTTP redirect to target")
+	}
+	if err := post(t.Context(), peopleClient, target.URL, "json", "", h); !errors.Is(err, errNotPublic) {
+		t.Fatalf("peopleClient loopback error = %v, want %v", err, errNotPublic)
+	}
+	if hitTarget.Load() {
+		t.Fatal("peopleClient dialed loopback target")
 	}
 }
