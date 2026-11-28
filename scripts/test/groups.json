@@ -23,7 +23,7 @@
     "description": "Teams, roles, invitations, quotas, billing, plans, credits, idle limits",
     "prefix": "TestTeams_",
     "backend": ["./modules/team/..."],
-    "frontend": []
+    "frontend": ["src/composables/team.test.ts"]
   },
   "templates": {
     "description": "Template language, review workflow, revisions, upgrades",
