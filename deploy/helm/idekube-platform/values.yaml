@@ -84,6 +84,14 @@ ingress:
   className: nginx
   # Where users reach the platform.
   host: idekube.example.org
+  # CIDRs of reverse proxies / ingress controllers in front of the API server
+  # (wired into security.trusted_proxies). Empty trusts loopback only; set to
+  # your ingress controller pod/subnet CIDR(s) so rate limits and audit logs
+  # record real client IPs without trusting arbitrary private networks.
+  trustedProxies: []
+  # Maximum trusted proxy hops to unwrap from X-Forwarded-For (wired into
+  # security.trusted_proxy_hops when non-empty; backend defaults to 1).
+  trustedProxyHops: ""
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "16m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"

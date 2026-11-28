@@ -13,7 +13,7 @@ The chart installs the control plane and, in the same cluster, one [worker](../a
 - **An ingress controller** for the platform host and, by default, the wildcard workspace domain, which routes workspace traffic to the local worker's gateway. Any controller that passes WebSockets and forwards `X-Forwarded-For` works; the chart's defaults assume ingress-nginx (`ingress.className`, `worker.gateway.ingress.className`).
   - Configure WebSocket idle timeouts of **`>= 3600s`** on **both** the platform host (for `/v1/workers/connect` agent links) and the workspace domain (for editors, terminals and SSH tunnels).
   - Set request body-size limits to **unlimited (`0`)** on the workspace ingress (for workspace file uploads) and at least **`16m`** on the platform ingress (otherwise uploads fail with `413`).
-  - Behind an external load balancer or CDN such as Cloudflare, also configure `security.trusted_proxies` / `security.client_ip_source` for the API and `worker.gateway.trustedHops` for the workspace gateway; see [Security](../administration/security.md#the-clients-address).
+  - Set `ingress.trustedProxies` (wired into `security.trusted_proxies`) to your ingress controller's pod or proxy CIDR(s) so rate limits and audit logs record real client IPs (the API defaults to trusting loopback only and unwrapping `1` hop via `security.trusted_proxy_hops`). Behind an external load balancer or CDN such as Cloudflare, also configure `ingress.trustedProxyHops` / `security.client_ip_source` for the API and `worker.gateway.trustedHops` for the workspace gateway; see [Security](../administration/security.md#the-clients-address).
 - **Two DNS records pointing at the ingress controller:**
   - the platform host, for example `idekube.example.org`;
   - a wildcard for the workspace domain, for example `*.ws.example.org`. Each workspace is served on `<id>.ws.example.org`.
@@ -77,6 +77,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `ingress.enabled` | `true` | Create the Ingress for the platform host. |
 | `ingress.className` | `nginx` | Ingress class of the platform Ingress. Set `worker.gateway.ingress.className` for workspaces. |
 | `ingress.host` | `idekube.example.org` | Where users reach the platform. |
+| `ingress.trustedProxies`, `.trustedProxyHops` | `[]`, `""` (backend default `1`) | CIDRs of proxies in front of the API (`security.trusted_proxies`) and maximum `X-Forwarded-For` hops (`security.trusted_proxy_hops`); see [Security](../administration/security.md#the-clients-address). |
 | `ingress.annotations` | `proxy-body-size: "16m"`, read/send timeout `3600` (ingress-nginx) | Annotations on the platform Ingress. |
 | `ingress.tls.enabled`, `ingress.tls.secretName` | `false`, `""` | Serve the platform over HTTPS with this secret. |
 | `worker.enabled` | `true` | Install the worker `local` in this cluster. Without it, enroll a worker before anyone can create a workspace. |

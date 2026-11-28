@@ -47,7 +47,7 @@ To recover an installation:
    kubectl -n idekube scale statefulset/idekube-apiserver --replicas=0
    ```
 
-3. Run `idekube restore` in a one-off Kubernetes `Job` reusing the release's image, Secret (`idekube`) and settings ConfigMap (`idekube-settings`):
+3. Run `idekube restore` in a one-off Kubernetes `Job` reusing the release's image, Secret (`idekube`) and settings ConfigMap (`idekube-settings`). The Pod template carries the dedicated `app.kubernetes.io/component: restore` selector labels (matching `app.kubernetes.io/instance` to your Helm release name) so the bundled PostgreSQL and Valkey `NetworkPolicy` resources permit the Job to connect:
 
    ```yaml
    apiVersion: batch/v1
@@ -58,6 +58,11 @@ To recover an installation:
    spec:
      backoffLimit: 0
      template:
+       metadata:
+         labels:
+           app.kubernetes.io/name: idekube-platform
+           app.kubernetes.io/instance: idekube
+           app.kubernetes.io/component: restore
        spec:
          restartPolicy: Never
          serviceAccountName: idekube-apiserver
@@ -65,6 +70,8 @@ To recover an installation:
          securityContext:
            runAsNonRoot: true
            runAsUser: 10001
+           seccompProfile:
+             type: RuntimeDefault
          containers:
            - name: restore
              image: ghcr.io/idekube-project/idekube-platform-apiserver:<version>
@@ -72,6 +79,8 @@ To recover an installation:
              env:
                - name: IDEKUBE_DATABASE_URL
                  valueFrom: {secretKeyRef: {name: idekube, key: database-url}}
+               - name: IDEKUBE_VALKEY_URL
+                 valueFrom: {secretKeyRef: {name: idekube, key: valkey-url}}
                - name: IDEKUBE_SECRET_KEY
                  valueFrom: {secretKeyRef: {name: idekube, key: secret-key}}
                - name: IDEKUBE_PREVIOUS_SECRET_KEYS

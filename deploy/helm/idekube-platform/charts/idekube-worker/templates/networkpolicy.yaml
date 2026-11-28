@@ -14,18 +14,17 @@ spec:
     matchLabels: {{- include "worker.selector" . | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    {{- if or .Values.gateway.ingress.enabled $np.gatewayFrom }}
     - ports: [{port: gateway}]
-      {{- if .Values.gateway.ingress.enabled }}
       from:
+        {{- if .Values.gateway.ingress.enabled }}
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | default "ingress-nginx" }}}
+        {{- end }}
         {{- with $np.gatewayFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- else if $np.gatewayFrom }}
-      from:
-        {{- toYaml $np.gatewayFrom | nindent 8 }}
-      {{- end }}
+    {{- end }}
     - ports: [{port: http}]
       from:
         - namespaceSelector:

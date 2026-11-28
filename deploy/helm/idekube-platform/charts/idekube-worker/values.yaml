@@ -109,12 +109,14 @@ agent:
 
 networkPolicy:
   # Restricts Envoy gateway ingress (:8080/:8443) to the ingress controller (when
-  # gateway.ingress.enabled is true) and isolates agent metrics/standing from
-  # workspace sidecar traffic (:8081). When bundled in idekube-platform, the
-  # parent chart's networkPolicy settings apply instead.
+  # gateway.ingress.enabled is true) and/or gatewayFrom peers, defaulting to deny
+  # when neither is set; and isolates agent metrics/standing from workspace
+  # sidecar traffic (:8081). When bundled in idekube-platform, the parent chart's
+  # networkPolicy settings apply instead.
   enabled: true
   ingressNamespace: ingress-nginx
-  # More NetworkPolicy peers that reach the Envoy gateway port.
+  # NetworkPolicy peers allowed to reach the Envoy gateway port (required when
+  # gateway.ingress.enabled is false, e.g. for a LoadBalancer or external ingress).
   gatewayFrom: []
   # More NetworkPolicy peers that reach the agent metrics port.
   agentFrom: []

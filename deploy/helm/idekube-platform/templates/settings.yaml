@@ -7,6 +7,16 @@
 {{- if .Values.prometheus.enabled }}
 {{- $_ := set $derived "observability" (dict "prometheus_url" (printf "http://%s-prometheus.%s.svc:9090" (include "idekube.fullname" .) .Release.Namespace)) }}
 {{- end }}
+{{- $security := dict -}}
+{{- with .Values.ingress.trustedProxies -}}
+{{- $_ := set $security "trusted_proxies" . -}}
+{{- end -}}
+{{- if ne (toString .Values.ingress.trustedProxyHops) "" -}}
+{{- $_ := set $security "trusted_proxy_hops" (int .Values.ingress.trustedProxyHops) -}}
+{{- end -}}
+{{- if $security -}}
+{{- $_ := set $derived "security" $security -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

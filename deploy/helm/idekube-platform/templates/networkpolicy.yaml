@@ -1,6 +1,7 @@
 {{- $np := .Values.networkPolicy | default dict }}
 {{- if $np.enabled }}
 {{- $apiserver := dict "root" . "component" "apiserver" -}}
+{{- $restore := dict "root" . "component" "restore" -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -43,6 +44,8 @@ spec:
       from:
         - podSelector:
             matchLabels: {{- include "idekube.selector" $apiserver | nindent 14 }}
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" $restore | nindent 14 }}
 {{- end }}
 {{- end }}
 {{- if and .Values.worker.enabled (ne (dig "networkPolicy" "enabled" true .Values.worker) false) }}
@@ -62,18 +65,17 @@ spec:
     matchLabels: {{- include "worker.selector" . | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    {{- if or $ingressEnabled $np.gatewayFrom }}
     - ports: [{port: gateway}]
-      {{- if $ingressEnabled }}
       from:
+        {{- if $ingressEnabled }}
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | default "ingress-nginx" }}}
+        {{- end }}
         {{- with $np.gatewayFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- else if $np.gatewayFrom }}
-      from:
-        {{- toYaml $np.gatewayFrom | nindent 8 }}
-      {{- end }}
+    {{- end }}
     - ports: [{port: http}]
       from:
         - namespaceSelector:

@@ -52,6 +52,9 @@ spec:
       labels: {{- include "worker.selector" . | nindent 8 }}
       annotations:
         checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
+        {{- if .Values.controlPlane.caBundle }}
+        checksum/ca: {{ .Values.controlPlane.caBundle | sha256sum }}
+        {{- end }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ $effectiveMetricsPort | quote }}
         prometheus.io/path: /metrics
