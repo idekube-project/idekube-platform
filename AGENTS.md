@@ -59,7 +59,9 @@ assembly (`app.Assemble`) for plugins, permissions and events,
 eslint for the frontend's, vitest for messages (every key a source names,
 every error code, audit action and setting labelled), `buf lint`/`buf
 breaking` for the worker contract, and the commit-msg hook. A check that
-fails names the rule; follow it rather than silencing it.
+fails names the rule; follow it rather than silencing it. What no check
+can state (the scenario that breaks security, scale, a long run, an upgrade
+or a page's reader) the auditor (`SOUL.md`) looks for.
 
 ## Writing code
 
