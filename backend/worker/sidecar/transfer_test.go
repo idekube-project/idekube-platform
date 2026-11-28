@@ -165,3 +165,99 @@ func TestUnpackEnforcesByteAndEntryLimits(t *testing.T) {
 		t.Fatalf("unpackLimited rejected valid archive: %v", err)
 	}
 }
+
+func TestTransferInRejectsEmptyTruncatedAndMismatchedArchives(t *testing.T) {
+	b := &bucket{objects: map[string][]byte{}}
+	server := httptest.NewServer(b)
+	defer server.Close()
+	where := func(_ context.Context, object string) (string, error) { return server.URL + "/t/" + object, nil }
+
+	// Seed a valid multi-part archive first with incompressible data so it spans >= 2 parts.
+	from := t.TempDir()
+	payload := make([]byte, 2048)
+	rng := rand.New(rand.NewPCG(7, 11))
+	for i := range payload {
+		payload[i] = byte(rng.Uint32())
+	}
+	if err := os.WriteFile(filepath.Join(from, "hello.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := transferOut(t.Context(), from, where, server.Client(), 512); err != nil {
+		t.Fatal(err)
+	}
+	var validManifest Manifest
+	if err := json.Unmarshal(b.objects["/t/manifest"], &validManifest); err != nil {
+		t.Fatal(err)
+	}
+	if validManifest.Parts < 2 {
+		t.Fatalf("expected >= 2 parts, got %d", validManifest.Parts)
+	}
+
+	// 1. Empty manifest `{}` (Parts=0, Bytes=0) must fail closed.
+	b.mu.Lock()
+	origManifest := b.objects["/t/manifest"]
+	b.objects["/t/manifest"] = []byte(`{}`)
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted empty {} manifest")
+	}
+
+	// 2. Positive Parts with zero Bytes must fail closed.
+	b.mu.Lock()
+	b.objects["/t/manifest"] = []byte(`{"parts":1,"bytes":0}`)
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted manifest with bytes=0")
+	}
+
+	// 3. Manifest declares more bytes than parts provide (truncated part).
+	badBytesManifest, _ := json.Marshal(Manifest{Parts: validManifest.Parts, Bytes: validManifest.Bytes + 10})
+	b.mu.Lock()
+	b.objects["/t/manifest"] = badBytesManifest
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted archive shorter than manifest.Bytes")
+	}
+
+	// 4. Manifest declares fewer bytes than parts provide (extra trailing bytes).
+	shortBytesManifest, _ := json.Marshal(Manifest{Parts: validManifest.Parts, Bytes: validManifest.Bytes - 5})
+	b.mu.Lock()
+	b.objects["/t/manifest"] = shortBytesManifest
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted archive longer than manifest.Bytes")
+	}
+
+	// 5. Missing trailing part even if earlier bytes already contain tar EOF.
+	b.mu.Lock()
+	b.objects["/t/manifest"] = origManifest
+	lastPartKey := "/t/" + partName(validManifest.Parts-1)
+	savedLastPart := b.objects[lastPartKey]
+	delete(b.objects, lastPartKey)
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted archive with missing trailing part")
+	}
+
+	// 6. Truncated zstd frame (cut mid-stream with matching manifest.Bytes) must
+	// fail when draining zstd.Reader to EOF.
+	var fullStream bytes.Buffer
+	b.mu.Lock()
+	b.objects[lastPartKey] = savedLastPart
+	for i := range validManifest.Parts {
+		fullStream.Write(b.objects["/t/"+partName(i)])
+	}
+	truncated := fullStream.Bytes()[:fullStream.Len()-3]
+	truncManifest, _ := json.Marshal(Manifest{Parts: 1, Bytes: int64(len(truncated))})
+	b.objects["/t/manifest"] = truncManifest
+	b.objects["/t/part-00000"] = truncated
+	b.mu.Unlock()
+	if err := TransferIn(t.Context(), t.TempDir(), where, server.Client()); err == nil {
+		t.Fatal("TransferIn accepted zstd-truncated archive")
+	}
+
+	// 7. Direct unpackLimited rejects truncated zstd stream even after tar entries read.
+	if err := unpackLimited(bytes.NewReader(truncated), t.TempDir(), defaultMaxUnpackBytes, defaultMaxUnpackEntries); err == nil {
+		t.Fatal("unpackLimited accepted truncated zstd stream")
+	}
+}

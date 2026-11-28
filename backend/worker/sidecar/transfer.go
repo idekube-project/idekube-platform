@@ -31,6 +31,8 @@ const (
 	defaultMaxUnpackBytes   int64 = 256 << 30
 	defaultMaxUnpackEntries       = 1_000_000
 	maxZstdDecoderWindow          = 128 << 20
+	// Maximum decompressed tar zero-block trailer drained after tar EOF.
+	maxTarTrailerBytes int64 = 64 << 10
 )
 
 // Manifest is the last object of a transfer.
@@ -203,8 +205,20 @@ func TransferIn(ctx context.Context, dir string, where Where, client *http.Clien
 	return TransferInWithLimits(ctx, dir, where, client, defaultMaxUnpackBytes, defaultMaxUnpackEntries)
 }
 
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
 // TransferInWithLimits reads a transfer's archive back into dir, enforcing
-// upper bounds on total extracted bytes and entry count to prevent archive bombs.
+// upper bounds on total extracted bytes and entry count to prevent archive bombs,
+// and verifying manifest completeness and stream EOF before returning success.
 func TransferInWithLimits(ctx context.Context, dir string, where Where, client *http.Client, maxBytes int64, maxEntries int) error {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxUnpackBytes
@@ -222,25 +236,69 @@ func TransferInWithLimits(ctx context.Context, dir string, where Where, client *
 	if err != nil {
 		return fmt.Errorf("reading the manifest: %w", err)
 	}
+	if manifest.Parts <= 0 {
+		return fmt.Errorf("invalid manifest: parts must be positive (got %d)", manifest.Parts)
+	}
+	if manifest.Bytes <= 0 {
+		return fmt.Errorf("invalid manifest: bytes must be positive (got %d)", manifest.Bytes)
+	}
+
+	feedCtx, cancelFeed := context.WithCancel(ctx)
+	defer cancelFeed()
+
 	r, w := io.Pipe()
+	feederErr := make(chan error, 1)
 	go func() {
+		var written int64
 		for i := range manifest.Parts {
-			part, err := get(ctx, where, client, partName(i))
+			part, err := get(feedCtx, where, client, partName(i))
 			if err != nil {
 				_ = w.CloseWithError(err)
+				feederErr <- err
 				return
 			}
-			_, err = io.Copy(w, part)
+			remaining := manifest.Bytes - written
+			n, err := io.Copy(w, io.LimitReader(part, remaining+1))
 			_ = part.Close()
+			written += n
 			if err != nil {
 				_ = w.CloseWithError(err)
+				feederErr <- err
+				return
+			}
+			if written > manifest.Bytes {
+				err = fmt.Errorf("archive exceeds manifest size (%d bytes)", manifest.Bytes)
+				_ = w.CloseWithError(err)
+				feederErr <- err
 				return
 			}
 		}
+		if written != manifest.Bytes {
+			err := fmt.Errorf("archive size mismatch: got %d compressed bytes, manifest expects %d", written, manifest.Bytes)
+			_ = w.CloseWithError(err)
+			feederErr <- err
+			return
+		}
 		_ = w.Close()
+		feederErr <- nil
 	}()
-	defer func() { _ = r.Close() }()
-	return unpackLimited(r, dir, maxBytes, maxEntries)
+
+	cr := &countingReader{r: r}
+	unpackErr := unpackLimited(cr, dir, maxBytes, maxEntries)
+	cancelFeed()
+	_ = r.Close()
+	feedErr := <-feederErr
+
+	if unpackErr != nil {
+		return unpackErr
+	}
+	if feedErr != nil {
+		return feedErr
+	}
+	if cr.n != manifest.Bytes {
+		return fmt.Errorf("archive byte count mismatch: consumed %d compressed bytes, manifest expects %d", cr.n, manifest.Bytes)
+	}
+	return nil
 }
 
 // unpack writes a compressed tar into dir, never outside it, whatever its
@@ -250,7 +308,9 @@ func unpack(in io.Reader, dir string) error {
 }
 
 func unpackLimited(in io.Reader, dir string, maxBytes int64, maxEntries int) error {
-	z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(2), zstd.WithDecoderMaxWindow(maxZstdDecoderWindow))
+	// Hide optional methods like Bytes() (e.g. *bytes.Buffer) so zstd always
+	// consumes in through Read and advances it to EOF.
+	z, err := zstd.NewReader(struct{ io.Reader }{in}, zstd.WithDecoderConcurrency(2), zstd.WithDecoderMaxWindow(maxZstdDecoderWindow))
 	if err != nil {
 		return err
 	}
@@ -339,6 +399,22 @@ func unpackLimited(in io.Reader, dir string, maxBytes int64, maxEntries int) err
 		}
 		// Whoever owned it owns it again where that may be done.
 		_ = root.Lchown(name, header.Uid, header.Gid)
+	}
+	// Drain remaining tar end-of-archive zero padding and verify zstd reaches
+	// clean EOF (validating the zstd frame checksum and surfacing truncation).
+	drained, err := io.Copy(io.Discard, io.LimitReader(z, maxTarTrailerBytes+1))
+	if err != nil {
+		return fmt.Errorf("verifying archive stream end: %w", err)
+	}
+	if drained > maxTarTrailerBytes {
+		return errors.New("unexpected trailing data after tar end-of-archive")
+	}
+	// Ensure the underlying compressed stream itself reached EOF cleanly.
+	var tail [1]byte
+	if n, err := in.Read(tail[:]); n > 0 {
+		return errors.New("unexpected trailing bytes after compressed archive")
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("verifying compressed stream end: %w", err)
 	}
 	for _, d := range slices.Backward(dirs) {
 		if err := root.Chmod(d.name, fs.FileMode(d.header.Mode).Perm()); err != nil {
