@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { TriangleAlert } from 'lucide-vue-next'
-import { computed, watch } from 'vue'
+import { computed, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -12,12 +12,11 @@ import ModuleSlot from '@/components/ModuleSlot.vue'
 import MountsEditor from '@/components/MountsEditor.vue'
 import ResourceFields, { type ResourceKey } from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
-import TemplateSummary from '@/components/TemplateSummary.vue'
+import TemplatePicker from '@/components/TemplatePicker.vue'
 import UsageMeters from '@/components/UsageMeters.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
-import RadioCards from '@/components/common/RadioCards.vue'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { useAccelerators } from '@/composables/accelerators'
@@ -32,8 +31,9 @@ import {
   workspaceFloor,
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
-import { useTeamVolumes } from '@/composables/volumes'
+import { useTeamVolumes, useVolumesById } from '@/composables/volumes'
 import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
+import { useUsableTemplates } from '@/composables/templates'
 import { boundWorker, mountable } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
@@ -59,11 +59,7 @@ const { data: node } = useQuery({
   enabled: () => !!firstNode.value,
 })
 const { data: meta } = useQuery(metaQuery)
-const { data: templates } = useQuery({
-  ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
-  select: (page) => page.items.filter((template) => template.published),
-  enabled: !id,
-})
+const templatePicker = useUsableTemplates(() => !id)
 
 type Amount = number | null
 interface Draft {
@@ -114,29 +110,28 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       }
     )
   }
-  return (
-    templates.value &&
-    current.value && {
-      team_id: current.value.id,
-      template_id: templates.value[0]?.id ?? '',
-      name: '',
-      description: '',
-      size: 2,
-      cpu_m: null,
-      memory_mb: null,
-      shm_mb: null,
-      gpu: 0,
-      accelerator: '',
-      storage_mb: null,
-      volume_class: meta.value?.worker.volume_classes[0]?.name ?? '',
-      worker_id: '',
-      mounts: [],
-      idle_minutes: null,
-      start: true,
-      auto_upgrade: true,
-      extensions: {},
-    }
-  )
+  return templatePicker.ready.value && current.value
+    ? {
+        team_id: current.value.id,
+        template_id: templatePicker.preferred.value?.id ?? '',
+        name: '',
+        description: '',
+        size: 2,
+        cpu_m: null,
+        memory_mb: null,
+        shm_mb: null,
+        gpu: 0,
+        accelerator: '',
+        storage_mb: null,
+        volume_class: meta.value?.worker.volume_classes[0]?.name ?? '',
+        worker_id: '',
+        mounts: [],
+        idle_minutes: null,
+        start: true,
+        auto_upgrade: true,
+        extensions: {},
+      }
+    : undefined
 })
 // What a plugin asks of each node, under its name.
 function ask(plugin: string, asked: unknown) {
@@ -145,7 +140,7 @@ function ask(plugin: string, asked: unknown) {
   else extensions[plugin] = asked
 }
 
-const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
+const template = computed(() => templatePicker.byId(draft.value?.template_id))
 // Each node takes the template's resources unless changed.
 watch(template, (chosen) => {
   const resources = chosen?.published?.spec.resources
@@ -172,20 +167,37 @@ const idleHint = computed(() =>
       })
     : t('workspace.idleHintCreate'),
 )
-const reachable = useTeamVolumes(() => draft.value?.team_id)
-const teamVolumes = computed(() => reachable.value.filter((volume) => volume.shared))
+const reachable = useTeamVolumes(() => draft.value?.team_id, { sharedOnly: true })
+const mountedById = useVolumesById(
+  () => cluster.value?.mounts.map(({ volume_id }) => volume_id) ?? [],
+)
+const knownVolumes = shallowReactive(new Map<string, Schemas['VolumeOut']>())
+watch(
+  [mountedById, reachable.volumes],
+  ([mine, loaded]) => {
+    for (const v of mine) knownVolumes.set(v.id, v)
+    for (const v of loaded) knownVolumes.set(v.id, v)
+  },
+  { immediate: true },
+)
+const teamVolumes = computed(() => {
+  const mine = mountedById.value
+  const loaded = reachable.volumes.value
+  return [...mine, ...loaded.filter((v) => !mine.some(({ id }) => id === v.id))]
+})
+const allKnownVolumes = computed(() => [...knownVolumes.values()])
 // A cluster stays on its worker; a new one goes where its volumes are.
 const volumeWorker = computed(
   () =>
     cluster.value?.worker_id ??
     boundWorker(
-      teamVolumes.value ?? [],
+      allKnownVolumes.value,
       (draft.value?.mounts ?? []).map(({ volume_id }) => volume_id),
     ),
 )
 const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
 const mountableVolumes = computed(() =>
-  (teamVolumes.value ?? []).filter((volume) => mountable(volume, undefined, where.value)),
+  teamVolumes.value.filter((volume) => mountable(volume, undefined, where.value)),
 )
 const { data: locations } = useQuery(locationsQuery)
 const location = computed(() => locations.value?.find(({ id }) => id === where.value))
@@ -393,23 +405,7 @@ async function submit() {
       </p>
 
       <FormSection v-if="!id" :title="t('workspace.template')">
-        <p v-if="!templates?.length" class="text-muted-foreground">
-          {{ t('workspace.noTemplates') }}
-        </p>
-        <RadioCards
-          v-slot="{ option: item }"
-          v-model="draft.template_id"
-          :options="templates ?? []"
-          :label="t('workspace.template')"
-        >
-          <span class="block font-medium">{{ item.name }}</span>
-          <span
-            v-if="item.published?.spec.description"
-            class="text-muted-foreground mt-0.5 mb-2 block"
-            >{{ item.published.spec.description }}</span
-          >
-          <TemplateSummary v-if="item.published" :spec="item.published.spec" />
-        </RadioCards>
+        <TemplatePicker v-model="draft.template_id" :picker="templatePicker" />
       </FormSection>
 
       <FormSection :title="t('form.basics')">
@@ -493,7 +489,16 @@ async function submit() {
         :title="t('modules.cluster.shared')"
         :hint="t('modules.cluster.sharedHint')"
       >
-        <MountsEditor v-model="draft.mounts" :volumes="mountableVolumes" :team="draft.team_id" />
+        <MountsEditor
+          v-model="draft.mounts"
+          :volumes="mountableVolumes"
+          :team="draft.team_id"
+          server-search
+          :has-more="reachable.hasMore.value"
+          :loading="reachable.loading.value"
+          @search="(q) => (reachable.search.value = q)"
+          @load-more="reachable.loadMore"
+        />
       </FormSection>
 
       <ModuleSlot

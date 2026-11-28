@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { X } from 'lucide-vue-next'
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
-import { useTeam } from '@/composables/team'
+import { useTeamSearch } from '@/composables/team'
 
 // The teams a volume is shared with, whose members may mount it: its own team
 // (exposing a private volume to other team members) or another team the sharer
@@ -15,7 +16,7 @@ import { useTeam } from '@/composables/team'
 // mount-by-clone works for any volume.
 const props = defineProps<{ volume: Schemas['VolumeOut'] }>()
 const { t } = useI18n()
-const { teams } = useTeam()
+const { search, items: sharedTeams, hasMore, loading, loadMore } = useTeamSearch({ kind: 'shared' })
 
 type Access = Schemas['ShareIn']['access']
 const accesses = computed(() => [
@@ -33,20 +34,33 @@ watch(
     if (!shared && adding.access !== 'clone') adding.access = 'clone'
   },
 )
-const candidates = computed(() =>
-  (teams.value ?? [])
+
+const known = shallowReactive(new Map<string, TeamPickerItem>())
+const candidates = computed<TeamPickerItem[]>(() =>
+  sharedTeams.value
     .filter(
       (team) => !team.personal && !props.volume.shares.some(({ team_id }) => team_id === team.id),
     )
     .sort((a, b) => Number(b.id === props.volume.team_id) - Number(a.id === props.volume.team_id))
     .map((team) => ({
-      value: team.id,
+      id: team.id,
+      name: team.name,
+      personal: team.personal,
       label:
         team.id === props.volume.team_id
           ? t('volume.share.thisTeam', { name: team.name })
           : team.name,
     })),
 )
+watch(
+  candidates,
+  (list) => {
+    for (const item of list) known.set(item.id, item)
+  },
+  { immediate: true },
+)
+const selectedCandidate = computed(() => (adding.team ? known.get(adding.team) : undefined))
+const showPicker = computed(() => candidates.value.length > 0 || hasMore.value || !!search.value)
 
 const path = (team: string) => ({
   params: { path: { volume_id: props.volume.id, team_id: team } },
@@ -104,13 +118,20 @@ const unshare = useAction(
         </IconButton>
       </li>
     </ul>
-    <div v-if="candidates.length" class="flex flex-wrap items-center gap-2">
+    <div v-if="showPicker" class="flex flex-wrap items-center gap-2">
       <div class="min-w-40 flex-1">
-        <OptionSelect
-          v-model="adding.team"
+        <TeamPicker
+          :teams="candidates"
+          :selected-id="adding.team"
+          :selected-item="selectedCandidate"
           :aria-label="t('team.label')"
           :placeholder="t('volume.share.pick')"
-          :options="candidates"
+          server-search
+          :loading
+          :has-more
+          @select="(id) => (adding.team = id)"
+          @search="(q) => (search = q)"
+          @load-more="loadMore"
         />
       </div>
       <div class="w-44">

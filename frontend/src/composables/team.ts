@@ -1,6 +1,8 @@
-import { queryOptions, useQuery } from '@tanstack/vue-query'
-import { computed, ref, watch } from 'vue'
-import { apiQuery } from '@/api/query'
+import { queryOptions, useInfiniteQuery, useQueries, useQuery } from '@tanstack/vue-query'
+import { refDebounced } from '@vueuse/core'
+import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
+import { type Schemas } from '@/api/client'
+import { apiInfiniteQuery, apiQuery } from '@/api/query'
 import { useMe } from './me'
 
 const KEY = 'idekube.team'
@@ -28,10 +30,14 @@ watch(chosen, (id) => {
   }
 })
 
-export const myTeamsQuery = queryOptions({
-  ...apiQuery('/v1/teams', () => ({ params: { query: { limit: 500 } } })),
-  select: (page) => page.items,
+export const myTeamsPageQuery = queryOptions({
+  ...apiQuery('/v1/teams', () => ({ params: { query: { limit: 100 } } })),
   staleTime: 30_000,
+})
+
+export const myTeamsQuery = queryOptions({
+  ...myTeamsPageQuery,
+  select: (page) => page.items,
 })
 
 export function useTeamDetail(id: () => string | undefined, refetchInterval?: number) {
@@ -59,11 +65,130 @@ export type TeamRole = keyof typeof RANK
 export const atLeast = (role: TeamRole | null | undefined, wanted: TeamRole) =>
   !!role && RANK[role] >= RANK[wanted]
 
+export interface TeamSearchOptions {
+  all?: MaybeRefOrGetter<boolean>
+  kind?: MaybeRefOrGetter<'personal' | 'shared' | ''>
+  creatableOnly?: boolean
+  enabled?: MaybeRefOrGetter<boolean>
+  pageSize?: number
+}
+
+/**
+ * Server-side searchable and paginated list of teams so pickers scale past any
+ * single-page limit.
+ */
+export function useTeamSearch(options: TeamSearchOptions = {}) {
+  const pageSize = options.pageSize ?? 50
+  const search = ref('')
+  const debounced = refDebounced(search, 200)
+  const query = useInfiniteQuery({
+    ...apiInfiniteQuery(
+      '/v1/teams',
+      () => ({
+        params: {
+          query: {
+            q: debounced.value || undefined,
+            all: toValue(options.all) || undefined,
+            kind: toValue(options.kind) || undefined,
+          },
+        },
+      }),
+      pageSize,
+    ),
+    enabled: computed(() => toValue(options.enabled) ?? true),
+    staleTime: 30_000,
+  })
+
+  const items = computed<Schemas['TeamOut'][]>(() => {
+    const seen = new Set<string>()
+    const merged: Schemas['TeamOut'][] = []
+    for (const page of query.data.value?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue
+        if (options.creatableOnly && !atLeast(item.my_role, 'member')) continue
+        seen.add(item.id)
+        merged.push(item)
+      }
+    }
+    return merged
+  })
+
+  return {
+    search,
+    items,
+    total: computed(() => query.data.value?.pages[0]?.total ?? 0),
+    hasMore: computed(() => !!query.hasNextPage.value),
+    loading: computed(() => query.isFetching.value),
+    loadMore: () => {
+      if (query.hasNextPage.value && !query.isFetchingNextPage.value) void query.fetchNextPage()
+    },
+  }
+}
+
+/**
+ * Resolves the caller's role in any team, checking the cached first page of
+ * `myTeamsPageQuery` first and fetching `GET /v1/teams/{id}` on demand when the
+ * caller belongs to more teams than the initial page holds.
+ */
+export function useTeamRoles() {
+  const { data: teamsPage } = useQuery(myTeamsPageQuery)
+  const missing = ref<string[]>([])
+  const requested = new Set<string>()
+  const truncated = computed(
+    () => teamsPage.value !== undefined && teamsPage.value.total > teamsPage.value.items.length,
+  )
+  const details = useQueries({
+    queries: computed(() =>
+      missing.value.map((team_id) => ({
+        ...apiQuery('/v1/teams/{team_id}', () => ({ params: { path: { team_id } } })),
+        staleTime: 30_000,
+        retry: false,
+      })),
+    ),
+  })
+
+  const resolved = computed(() => {
+    const map = new Map<string, TeamRole | null>()
+    for (const team of teamsPage.value?.items ?? []) map.set(team.id, team.my_role)
+    missing.value.forEach((id, index) => {
+      const result = details.value[index]
+      if (result?.data) map.set(id, result.data.my_role)
+      else if (result?.isError) map.set(id, null)
+    })
+    return map
+  })
+
+  const roleOf = (teamId: string | undefined): TeamRole | null | undefined => {
+    if (!teamId) return undefined
+    const known = resolved.value.get(teamId)
+    if (known !== undefined) return known
+    if (truncated.value && !requested.has(teamId)) {
+      requested.add(teamId)
+      queueMicrotask(() => {
+        if (!missing.value.includes(teamId)) missing.value = [...missing.value, teamId]
+      })
+    }
+    return undefined
+  }
+
+  return { roleOf, truncated }
+}
+
 // The team the pages work in: the last one chosen, else the personal team.
 // everyone is whether they show every team's resources instead, for those
 // who oversee them all; current is still the team what is made goes to.
 export function useTeam() {
-  const { data: teams } = useQuery(myTeamsQuery)
+  const { data: teamsPage } = useQuery(myTeamsPageQuery)
+  const teams = computed(() => teamsPage.value?.items)
+  const hasMore = computed(
+    () => (teamsPage.value?.total ?? 0) > (teamsPage.value?.items.length ?? 0),
+  )
+  const missingSelectedId = computed(() =>
+    last.value && teams.value && !teams.value.some(({ id }) => id === last.value)
+      ? last.value
+      : undefined,
+  )
+  const { data: selectedDetail } = useTeamDetail(() => missingSelectedId.value)
   const { can } = useMe()
   const overseer = computed(
     () =>
@@ -75,14 +200,28 @@ export function useTeam() {
       can('storage:manage'),
   )
   const everyone = computed(() => chosen.value === ALL && overseer.value)
-  const current = computed(
-    () => teams.value?.find(({ id }) => id === last.value) ?? teams.value?.[0],
-  )
+  const current = computed<Schemas['TeamOut'] | undefined>(() => {
+    const fromPage = teams.value?.find(({ id }) => id === last.value)
+    if (fromPage) return fromPage
+    const detail = selectedDetail.value
+    if (detail && detail.id === last.value) {
+      return {
+        id: detail.id,
+        name: detail.name,
+        description: detail.description,
+        personal: detail.personal,
+        members: detail.members,
+        my_role: detail.my_role,
+        created_at: detail.created_at,
+      }
+    }
+    return teams.value?.[0]
+  })
   const select = (id: string) => (chosen.value = id)
   const creatable = computed(
     () => teams.value?.filter(({ my_role }) => atLeast(my_role, 'member')) ?? [],
   )
-  return { teams, current, select, creatable, overseer, everyone }
+  return { teams, hasMore, current, select, creatable, overseer, everyone }
 }
 
 /**
@@ -92,10 +231,10 @@ export function useTeam() {
  */
 export function useWorkspaceAccess() {
   const { me, can } = useMe()
-  const { teams } = useTeam()
+  const { roleOf } = useTeamRoles()
   const canAccess = (resource: { team_id: string; created_by?: string | null }) => {
     if (can('workspace:manage') || can('team:manage')) return true
-    const role = teams.value?.find(({ id }) => id === resource.team_id)?.my_role
+    const role = roleOf(resource.team_id)
     return (
       atLeast(role, 'admin') ||
       (atLeast(role, 'member') && (!resource.created_by || resource.created_by === me.value?.id))

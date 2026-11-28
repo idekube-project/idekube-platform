@@ -1,35 +1,61 @@
 <script setup lang="ts">
 import { Plus, X } from 'lucide-vue-next'
-import { computed, watchEffect } from 'vue'
+import { computed, shallowReactive, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Schemas } from '@/api/client'
 import { useMe } from '@/composables/me'
-import { useTeam } from '@/composables/team'
+import { useTeamRoles } from '@/composables/team'
 import { sharedAccess } from '@/composables/volumes'
 import { Badge } from '@/components/ui/badge'
 import IconButton from '@/components/common/IconButton.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
+import SearchSelect from '@/components/common/SearchSelect.vue'
 import { Button } from '@/components/ui/button'
 import CheckedInput from '@/components/common/CheckedInput.vue'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 
+type Volume = Schemas['VolumeOut']
+
 // What a workspace mounts, row by row, of the volumes it may mount: those
 // of its team, and those shared with it (read-only, read-write, or clone).
 const rows = defineModel<Schemas['Mount'][]>({ required: true })
-const props = defineProps<{ volumes: Schemas['VolumeOut'][]; team?: string }>()
+const props = defineProps<{
+  volumes: Volume[]
+  team?: string
+  serverSearch?: boolean
+  hasMore?: boolean
+  loading?: boolean
+}>()
+const emit = defineEmits<{
+  search: [query: string]
+  loadMore: []
+}>()
+
 const { t } = useI18n()
 const { me, can } = useMe()
-const { teams } = useTeam()
+const { roleOf } = useTeamRoles()
+
+// Retain previously seen volumes so searching in one row never clears labels
+// or access metadata for volumes already picked in other rows.
+const known = shallowReactive(new Map<string, Volume>())
+watch(
+  () => props.volumes,
+  (list) => {
+    for (const volume of list) known.set(volume.id, volume)
+  },
+  { immediate: true },
+)
+
+const volumeOf = (id: string) => props.volumes.find((v) => v.id === id) ?? known.get(id)
 
 const accessCtx = computed(() => ({
   userId: me.value?.id,
-  teamRole: teams.value?.find(({ id }) => id === props.team)?.my_role,
+  teamRole: roleOf(props.team),
   manageAll: can('storage:manage') || can('team:manage'),
 }))
 
 const accessOf = (id: string) => {
-  const volume = props.volumes.find((v) => v.id === id)
+  const volume = volumeOf(id)
   return volume ? sharedAccess(volume, props.team, accessCtx.value) : undefined
 }
 const readOnly = (id: string) => accessOf(id) === 'ro'
@@ -39,28 +65,31 @@ watchEffect(() => {
   for (const row of rows.value) if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
 })
 
+const labelOf = (volume?: Volume) => {
+  if (!volume) return ''
+  const access = sharedAccess(volume, props.team, accessCtx.value)
+  return [
+    volume.name,
+    volume.team_id !== props.team && props.team ? volume.team_name : '',
+    access === 'clone' ? t('volume.share.cloneBadge') : volume.shared ? t('volume.shared') : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 const options = (row: number) =>
   props.volumes
     .filter(
       ({ id }) => !rows.value.some(({ volume_id }, other) => other !== row && volume_id === id),
     )
-    .map((volume) => {
-      const access = sharedAccess(volume, props.team, accessCtx.value)
-      return {
-        value: volume.id,
-        label: [
-          volume.name,
-          volume.team_id !== props.team && props.team ? volume.team_name : '',
-          access === 'clone'
-            ? t('volume.share.cloneBadge')
-            : volume.shared
-              ? t('volume.shared')
-              : '',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      }
-    })
+    .map((volume) => ({
+      value: volume.id,
+      label: labelOf(volume),
+    }))
+
+const canAdd = computed(
+  () => !!props.hasMore || Math.max(props.volumes.length, known.size) > rows.value.length,
+)
 
 function add() {
   const taken = new Set(rows.value.map(({ mount_path }) => mount_path))
@@ -74,11 +103,18 @@ function add() {
   <div class="space-y-2">
     <div v-for="(mount, row) in rows" :key="row" class="space-y-1">
       <div class="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
-        <OptionSelect
+        <SearchSelect
           v-model="mount.volume_id"
           :aria-label="t('volume.volume')"
           :placeholder="t('volume.pick')"
+          :search-placeholder="t('volume.search')"
+          :selected-label="labelOf(volumeOf(mount.volume_id))"
           :options="options(row)"
+          :server-search
+          :has-more
+          :loading
+          @search="(q) => emit('search', q)"
+          @load-more="emit('loadMore')"
         />
         <div class="order-3 space-y-1 sm:order-none">
           <CheckedInput
@@ -104,10 +140,10 @@ function add() {
         <span>{{ t('volume.share.cloneHint') }}</span>
       </div>
     </div>
-    <Button v-if="volumes.length > rows.length" variant="outline" size="sm" @click="add">
+    <Button v-if="canAdd" variant="outline" size="sm" @click="add">
       <Plus />{{ t('workspace.addVolume') }}
     </Button>
-    <p v-else-if="!volumes.length" class="text-muted-foreground">
+    <p v-else-if="!volumes.length && !loading && !hasMore" class="text-muted-foreground">
       {{ t('workspace.noVolumes') }}
     </p>
   </div>

@@ -30,7 +30,7 @@ import Modal from '@/components/common/Modal.vue'
 import FormField from '@/components/common/FormField.vue'
 import { Textarea } from '@/components/ui/textarea'
 import FormDialog from '@/components/common/FormDialog.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
+import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import ActionMenu, { type MenuItem } from '@/components/common/ActionMenu.vue'
 import State from '@/components/common/State.vue'
@@ -38,6 +38,7 @@ import TabPanels from '@/components/common/TabPanels.vue'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
+import { useTeamSearch } from '@/composables/team'
 import { errorText } from '@/i18n/errors'
 import { dateTime, relativeTime } from '@/lib/format'
 import { STATUS_TONE, type Revision } from '@/lib/templates'
@@ -131,10 +132,26 @@ const remove = useAction(
 const movable = computed(() => can('template:manage') && can('team:manage'))
 const moving = reactive({ open: false, to: '' })
 const GLOBAL = '-'
-const { data: allTeams } = useQuery({
-  ...apiQuery('/v1/teams', () => ({ params: { query: { all: true, limit: 500 } } })),
-  enabled: () => moving.open,
-  select: (page) => page.items,
+const moveTeams = useTeamSearch({ all: true, enabled: () => moving.open })
+const moveTeamOptions = computed<TeamPickerItem[]>(() =>
+  moveTeams.items.value.map((team) => ({
+    id: team.id,
+    name: team.name,
+    personal: team.personal,
+    label: team.personal ? t('team.personalOf', { name: team.name }) : team.name,
+  })),
+)
+const moveSelectedTeam = computed<TeamPickerItem | undefined>(() => {
+  if (moving.to === GLOBAL)
+    return { id: GLOBAL, name: t('template.global'), global: true, label: t('template.global') }
+  if (template.value?.team_id && moving.to === template.value.team_id) {
+    return {
+      id: template.value.team_id,
+      name: template.value.team_name,
+      label: template.value.team_name,
+    }
+  }
+  return undefined
 })
 const move = useAction(
   () =>
@@ -464,15 +481,20 @@ const who = (name?: string | null) => name ?? t('template.someone')
     @submit="move.mutate()"
   >
     <FormField :label="t('team.label')">
-      <OptionSelect
-        v-model="moving.to"
-        :options="[
-          { value: GLOBAL, label: t('template.global') },
-          ...(allTeams ?? []).map((team) => ({
-            value: team.id,
-            label: team.personal ? t('team.personalOf', { name: team.name }) : team.name,
-          })),
+      <TeamPicker
+        :teams="moveTeamOptions"
+        :pinned="[
+          { id: GLOBAL, name: t('template.global'), global: true, label: t('template.global') },
         ]"
+        :selected-id="moving.to"
+        :selected-item="moveSelectedTeam"
+        :aria-label="t('team.label')"
+        server-search
+        :loading="moveTeams.loading.value"
+        :has-more="moveTeams.hasMore.value"
+        @select="(id) => (moving.to = id)"
+        @search="(q) => (moveTeams.search.value = q)"
+        @load-more="moveTeams.loadMore"
       />
     </FormField>
   </FormDialog>

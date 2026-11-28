@@ -19,14 +19,15 @@ import VolumeShares from '@/components/volume/VolumeShares.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useMe } from '@/composables/me'
-import { useTeam, useTeamDetail } from '@/composables/team'
+import { useTeam, useTeamDetail, useTeamRoles } from '@/composables/team'
 import { isVolumeOwner } from '@/composables/volumes'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
-const { current: currentTeam, teams } = useTeam()
+const { current: currentTeam } = useTeam()
+const { roleOf } = useTeamRoles()
 const id = route.params.id as string | undefined
 
 const { data: meta } = useQuery(metaQuery)
@@ -34,16 +35,6 @@ const { data: volume, error } = useQuery({
   ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id: id ?? '' } } })),
   enabled: !!id,
 })
-const canManage = computed(
-  () =>
-    !id ||
-    (!!volume.value &&
-      isVolumeOwner(volume.value, {
-        userId: me.value?.id,
-        teamRole: teams.value?.find(({ id }) => id === volume.value!.team_id)?.my_role,
-        manageAll: can('storage:manage') || can('team:manage'),
-      })),
-)
 
 interface Draft {
   team_id: string
@@ -88,6 +79,16 @@ watch(classes, (offered) => {
 })
 
 const { data: team } = useTeamDetail(() => draft.value?.team_id)
+const canManage = computed(
+  () =>
+    !id ||
+    (!!volume.value &&
+      isVolumeOwner(volume.value, {
+        userId: me.value?.id,
+        teamRole: team.value?.my_role ?? roleOf(volume.value.team_id),
+        manageAll: can('storage:manage') || can('team:manage'),
+      })),
+)
 const usage = computed(() => team.value?.usage)
 const current = computed(() => volume.value?.size_mb ?? 0)
 const projected = computed(() => {

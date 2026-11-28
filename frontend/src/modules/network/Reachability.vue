@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
+import { refDebounced } from '@vueuse/core'
 import { Plus, TriangleAlert, X } from 'lucide-vue-next'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { apiQuery } from '@/api/query'
+import { apiInfiniteQuery, apiQuery } from '@/api/query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import SearchSelect from '@/components/common/SearchSelect.vue'
 import { useAction } from '@/composables/action'
 import { traffic } from './text'
 
@@ -38,15 +40,47 @@ const ofCluster = useQuery({
 const network = computed(() =>
   props.owner.kind === 'workspace' ? ofWorkspace.data.value : ofCluster.data.value,
 )
-const { data: peers } = useQuery({
-  ...apiQuery('/v1/workspaces', () => ({
-    params: { query: { limit: 500, team_id: props.team } },
-  })),
-  select: (page) =>
-    page.items
-      .filter(({ id }) => !props.apart.includes(id))
-      .map(({ id, name }) => ({ value: id, label: name })),
+
+const peerSearch = ref('')
+const debouncedPeerSearch = refDebounced(peerSearch, 200)
+const peerPageSize = 50
+const peersQuery = useInfiniteQuery({
+  ...apiInfiniteQuery(
+    '/v1/workspaces',
+    () => ({
+      params: {
+        query: {
+          team_id: props.team,
+          q: debouncedPeerSearch.value || undefined,
+        },
+      },
+    }),
+    peerPageSize,
+  ),
+  enabled: computed(() => !!props.team && !props.locked),
 })
+
+const knownPeers = shallowReactive(new Map<string, string>())
+const peers = computed(() => {
+  const seen = new Set<string>()
+  const options: { value: string; label: string }[] = []
+  for (const page of peersQuery.data.value?.pages ?? []) {
+    for (const item of page.items) {
+      if (seen.has(item.id) || props.apart.includes(item.id)) continue
+      seen.add(item.id)
+      options.push({ value: item.id, label: item.name })
+    }
+  }
+  return options
+})
+watch(
+  peers,
+  (list) => {
+    for (const opt of list) knownPeers.set(opt.value, opt.label)
+  },
+  { immediate: true },
+)
+
 // The rules read before the workspace's, with whose they are.
 const ahead = computed(() => [
   ...(network.value?.platform ?? []).map((rule) => ({ ...rule, by: 'platform' })),
@@ -149,12 +183,21 @@ const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== i
         </li>
       </ul>
       <form v-if="!locked" class="flex flex-wrap items-center gap-2" @submit.prevent="add">
-        <OptionSelect
-          v-model="adding.peer"
-          class="min-w-36 flex-1"
-          :aria-label="t('modules.network.peer')"
-          :options="[{ value: 'team', label: t('modules.network.wholeTeam') }, ...(peers ?? [])]"
-        />
+        <div class="min-w-36 flex-1">
+          <SearchSelect
+            v-model="adding.peer"
+            :aria-label="t('modules.network.peer')"
+            :search-placeholder="t('workspace.search')"
+            :pinned="[{ value: 'team', label: t('modules.network.wholeTeam') }]"
+            :options="peers"
+            :selected-label="knownPeers.get(adding.peer)"
+            server-search
+            :loading="peersQuery.isFetching.value"
+            :has-more="!!peersQuery.hasNextPage.value"
+            @search="(q) => (peerSearch = q)"
+            @load-more="() => peersQuery.fetchNextPage()"
+          />
+        </div>
         <OptionSelect
           v-model="adding.protocol"
           class="w-28"

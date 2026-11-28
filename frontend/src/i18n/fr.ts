@@ -10,6 +10,7 @@ export default {
     edit: 'Modifier',
     language: 'Langue',
     loading: 'Chargement…',
+    loadMore: 'Charger plus',
     minutes: 'min',
     name: 'Nom',
     notification: 'Notification',
@@ -17,6 +18,7 @@ export default {
     remove: 'Retirer',
     retry: 'Réessayer',
     save: 'Enregistrer',
+    search: 'Rechercher…',
     status: 'État',
     more: 'Plus d’actions',
   },
@@ -473,6 +475,8 @@ export default {
     managed:
       'Cet espace de travail fait partie de {name} : démarrez-le, arrêtez-le, modifiez-le ou supprimez-le depuis celle-ci.',
     restartNote: 'Cet espace est en marche. Modifier ses ressources le redémarre.',
+    mountsPartialError:
+      'Les réglages de l’espace ont été enregistrés, mais la mise à jour des montages de volumes a échoué. Ajustez les montages et enregistrez à nouveau pour ne réessayer que les montages.',
     connect: 'Connexion',
     noDomain:
       'Les espaces ne peuvent pas encore être ouverts : un administrateur doit définir le domaine des espaces dans les paramètres.',
@@ -686,6 +690,9 @@ export default {
     submitWhenSaved: 'Soumettre à relecture',
     submitHint:
       'Un relecteur le lit avant que quiconque puisse l’exécuter. D’ici là, rien ne change pour les utilisateurs.',
+    submitPartialError:
+      'Le brouillon du modèle a été enregistré, mais sa soumission à relecture a échoué. Enregistrez à nouveau pour réessayer la soumission, ou ouvrez le brouillon enregistré.',
+    openSavedDraft: 'Ouvrir le brouillon enregistré',
     draftSaved: 'Brouillon enregistré',
     submitted: 'Soumis à relecture',
     withdrawn: 'Retiré de la relecture',
@@ -1329,6 +1336,7 @@ export default {
         client_ip_source: 'Source de l’adresse IP cliente',
         client_ip_header: 'En-tête IP client personnalisé',
         trusted_proxies: 'Proxys de confiance',
+        trusted_proxy_hops: 'Sauts de proxy de confiance',
         account_failures: 'Échecs par compte',
         address_failures: 'Échecs par adresse',
         address_requests_per_minute: 'Requêtes par adresse et minute',
@@ -1505,6 +1513,8 @@ export default {
           'Nom d’en-tête HTTP personnalisé posé par le proxy le plus externe (p. ex. Fly-Client-IP). N’indiquez pas X-Forwarded-For ici.',
         trusted_proxies:
           'Réseaux (CIDR) des proxys devant l’API ; les en-têtes d’IP cliente ne sont crus que depuis ces pairs.',
+        trusted_proxy_hops:
+          'Nombre maximal de sauts de proxy de confiance à remonter dans X-Forwarded-For (1 pour un seul ingress ; 0 suit tous les proxys de confiance consécutifs).',
         account_failures: 'Ensuite le compte doit passer un défi, ou attendre.',
         address_failures: 'Ensuite l’adresse attend.',
         address_requests_per_minute: '0 ne limite pas.',
@@ -2158,7 +2168,7 @@ export default {
     internal_error:
       'Le serveur a rencontré une erreur. Réessayez ; si cela continue, prévenez un administrateur.',
     secret_unknown:
-      'Un secret est resté masqué, mais aucun n’est conservé pour lui, par exemple après un renommage : saisissez-le à nouveau.',
+      'Un secret est resté masqué, mais aucun n’est conservé pour lui (par exemple après un renommage ou un changement d’adresse) : saisissez-le à nouveau.',
     invalid: 'La requête n’est pas valide : {message}',
     invalid_template: 'Le modèle a un problème : {message}',
     job_finished: 'La tâche est déjà terminée.',

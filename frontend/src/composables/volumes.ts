@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/vue-query'
-import { computed } from 'vue'
-import type { Schemas } from '@/api/client'
-import { apiQuery } from '@/api/query'
+import { useInfiniteQuery, useQueries } from '@tanstack/vue-query'
+import { refDebounced } from '@vueuse/core'
+import { computed, ref, toValue, type MaybeRefOrGetter } from 'vue'
+import { type Schemas } from '@/api/client'
+import { apiInfiniteQuery, apiQuery } from '@/api/query'
 import { atLeast, type TeamRole } from '@/composables/team'
 
 type Volume = Schemas['VolumeOut']
@@ -34,21 +35,80 @@ export const sharedAccess = (
   return volume.shares.find(({ team_id }) => team_id === team)?.access
 }
 
-/** The volumes a team's workspaces may mount: its own, and those shared with it. */
-export function useTeamVolumes(team: () => string | undefined) {
-  const query = (key: 'team_id' | 'shared_with') =>
-    useQuery({
-      ...apiQuery('/v1/volumes', () => ({ params: { query: { [key]: team(), limit: 200 } } })),
-      select: (page) => page.items,
-      enabled: () => !!team(),
+export interface TeamVolumesOptions {
+  sharedOnly?: boolean
+  pageSize?: number
+}
+
+/**
+ * Searchable and paginated list of volumes a team's workspaces may mount: its
+ * own volumes and those shared with it.
+ */
+export function useTeamVolumes(team: () => string | undefined, options: TeamVolumesOptions = {}) {
+  const pageSize = options.pageSize ?? 50
+  const search = ref('')
+  const debounced = refDebounced(search, 200)
+
+  const pageQuery = (key: 'team_id' | 'shared_with') =>
+    useInfiniteQuery({
+      ...apiInfiniteQuery(
+        '/v1/volumes',
+        () => ({
+          params: {
+            query: {
+              [key]: team(),
+              q: debounced.value || undefined,
+            },
+          },
+        }),
+        pageSize,
+      ),
+      enabled: computed(() => !!team()),
     })
-  const own = query('team_id')
-  const shared = query('shared_with')
-  return computed(() => {
-    const mine = own.data.value ?? []
-    return [
-      ...mine,
-      ...(shared.data.value ?? []).filter((v) => !mine.some(({ id }) => id === v.id)),
-    ]
+
+  const own = pageQuery('team_id')
+  const shared = pageQuery('shared_with')
+
+  const volumes = computed(() => {
+    const seen = new Set<string>()
+    const merged: Volume[] = []
+    for (const source of [own.data.value, shared.data.value]) {
+      for (const page of source?.pages ?? []) {
+        for (const volume of page.items) {
+          if (seen.has(volume.id)) continue
+          if (options.sharedOnly && !volume.shared) continue
+          seen.add(volume.id)
+          merged.push(volume)
+        }
+      }
+    }
+    return merged
   })
+
+  const hasMore = computed(() => !!own.hasNextPage.value || !!shared.hasNextPage.value)
+  const loading = computed(() => own.isFetching.value || shared.isFetching.value)
+
+  function loadMore() {
+    if (own.hasNextPage.value && !own.isFetchingNextPage.value) void own.fetchNextPage()
+    if (shared.hasNextPage.value && !shared.isFetchingNextPage.value) void shared.fetchNextPage()
+  }
+
+  return { search, volumes, hasMore, loading, loadMore }
+}
+
+/** Fetches volume details on demand for specific IDs not yet loaded in a list. */
+export function useVolumesById(ids: MaybeRefOrGetter<string[]>) {
+  const uniqueIds = computed(() => [...new Set(toValue(ids).filter(Boolean))])
+  const queries = useQueries({
+    queries: computed(() =>
+      uniqueIds.value.map((volume_id) => ({
+        ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id } } })),
+        staleTime: 30_000,
+        retry: false,
+      })),
+    ),
+  })
+  return computed(() =>
+    queries.value.map((q) => q.data).filter((v): v is Volume => v !== undefined),
+  )
 }

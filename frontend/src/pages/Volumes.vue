@@ -30,7 +30,7 @@ import State from '@/components/common/State.vue'
 import { reportBatch, useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
-import { atLeast, useTeam } from '@/composables/team'
+import { atLeast, useTeam, useTeamRoles } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
 import {
   isVolumeOwner,
@@ -46,7 +46,8 @@ const { t, locale } = useI18n()
 const q = useFilter('q')
 const { page, pageSize, offset } = usePaging()
 const { me, can } = useMe()
-const { current, teams, everyone } = useTeam()
+const { current, everyone } = useTeam()
+const { roleOf } = useTeamRoles()
 // Active volumes of the team, volumes shared with it, or archived volumes.
 const view = useFilter('view')
 const archivedView = computed(() => view.value === 'archived')
@@ -97,16 +98,13 @@ const restoringBatch = ref(false)
 
 const accessCtx = (volume: Volume): AccessContext => ({
   userId: me.value?.id,
-  teamRole: teams.value?.find(({ id }) => id === volume.team_id)?.my_role,
+  teamRole: roleOf(volume.team_id),
   manageAll: can('storage:manage') || can('team:manage'),
 })
 const canManage = (volume: Volume) => isVolumeOwner(volume, accessCtx(volume))
 const canMaintain = (volume: Volume) => canManage(volume) || can('storage:maintain')
 const canClone = (volume: Volume) =>
-  canManage(volume) ||
-  volume.shares.some(({ team_id }) =>
-    teams.value?.some((team) => team.id === team_id && atLeast(team.my_role, 'member')),
-  )
+  canManage(volume) || volume.shares.some(({ team_id }) => atLeast(roleOf(team_id), 'member'))
 const rowShareAccess = (volume: Volume): ShareAccess | undefined => {
   if (everyone.value || !current.value) return undefined
   if (sharedView.value) {

@@ -10,6 +10,7 @@ export default {
     edit: 'Edit',
     language: 'Language',
     loading: 'Loading…',
+    loadMore: 'Load more',
     minutes: 'min',
     name: 'Name',
     notification: 'Notification',
@@ -17,6 +18,7 @@ export default {
     remove: 'Remove',
     retry: 'Try again',
     save: 'Save changes',
+    search: 'Search…',
     status: 'Status',
     more: 'More actions',
   },
@@ -464,6 +466,8 @@ export default {
     idleNever: 'Never',
     managed: 'This workspace is part of {name}: start, stop, change or delete it there.',
     restartNote: 'This workspace is running. Changing its resources restarts it.',
+    mountsPartialError:
+      'Workspace settings were saved, but updating volume mounts failed. Adjust the mounts and save again to retry only the mounts.',
     connect: 'Connect',
     noDomain:
       'Workspaces cannot be opened yet: an administrator needs to set the workspace domain in Settings.',
@@ -672,6 +676,9 @@ export default {
     submitWhenSaved: 'Submit for review',
     submitHint:
       'A reviewer reads it before anyone can run it. Until then, nothing changes for users.',
+    submitPartialError:
+      'The template draft was saved, but submitting it for review failed. Save again to retry submitting, or open the saved draft.',
+    openSavedDraft: 'Open saved draft',
     draftSaved: 'Draft saved',
     submitted: 'Submitted for review',
     withdrawn: 'Withdrawn from review',
@@ -1305,6 +1312,7 @@ export default {
         client_ip_source: 'Client IP address source',
         client_ip_header: 'Custom client IP header',
         trusted_proxies: 'Trusted proxies',
+        trusted_proxy_hops: 'Trusted proxy hops',
         account_failures: 'Failed attempts per account',
         address_failures: 'Failed attempts per address',
         address_requests_per_minute: 'Requests per address and minute',
@@ -1480,6 +1488,8 @@ export default {
           'Custom HTTP header name set by the outermost proxy (e.g. Fly-Client-IP). Do not enter X-Forwarded-For here.',
         trusted_proxies:
           'Networks (CIDR) of proxies in front of the API; client IP headers are only honoured from these peers.',
+        trusted_proxy_hops:
+          'Maximum trusted proxy hops to unwrap from X-Forwarded-For (1 for a single ingress proxy; 0 follows all consecutive trusted proxies).',
         account_failures: 'Then the account needs a challenge, or waits.',
         address_failures: 'Then the address waits.',
         address_requests_per_minute: '0 does not limit.',
@@ -2107,7 +2117,7 @@ export default {
     internal_error:
       'Something went wrong on the server. Try again; if it goes on, tell an administrator.',
     secret_unknown:
-      'A secret was left masked, but none is kept for it, e.g. after a rename: enter it again.',
+      'A secret was left masked, but none is kept for it (e.g. after a rename or endpoint change): enter it again.',
     invalid: 'The request is not valid: {message}',
     invalid_template: 'The template has a problem: {message}',
     job_finished: 'The job has already finished.',

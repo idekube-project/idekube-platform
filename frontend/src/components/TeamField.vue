@@ -3,28 +3,43 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FormField from '@/components/common/FormField.vue'
 import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
-import { useTeam } from '@/composables/team'
+import { useTeamDetail, useTeamSearch } from '@/composables/team'
 
 const model = defineModel<string>({ required: true })
 const { t } = useI18n()
-const { creatable } = useTeam()
-const options = computed<TeamPickerItem[]>(() =>
-  creatable.value.map((team) => ({
-    id: team.id,
-    name: team.name,
-    personal: team.personal,
-    label: team.personal ? t('team.personal') : team.name,
-  })),
+const { search, items, hasMore, loading, loadMore } = useTeamSearch({ creatableOnly: true })
+
+const toItem = (team: { id: string; name: string; personal: boolean }): TeamPickerItem => ({
+  id: team.id,
+  name: team.name,
+  personal: team.personal,
+  label: team.personal ? t('team.personal') : team.name,
+})
+
+const options = computed<TeamPickerItem[]>(() => items.value.map(toItem))
+const missingId = computed(() =>
+  model.value && !options.value.some((opt) => opt.id === model.value) ? model.value : undefined,
 )
+const { data: selectedDetail } = useTeamDetail(() => missingId.value)
+const selectedItem = computed(() =>
+  selectedDetail.value ? toItem(selectedDetail.value) : undefined,
+)
+const showField = computed(() => options.value.length > 1 || hasMore.value || !!search.value)
 </script>
 
 <template>
-  <FormField v-if="options.length > 1" :label="t('team.label')" :hint="t('team.ownsHint')">
+  <FormField v-if="showField" :label="t('team.label')" :hint="t('team.ownsHint')">
     <TeamPicker
       :teams="options"
       :selected-id="model"
+      :selected-item
       :aria-label="t('team.label')"
+      server-search
+      :loading
+      :has-more
       @select="(id) => (model = id)"
+      @search="(q) => (search = q)"
+      @load-more="loadMore"
     />
   </FormField>
 </template>

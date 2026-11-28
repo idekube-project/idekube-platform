@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { Check, ChevronsUpDown, Search, UserRound, UsersRound } from 'lucide-vue-next'
+import {
+  Check,
+  ChevronsUpDown,
+  Globe,
+  LoaderCircle,
+  Search,
+  UserRound,
+  UsersRound,
+} from 'lucide-vue-next'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -11,25 +19,35 @@ export interface TeamPickerItem {
   id: string
   name: string
   personal?: boolean
+  global?: boolean
   label?: string
 }
 
 const props = withDefaults(
   defineProps<{
     teams: TeamPickerItem[]
+    pinned?: TeamPickerItem[]
     selectedId?: string
+    selectedItem?: TeamPickerItem
     align?: 'start' | 'center' | 'end'
     placeholder?: string
     disabled?: boolean
     ariaLabel?: string
     contentClass?: string
+    serverSearch?: boolean
+    loading?: boolean
+    hasMore?: boolean
   }>(),
   {
     align: 'start',
   },
 )
 
-const emit = defineEmits<{ select: [id: string] }>()
+const emit = defineEmits<{
+  select: [id: string]
+  search: [query: string]
+  loadMore: []
+}>()
 
 const { t } = useI18n()
 const open = ref(false)
@@ -39,16 +57,39 @@ const searchBox = ref<HTMLElement>()
 const listRef = ref<HTMLElement>()
 
 const displayOf = (team: TeamPickerItem) => team.label ?? team.name
+const pinnedList = computed(() => props.pinned ?? [])
+const allTeams = computed(() => [...pinnedList.value, ...props.teams])
 
-const selected = computed(() => props.teams.find((team) => team.id === props.selectedId))
+const selected = computed(
+  () =>
+    allTeams.value.find((team) => team.id === props.selectedId) ??
+    (props.selectedItem && props.selectedItem.id === props.selectedId
+      ? props.selectedItem
+      : undefined),
+)
 
 const filtered = computed(() => {
   const needle = query.value.trim().toLowerCase()
-  if (!needle) return props.teams
-  return props.teams.filter(
+  if (props.serverSearch) {
+    const matchedPinned = needle
+      ? pinnedList.value.filter(
+          (team) =>
+            displayOf(team).toLowerCase().includes(needle) ||
+            team.name.toLowerCase().includes(needle),
+        )
+      : pinnedList.value
+    const seen = new Set(matchedPinned.map((team) => team.id))
+    return [...matchedPinned, ...props.teams.filter((team) => !seen.has(team.id))]
+  }
+  if (!needle) return allTeams.value
+  return allTeams.value.filter(
     (team) =>
       displayOf(team).toLowerCase().includes(needle) || team.name.toLowerCase().includes(needle),
   )
+})
+
+watch(query, (next) => {
+  if (props.serverSearch) emit('search', next)
 })
 
 watch(filtered, (list) => {
@@ -56,9 +97,11 @@ watch(filtered, (list) => {
 })
 
 watch(open, async (isOpen) => {
-  if (!isOpen) return
-  query.value = ''
-  const idx = props.teams.findIndex((team) => team.id === props.selectedId)
+  if (!isOpen) {
+    if (query.value) query.value = ''
+    return
+  }
+  const idx = filtered.value.findIndex((team) => team.id === props.selectedId)
   highlighted.value = idx >= 0 ? idx : 0
   await nextTick()
   searchBox.value?.querySelector('input')?.focus()
@@ -97,6 +140,9 @@ function scrollToHighlighted() {
     el?.scrollIntoView({ block: 'nearest' })
   })
 }
+
+const iconOf = (team: TeamPickerItem) =>
+  team.global ? Globe : team.personal ? UserRound : UsersRound
 </script>
 
 <template>
@@ -112,7 +158,7 @@ function scrollToHighlighted() {
         >
           <span class="flex min-w-0 items-center gap-2">
             <component
-              :is="selected?.personal ? UserRound : UsersRound"
+              :is="iconOf(selected)"
               v-if="selected"
               class="text-muted-foreground size-4 shrink-0"
               aria-hidden="true"
@@ -135,7 +181,10 @@ function scrollToHighlighted() {
     >
       <div ref="searchBox" class="p-2">
         <InputGroup class="h-8">
-          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+          <InputGroupAddon>
+            <LoaderCircle v-if="loading" class="size-3.5 animate-spin" aria-hidden="true" />
+            <Search v-else aria-hidden="true" />
+          </InputGroupAddon>
           <InputGroupInput
             v-model="query"
             type="search"
@@ -169,7 +218,7 @@ function scrollToHighlighted() {
           @click="choose(team.id)"
         >
           <component
-            :is="team.personal ? UserRound : UsersRound"
+            :is="iconOf(team)"
             class="text-muted-foreground size-4 shrink-0"
             aria-hidden="true"
           />
@@ -180,9 +229,22 @@ function scrollToHighlighted() {
             aria-hidden="true"
           />
         </button>
-        <p v-if="filtered.length === 0" class="text-muted-foreground px-2 py-4 text-center text-sm">
+        <p
+          v-if="filtered.length === 0 && !loading"
+          class="text-muted-foreground px-2 py-4 text-center text-sm"
+        >
           {{ t('team.noMatch') }}
         </p>
+        <button
+          v-if="hasMore"
+          type="button"
+          :disabled="loading"
+          class="text-primary hover:bg-accent mt-1 flex w-full items-center justify-center gap-1.5 rounded-sm px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
+          @click="emit('loadMore')"
+        >
+          <LoaderCircle v-if="loading" class="size-3.5 animate-spin" aria-hidden="true" />
+          {{ t('common.loadMore') }}
+        </button>
       </div>
       <template v-if="$slots.footer">
         <Separator />

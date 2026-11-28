@@ -14,24 +14,26 @@ import { useRouter } from 'vue-router'
 import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
 import { useMe } from '@/composables/me'
-import { ALL, useTeam } from '@/composables/team'
+import { ALL, useTeam, useTeamSearch } from '@/composables/team'
 
 const { t } = useI18n()
 const router = useRouter()
 const { can } = useMe()
-const { teams, current, select, overseer, everyone } = useTeam()
+const { current, select, overseer, everyone } = useTeam()
+const { search, items: searchedTeams, hasMore, loading, loadMore } = useTeamSearch()
 
 const label = (team: { personal: boolean; name: string }) =>
   team.personal ? t('team.personal') : team.name
 
-const pickerItems = computed<TeamPickerItem[]>(() =>
-  (teams.value ?? []).map((team) => ({
-    id: team.id,
-    name: team.name,
-    personal: team.personal,
-    label: label(team),
-  })),
-)
+const toItem = (team: { id: string; name: string; personal: boolean }): TeamPickerItem => ({
+  id: team.id,
+  name: team.name,
+  personal: team.personal,
+  label: label(team),
+})
+
+const pickerItems = computed<TeamPickerItem[]>(() => searchedTeams.value.map(toItem))
+const selectedItem = computed(() => (current.value ? toItem(current.value) : undefined))
 
 const hasFooter = computed(
   () => overseer.value || !!(current.value && !everyone.value) || can('team:create'),
@@ -58,10 +60,16 @@ function openCreate(close: () => void) {
   <TeamPicker
     :teams="pickerItems"
     :selected-id="everyone ? '' : current?.id"
+    :selected-item="everyone ? undefined : selectedItem"
     :aria-label="t('team.switch')"
     align="start"
     content-class="w-64"
+    server-search
+    :loading
+    :has-more
     @select="select"
+    @search="(q) => (search = q)"
+    @load-more="loadMore"
   >
     <template #trigger>
       <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">

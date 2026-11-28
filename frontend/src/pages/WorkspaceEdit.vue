@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { TriangleAlert } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Schemas, unwrap } from '@/api/client'
-import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
+import { locationsQuery, metaQuery, apiQuery, queriesOf } from '@/api/query'
 import AcceleratorsEditor from '@/components/AcceleratorsEditor.vue'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -13,12 +13,11 @@ import MountsEditor from '@/components/MountsEditor.vue'
 import ModuleSlot from '@/components/ModuleSlot.vue'
 import ResourceFields from '@/components/ResourceFields.vue'
 import TeamField from '@/components/TeamField.vue'
+import TemplatePicker from '@/components/TemplatePicker.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkerField from '@/components/WorkerField.vue'
-import TemplateSummary from '@/components/TemplateSummary.vue'
 import FormField from '@/components/common/FormField.vue'
 import { Input } from '@/components/ui/input'
-import RadioCards from '@/components/common/RadioCards.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -33,12 +32,14 @@ import {
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
 import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
+import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
 import { boundWorker, mountable } from '@/lib/volumes'
 import { useTeamVolumes } from '@/composables/volumes'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const queryClient = useQueryClient()
 const { current: currentTeam } = useTeam()
 const { canAccess } = useWorkspaceAccess()
 const id = route.params.id as string | undefined
@@ -52,11 +53,10 @@ const { data: workspace, error } = useQuery({
   })),
   enabled: !!id,
 })
-const { data: templates } = useQuery({
-  ...apiQuery('/v1/templates', () => ({ params: { query: { scope: 'usable', limit: 100 } } })),
-  select: (page) => page.items.filter((template) => template.published),
-  enabled: !id,
-})
+const templatePicker = useUsableTemplates(
+  () => !id,
+  () => (typeof route.query.template === 'string' ? route.query.template : undefined),
+)
 
 const chosenTeam = ref('')
 const teamId = computed(() =>
@@ -95,7 +95,6 @@ const held = computed(() => {
 // What the team has left of each dimension, counting what this workspace holds as free.
 const freeOf = (tier: string) => freeEach(usage.value, held.value, tier)
 
-type Template = NonNullable<typeof templates.value>[number]
 type Amount = number | null
 interface Draft {
   team_id: string
@@ -119,7 +118,7 @@ interface Draft {
 }
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
-function defaults(template?: Template) {
+function defaults(template?: UsableTemplate) {
   const resources = template?.published?.spec.resources
   const wanted = { ...FALLBACK, ...resources }
   const defaultTier = resources?.accelerator || resources?.accelerators?.[0] || ''
@@ -147,10 +146,21 @@ const { data: mountedVolumes } = useQuery({
   select: (page) => page.items,
   enabled: !!id,
 })
+const knownVolumes = shallowReactive(new Map<string, Schemas['VolumeOut']>())
+watch(
+  [mountedVolumes, teamVolumes.volumes],
+  ([mine, loaded]) => {
+    for (const v of mine ?? []) knownVolumes.set(v.id, v)
+    for (const v of loaded ?? []) knownVolumes.set(v.id, v)
+  },
+  { immediate: true },
+)
 const volumes = computed(() => {
   const mine = mountedVolumes.value ?? []
-  return [...mine, ...(teamVolumes.value ?? []).filter((v) => !mine.some(({ id }) => id === v.id))]
+  const loaded = teamVolumes.volumes.value ?? []
+  return [...mine, ...loaded.filter((v) => !mine.some(({ id }) => id === v.id))]
 })
+const allKnownVolumes = computed(() => [...knownVolumes.values()])
 // What the workspace mounts now, as the form edits it.
 const mounted = computed(() =>
   (mountedVolumes.value ?? [])
@@ -176,9 +186,8 @@ const activeMounts = computed(() =>
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (usageWanted.value && !usageSettled.value) return undefined
   if (!id) {
-    const first =
-      templates.value?.find(({ id }) => id === route.query.template) ?? templates.value?.[0]
-    return templates.value && teamId.value
+    const first = templatePicker.preferred.value
+    return templatePicker.ready.value && teamId.value
       ? {
           team_id: teamId.value,
           template_id: first?.id ?? '',
@@ -227,6 +236,39 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
     }
   )
 })
+
+function buildPatchBody(form: Draft) {
+  const wantedDevices = form.devices.filter((d) => d.class && d.count > 0)
+  const idleTimeout =
+    form.idle_minutes === null ? idle.value?.default_s : Math.round(form.idle_minutes * 60)
+  return {
+    name: form.name,
+    description: form.description,
+    cpu_m: form.cpu_m,
+    memory_mb: form.memory_mb,
+    shm_mb: form.shm_mb ?? 0,
+    bandwidth_mbps: form.bandwidth_mbps ?? (limited.value ? undefined : 0),
+    devices: wantedDevices,
+    idle_timeout_s: idleTimeout,
+    auto_upgrade: form.auto_upgrade,
+  }
+}
+
+// Tracks already-committed steps on edit so a failed PUT /mounts retry never
+// re-PATCHes unchanged settings or leaves the user unaware settings succeeded.
+const savedSettingsJson = ref<string>()
+const savedMountsJson = ref<string>()
+const mountsPartialError = ref(false)
+watch(
+  draft,
+  (initial) => {
+    if (!id || !initial || savedSettingsJson.value !== undefined) return
+    savedSettingsJson.value = JSON.stringify(buildPatchBody(initial))
+    savedMountsJson.value = JSON.stringify(initial.volumes.filter(({ volume_id }) => volume_id))
+  },
+  { immediate: true },
+)
+
 // What a plugin asks of the workspace, under its name; nothing removes it.
 function ask(plugin: string, asked: unknown) {
   const extensions = draft.value!.extensions as Record<string, unknown>
@@ -241,14 +283,14 @@ watch(
   },
 )
 
-const template = computed(() => templates.value?.find(({ id }) => id === draft.value?.template_id))
+const template = computed(() => templatePicker.byId(draft.value?.template_id))
 const createMounts = computed(() => {
   const homePath = template.value?.published?.spec.home?.replace(/\/+$/, '') ?? ''
   return (draft.value?.volumes ?? [])
     .filter(({ mount_path, read_only }) => !read_only && !!mount_path.trim())
     .map(({ volume_id, mount_path }) => ({
       path: mount_path.trim().replace(/\/+$/, ''),
-      name: volumes.value.find((v) => v.id === volume_id)?.name,
+      name: knownVolumes.get(volume_id)?.name,
     }))
     .filter(({ path }) => path && path !== homePath)
 })
@@ -260,7 +302,7 @@ watch(
 // The volumes it mounts decide where it runs, so those on a worker must all be on one.
 const volumeWorker = computed(() =>
   boundWorker(
-    volumes.value,
+    allKnownVolumes.value,
     (draft.value?.volumes ?? []).map(({ volume_id }) => volume_id),
   ),
 )
@@ -326,74 +368,72 @@ const projected = computed(() => {
 const canEdit = computed(() => !id || (!!workspace.value && canAccess(workspace.value)))
 const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }))
 const save = useAction(
-  () => {
-    const {
-      team_id,
-      template_id,
-      start,
-      storage_mb,
-      idle_minutes,
-      auto_upgrade,
-      name,
-      description,
-      cpu_m,
-      memory_mb,
-      shm_mb,
-      bandwidth_mbps,
-      devices,
-      volume_class,
-      worker_id,
-      volumes,
-      extensions,
-    } = draft.value!
-    const wantedDevices = devices.filter((d) => d.class && d.count > 0)
-    const body = {
-      name,
-      description,
-      cpu_m,
-      memory_mb,
-      shm_mb: shm_mb ?? 0,
-      // Left empty, the platform's; where it limits none, none.
-      bandwidth_mbps: bandwidth_mbps ?? (limited.value ? undefined : 0),
-      devices: wantedDevices,
-      idle_timeout_s: idle_minutes === null ? null : Math.round(idle_minutes * 60),
+  async () => {
+    const form = draft.value!
+    const wanted = form.volumes.filter(({ volume_id }) => volume_id)
+    if (!id) {
+      const wantedDevices = form.devices.filter((d) => d.class && d.count > 0)
+      return unwrap(
+        api.POST('/v1/workspaces', {
+          body: {
+            name: form.name,
+            description: form.description,
+            cpu_m: form.cpu_m,
+            memory_mb: form.memory_mb,
+            shm_mb: form.shm_mb ?? 0,
+            // Left empty, the platform's; where it limits none, none.
+            bandwidth_mbps: form.bandwidth_mbps ?? (limited.value ? undefined : 0),
+            devices: wantedDevices,
+            idle_timeout_s: form.idle_minutes === null ? null : Math.round(form.idle_minutes * 60),
+            team_id: form.team_id,
+            template_id: form.template_id,
+            start: form.start,
+            storage_mb: template.value?.published?.spec.home ? form.storage_mb : undefined,
+            volume_class: form.volume_class,
+            worker_id: volumeWorker.value || !form.worker_id ? undefined : form.worker_id,
+            volumes: wanted,
+            extensions: form.extensions,
+          },
+        }),
+      )
     }
-    const wanted = volumes.filter(({ volume_id }) => volume_id)
-    return id
-      ? unwrap(
-          api.PATCH('/v1/workspaces/{workspace_id}', {
+
+    const patchBody = buildPatchBody(form)
+    const patchJson = JSON.stringify(patchBody)
+    const mountsJson = JSON.stringify(wanted)
+    const needsSettings = patchJson !== savedSettingsJson.value
+    const needsMounts = mountsJson !== (savedMountsJson.value ?? JSON.stringify(mounted.value))
+
+    let saved: unknown
+    if (needsSettings || !needsMounts) {
+      saved = await unwrap(
+        api.PATCH('/v1/workspaces/{workspace_id}', {
+          params: { path: { workspace_id: id } },
+          body: patchBody,
+        }),
+      )
+      savedSettingsJson.value = patchJson
+    }
+    if (needsMounts) {
+      try {
+        saved = await unwrap(
+          api.PUT('/v1/workspaces/{workspace_id}/mounts', {
             params: { path: { workspace_id: id } },
-            body: {
-              ...body,
-              idle_timeout_s: body.idle_timeout_s ?? idle.value?.default_s,
-              auto_upgrade,
-            },
-          }),
-        ).then((saved) =>
-          JSON.stringify(wanted) === JSON.stringify(mounted.value)
-            ? saved
-            : unwrap(
-                api.PUT('/v1/workspaces/{workspace_id}/mounts', {
-                  params: { path: { workspace_id: id } },
-                  body: { mounts: wanted },
-                }),
-              ),
-        )
-      : unwrap(
-          api.POST('/v1/workspaces', {
-            body: {
-              ...body,
-              team_id,
-              template_id,
-              start,
-              storage_mb: template.value?.published?.spec.home ? storage_mb : undefined,
-              volume_class,
-              worker_id: volumeWorker.value || !worker_id ? undefined : worker_id,
-              volumes: wanted,
-              extensions,
-            },
+            body: { mounts: wanted },
           }),
         )
+        savedMountsJson.value = mountsJson
+        mountsPartialError.value = false
+      } catch (err) {
+        if (needsSettings) {
+          mountsPartialError.value = true
+          void queryClient.invalidateQueries(queriesOf('workspaces', 'teams', 'volumes'))
+        }
+        throw err
+      }
+    }
+    mountsPartialError.value = false
+    return saved
   },
   {
     invalidate: ['workspaces', 'teams', 'volumes'],
@@ -421,6 +461,14 @@ const save = useAction(
   >
     <template v-if="draft">
       <p
+        v-if="mountsPartialError"
+        role="alert"
+        class="bg-destructive/10 text-destructive flex items-start gap-2.5 rounded-lg p-3"
+      >
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        {{ t('workspace.mountsPartialError') }}
+      </p>
+      <p
         v-if="workspace?.desired === 'running'"
         class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
       >
@@ -429,23 +477,7 @@ const save = useAction(
       </p>
 
       <FormSection v-if="!id" :title="t('workspace.template')">
-        <p v-if="!templates?.length" class="text-muted-foreground">
-          {{ t('workspace.noTemplates') }}
-        </p>
-        <RadioCards
-          v-slot="{ option: item }"
-          v-model="draft.template_id"
-          :options="templates ?? []"
-          :label="t('workspace.template')"
-        >
-          <span class="block font-medium">{{ item.name }}</span>
-          <span
-            v-if="item.published?.spec.description"
-            class="text-muted-foreground mt-0.5 mb-2 block"
-            >{{ item.published.spec.description }}</span
-          >
-          <TemplateSummary v-if="item.published" :spec="item.published.spec" />
-        </RadioCards>
+        <TemplatePicker v-model="draft.template_id" :picker="templatePicker" />
       </FormSection>
 
       <FormSection :title="t('form.basics')">
@@ -515,7 +547,16 @@ const save = useAction(
         :title="t('workspace.volumes')"
         :hint="t(id ? 'workspace.mountsHint' : 'workspace.volumesHint')"
       >
-        <MountsEditor v-model="draft.volumes" :volumes="mountableVolumes" :team="teamId" />
+        <MountsEditor
+          v-model="draft.volumes"
+          :volumes="mountableVolumes"
+          :team="teamId"
+          server-search
+          :has-more="teamVolumes.hasMore.value"
+          :loading="teamVolumes.loading.value"
+          @search="(q) => (teamVolumes.search.value = q)"
+          @load-more="teamVolumes.loadMore"
+        />
       </FormSection>
 
       <ModuleSlot

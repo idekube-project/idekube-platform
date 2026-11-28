@@ -2,7 +2,7 @@
 import { QueryClient } from '@tanstack/vue-query'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ref } from 'vue'
-import { apiQuery, queriesOf } from './query'
+import { apiInfiniteQuery, apiQuery, queriesOf } from './query'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -62,4 +62,25 @@ test('cancelling an apiQuery aborts the underlying fetch signal', async () => {
   await client.cancelQueries({ queryKey: query.queryKey })
   expect(receivedSignal?.aborted).toBe(true)
   await expect(pending).rejects.toThrow()
+})
+
+test('apiInfiniteQuery keys by resource and advances offsets until total is reached', () => {
+  const query = apiInfiniteQuery('/v1/teams', () => ({ params: { query: { q: 'lab' } } }), 50)
+  const { predicate } = queriesOf('teams')
+  expect(predicate({ queryKey: query.queryKey })).toBe(true)
+  expect(
+    query.getNextPageParam(
+      { items: Array(50).fill({}), total: 120 } as never,
+      [{ items: Array(50).fill({}), total: 120 }] as never,
+    ),
+  ).toBe(50)
+  expect(
+    query.getNextPageParam(
+      { items: Array(20).fill({}), total: 70 } as never,
+      [
+        { items: Array(50).fill({}), total: 70 },
+        { items: Array(20).fill({}), total: 70 },
+      ] as never,
+    ),
+  ).toBeUndefined()
 })

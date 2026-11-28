@@ -10,6 +10,7 @@ export default {
     edit: '编辑',
     language: '语言',
     loading: '加载中…',
+    loadMore: '加载更多',
     minutes: '分钟',
     name: '名称',
     notification: '通知',
@@ -17,6 +18,7 @@ export default {
     remove: '移除',
     retry: '重试',
     save: '保存更改',
+    search: '搜索…',
     status: '状态',
     more: '更多操作',
   },
@@ -447,6 +449,8 @@ export default {
     idleNever: '从不',
     managed: '该工作空间属于 {name}，请在那里启动、停止、修改或删除。',
     restartNote: '工作空间正在运行，修改资源会使其重启。',
+    mountsPartialError:
+      '工作空间设置已保存，但更新卷挂载失败。请调整挂载后再次保存，系统只会重试挂载更新。',
     connect: '连接',
     noDomain: '暂时无法打开工作空间：需要管理员先在系统设置中配置工作空间域名。',
     shm: '共享内存',
@@ -634,6 +638,9 @@ export default {
     saveSubmit: '保存并提交',
     submitWhenSaved: '提交审核',
     submitHint: '审核人阅读后才会有人能运行它。在此之前，用户那边不会有任何变化。',
+    submitPartialError:
+      '模板草稿已保存，但提交审核失败。再次点击保存可重试提交，或直接打开已保存的草稿。',
+    openSavedDraft: '打开已保存的草稿',
     draftSaved: '草稿已保存',
     submitted: '已提交审核',
     withdrawn: '已撤回审核',
@@ -1242,6 +1249,7 @@ export default {
         client_ip_source: '客户端 IP 来源',
         client_ip_header: '自定义客户端 IP 请求头',
         trusted_proxies: '可信代理',
+        trusted_proxy_hops: '可信代理跳数',
         account_failures: '每个账号允许失败次数',
         address_failures: '每个地址允许失败次数',
         address_requests_per_minute: '每个地址每分钟请求数',
@@ -1415,6 +1423,8 @@ export default {
           '最外层代理写入客户端 IP 的自定义请求头名称（例如 Fly-Client-IP），请勿填写 X-Forwarded-For。',
         trusted_proxies:
           '位于 API 前面的代理所在网段（CIDR）；仅对来自这些网段的请求信任客户端 IP 请求头。',
+        trusted_proxy_hops:
+          '从 X-Forwarded-For 反向解析的最大可信代理跳数（单层入口代理填 1；0 表示跟随全部连续可信代理）。',
         account_failures: '超过后需要人机验证，或等待。',
         address_failures: '超过后该地址需要等待。',
         address_requests_per_minute: '0 表示不限制。',
@@ -2001,7 +2011,8 @@ export default {
     too_many_variables: '变量太多，请先删除一个。',
     variables_too_large: '变量总量太大，请先删除或缩短一个。',
     internal_error: '服务器出错了。请重试；如果一直这样，请联系管理员。',
-    secret_unknown: '密钥保持为掩码，但没有对应的已保存值（例如改名之后），请重新填写。',
+    secret_unknown:
+      '密钥保持为掩码，但没有对应的已保存值（例如改名或修改目标地址之后），请重新填写。',
     invalid: '请求无效：{message}',
     invalid_template: '模板有问题：{message}',
     job_finished: '该任务已经结束。',

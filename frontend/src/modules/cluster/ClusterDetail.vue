@@ -14,8 +14,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
-import { useMe } from '@/composables/me'
 import { useWorkspaceAccess } from '@/composables/team'
+import { useVolumesById } from '@/composables/volumes'
 import { TRANSITIONAL } from '@/lib/phase'
 
 type Cluster = Schemas['ClusterOut']
@@ -23,7 +23,6 @@ const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ close: []; start: [Cluster]; stop: [Cluster]; remove: [Cluster] }>()
 const { t } = useI18n()
 const router = useRouter()
-const { can } = useMe()
 const { canAccess: mayAccess, canMaintain: mayMaintain } = useWorkspaceAccess()
 
 const shown = computed({
@@ -35,23 +34,13 @@ const { data: cluster } = useQuery({
   enabled: () => !!props.id,
   refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
 })
-// The volumes every node mounts, by their names.
-const { data: volumes } = useQuery({
-  ...apiQuery('/v1/volumes', () => ({
-    params: {
-      query: {
-        team_id: cluster.value?.team_id,
-        all: can('storage:read') || can('storage:maintain') || can('storage:manage'),
-        limit: 200,
-      },
-    },
-  })),
-  enabled: () => !!cluster.value?.mounts.length,
-})
+// The volumes every node mounts, resolved directly by ID so teams with >200
+// volumes or cross-team shared mounts still show names.
+const volumes = useVolumesById(() => cluster.value?.mounts.map(({ volume_id }) => volume_id) ?? [])
 const mounts = computed(() =>
   (cluster.value?.mounts ?? []).map((mount) => ({
     ...mount,
-    name: volumes.value?.items.find(({ id }) => id === mount.volume_id)?.name,
+    name: volumes.value.find(({ id }) => id === mount.volume_id)?.name,
   })),
 )
 const canAccess = computed(() => !!cluster.value && mayAccess(cluster.value))
