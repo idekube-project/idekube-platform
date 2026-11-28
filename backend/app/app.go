@@ -330,17 +330,24 @@ func ownsItsNames(m *module.Module) error {
 	return nil
 }
 
-const (
+var (
 	// Bounds for lightweight probe and static document handlers registered on Mux.
 	rawHandlerReadTimeout  = 10 * time.Second
 	rawHandlerWriteTimeout = 30 * time.Second
 )
 
-func boundRawHandler(w http.ResponseWriter) {
+func boundRawHandler(w http.ResponseWriter) func() {
 	rc := http.NewResponseController(w)
 	now := time.Now()
 	_ = rc.SetReadDeadline(now.Add(rawHandlerReadTimeout))
 	_ = rc.SetWriteDeadline(now.Add(rawHandlerWriteTimeout))
+	return func() {
+		// Flush buffered bytes under the write deadline, then clear both
+		// deadlines so keep-alive connections are not poisoned for later requests.
+		_ = rc.Flush()
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 }
 
 func (app *App) probes() {
@@ -349,14 +356,14 @@ func (app *App) probes() {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	}
 	app.API.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		boundRawHandler(w)
+		defer boundRawHandler(w)()
 		ok(w)
 	})
 	// Whether this replica can serve. Valkey is left out: every replica
 	// shares it, so failing on it would take them all out of service at once,
 	// where only the requests that need it fail.
 	app.API.Mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		boundRawHandler(w)
+		defer boundRawHandler(w)()
 		err := errors.New("shutting down")
 		if app.ready.Load() {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
@@ -371,7 +378,7 @@ func (app *App) probes() {
 	})
 	metricsHandler := app.metrics.Handler(app.count)
 	app.API.Mux.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		boundRawHandler(w)
+		defer boundRawHandler(w)()
 		metricsHandler.ServeHTTP(w, r)
 	}))
 }

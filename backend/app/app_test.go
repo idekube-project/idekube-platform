@@ -3,9 +3,14 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -301,6 +306,90 @@ func TestHTTPServerHardeningLimits(t *testing.T) {
 	}
 	if srv.MaxHeaderBytes <= 0 || srv.MaxHeaderBytes > 1<<20 {
 		t.Fatalf("MaxHeaderBytes = %d, want bounded positive value", srv.MaxHeaderBytes)
+	}
+}
+
+func TestBoundRawHandlerClearsDeadlinesOnKeepAlive(t *testing.T) {
+	prevRead, prevWrite := rawHandlerReadTimeout, rawHandlerWriteTimeout
+	rawHandlerReadTimeout = 50 * time.Millisecond
+	rawHandlerWriteTimeout = 50 * time.Millisecond
+	t.Cleanup(func() {
+		rawHandlerReadTimeout = prevRead
+		rawHandlerWriteTimeout = prevWrite
+	})
+
+	a, err := Assemble(config.Config{Host: "127.0.0.1", Port: 0}, nil, nil, func(*module.Deps) []*module.Module { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.API.Mux.HandleFunc("GET /test-slow", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("still-alive"))
+	})
+
+	cfgSrv := a.httpServer()
+	ts := httptest.NewUnstartedServer(cfgSrv.Handler)
+	ts.Config.ReadHeaderTimeout = cfgSrv.ReadHeaderTimeout
+	ts.Config.IdleTimeout = cfgSrv.IdleTimeout
+	ts.Config.MaxHeaderBytes = cfgSrv.MaxHeaderBytes
+	ts.Config.WriteTimeout = cfgSrv.WriteTimeout
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	for _, rawPath := range []string{"/healthz", "/v1/openapi.json"} {
+		t.Run(rawPath, func(t *testing.T) {
+			var dials atomic.Int32
+			dialer := &net.Dialer{Timeout: 5 * time.Second}
+			tr := &http.Transport{
+				MaxIdleConns:        1,
+				MaxIdleConnsPerHost: 1,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dials.Add(1)
+					return dialer.DialContext(ctx, network, addr)
+				},
+			}
+			t.Cleanup(tr.CloseIdleConnections)
+			client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+rawPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("GET %s: %v", rawPath, err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", rawPath, resp.StatusCode)
+			}
+
+			// Wait beyond rawHandlerReadTimeout / rawHandlerWriteTimeout so any
+			// leaked deadline on the keep-alive TCP connection would have expired.
+			time.Sleep(80 * time.Millisecond)
+
+			req2, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/test-slow", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp2, err := client.Do(req2)
+			if err != nil {
+				t.Fatalf("keep-alive GET /test-slow after %s failed: %v", rawPath, err)
+			}
+			body, err := io.ReadAll(resp2.Body)
+			_ = resp2.Body.Close()
+			if err != nil {
+				t.Fatalf("read /test-slow body: %v", err)
+			}
+			if resp2.StatusCode != http.StatusOK || string(body) != "still-alive" {
+				t.Fatalf("GET /test-slow = (%d, %q), want (200, still-alive)", resp2.StatusCode, string(body))
+			}
+			if got := dials.Load(); got != 1 {
+				t.Fatalf("TCP dial count = %d, want 1 (same keep-alive connection reused)", got)
+			}
+		})
 	}
 }
 
