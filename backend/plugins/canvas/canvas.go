@@ -16,9 +16,13 @@ import (
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +36,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules"
@@ -45,7 +50,8 @@ const (
 )
 
 type Settings struct {
-	MaxFilesMB int `json:"max_files_mb" unit:"mebibytes" minimum:"1" maximum:"10240" doc:"The course files of an activity may add up to this much."`
+	MaxFilesMB           int  `json:"max_files_mb" unit:"mebibytes" minimum:"1" maximum:"10240" doc:"The course files of an activity may add up to this much."`
+	AllowPrivateNetworks bool `json:"allow_private_networks" advanced:"true" doc:"Allow connecting to self-hosted LMS installations on private or loopback network addresses."`
 }
 
 var Section = settings.New("canvas", "Canvas", func() Settings { return Settings{MaxFilesMB: 200} })
@@ -334,16 +340,39 @@ func (c *Canvas) jwks(ctx context.Context) ([]jwk, error) {
 
 // keys verifies what a platform signs, with its JWKS fetched once and again
 // when it signs with a key not seen yet.
-func (c *Canvas) keys(url string) (keyfunc.Keyfunc, error) {
+func (c *Canvas) keys(jwksURL string) (keyfunc.Keyfunc, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	allowPrivate := c.allowPrivate()
+	parsed, err := url.Parse(strings.TrimSpace(jwksURL))
+	if err != nil || parsed.Opaque != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return nil, outbound.ErrInvalidScheme
+	}
+	if !allowPrivate {
+		if ip, err := netip.ParseAddr(parsed.Hostname()); err == nil && !outbound.IsPublicAddr(ip) {
+			return nil, errNotPublic
+		}
+	}
+
 	c.mu.Lock()
-	if v, ok := c.verifier[url]; ok {
+	if v, ok := c.verifier[jwksURL]; ok {
 		c.mu.Unlock()
 		return v.kf, nil
 	}
 	c.mu.Unlock()
 
+	if _, err := outbound.ValidateURL(c.ctx, jwksURL, allowPrivate); err != nil {
+		if errors.Is(err, outbound.ErrNotPublic) {
+			return nil, errNotPublic
+		}
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(c.ctx)
-	k, err := keyfunc.NewDefaultCtx(ctx, []string{url})
+	k, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{jwksURL}, keyfunc.Override{
+		Client:      c.jwksHTTPClient(),
+		HTTPTimeout: 15 * time.Second,
+	})
 	if err != nil {
 		cancel()
 		return nil, err
@@ -354,12 +383,12 @@ func (c *Canvas) keys(url string) (keyfunc.Keyfunc, error) {
 		cancel()
 		return nil, c.ctx.Err()
 	}
-	if existing, ok := c.verifier[url]; ok {
+	if existing, ok := c.verifier[jwksURL]; ok {
 		c.mu.Unlock()
 		cancel()
 		return existing.kf, nil
 	}
-	c.verifier[url] = jwksVerifier{kf: k, cancel: cancel}
+	c.verifier[jwksURL] = jwksVerifier{kf: k, cancel: cancel}
 	c.mu.Unlock()
 	return k, nil
 }
@@ -414,11 +443,83 @@ func (c *Canvas) retainVerifiers(active map[string]struct{}) {
 	}
 }
 
-func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
 var (
-	// API and OAuth requests never follow redirects so bearer tokens cannot be
-	// redirected to another host.
-	client         = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect}
-	downloadClient = &http.Client{Timeout: 30 * time.Second}
+	// API, OAuth, and dynamic registration requests never follow redirects so
+	// bearer tokens cannot be redirected to another host.
+	publicAPITransport  = outbound.NewTransport(outbound.Options{})
+	privateAPITransport = outbound.NewTransport(outbound.Options{AllowPrivate: true})
+	publicAPIClient     = &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     publicAPITransport,
+		CheckRedirect: outbound.NoRedirect,
+	}
+	privateAPIClient = &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     privateAPITransport,
+		CheckRedirect: outbound.NoRedirect,
+	}
+	publicDownloadClient = &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     publicAPITransport,
+		CheckRedirect: outbound.CheckRedirect(outbound.Options{FollowRedirects: true}),
+	}
+	privateDownloadClient = &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     privateAPITransport,
+		CheckRedirect: outbound.CheckRedirect(outbound.Options{AllowPrivate: true, FollowRedirects: true}),
+	}
 )
+
+func (c *Canvas) allowPrivate() bool {
+	if c == nil || c.d == nil || c.d.Settings == nil {
+		return false
+	}
+	return Section.Of(c.d.Settings).AllowPrivateNetworks
+}
+
+func (c *Canvas) apiHTTPClient() *http.Client {
+	if c.allowPrivate() {
+		return privateAPIClient
+	}
+	return publicAPIClient
+}
+
+func (c *Canvas) downloadHTTPClient() *http.Client {
+	if c.allowPrivate() {
+		return privateDownloadClient
+	}
+	return publicDownloadClient
+}
+
+func (c *Canvas) registerHTTPClient() *http.Client {
+	if rt := registerTransportOverride.Load(); rt != nil {
+		return &http.Client{Timeout: 30 * time.Second, CheckRedirect: outbound.NoRedirect, Transport: *rt}
+	}
+	return c.apiHTTPClient()
+}
+
+type canvasTransport struct{ c *Canvas }
+
+func (t canvasTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.c.allowPrivate() {
+		return privateAPITransport.RoundTrip(req)
+	}
+	return publicAPITransport.RoundTrip(req)
+}
+
+// jwksHTTPClient evaluates allow_private_networks dynamically on every refresh
+// and redirect hop so disabling private access takes effect without restarting
+// cached JWKS refreshers.
+func (c *Canvas) jwksHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: canvasTransport{c: c},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return outbound.CheckRedirect(outbound.Options{
+				AllowPrivate:    c.allowPrivate(),
+				FollowRedirects: true,
+				MaxRedirects:    5,
+			})(req, via)
+		},
+	}
+}

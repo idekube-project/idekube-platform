@@ -63,14 +63,29 @@ func (c *Client) cachedWorkspaceToken(ctx context.Context, workspaceID string) (
 	return fresh, nil
 }
 
+func validSidecarURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("invalid workspace sidecar URL")
+	}
+	if strings.EqualFold(u.Hostname(), "idekube.local") {
+		return "", fmt.Errorf("invalid workspace sidecar URL")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func (s *SidecarClient) do(ctx context.Context, method, subPath string, query url.Values, body io.Reader, contentType string, extra map[string]string) (*http.Response, error) {
 	tok, err := s.client.cachedWorkspaceToken(ctx, s.workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	base, err := validSidecarURL(tok.URL)
+	if err != nil {
+		return nil, err
+	}
 	headers := map[string]string{gatewayTokenHdr: tok.Token}
 	maps.Copy(headers, extra)
-	target := strings.TrimRight(tok.URL, "/") + sidecarPrefix + subPath
+	target := base + sidecarPrefix + subPath
 	return s.client.Stream(ctx, method, target, query, body, contentType, headers)
 }
 
@@ -224,12 +239,16 @@ func (s *SidecarClient) DialSSH(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	base, err := validSidecarURL(tok.URL)
+	if err != nil {
+		return nil, err
+	}
 	header := http.Header{}
 	header.Set(gatewayTokenHdr, tok.Token)
 	if s.client.UserAgent != "" {
 		header.Set("User-Agent", s.client.UserAgent)
 	}
-	return DialTunnel(ctx, s.client.HTTP, strings.TrimRight(tok.URL, "/")+"/ssh/", header)
+	return DialTunnel(ctx, s.client.HTTP, base+"/ssh/", header)
 }
 
 // DialTunnel opens the binary WebSocket tunnel of a workspace's SSH endpoint

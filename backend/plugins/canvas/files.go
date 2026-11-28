@@ -22,6 +22,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
@@ -129,7 +130,7 @@ func (c *Canvas) authorized(ctx context.Context, answer url.Values, browser stri
 	if err != nil {
 		return err
 	}
-	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, c.apiHTTPClient())
 	token, err := config.Exchange(httpCtx, answer.Get("code"), oauth2.VerifierOption(g.Verifier))
 	if err != nil {
 		return err
@@ -244,7 +245,7 @@ func (c *Canvas) refreshToken(ctx context.Context, user uuid.UUID, p store.Canva
 	if err != nil {
 		return "", err
 	}
-	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, c.apiHTTPClient())
 	renewed, err := config.TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
 	if err != nil {
 		// Another replica may have spent the refresh token and persisted a
@@ -311,19 +312,8 @@ type File struct {
 	Size int64  `json:"size"`
 }
 
-// sameOrigin reports whether candidate shares the same http(s) scheme and host as base.
-func sameOrigin(base, candidate *url.URL) bool {
-	if base == nil || candidate == nil {
-		return false
-	}
-	if candidate.Scheme != "http" && candidate.Scheme != "https" {
-		return false
-	}
-	return strings.EqualFold(base.Scheme, candidate.Scheme) && strings.EqualFold(base.Host, candidate.Host)
-}
-
 // apiGet reads a page of the REST API and the link to the next one.
-func apiGet(ctx context.Context, address, token string, into any) (string, error) {
+func apiGet(ctx context.Context, hc *http.Client, address, token string, into any) (string, error) {
 	baseParsed, err := url.Parse(address)
 	if err != nil {
 		return "", err
@@ -333,7 +323,7 @@ func apiGet(ctx context.Context, address, token string, into any) (string, error
 		return "", err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := client.Do(request)
+	response, err := hc.Do(request)
 	if err != nil {
 		return "", err
 	}
@@ -351,7 +341,9 @@ func apiGet(ctx context.Context, address, token string, into any) (string, error
 		if strings.Contains(part, `rel="next"`) {
 			rawNext := strings.Trim(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "<>")
 			nextParsed, err := url.Parse(rawNext)
-			if err != nil || !sameOrigin(baseParsed, nextParsed) {
+			if err != nil || nextParsed.Opaque != "" || nextParsed.User != nil ||
+				(nextParsed.Scheme != "http" && nextParsed.Scheme != "https") ||
+				!outbound.SameOrigin(baseParsed, nextParsed) {
 				return "", fmt.Errorf("pagination link rejected: %s", rawNext)
 			}
 			return rawNext, nil
@@ -361,11 +353,11 @@ func apiGet(ctx context.Context, address, token string, into any) (string, error
 }
 
 // all reads every page of a list of the REST API, up to a bound.
-func all[T any](ctx context.Context, address, token string) ([]T, error) {
+func all[T any](ctx context.Context, hc *http.Client, address, token string) ([]T, error) {
 	var out []T
 	for page := 0; address != "" && page < 20; page++ {
 		var items []T
-		next, err := apiGet(ctx, address, token, &items)
+		next, err := apiGet(ctx, hc, address, token, &items)
 		if err != nil {
 			return nil, err
 		}
@@ -375,15 +367,16 @@ func all[T any](ctx context.Context, address, token string) ([]T, error) {
 }
 
 // files lists the files of a course, with their paths in its folders.
-func files(ctx context.Context, p store.CanvasPlatform, course, token string) ([]File, error) {
+func (c *Canvas) files(ctx context.Context, p store.CanvasPlatform, course, token string) ([]File, error) {
 	if course == "" {
 		return nil, apierr.Conflict("lms_course_unknown", "the LMS did not say which course this is; launch the platform from it again")
 	}
+	hc := c.apiHTTPClient()
 	base := p.BaseURL + "/api/v1/courses/" + url.PathEscape(course)
 	folders, err := all[struct {
 		ID       int64  `json:"id"`
 		FullName string `json:"full_name"`
-	}](ctx, base+"/folders?per_page=100", token)
+	}](ctx, hc, base+"/folders?per_page=100", token)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +391,7 @@ func files(ctx context.Context, p store.CanvasPlatform, course, token string) ([
 		FolderID    int64  `json:"folder_id"`
 		DisplayName string `json:"display_name"`
 		Size        int64  `json:"size"`
-	}](ctx, base+"/files?per_page=100", token)
+	}](ctx, hc, base+"/files?per_page=100", token)
 	if err != nil {
 		return nil, err
 	}
@@ -414,12 +407,12 @@ func files(ctx context.Context, p store.CanvasPlatform, course, token string) ([
 }
 
 // download opens a course file.
-func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io.ReadCloser, int64, error) {
+func (c *Canvas) download(ctx context.Context, p store.CanvasPlatform, id, token string) (io.ReadCloser, int64, error) {
 	var file struct {
 		URL  string `json:"url"`
 		Size int64  `json:"size"`
 	}
-	if _, err := apiGet(ctx, p.BaseURL+"/api/v1/files/"+url.PathEscape(id), token, &file); err != nil {
+	if _, err := apiGet(ctx, c.apiHTTPClient(), p.BaseURL+"/api/v1/files/"+url.PathEscape(id), token, &file); err != nil {
 		return nil, 0, err
 	}
 	baseParsed, err := url.Parse(p.BaseURL)
@@ -427,7 +420,8 @@ func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io
 		return nil, 0, err
 	}
 	fileParsed, err := url.Parse(file.URL)
-	if err != nil || (fileParsed.Scheme != "http" && fileParsed.Scheme != "https") {
+	if err != nil || fileParsed.Opaque != "" || fileParsed.User != nil ||
+		(fileParsed.Scheme != "http" && fileParsed.Scheme != "https") || fileParsed.Hostname() == "" {
 		return nil, 0, fmt.Errorf("file %s: invalid download URL", id)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
@@ -436,10 +430,10 @@ func download(ctx context.Context, p store.CanvasPlatform, id, token string) (io
 	}
 	// Attach the LMS OAuth token only when downloading from the LMS origin itself;
 	// pre-signed object storage / CDN URLs carry their own signature and must not see it.
-	if strings.EqualFold(fileParsed.Scheme, baseParsed.Scheme) && strings.EqualFold(fileParsed.Host, baseParsed.Host) {
+	if outbound.SameOrigin(baseParsed, fileParsed) {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := downloadClient.Do(request)
+	response, err := c.downloadHTTPClient().Do(request)
 	if err != nil {
 		return nil, 0, err
 	}

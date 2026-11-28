@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 )
 
 // ErrorDetail pinpoints one validation failure inside an APIError.
@@ -100,6 +102,8 @@ func New(baseURL, token string, opts ...Option) *Client {
 	return c
 }
 
+var safeOutboundTransport = outbound.NewTransport(outbound.Options{})
+
 type handlerTransport struct {
 	handler   http.Handler
 	fallback  http.RoundTripper
@@ -108,10 +112,10 @@ type handlerTransport struct {
 }
 
 func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Host != "idekube.local" {
+	if req.URL.Scheme != "http" || req.URL.Host != "idekube.local" {
 		rt := t.fallback
 		if rt == nil {
-			rt = http.DefaultTransport
+			rt = safeOutboundTransport
 		}
 		return rt.RoundTrip(req)
 	}
@@ -129,18 +133,15 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-func noRedirect(*http.Request, []*http.Request) error {
-	return http.ErrUseLastResponse
-}
-
 // NewInProcess constructs a Client that dispatches control-plane requests directly
 // to handler in memory without a network hop, preserving transactions, rate limits,
-// scoped-token enforcement and audit client IPs. Outbound sidecar HTTP calls never
-// follow redirects automatically to prevent SSRF pivots.
+// scoped-token enforcement and audit client IPs. Outbound sidecar HTTP calls use
+// an SSRF-safe public-only transport and never follow redirects automatically to
+// prevent SSRF pivots and DNS rebinding.
 func NewInProcess(handler http.Handler, token, clientIP, userAgent string) *Client {
 	hc := &http.Client{
-		Transport:     handlerTransport{handler: handler, clientIP: clientIP, userAgent: userAgent},
-		CheckRedirect: noRedirect,
+		Transport:     handlerTransport{handler: handler, fallback: safeOutboundTransport, clientIP: clientIP, userAgent: userAgent},
+		CheckRedirect: outbound.NoRedirect,
 		Timeout:       60 * time.Second,
 	}
 	return New("http://idekube.local", token, WithHTTPClient(hc), WithUserAgent(userAgent))

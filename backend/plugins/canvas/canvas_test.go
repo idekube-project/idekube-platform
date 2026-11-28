@@ -55,6 +55,23 @@ func newTestCanvas(t *testing.T, deps *module.Deps) *Canvas {
 	}
 }
 
+func newCanvasSettings(t *testing.T, allowPrivate bool) *settings.Store {
+	t.Helper()
+	st := settings.NewStore(nil, "")
+	for _, entry := range []settings.Entry{
+		settings.New("canvas", "Canvas", func() Settings {
+			return Settings{MaxFilesMB: 200, AllowPrivateNetworks: allowPrivate}
+		}),
+		objectstore.Section,
+		platform.Section,
+	} {
+		if err := st.Register(entry); err != nil {
+			t.Fatalf("register section %s: %v", entry.Name(), err)
+		}
+	}
+	return st
+}
+
 func newTestSettings(t *testing.T, pool *pgxpool.Pool, yamlContent string) *settings.Store {
 	t.Helper()
 	var file string
@@ -164,7 +181,7 @@ func TestKeysCachesAndRetainVerifiersCancelsUnused(t *testing.T) {
 	srv1, key1 := jwksServer(t, "k1")
 	srv2, _ := jwksServer(t, "k2")
 
-	c := newTestCanvas(t, &module.Deps{})
+	c := newTestCanvas(t, &module.Deps{Settings: newCanvasSettings(t, true)})
 
 	// Concurrent fetches for the same URL converge on one cached verifier.
 	var wg sync.WaitGroup
@@ -455,7 +472,7 @@ func TestListCanvasFilesReleasesDBBeforeHTTP(t *testing.T) {
 		t.Fatalf("save token: %v", err)
 	}
 
-	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
 	c := newTestCanvas(t, &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: st, Signer: signer})
 
 	rawLaunch, _ := json.Marshal(Launch{
@@ -545,7 +562,7 @@ func TestTokenRefreshReleasesDBDeduplicatesAndPreservesNewer(t *testing.T) {
 	defer lmsSrv.Close()
 
 	userID, p, _ := seedTeacherAndCourse(t, infra.pool, signer, lmsSrv.URL, lmsSrv.URL+"/jwks")
-	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
 	deps := &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: st, Signer: signer}
 	c1 := newTestCanvas(t, deps)
 	c2 := newTestCanvas(t, deps)
@@ -716,7 +733,7 @@ func TestTokenRefreshRequiresDistributedLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := newTestCanvas(t, &module.Deps{
-				Pool: infra.pool, Bus: infra.bus, Signer: signer, Settings: newTestSettings(t, nil, ""),
+				Pool: infra.pool, Bus: infra.bus, Signer: signer, Settings: newCanvasSettings(t, true),
 			})
 			switch state {
 			case "held":
@@ -827,7 +844,7 @@ func TestPlatformDeleteAndUpsertPruneVerifiers(t *testing.T) {
 	}
 	infra := setupTestInfra(t, 2)
 	signer := security.NewSigner("test-secret")
-	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
 
 	jwks1, _ := jwksServer(t, "k1")
 	jwks2, _ := jwksServer(t, "k2")

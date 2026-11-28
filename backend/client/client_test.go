@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 )
 
 func TestResolveWorkspaceAndWait(t *testing.T) {
@@ -211,6 +214,54 @@ func TestGrantTeamCreditsWithExpiryAndLedger(t *testing.T) {
 	}
 }
 
+func TestNewInProcessBlocksPrivateSidecarTargets(t *testing.T) {
+	t.Parallel()
+	var sidecarHits atomic.Int32
+	loopbackSidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sidecarHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(loopbackSidecar.Close)
+
+	for _, tc := range []struct {
+		name         string
+		targetURL    string
+		wantNotPub   bool
+		wantErrSubst string
+	}{
+		{name: "loopback", targetURL: loopbackSidecar.URL, wantNotPub: true},
+		{name: "metadata", targetURL: "http://169.254.169.254", wantNotPub: true},
+		{name: "rfc1918", targetURL: "http://10.0.0.1:8080", wantNotPub: true},
+		{name: "file_scheme", targetURL: "file:///etc/passwd", wantErrSubst: "invalid workspace sidecar URL"},
+		{name: "inprocess_host_loopback", targetURL: "http://idekube.local", wantErrSubst: "invalid workspace sidecar URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/workspaces/ws1/token", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(WorkspaceToken{
+					Token:     "ws-jwt",
+					URL:       tc.targetURL,
+					ExpiresAt: time.Now().Add(15 * time.Minute),
+				})
+			})
+			c := NewInProcess(mux, "idk_test", "127.0.0.1", "mcp-test")
+			_, err := c.Sidecar("ws1").ListFiles(t.Context(), "/")
+			if err == nil {
+				t.Fatalf("expected error targeting %q", tc.targetURL)
+			}
+			if tc.wantNotPub && !errors.Is(err, outbound.ErrNotPublic) {
+				t.Fatalf("error = %v, want outbound.ErrNotPublic", err)
+			}
+			if tc.wantErrSubst != "" && !strings.Contains(err.Error(), tc.wantErrSubst) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErrSubst)
+			}
+		})
+	}
+	if sidecarHits.Load() != 0 {
+		t.Fatalf("loopback sidecar received %d requests, want 0", sidecarHits.Load())
+	}
+}
+
 func TestNewInProcessDisablesSidecarRedirects(t *testing.T) {
 	t.Parallel()
 	var internalHits atomic.Int32
@@ -235,6 +286,12 @@ func TestNewInProcessDisablesSidecarRedirects(t *testing.T) {
 	})
 
 	c := NewInProcess(mux, "idk_test", "127.0.0.1", "mcp-test")
+	// Swap fallback transport to loopback-capable client strictly to verify NoRedirect
+	// policy independently of the public-only dialer guard.
+	ht := c.HTTP.Transport.(handlerTransport)
+	ht.fallback = sidecarSrv.Client().Transport
+	c.HTTP.Transport = ht
+
 	_, err := c.Sidecar("ws1").ListFiles(t.Context(), "/")
 	if err == nil {
 		t.Fatal("expected redirect response to fail rather than follow")

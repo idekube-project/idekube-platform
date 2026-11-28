@@ -1,12 +1,16 @@
 package canvas
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,10 +19,16 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
+	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
+	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/canvas/store"
@@ -49,13 +59,17 @@ func TestAPIGetEnforcesSameOriginPaginationAndNoRedirect(t *testing.T) {
 	defer srv.Close()
 
 	var items []map[string]any
-	if _, err := apiGet(t.Context(), srv.URL+"/redirect", "tok", &items); err == nil {
+	// Default public-only API client must block loopback addresses.
+	if _, err := apiGet(t.Context(), publicAPIClient, srv.URL+"/same-origin", "tok", &items); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("publicAPIClient loopback error = %v, want outbound.ErrNotPublic", err)
+	}
+	if _, err := apiGet(t.Context(), privateAPIClient, srv.URL+"/redirect", "tok", &items); err == nil {
 		t.Fatal("expected redirect to fail instead of forwarding bearer token")
 	}
-	if _, err := apiGet(t.Context(), srv.URL+"/cross-origin", "tok", &items); err == nil {
+	if _, err := apiGet(t.Context(), privateAPIClient, srv.URL+"/cross-origin", "tok", &items); err == nil {
 		t.Fatal("expected cross-origin Link rel=next to be rejected")
 	}
-	next, err := apiGet(t.Context(), srv.URL+"/same-origin", "tok", &items)
+	next, err := apiGet(t.Context(), privateAPIClient, srv.URL+"/same-origin", "tok", &items)
 	if err != nil || next != srv.URL+"/page2" {
 		t.Fatalf("same-origin Link next = (%q, %v), want (%q, nil)", next, err, srv.URL+"/page2")
 	}
@@ -71,15 +85,19 @@ func TestRegistrationSSRFAndGenericErrors(t *testing.T) {
 		"0.1.2.3:80":         false,
 		"192.0.0.1:80":       false,
 		"198.18.0.1:80":      false,
+		"240.0.0.1:80":       false,
 		"[64:ff9b::1]:443":   false,
+		"[64:ff9b:1::1]:443": false,
+		"[100::1]:443":       false,
+		"[2002::1]:443":      false,
 	} {
-		err := publicOnly("tcp", addr, nil)
+		err := outbound.PublicOnlyControl("tcp", addr, nil)
 		if got := err == nil; got != wantPublic {
-			t.Errorf("publicOnly(%s) = %v, want %v", addr, got, wantPublic)
+			t.Errorf("PublicOnlyControl(%s) = %v, want %v", addr, got, wantPublic)
 		}
 	}
 
-	// exchange against localhost is blocked by registerClient SSRF guard and
+	// exchange against localhost is blocked by default SSRF guard and
 	// never leaks upstream error bodies.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -87,9 +105,10 @@ func TestRegistrationSSRFAndGenericErrors(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	c := newTestCanvas(t, &module.Deps{})
 	var out map[string]any
-	err := exchange(t.Context(), http.MethodGet, srv.URL, "tok", nil, &out)
-	if err == nil || !strings.Contains(err.Error(), "not a public address") || strings.Contains(err.Error(), "INTERNAL_SECRET") {
+	err := c.exchange(t.Context(), http.MethodGet, srv.URL, "tok", nil, &out)
+	if !errors.Is(err, outbound.ErrNotPublic) || !strings.Contains(err.Error(), "not a public address") || strings.Contains(err.Error(), "INTERNAL_SECRET") {
 		t.Fatalf("exchange loopback error = %v", err)
 	}
 }
@@ -117,7 +136,7 @@ func TestCanvasOAuthFlowBindingPKCEAndReseal(t *testing.T) {
 	defer lmsSrv.Close()
 
 	userID, p, _ := seedTeacherAndCourse(t, infra.pool, signer1, lmsSrv.URL, lmsSrv.URL+"/jwks")
-	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
 	c := newTestCanvas(t, &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: st, Signer: signer1})
 	if err := c.setup(t.Context()); err != nil {
 		t.Fatal(err)
@@ -378,7 +397,7 @@ func TestDeepLinkReturnURLValidation(t *testing.T) {
 	signer := security.NewSigner("dl-test-key")
 	jwksSrv, lmsKey := jwksServer(t, "k-dl")
 	_, p, _ := seedTeacherAndCourse(t, infra.pool, signer, jwksSrv.URL, jwksSrv.URL)
-	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	st := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
 	c := newTestCanvas(t, &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: st, Signer: signer})
 
 	state, nonce := "st-dl", "nc-dl"
@@ -423,5 +442,277 @@ func TestCanvasJobKindsCleanupRunsWhenInactiveAndSnapshotKeyed(t *testing.T) {
 	id := uuid.New()
 	if got := snapshotJobKey(id); got != "canvas.snapshot:"+id.String() {
 		t.Fatalf("snapshotJobKey = %q", got)
+	}
+}
+
+func TestCanvasDownloadSSRFAndRedirectCredentialStripping(t *testing.T) {
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte("INTERNAL_METADATA_SECRET"))
+	}))
+	defer internalSrv.Close()
+
+	// 1. Default public download client blocks direct loopback and cloud metadata targets.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, internalSrv.URL+"/secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := publicDownloadClient.Do(req); !errors.Is(err, outbound.ErrNotPublic) {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		t.Fatalf("publicDownloadClient loopback = %v, want outbound.ErrNotPublic", err)
+	}
+	if internalHits.Load() != 0 {
+		t.Fatalf("internal server hit %d times, want 0", internalHits.Load())
+	}
+
+	metaReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://169.254.169.254/latest/meta-data/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := publicDownloadClient.Do(metaReq); !errors.Is(err, outbound.ErrNotPublic) {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		t.Fatalf("publicDownloadClient metadata = %v, want outbound.ErrNotPublic", err)
+	}
+
+	// 2. Public redirect policy blocks a redirect to loopback/private targets.
+	redirReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, internalSrv.URL+"/hop", nil)
+	origReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://cdn.example.edu/file", nil)
+	origReq.Header.Set("Authorization", "Bearer lms-secret")
+	if err := publicDownloadClient.CheckRedirect(redirReq, []*http.Request{origReq}); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("publicDownloadClient CheckRedirect to loopback = %v, want outbound.ErrNotPublic", err)
+	}
+
+	// 3. With allow_private_networks=true, LMS downloads work, cross-origin CDNs never
+	// receive the OAuth bearer token, and cross-origin redirects (including A->B->A bounce)
+	// strip Authorization, Cookie, and Referer.
+	var cdnGotAuth, bounceGotAuth atomic.Value
+	var lmsSrv *httptest.Server
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnGotAuth.Store(r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/signed":
+			_, _ = w.Write([]byte("cdn-payload"))
+		case "/bounce":
+			http.Redirect(w, r, lmsSrv.URL+"/files/bounced", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cdnSrv.Close()
+
+	lmsSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/files/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"url": lmsSrv.URL + "/files/redirect-cdn", "size": 11})
+		case "/api/v1/files/2":
+			_ = json.NewEncoder(w).Encode(map[string]any{"url": lmsSrv.URL + "/files/redirect-bounce", "size": 6})
+		case "/files/redirect-cdn":
+			if r.Header.Get("Authorization") != "Bearer tok-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, cdnSrv.URL+"/signed", http.StatusFound)
+		case "/files/redirect-bounce":
+			if r.Header.Get("Authorization") != "Bearer tok-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, cdnSrv.URL+"/bounce", http.StatusFound)
+		case "/files/bounced":
+			bounceGotAuth.Store(r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte("bounce"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer lmsSrv.Close()
+
+	// Default Canvas refuses loopback LMS API & download.
+	cPublic := newTestCanvas(t, &module.Deps{Settings: newCanvasSettings(t, false)})
+	p := store.CanvasPlatform{BaseURL: lmsSrv.URL}
+	if rc, _, err := cPublic.download(t.Context(), p, "1", "tok-secret"); !errors.Is(err, outbound.ErrNotPublic) {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		t.Fatalf("download with allow_private_networks=false = %v, want outbound.ErrNotPublic", err)
+	}
+
+	// Opted-in Canvas allows self-hosted LMS while still stripping credentials on redirects.
+	cPrivate := newTestCanvas(t, &module.Deps{Settings: newCanvasSettings(t, true)})
+	body, _, err := cPrivate.download(t.Context(), p, "1", "tok-secret")
+	if err != nil {
+		t.Fatalf("download redirect to CDN failed: %v", err)
+	}
+	raw, _ := io.ReadAll(body)
+	_ = body.Close()
+	if string(raw) != "cdn-payload" {
+		t.Fatalf("downloaded body = %q, want cdn-payload", raw)
+	}
+	if got, _ := cdnGotAuth.Load().(string); got != "" {
+		t.Fatalf("cross-origin CDN received Authorization %q, want empty", got)
+	}
+
+	// Bounce A -> B -> A must NOT re-attach or retain Authorization.
+	body2, _, err := cPrivate.download(t.Context(), p, "2", "tok-secret")
+	if err != nil {
+		t.Fatalf("download bounce failed: %v", err)
+	}
+	_, _ = io.ReadAll(body2)
+	_ = body2.Close()
+	if got, _ := bounceGotAuth.Load().(string); got != "" {
+		t.Fatalf("A->B->A bounce retained Authorization %q, want empty", got)
+	}
+}
+
+func TestCanvasJWKSAndRegistrationSSRF(t *testing.T) {
+	var jwksHits atomic.Int32
+	jwksSrv, _ := jwksServer(t, "k-ssrf")
+	countingJWKS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jwksHits.Add(1)
+		http.DefaultServeMux.ServeHTTP(w, r)
+	}))
+	defer countingJWKS.Close()
+
+	// 1. Default settings block loopback JWKS before any network dial.
+	cDefault := newTestCanvas(t, &module.Deps{Settings: newCanvasSettings(t, false)})
+	if _, err := cDefault.keys(countingJWKS.URL); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("cDefault.keys(loopback) = %v, want outbound.ErrNotPublic", err)
+	}
+	if jwksHits.Load() != 0 {
+		t.Fatalf("loopback JWKS server hit %d times when allow_private_networks=false", jwksHits.Load())
+	}
+
+	// 2. Dynamic registration endpoint validator rejects private/special jwks_uri & token_endpoint.
+	for _, bad := range []string{
+		"http://127.0.0.1:8080/jwks",
+		"http://169.254.169.254/latest/meta-data",
+		"http://10.0.0.5/token",
+		"http://[::1]/jwks",
+		"http://[::ffff:127.0.0.1]/jwks",
+		"http://[2002::1]/jwks",
+		"http://[64:ff9b:1::1]/jwks",
+		"http://[100::1]/jwks",
+		"http://240.0.0.1/jwks",
+		"http://localhost/jwks",
+	} {
+		if _, err := validatePlatformEndpoint(t.Context(), bad, false, true); !errors.Is(err, outbound.ErrNotPublic) {
+			t.Errorf("validatePlatformEndpoint(%q, allowPrivate=false) = %v, want outbound.ErrNotPublic", bad, err)
+		}
+	}
+
+	if testing.Short() {
+		return
+	}
+	infra := setupTestInfra(t, 2)
+
+	// 3. Toggling allow_private_networks from true -> false via Reload immediately blocks
+	// both c.keys and the live jwksHTTPClient used by cached keyfunc refreshers.
+	cfgPath := t.TempDir() + "/settings.yaml"
+	if err := os.WriteFile(cfgPath, []byte("canvas:\n  allow_private_networks: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := settings.NewStore(infra.pool, cfgPath)
+	for _, entry := range []settings.Entry{Section, platform.Section} {
+		if err := st.Register(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cToggle := newTestCanvas(t, &module.Deps{Settings: st})
+	if _, err := cToggle.keys(jwksSrv.URL); err != nil {
+		t.Fatalf("cToggle.keys with allow_private_networks=true: %v", err)
+	}
+	jwksHC := cToggle.jwksHTTPClient()
+	// Flip setting off and bump size/mtime so deployment cache reloads.
+	if err := os.WriteFile(cfgPath, []byte("canvas:\n  allow_private_networks: false\n  max_files_mb: 201\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cToggle.keys(jwksSrv.URL); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("cToggle.keys after disabling allow_private_networks = %v, want outbound.ErrNotPublic", err)
+	}
+	refreshReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, jwksSrv.URL, nil)
+	if resp, err := jwksHC.Do(refreshReq); !errors.Is(err, outbound.ErrNotPublic) {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		t.Fatalf("jwksHTTPClient refresh after disabling allow_private_networks = %v, want outbound.ErrNotPublic", err)
+	}
+
+	// 4. Manual platform registration API rejects private base_url/token_url/jwks_url by default.
+	signer := security.NewSigner("ssrf-reg-key")
+	stDB := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\n")
+	ev := events.New(nil)
+	if err := ev.Declare(Name, []string{"canvas.register", "canvas.unregister"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cDB := newTestCanvas(t, &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: stDB, Signer: signer, Audit: audit.New(ev)})
+	a := api.New(infra.pool, stDB, apierr.NewErrors(), "test")
+	adminID := uuid.New()
+	a.Authenticate(func(_ context.Context, _ db.DBTX, _ string) (*authz.Principal, error) {
+		return authz.NewPrincipal(adminID, "admin", []string{"canvas_admin"}, map[string][]string{"canvas_admin": {Manage}}), nil
+	})
+	cDB.platformRoutes(a)
+
+	body, _ := json.Marshal(PlatformIn{
+		Title: "Evil", Issuer: "https://evil.example", ClientID: "c1",
+		BaseURL: "https://evil.example", AuthURL: "https://evil.example/auth",
+		TokenURL: "https://evil.example/token", JWKSURL: "http://169.254.169.254/latest/meta-data",
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/canvas/platforms", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	a.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "not a public address") {
+		t.Fatalf("POST /v1/canvas/platforms with metadata jwks_url = (%d, %s), want 422 not a public address", rec.Code, rec.Body.String())
+	}
+
+	// 5. Dynamic registration rejects loopback configuration by default, and succeeds
+	// when allow_private_networks is explicitly enabled for a self-hosted LMS.
+	var regSrv *httptest.Server
+	regSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openid":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 "https://selfhosted.lms.local",
+				"authorization_endpoint": regSrv.URL + "/auth",
+				"token_endpoint":         regSrv.URL + "/token",
+				"jwks_uri":               regSrv.URL + "/jwks",
+				"registration_endpoint":  regSrv.URL + "/register",
+			})
+		case "/register":
+			_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "selfhosted-client"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer regSrv.Close()
+
+	seedLink := func(token string) {
+		if err := infra.bus.Client.Do(t.Context(), infra.bus.Client.B().Set().
+			Key(cDB.registrationKey(token)).Value(adminID.String()).Ex(time.Minute).Build()).Error(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLink("link-blocked")
+	if err := cDB.registered(t.Context(), "link-blocked", regSrv.URL+"/openid", "reg-tok"); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("registered(loopback) with allow_private_networks=false = %v, want outbound.ErrNotPublic", err)
+	}
+
+	stPriv := newTestSettings(t, infra.pool, "platform:\n  external_url: https://idekube.test\ncanvas:\n  allow_private_networks: true\n")
+	cDBPriv := newTestCanvas(t, &module.Deps{Pool: infra.pool, Bus: infra.bus, Settings: stPriv, Signer: signer, Audit: audit.New(ev)})
+	seedLink("link-allowed")
+	if err := cDBPriv.registered(t.Context(), "link-allowed", regSrv.URL+"/openid", "reg-tok"); err != nil {
+		t.Fatalf("registered(loopback) with allow_private_networks=true failed: %v", err)
 	}
 }

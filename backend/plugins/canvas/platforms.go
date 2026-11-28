@@ -10,11 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -126,9 +125,21 @@ func (c *Canvas) platformRoutes(a *api.API) {
 	api.Register(a, added, api.Require(Manage),
 		func(ctx context.Context, r *api.Request, in *struct{ Body PlatformIn }) (*api.Body[PlatformOut], error) {
 			b := in.Body
-			for name, value := range map[string]string{"base_url": b.BaseURL, "auth_url": b.AuthURL, "token_url": b.TokenURL, "jwks_url": b.JWKSURL} {
-				if u, err := url.Parse(value); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
-					return nil, apierr.Invalid("%s: not an http(s) URL", name)
+			allowPrivate := c.allowPrivate()
+			for _, field := range []struct {
+				name, value string
+				checkIP     bool
+			}{
+				{"base_url", b.BaseURL, true},
+				{"auth_url", b.AuthURL, false},
+				{"token_url", b.TokenURL, true},
+				{"jwks_url", b.JWKSURL, true},
+			} {
+				if _, err := validatePlatformEndpoint(ctx, field.value, allowPrivate || !field.checkIP, false); err != nil {
+					if errors.Is(err, outbound.ErrNotPublic) {
+						return nil, apierr.Invalid("%s: the LMS address is not a public address", field.name)
+					}
+					return nil, apierr.Invalid("%s: not an http(s) URL", field.name)
 				}
 			}
 			row, err := store.New(r.Tx).SavePlatform(ctx, store.SavePlatformParams{
@@ -240,34 +251,13 @@ type openidConfiguration struct {
 }
 
 var (
-	blockedPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("64:ff9b::/96"),
-	}
-	errNotPublic = errors.New("the LMS address is not a public address")
-	// Dynamic registration fetches user-supplied URLs, so block private/internal
-	// addresses and redirects.
-	registerClient = &http.Client{
-		Timeout:       30 * time.Second,
-		CheckRedirect: noRedirect,
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnly}).DialContext,
-			MaxIdleConns:        20,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     60 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
-	}
+	errNotPublic              = fmt.Errorf("the LMS address is not a public address: %w", outbound.ErrNotPublic)
 	registerTransportOverride atomic.Pointer[http.RoundTripper]
 )
 
 // SetRegisterTransport swaps the transport used by LTI dynamic registration
 // (intended for integration tests against local mock LMS servers) and returns
-// a restore function. Production leaves this unset and enforces publicOnly.
+// a restore function. Production leaves this unset and enforces outbound.PublicOnlyControl.
 func SetRegisterTransport(rt http.RoundTripper) func() {
 	var next *http.RoundTripper
 	if rt != nil {
@@ -277,31 +267,23 @@ func SetRegisterTransport(rt http.RoundTripper) func() {
 	return func() { registerTransportOverride.Store(prev) }
 }
 
-func publicOnly(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
+func validatePlatformEndpoint(ctx context.Context, raw string, allowPrivate, requireResolvable bool) (*url.URL, error) {
+	u, err := outbound.ValidateURL(ctx, raw, allowPrivate)
 	if err != nil {
-		return err
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return err
-	}
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return errNotPublic
-	}
-	for _, prefix := range blockedPrefixes {
-		if prefix.Contains(ip) {
-			return errNotPublic
+		if errors.Is(err, outbound.ErrNotPublic) {
+			return nil, errNotPublic
+		}
+		if !requireResolvable {
+			if _, isDNS := errors.AsType[*net.DNSError](err); isDNS {
+				u, err = outbound.ValidateURL(ctx, raw, true)
+			}
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	return nil
-}
-
-func validHTTPURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, errors.New("not an http(s) URL")
+	if u.Opaque != "" || u.User != nil {
+		return nil, outbound.ErrInvalidScheme
 	}
 	return u, nil
 }
@@ -315,16 +297,28 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 	if err != nil {
 		return errors.New("the registration link expired or was used; make another one")
 	}
-	where, err := validHTTPURL(configuration)
+	allowPrivate := c.allowPrivate() || registerTransportOverride.Load() != nil
+	where, err := validatePlatformEndpoint(ctx, configuration, allowPrivate, true)
 	if err != nil {
+		if errors.Is(err, outbound.ErrNotPublic) {
+			return errNotPublic
+		}
 		return errors.New("the LMS gave no configuration to read")
 	}
 	var config openidConfiguration
-	if err := exchange(ctx, http.MethodGet, configuration, token, nil, &config); err != nil {
+	if err := c.exchange(ctx, http.MethodGet, configuration, token, nil, &config); err != nil {
 		return fmt.Errorf("reading the configuration of the LMS: %w", err)
 	}
-	for _, raw := range []string{config.RegistrationEndpoint, config.AuthorizationEndpoint, config.TokenEndpoint, config.JWKSURI} {
-		if _, err := validHTTPURL(raw); err != nil {
+	// AuthorizationEndpoint is visited by the user's browser; the remaining
+	// endpoints are fetched by the control plane and must be public unless opted in.
+	if _, err := validatePlatformEndpoint(ctx, config.AuthorizationEndpoint, true, false); err != nil {
+		return errors.New("the LMS configuration has invalid endpoints")
+	}
+	for _, raw := range []string{config.RegistrationEndpoint, config.TokenEndpoint, config.JWKSURI} {
+		if _, err := validatePlatformEndpoint(ctx, raw, allowPrivate, true); err != nil {
+			if errors.Is(err, outbound.ErrNotPublic) {
+				return errNotPublic
+			}
 			return errors.New("the LMS configuration has invalid endpoints")
 		}
 	}
@@ -351,7 +345,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 	var registered struct {
 		ClientID string `json:"client_id"`
 	}
-	if err := exchange(ctx, http.MethodPost, config.RegistrationEndpoint, token, tool, &registered); err != nil {
+	if err := c.exchange(ctx, http.MethodPost, config.RegistrationEndpoint, token, tool, &registered); err != nil {
 		return fmt.Errorf("registering with the LMS: %w", err)
 	}
 	if registered.ClientID == "" || config.Issuer == "" {
@@ -378,7 +372,7 @@ func (c *Canvas) registered(ctx context.Context, link, configuration, token stri
 }
 
 // exchange calls an endpoint of an LMS with a bearer token and reads its JSON answer.
-func exchange(ctx context.Context, method, address, token string, body, into any) error {
+func (c *Canvas) exchange(ctx context.Context, method, address, token string, body, into any) error {
 	var payload io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -398,13 +392,9 @@ func exchange(ctx context.Context, method, address, token string, body, into any
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	hc := registerClient
-	if rt := registerTransportOverride.Load(); rt != nil {
-		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect, Transport: *rt}
-	}
-	response, err := hc.Do(request)
+	response, err := c.registerHTTPClient().Do(request)
 	if err != nil {
-		if errors.Is(err, errNotPublic) {
+		if errors.Is(err, outbound.ErrNotPublic) {
 			return errNotPublic
 		}
 		logging.For("canvas").WarnContext(ctx, "LMS registration request failed", "method", method, "error", err)
