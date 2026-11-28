@@ -4,7 +4,6 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -87,6 +86,8 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 	}
 }
 
+const resealMaxRetries = 5
+
 func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
 	rows, err := q.ListClustersForReseal(ctx)
@@ -96,12 +97,14 @@ func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	updated := 0
 	for _, row := range rows {
 		cur := row.SshKey
-		for {
+		done := false
+		for range resealMaxRetries {
 			sealed, changed, err := c.d.Signer.Reseal(cur)
 			if err != nil {
 				return updated, err
 			}
 			if !changed {
+				done = true
 				break
 			}
 			n, err := q.UpdateClusterSSHKey(ctx, store.UpdateClusterSSHKeyParams{
@@ -112,20 +115,26 @@ func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 			}
 			if n > 0 {
 				updated++
+				done = true
 				break
 			}
 			// Row was concurrently deleted or rotated; reload and retry only if still stale.
 			fresh, err := q.GetClusterSSHKey(ctx, row.ID)
 			if db.IsNotFound(err) {
+				done = true
 				break
 			}
 			if err != nil {
 				return updated, err
 			}
-			if bytes.Equal(fresh, cur) || !c.d.Signer.Stale(fresh) {
+			if !c.d.Signer.Stale(fresh) {
+				done = true
 				break
 			}
 			cur = fresh
+		}
+		if !done {
+			return updated, fmt.Errorf("reseal cluster %s: exceeded %d concurrent update retries", row.ID, resealMaxRetries)
 		}
 	}
 	return updated, nil

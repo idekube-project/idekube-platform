@@ -275,6 +275,44 @@ func TestClusterResealCAS(t *testing.T) {
 	if got.err != nil || got.n != 0 {
 		t.Fatalf("reseal race delete = (%d, %v), want (0, nil)", got.n, got.err)
 	}
+
+	// 5. ListClustersForReseal returns deterministic ascending id order.
+	insertCluster("cl-ord-z", newSigner.Seal([]byte("z")))
+	insertCluster("cl-ord-a", newSigner.Seal([]byte("a")))
+	insertCluster("cl-ord-m", newSigner.Seal([]byte("m")))
+	listed, err := store.New(pool).ListClustersForReseal(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(listed); i++ {
+		if listed[i-1].ID > listed[i].ID {
+			t.Fatalf("ListClustersForReseal not ordered by id: %q before %q", listed[i-1].ID, listed[i].ID)
+		}
+	}
+
+	// 6. Retry cap: perpetual lost CAS races on a still-stale row terminate with an error
+	// after resealMaxRetries instead of looping forever.
+	insertCluster("cl-exhaust", oldSigner.Seal([]byte("always-stale")))
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION skip_exhaust_update() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.id = 'cl-exhaust' THEN
+				RETURN NULL;
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER trg_skip_exhaust BEFORE UPDATE ON cluster_clusters
+		FOR EACH ROW EXECUTE FUNCTION skip_exhaust_update();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	err = db.In(ctx, pool, func(tx *db.Tx) error {
+		_, rerr := c.reseal(ctx, tx)
+		return rerr
+	})
+	if err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("reseal retry exhaustion = %v, want error containing 'exceeded'", err)
+	}
 }
 
 func TestClusterCreatePostLockTOCTOUAndNameValidation(t *testing.T) {

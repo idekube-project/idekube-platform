@@ -94,7 +94,7 @@ WHERE m.cluster_id = ANY(@cluster_ids::text[]) AND m.rank = 0 AND NOT o.auto_del
 ORDER BY m.cluster_id, v.mount_path;
 
 -- name: ListClustersForReseal :many
-SELECT id, ssh_key FROM cluster_clusters;
+SELECT id, ssh_key FROM cluster_clusters ORDER BY id;
 
 -- name: GetClusterSSHKey :one
 SELECT ssh_key FROM cluster_clusters WHERE id = @id;

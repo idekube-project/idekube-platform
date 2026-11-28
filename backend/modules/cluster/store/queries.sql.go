@@ -248,7 +248,7 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 }
 
 const listClustersForReseal = `-- name: ListClustersForReseal :many
-SELECT id, ssh_key FROM cluster_clusters
+SELECT id, ssh_key FROM cluster_clusters ORDER BY id
 `
 
 type ListClustersForResealRow struct {
