@@ -52,6 +52,7 @@ const (
 	eventFlushJob     = "analysis.flush"
 	eventFlushEvery   = 15 * time.Second
 	eventFlushArmTTL  = 5 * time.Second
+	eventClaimIdle    = time.Minute
 )
 
 //go:embed migrations/*.sql
@@ -64,7 +65,15 @@ type Settings struct {
 var Section = settings.New(Name, "Analysis", func() Settings { return Settings{RetentionDays: 730} })
 
 type Analysis struct {
-	d *module.Deps
+	d         *module.Deps
+	claimIdle time.Duration
+}
+
+func (a *Analysis) claimIdleDuration() time.Duration {
+	if a.claimIdle > 0 {
+		return a.claimIdle
+	}
+	return eventClaimIdle
 }
 
 func New(d *module.Deps, _ *modules.Platform) *module.Module {
@@ -178,9 +187,24 @@ func (a *Analysis) flush(ctx context.Context, job *jobs.Job) error {
 	}
 	consumer := a.consumerName()
 	flushed := 0
-	// First finish any unacknowledged entries left by an earlier crashed attempt
-	// on this consumer, then drain new entries until the stream is caught up.
-	for _, streamID := range []string{"0", ">"} {
+	persistAndAck := func(entries []bus.StreamEntry) error {
+		if len(entries) == 0 {
+			return nil
+		}
+		if err := a.persistEntries(ctx, entries); err != nil {
+			return err
+		}
+		ackIDs := make([]string, len(entries))
+		for i, e := range entries {
+			ackIDs[i] = e.ID
+		}
+		if _, err := a.d.Bus.StreamAck(ctx, eventStream, eventGroup, ackIDs...); err != nil {
+			return err
+		}
+		flushed += len(entries)
+		return nil
+	}
+	drainStreamID := func(streamID string) error {
 		for {
 			entries, err := a.d.Bus.StreamReadGroup(ctx, eventStream, eventGroup, consumer, streamID, eventBatchSize, 0)
 			if bus.IsNoGroup(err) {
@@ -193,23 +217,45 @@ func (a *Analysis) flush(ctx context.Context, job *jobs.Job) error {
 				return err
 			}
 			if len(entries) == 0 {
-				break
+				return nil
 			}
-			if err := a.persistEntries(ctx, entries); err != nil {
+			if err := persistAndAck(entries); err != nil {
 				return err
 			}
-			ackIDs := make([]string, len(entries))
-			for i, e := range entries {
-				ackIDs[i] = e.ID
-			}
-			if _, err := a.d.Bus.StreamAck(ctx, eventStream, eventGroup, ackIDs...); err != nil {
-				return err
-			}
-			flushed += len(entries)
 			if len(entries) < eventBatchSize {
-				break
+				return nil
 			}
 		}
+	}
+	// First finish any unacknowledged entries left by an earlier crashed attempt
+	// on this consumer.
+	if err := drainStreamID("0"); err != nil {
+		return err
+	}
+	// Reclaim idle pending entries abandoned by crashed consumers on other replicas.
+	cursor := "0-0"
+	for {
+		entries, next, err := a.d.Bus.StreamAutoClaim(ctx, eventStream, eventGroup, consumer, a.claimIdleDuration(), cursor, eventBatchSize)
+		if bus.IsNoGroup(err) {
+			if err := a.d.Bus.StreamGroupCreate(ctx, eventStream, eventGroup, "0"); err != nil {
+				return err
+			}
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := persistAndAck(entries); err != nil {
+			return err
+		}
+		if next == "" || next == "0-0" || (len(entries) == 0 && next == cursor) {
+			break
+		}
+		cursor = next
+	}
+	// Finally drain new entries until the stream is caught up.
+	if err := drainStreamID(">"); err != nil {
+		return err
 	}
 	if a.d.Bus.Client != nil {
 		_ = a.d.Bus.Client.Do(ctx, a.d.Bus.Client.B().Del().Key(a.flushArmedKey()).Build()).Error()

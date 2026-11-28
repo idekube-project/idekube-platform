@@ -80,6 +80,9 @@ func TestBusStreamsNilFallback(t *testing.T) {
 	if _, err := nilBus.StreamAck(ctx, "events", "g1", "1-0"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("StreamAck on nil bus = %v, want ErrUnavailable", err)
 	}
+	if _, _, err := nilBus.StreamAutoClaim(ctx, "events", "g1", "c1", time.Second, "0-0", 10); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("StreamAutoClaim on nil bus = %v, want ErrUnavailable", err)
+	}
 	if _, err := nilBus.StreamTrimMaxLen(ctx, "events", 10); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("StreamTrimMaxLen on nil bus = %v, want ErrUnavailable", err)
 	}
@@ -150,6 +153,29 @@ func TestBusStreamsRoundTrip(t *testing.T) {
 	}
 	if _, err := b.StreamAck(ctx, "metrics", "workers", rest[0].ID, rest[1].ID); err != nil {
 		t.Fatalf("StreamAck rest: %v", err)
+	}
+
+	// Simulate a crashed consumer leaving an unacked entry, reclaimed by another consumer via StreamAutoClaim.
+	crashedID, err := b.StreamAdd(ctx, "metrics", 1000, map[string]string{"n": "crashed"})
+	if err != nil {
+		t.Fatalf("StreamAdd crashed: %v", err)
+	}
+	pending, err := b.StreamReadGroup(ctx, "metrics", "workers", "dead-consumer", ">", 10, 0)
+	if err != nil || len(pending) != 1 || pending[0].ID != crashedID {
+		t.Fatalf("dead-consumer read = (%+v, %v)", pending, err)
+	}
+	// With a large minIdle nothing is claimed yet.
+	early, _, err := b.StreamAutoClaim(ctx, "metrics", "workers", "live-consumer", time.Hour, "0-0", 10)
+	if err != nil || len(early) != 0 {
+		t.Fatalf("early StreamAutoClaim = (%+v, %v), want empty", early, err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	claimed, next, err := b.StreamAutoClaim(ctx, "metrics", "workers", "live-consumer", 5*time.Millisecond, "0-0", 10)
+	if err != nil || len(claimed) != 1 || claimed[0].ID != crashedID || claimed[0].Values["n"] != "crashed" {
+		t.Fatalf("StreamAutoClaim = (%+v, next=%q, err=%v)", claimed, next, err)
+	}
+	if _, err := b.StreamAck(ctx, "metrics", "workers", claimed[0].ID); err != nil {
+		t.Fatalf("StreamAck claimed: %v", err)
 	}
 
 	if _, err := b.StreamTrimMaxLen(ctx, "metrics", 0); err != nil {

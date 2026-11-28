@@ -178,3 +178,71 @@ func TestAnalysisStreamBatchingFallbackQueriesAndPrune(t *testing.T) {
 		t.Fatalf("prune result = %#v, want deleted=1", pruneJob.Result)
 	}
 }
+
+func TestAnalysisFlushReclaimsCrashedConsumerPendingEntries(t *testing.T) {
+	pool, b := setupAnalysisInfra(t)
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	userID := uuid.New()
+	if _, err := pool.Exec(t.Context(), "INSERT INTO users (id, username) VALUES ($1, 'bob')", userID); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	crashed := &Analysis{d: &module.Deps{Pool: pool, Bus: b, Settings: st}}
+	crashed.d.Config.Replica = "replica-crashed"
+	if err := crashed.heard("login")(t.Context(), events.Event{
+		ID: "orphan-1", Type: "auth.login", At: now, Actor: &userID,
+	}); err != nil {
+		t.Fatalf("heard orphan-1: %v", err)
+	}
+	if err := crashed.heard("login")(t.Context(), events.Event{
+		ID: "orphan-2", Type: "auth.login", At: now, Actor: &userID,
+	}); err != nil {
+		t.Fatalf("heard orphan-2: %v", err)
+	}
+
+	// Simulate replica-crashed reading both entries from the stream group and dying before persisting/acking.
+	if err := b.StreamGroupCreate(t.Context(), eventStream, eventGroup, "0"); err != nil {
+		t.Fatal(err)
+	}
+	read, err := b.StreamReadGroup(t.Context(), eventStream, eventGroup, "replica-crashed", ">", eventBatchSize, 0)
+	if err != nil || len(read) != 2 {
+		t.Fatalf("crashed consumer read = (%d, %v), want 2", len(read), err)
+	}
+
+	// Another surviving replica runs flush after the idle threshold and must reclaim + persist both entries.
+	survivor := &Analysis{
+		d:         &module.Deps{Pool: pool, Bus: b, Settings: st},
+		claimIdle: 5 * time.Millisecond,
+	}
+	survivor.d.Config.Replica = "replica-survivor"
+	time.Sleep(15 * time.Millisecond)
+
+	job := &jobs.Job{Kind: eventFlushJob}
+	if err := survivor.flush(t.Context(), job); err != nil {
+		t.Fatalf("survivor flush: %v", err)
+	}
+	if res, ok := job.Result.(map[string]int); !ok || res["flushed"] != 2 {
+		t.Fatalf("survivor flush result = %#v, want flushed=2", job.Result)
+	}
+
+	var count int64
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM analysis_events").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("analysis_events count = %d, want 2", count)
+	}
+
+	// Subsequent flush must be a no-op (all reclaimed entries were ACKed).
+	job2 := &jobs.Job{Kind: eventFlushJob}
+	if err := survivor.flush(t.Context(), job2); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if res, ok := job2.Result.(map[string]int); !ok || res["flushed"] != 0 {
+		t.Fatalf("second flush result = %#v, want flushed=0", job2.Result)
+	}
+}

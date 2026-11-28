@@ -129,6 +129,55 @@ func (b *Bus) StreamAck(ctx context.Context, stream, group string, ids ...string
 	return b.Client.Do(ctx, cmd).AsInt64()
 }
 
+// StreamAutoClaim transfers ownership of pending entries in group that have
+// been idle for at least minIdle to consumer, scanning from start (default
+// "0-0"). It returns the claimed entries and the next scan cursor ("0-0" once
+// the scan completes).
+func (b *Bus) StreamAutoClaim(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string, count int64) ([]StreamEntry, string, error) {
+	if b == nil || b.Client == nil {
+		return nil, "", ErrUnavailable
+	}
+	if start == "" {
+		start = "0-0"
+	}
+	idleMs := max(int64(0), minIdle.Milliseconds())
+	req := b.Client.B().Xautoclaim().Key(b.StreamKey(stream)).Group(group).Consumer(consumer).
+		MinIdleTime(strconv.FormatInt(idleMs, 10)).Start(start)
+	var cmd valkey.Completed
+	if count > 0 {
+		cmd = req.Count(count).Build()
+	} else {
+		cmd = req.Build()
+	}
+	arr, err := b.Client.Do(ctx, cmd).ToArray()
+	if err != nil {
+		return nil, "", err
+	}
+	if len(arr) < 2 {
+		return nil, "", errors.New("unexpected XAUTOCLAIM response")
+	}
+	nextStart, err := arr[0].ToString()
+	if err != nil {
+		return nil, "", err
+	}
+	rawItems, err := arr[1].ToArray()
+	if err != nil {
+		return nil, "", err
+	}
+	entries := make([]StreamEntry, 0, len(rawItems))
+	for _, item := range rawItems {
+		if item.IsNil() {
+			continue
+		}
+		e, err := item.AsXRangeEntry()
+		if err != nil {
+			return nil, "", err
+		}
+		entries = append(entries, StreamEntry{ID: e.ID, Values: e.FieldValues})
+	}
+	return entries, nextStart, nil
+}
+
 // StreamTrimMaxLen approximately trims stream to at most maxLen entries
 // (XTRIM ... MAXLEN ~) and returns the number of entries removed.
 func (b *Bus) StreamTrimMaxLen(ctx context.Context, stream string, maxLen int64) (int64, error) {
