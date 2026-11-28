@@ -137,6 +137,8 @@ func TestSanitizeSVG_StripsXSSVectors(t *testing.T) {
   <iframe src="https://evil.example"></iframe>
   <style>@import url("https://evil.example/a.css"); .ok { fill: #123456; background: url(javascript:alert(3)); width: expression(alert(4)); }</style>
   <style>@im/**/port url("https://evil.example/c.css"); .obf { background: u/**/rl(javascript:alert(11)); width: exp/**/ression(alert(12)); }</style>
+  <style>@im<!-- split -->port url("https://evil.example/e.css"); .xmlsplit { background: u<!-- c -->rl(java<!-- d -->script:alert(14)); width: exp<!-- e -->ression(alert(15)); }</style>
+  <style>@im<g/>port url("https://evil.example/f.css");</style>
   <style>\69 mport "https://evil.example/d.css"; .esc { background: \75 rl(javascript:alert(13)); }</style>
   <a xlink:href="&#x6a;avascript:alert(5)" onclick="alert(6)"><rect width="10" height="10" fill="#000"/></a>
   <a href="  java	script:alert(7)"><circle r="5"/></a>

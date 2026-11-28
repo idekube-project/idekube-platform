@@ -114,6 +114,7 @@ func sanitizeSVG(raw []byte) ([]byte, error) {
 	dec.Strict = true
 
 	var out bytes.Buffer
+	var styleBuf strings.Builder
 	var stack []string
 	rootSeen := false
 	rootClosed := false
@@ -145,17 +146,23 @@ func sanitizeSVG(raw []byte) ([]byte, error) {
 				}
 				continue
 			}
-			text := string(t)
 			if inStyle {
-				text = sanitizeCSS(text)
+				styleBuf.Write(t)
+				continue
 			}
-			if err := xml.EscapeText(&out, []byte(text)); err != nil {
+			if err := xml.EscapeText(&out, t); err != nil {
 				return nil, err
 			}
 
 		case xml.StartElement:
 			if skipDepth > 0 {
 				skipDepth++
+				continue
+			}
+			if inStyle {
+				// Child elements inside <style> are never valid SVG CSS and could
+				// otherwise split CharData tokens around CSS keywords.
+				skipDepth = 1
 				continue
 			}
 			if rootClosed {
@@ -211,6 +218,7 @@ func sanitizeSVG(raw []byte) ([]byte, error) {
 			stack = append(stack, tagName)
 			if localLower == "style" {
 				inStyle = true
+				styleBuf.Reset()
 			}
 
 		case xml.EndElement:
@@ -225,6 +233,12 @@ func sanitizeSVG(raw []byte) ([]byte, error) {
 			stack = stack[:len(stack)-1]
 			if strings.EqualFold(tagName, "style") {
 				inStyle = false
+				if cleaned := sanitizeCSS(styleBuf.String()); cleaned != "" {
+					if err := xml.EscapeText(&out, []byte(cleaned)); err != nil {
+						return nil, err
+					}
+				}
+				styleBuf.Reset()
 			}
 			out.WriteString("</")
 			out.WriteString(tagName)
