@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,12 @@ const (
 	maxTaskLogBytes   = 2 * maxLog
 	maxExitFileBytes  = 64
 	maxConcurrentZips = 2
+	// Default bounds on streaming uploads and non-upload requests.
+	defaultMaxUploadBytes     int64 = 10 << 30
+	defaultUploadIdleTimeout        = 60 * time.Second
+	defaultUploadMaxDuration        = 30 * time.Minute
+	defaultControlReadTimeout       = 15 * time.Second
+	uploadTempPrefix                = ".upload-"
 )
 
 var errNotRegular = errors.New("not a regular file")
@@ -92,6 +99,10 @@ type Files struct {
 	TasksDir string
 	// The names of the template's tasks.
 	Tasks func() []string
+	// Optional overrides for upload bounds; 0 uses production defaults.
+	MaxUploadBytes    int64
+	UploadIdleTimeout time.Duration
+	UploadMaxDuration time.Duration
 
 	zipOnce sync.Once
 	zipSem  chan struct{}
@@ -99,6 +110,27 @@ type Files struct {
 
 func (f *Files) effectiveMounts() []Mount {
 	return normalizeMounts(f.VolumeMounts, f.Mounts)
+}
+
+func (f *Files) maxUploadBytes() int64 {
+	if f.MaxUploadBytes > 0 {
+		return f.MaxUploadBytes
+	}
+	return defaultMaxUploadBytes
+}
+
+func (f *Files) uploadIdleTimeout() time.Duration {
+	if f.UploadIdleTimeout > 0 {
+		return f.UploadIdleTimeout
+	}
+	return defaultUploadIdleTimeout
+}
+
+func (f *Files) uploadMaxDuration() time.Duration {
+	if f.UploadMaxDuration > 0 {
+		return f.UploadMaxDuration
+	}
+	return defaultUploadMaxDuration
 }
 
 func normalizeMounts(mapped []Mount, legacy []string) []Mount {
@@ -249,6 +281,9 @@ func (f *Files) Guard(next http.Handler) http.Handler {
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
+		if r.Method != http.MethodPut {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(defaultControlReadTimeout))
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -289,7 +324,15 @@ func refused(err error) error {
 	if _, ok := errors.AsType[huma.StatusError](err); ok {
 		return err
 	}
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return huma.NewError(http.StatusRequestEntityTooLarge, "file exceeds maximum upload size")
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return huma.NewError(http.StatusRequestTimeout, "request timed out")
+	}
 	switch {
+	case errors.Is(err, errNotRegular):
+		return huma.Error400BadRequest("target is not a regular file")
 	case errors.Is(err, syscall.ENOTEMPTY):
 		return huma.Error409Conflict("folder is not empty")
 	case errors.Is(err, os.ErrNotExist):
@@ -375,7 +418,26 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, status.Error(), status.GetStatus())
 }
 
-// download sends a file, or a folder as a zip archive made as it is sent.
+// zipStreamWriter defers committing HTTP 200 ZIP headers until the first bytes
+// are written so pre-stream failures still return proper HTTP error statuses,
+// and tracks whether bytes have left the wire so mid-stream failures abort the
+// connection instead of finishing a truncated HTTP 200 ZIP.
+type zipStreamWriter struct {
+	w           http.ResponseWriter
+	disposition string
+	started     bool
+}
+
+func (z *zipStreamWriter) Write(p []byte) (int, error) {
+	if !z.started {
+		z.w.Header().Set("Content-Type", "application/zip")
+		z.w.Header().Set("Content-Disposition", z.disposition)
+		z.started = true
+	}
+	return z.w.Write(p)
+}
+
+// download sends a regular file, or a folder as a zip archive made as it is sent.
 func (f *Files) download(w http.ResponseWriter, r *http.Request) {
 	root, rel, err := f.resolve(r.URL.Query().Get("path"))
 	if err != nil {
@@ -383,21 +445,25 @@ func (f *Files) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = root.Close() }()
-	info, err := root.Stat(rel)
+	info, err := root.Lstat(rel)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		fail(w, errNotRegular)
+		return
+	}
 	name := path.Base(path.Clean("/" + r.URL.Query().Get("path")))
 	if !info.IsDir() {
-		file, err := root.Open(rel)
+		file, finfo, err := openRegularInRoot(root, rel, os.O_RDONLY)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		defer func() { _ = file.Close() }()
 		w.Header().Set("Content-Disposition", disposition(name))
-		http.ServeContent(w, r, name, info.ModTime(), file)
+		http.ServeContent(w, r, name, finfo.ModTime(), file)
 		return
 	}
 	if !f.acquireZip(r.Context()) {
@@ -411,44 +477,118 @@ func (f *Files) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = sub.Close() }()
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", disposition(name+".zip"))
-	archive := zip.NewWriter(w)
-	// Once the archive has started, an error can only cut it short.
-	_ = fs.WalkDir(sub.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return nil
+	tw := &zipStreamWriter{w: w, disposition: disposition(name + ".zip")}
+	archive := zip.NewWriter(tw)
+	walkErr := fs.WalkDir(sub.FS(), ".", func(entryPath string, entry fs.DirEntry, err error) error {
+		if ctxErr := r.Context().Err(); ctxErr != nil {
+			return ctxErr
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return nil
-		}
-		header, err := zip.FileInfoHeader(info)
 		if err != nil {
 			return err
 		}
-		header.Name, header.Method = name, zip.Deflate
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		file, finfo, err := openRegularInRoot(sub, entryPath, os.O_RDONLY)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		header, err := zip.FileInfoHeader(finfo)
+		if err != nil {
+			return err
+		}
+		header.Name, header.Method = entryPath, zip.Deflate
 		out, err := archive.CreateHeader(header)
 		if err != nil {
 			return err
 		}
-		file, err := sub.Open(name)
-		if err != nil {
-			return nil
-		}
-		defer func() { _ = file.Close() }()
 		_, err = io.Copy(out, file)
 		return err
 	})
-	_ = archive.Close()
+	if walkErr != nil {
+		// Never write a valid ZIP central directory after an error.
+		if !tw.started {
+			fail(w, walkErr)
+			return
+		}
+		panic(http.ErrAbortHandler)
+	}
+	if err := archive.Close(); err != nil {
+		if !tw.started {
+			fail(w, err)
+			return
+		}
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func disposition(name string) string {
 	return "attachment; filename*=UTF-8''" + strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
 }
 
+// deadlineReader refreshes the underlying connection's read deadline before each
+// read, enforcing both an idle per-chunk timeout and a hard overall cap.
+type deadlineReader struct {
+	r    io.Reader
+	rc   *http.ResponseController
+	idle time.Duration
+	hard time.Time
+}
+
+func (d *deadlineReader) Read(p []byte) (int, error) {
+	now := time.Now()
+	if !now.Before(d.hard) {
+		return 0, context.DeadlineExceeded
+	}
+	next := now.Add(d.idle)
+	if next.After(d.hard) {
+		next = d.hard
+	}
+	_ = d.rc.SetReadDeadline(next)
+	return d.r.Read(p)
+}
+
+func isLinkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOSYS) ||
+		errors.Is(err, syscall.EXDEV)
+}
+
+// publishNoReplace atomically publishes partial to rel without replacing an
+// existing target, using root.Link (linkat) when supported and falling back to
+// O_CREAT|O_EXCL copy on filesystems without hard links.
+func publishNoReplace(root *os.Root, partial, rel string) error {
+	err := root.Link(partial, rel)
+	if err == nil {
+		_ = root.Remove(partial)
+		return nil
+	}
+	if !isLinkUnsupported(err) {
+		return err
+	}
+	src, _, err := openRegularInRoot(root, partial, os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		_ = root.Remove(rel)
+		return err
+	}
+	_ = root.Remove(partial)
+	return nil
+}
+
 // upload writes the body to a file, whole or not at all: it is written
-// beside the target and renamed over it once complete.
+// beside the target and published atomically once complete.
 func (f *Files) upload(w http.ResponseWriter, r *http.Request) {
 	root, rel, err := f.resolve(r.URL.Query().Get("path"))
 	if err != nil {
@@ -460,7 +600,8 @@ func (f *Files) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a volume itself cannot be replaced", http.StatusBadRequest)
 		return
 	}
-	if r.URL.Query().Get("overwrite") != "true" {
+	overwrite := r.URL.Query().Get("overwrite") == "true"
+	if !overwrite {
 		if _, err := root.Lstat(rel); err == nil {
 			fail(w, fs.ErrExist)
 			return
@@ -470,22 +611,34 @@ func (f *Files) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	partial := path.Join(path.Dir(rel), ".upload-"+rand.Text())
-	file, err := root.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	partial := path.Join(path.Dir(rel), uploadTempPrefix+rand.Text())
+	file, err := root.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	renamed := false
+	published := false
 	defer func() {
 		if file != nil {
 			_ = file.Close()
 		}
-		if !renamed {
+		if !published {
 			_ = root.Remove(partial)
 		}
 	}()
-	_, err = io.Copy(file, r.Body)
+
+	rc := http.NewResponseController(w)
+	idle := f.uploadIdleTimeout()
+	hard := time.Now().Add(f.uploadMaxDuration())
+	firstDeadline := time.Now().Add(idle)
+	if firstDeadline.After(hard) {
+		firstDeadline = hard
+	}
+	_ = rc.SetReadDeadline(firstDeadline)
+
+	limited := http.MaxBytesReader(w, r.Body, f.maxUploadBytes())
+	reader := &deadlineReader{r: limited, rc: rc, idle: idle, hard: hard}
+	_, err = io.Copy(file, reader)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
@@ -494,14 +647,56 @@ func (f *Files) upload(w http.ResponseWriter, r *http.Request) {
 		err = r.Context().Err()
 	}
 	if err == nil {
-		err = root.Rename(partial, rel)
+		if overwrite {
+			err = root.Rename(partial, rel)
+		} else {
+			err = publishNoReplace(root, partial, rel)
+		}
 	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	renamed = true
+	published = true
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func maybeRemoveStaleUpload(root *os.Root, rel string, now time.Time, maxAge time.Duration) {
+	info, err := root.Lstat(rel)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return
+	}
+	if now.Sub(info.ModTime()) >= maxAge {
+		_ = root.Remove(rel)
+	}
+}
+
+// cleanupStaleUploads removes abandoned .upload-* temporary regular files
+// older than maxAge across all mounted volumes, strictly within os.OpenRoot.
+func cleanupStaleUploads(ctx context.Context, mounts []Mount, maxAge time.Duration) {
+	now := time.Now()
+	for _, m := range mounts {
+		if ctx.Err() != nil {
+			return
+		}
+		if m.Disk == "" {
+			continue
+		}
+		root, err := os.OpenRoot(m.Disk)
+		if err != nil {
+			continue
+		}
+		_ = fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, walkErr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if walkErr == nil && !entry.IsDir() && entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), uploadTempPrefix) {
+				maybeRemoveStaleUpload(root, rel, now, maxAge)
+			}
+			return nil
+		})
+		_ = root.Close()
+	}
 }
 
 // openRegularInRoot opens a regular file inside root without following

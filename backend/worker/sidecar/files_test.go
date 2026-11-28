@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -432,5 +434,288 @@ func TestParseMountsPrefersJSONAndFallsBackToLegacy(t *testing.T) {
 	}
 	if _, err := ParseMounts("{not-json", nil); err == nil {
 		t.Fatal("malformed JSON was accepted")
+	}
+}
+
+func TestDownloadRejectsFIFOAndSymlinkWithoutBlocking(t *testing.T) {
+	s := serve(t)
+	fifoPath := filepath.Join(s.home, "hang.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Intra-volume symlink must also be refused by O_NOFOLLOW.
+	if err := os.Symlink("project/src/main.py", filepath.Join(s.home, "intra-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		resp, _ := s.do(http.MethodGet, "/api/files/content", at(fifoPath), nil)
+		done <- resp.StatusCode
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusBadRequest {
+			t.Fatalf("FIFO download status = %d, want 400", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("FIFO download blocked instead of failing immediately with O_NONBLOCK")
+	}
+
+	if resp, _ := s.do(http.MethodGet, "/api/files/content", at(filepath.Join(s.home, "intra-link")), nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("symlink download status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestZipDownloadAbortsStreamOnMidStreamReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not deny reads when running as root")
+	}
+	home := t.TempDir()
+	dir := filepath.Join(home, "bundle")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write a large first file so HTTP headers and ZIP bytes are flushed onto the
+	// wire before WalkDir reaches the unreadable file.
+	firstPayload := bytes.Repeat([]byte("ABCDEF0123456789"), 16<<10)
+	if err := os.WriteFile(filepath.Join(dir, "01-good.bin"), firstPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badFile := filepath.Join(dir, "99-unreadable.txt")
+	if err := os.WriteFile(badFile, []byte("secret"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(badFile, 0o644) })
+
+	files := &Files{Mounts: []string{home}, Token: "t0ken"}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	srv := httptest.NewServer(files.Guard(mux))
+	defer srv.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+Prefix+"/api/files/content?"+at(dir).Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(AccessHeader, "t0ken")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		// Aborted stream before response completed is an expected failure mode.
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		// Connection reset / unexpected EOF confirms the stream was aborted!
+		return
+	}
+	// Even if bytes were buffered before close, it must NEVER be a valid HTTP 200 ZIP.
+	if resp.StatusCode == http.StatusOK {
+		if _, zipErr := zip.NewReader(bytes.NewReader(raw), int64(len(raw))); zipErr == nil {
+			t.Fatal("directory ZIP download with unreadable child produced a valid HTTP 200 ZIP")
+		}
+	}
+
+	// Pre-stream error (only unreadable subdir) must return a non-200 HTTP status.
+	onlyBad := filepath.Join(home, "only-bad")
+	unreadableSub := filepath.Join(onlyBad, "locked")
+	if err := os.MkdirAll(unreadableSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadableSub, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadableSub, 0o755) })
+	req2, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+Prefix+"/api/files/content?"+at(onlyBad).Encode(), nil)
+	req2.Header.Set(AccessHeader, "t0ken")
+	resp2, err := srv.Client().Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode == http.StatusOK {
+		t.Fatalf("pre-stream unreadable subdir returned HTTP 200, want error status")
+	}
+}
+
+func TestUploadEnforcesSizeLimitReadDeadlineAndAtomicNoReplace(t *testing.T) {
+	home := t.TempDir()
+	files := &Files{
+		Mounts:            []string{home},
+		Token:             "t0ken",
+		MaxUploadBytes:    1024,
+		UploadIdleTimeout: 150 * time.Millisecond,
+		UploadMaxDuration: 2 * time.Second,
+	}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	srv := httptest.NewServer(files.Guard(mux))
+	defer srv.Close()
+
+	put := func(target string, body io.Reader, overwrite bool) int {
+		q := at(target)
+		if overwrite {
+			q.Set("overwrite", "true")
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+Prefix+"/api/files/content?"+q.Encode(), body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(AccessHeader, "t0ken")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// 1. Oversized upload is rejected with 413 and cleans up temp file.
+	if code := put(filepath.Join(home, "too-big.bin"), bytes.NewReader(make([]byte, 2048)), false); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload status = %d, want 413", code)
+	}
+	if _, err := os.Stat(filepath.Join(home, "too-big.bin")); !os.IsNotExist(err) {
+		t.Fatalf("oversized upload created target file: %v", err)
+	}
+	// Exact limit succeeds.
+	if code := put(filepath.Join(home, "exact.bin"), bytes.NewReader(bytes.Repeat([]byte("x"), 1024)), false); code != http.StatusNoContent {
+		t.Fatalf("exact-limit upload status = %d, want 204", code)
+	}
+
+	// 2. Stalled upload hits read deadline (408) and cleans up temp file.
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() {
+		_, _ = pw.Write([]byte("hello"))
+		// Stall past UploadIdleTimeout (150ms) without closing.
+	}()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+Prefix+"/api/files/content?"+at(filepath.Join(home, "slow.bin")).Encode(), pr)
+	req.Header.Set(AccessHeader, "t0ken")
+	resp, err := srv.Client().Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("stalled upload status = %d, want 408", resp.StatusCode)
+		}
+	}
+	_ = pw.Close()
+
+	// 3. Mid-upload race with overwrite=false: target is created after upload
+	// passes initial Lstat; atomic publishNoReplace must return 409 without overwriting.
+	raceTarget := filepath.Join(home, "raced.txt")
+	pr2, pw2 := io.Pipe()
+	resCh := make(chan int, 1)
+	go func() {
+		resCh <- put(raceTarget, pr2, false)
+	}()
+	_, _ = pw2.Write([]byte("from-upload"))
+	// Give the handler time to open the .upload-* file, then create the target concurrently.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, _ := os.ReadDir(home)
+		found := false
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), uploadTempPrefix) {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(raceTarget, []byte("existing-winner"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw2.Close()
+	if code := <-resCh; code != http.StatusConflict {
+		t.Fatalf("raced overwrite=false upload status = %d, want 409", code)
+	}
+	if got, _ := os.ReadFile(raceTarget); string(got) != "existing-winner" {
+		t.Fatalf("raced target was overwritten: %q", got)
+	}
+
+	// 4. Concurrent overwrite=false uploads: strictly one wins, all others get 409.
+	const workers = 12
+	concTarget := filepath.Join(home, "concurrent.txt")
+	var wg sync.WaitGroup
+	codes := make([]int, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			codes[idx] = put(concTarget, strings.NewReader(fmt.Sprintf("worker-%d", idx)), false)
+		}(i)
+	}
+	wg.Wait()
+	wins, conflicts := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusNoContent:
+			wins++
+		case http.StatusConflict:
+			conflicts++
+		default:
+			t.Errorf("unexpected status %d", c)
+		}
+	}
+	if wins != 1 || conflicts != workers-1 {
+		t.Fatalf("concurrent overwrite=false: wins=%d conflicts=%d, want 1 and %d", wins, conflicts, workers-1)
+	}
+
+	// Zero leftover .upload-* temp files remain.
+	entries, _ := os.ReadDir(home)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), uploadTempPrefix) {
+			t.Errorf("leftover temp upload file: %s", e.Name())
+		}
+	}
+}
+
+func TestCleanupStaleUploadsRemovesOnlyExpiredRegularTempFiles(t *testing.T) {
+	vol, outside := t.TempDir(), t.TempDir()
+	nested := filepath.Join(vol, "sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale1 := filepath.Join(vol, ".upload-stale-1")
+	stale2 := filepath.Join(nested, ".upload-stale-2")
+	fresh := filepath.Join(vol, ".upload-fresh")
+	keep := filepath.Join(vol, "keep.txt")
+	victim := filepath.Join(outside, "victim.txt")
+	link := filepath.Join(vol, ".upload-symlink")
+
+	for _, f := range []string{stale1, stale2, fresh, keep, victim} {
+		if err := os.WriteFile(f, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, f := range []string{stale1, stale2, keep} {
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cleanupStaleUploads(t.Context(), []Mount{{Path: "/home/idekube", Disk: vol}}, time.Hour)
+
+	for _, gone := range []string{stale1, stale2} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("stale upload %s was not removed: %v", gone, err)
+		}
+	}
+	for _, stay := range []string{fresh, keep, victim} {
+		if _, err := os.Stat(stay); err != nil {
+			t.Errorf("file %s should have been preserved: %v", stay, err)
+		}
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("symlink %s should not have been removed or followed: %v", link, err)
 	}
 }

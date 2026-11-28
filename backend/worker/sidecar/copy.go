@@ -5,20 +5,40 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"slices"
+	"syscall"
+	"time"
 )
 
 // Copy copies the tree at from into to, a volume a clone fills: directories,
 // regular files and symbolic links, with their modes and times; anything
-// else, e.g. a socket, has no place in a copy and is left out. Run again
-// after it stopped half-way, it copies everything again. The root of to
+// else, e.g. a socket or FIFO, has no place in a copy and is left out. Run
+// again after it stopped half-way, it copies everything again. The root of to
 // is left as its storage made it, often owned by someone else.
+//
+// Both sides are confined to os.OpenRoot to prevent symlink TOCTOU escapes on
+// shared RWX source volumes, and restrictive directory modes (e.g. 0555) are
+// applied post-order after children are copied so non-root clones succeed.
 func Copy(from, to string) error {
-	return filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
+	srcRoot, err := os.OpenRoot(from)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srcRoot.Close() }()
+	dstRoot, err := os.OpenRoot(to)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	type dirStamp struct {
+		rel     string
+		mode    fs.FileMode
+		modTime time.Time
+	}
+	var dirs []dirStamp
+
+	err = fs.WalkDir(srcRoot.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -26,46 +46,68 @@ func Copy(from, to string) error {
 		if rel == "." {
 			return nil
 		}
-		target := filepath.Join(to, rel)
-		info, err := entry.Info()
+		info, err := srcRoot.Lstat(rel)
 		if err != nil {
 			return err
 		}
 		switch mode := info.Mode(); {
 		case mode.IsDir():
-			if err := os.MkdirAll(target, mode.Perm()|0o700); err != nil {
+			if err := dstRoot.MkdirAll(rel, mode.Perm()|0o700); err != nil {
 				return err
 			}
-			return os.Chmod(target, mode.Perm())
+			// Ensure pre-existing read-only directories from a prior partial or
+			// repeated copy are writable while children are copied.
+			if err := dstRoot.Chmod(rel, mode.Perm()|0o700); err != nil {
+				return err
+			}
+			dirs = append(dirs, dirStamp{rel: rel, mode: mode.Perm(), modTime: info.ModTime()})
+			return nil
 		case mode&fs.ModeSymlink != 0:
-			link, err := os.Readlink(path)
+			link, err := srcRoot.Readlink(rel)
 			if err != nil {
 				return err
 			}
-			if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := dstRoot.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			return os.Symlink(link, target)
+			return dstRoot.Symlink(link, rel)
 		case mode.IsRegular():
-			if err := copyFile(path, target); err != nil {
+			if err := copyFileInRoots(srcRoot, dstRoot, rel, mode.Perm()); err != nil {
 				return err
 			}
-			if err := os.Chmod(target, mode.Perm()); err != nil {
+			if err := dstRoot.Chmod(rel, mode.Perm()); err != nil {
 				return err
 			}
-			return os.Chtimes(target, info.ModTime(), info.ModTime())
+			return dstRoot.Chtimes(rel, info.ModTime(), info.ModTime())
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, d := range slices.Backward(dirs) {
+		if err := dstRoot.Chmod(d.rel, d.mode); err != nil {
+			return err
+		}
+		if err := dstRoot.Chtimes(d.rel, d.modTime, d.modTime); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func copyFile(from, to string) (err error) {
-	in, err := os.Open(from)
+func copyFileInRoots(srcRoot, dstRoot *os.Root, rel string, perm fs.FileMode) (err error) {
+	in, _, err := openRegularInRoot(srcRoot, rel, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.Create(to)
+	// Remove any existing target (e.g. a read-only file or stale symlink from
+	// an earlier attempt) so creation is atomic and never follows a symlink.
+	if err := dstRoot.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := dstRoot.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm|0o200)
 	if err != nil {
 		return err
 	}
