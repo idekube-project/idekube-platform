@@ -473,7 +473,9 @@ func TestDecideReadsPrimaryPoolAndImpersonationLifecycle(t *testing.T) {
 			drain_status jsonb NOT NULL DEFAULT '{}',
 			ca_cert text NOT NULL DEFAULT '',
 			ca_key bytea,
-			prev_ca_cert text NOT NULL DEFAULT ''
+			prev_ca_cert text NOT NULL DEFAULT '',
+			resumed_restore_id uuid,
+			max_agent_epoch bigint NOT NULL DEFAULT 0
 		);
 		CREATE TABLE workspaces (
 			id varchar(32) PRIMARY KEY,
