@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	extauthzv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_authz/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"google.golang.org/grpc/codes"
@@ -54,11 +57,26 @@ func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
 	if host.RequestHeadersToAdd[0].Header.Value != "t0ken" {
 		t.Error("the access token is not added")
 	}
+	if !slices.Contains(host.RequestHeadersToRemove, TokenHeader) || !slices.Contains(host.RequestHeadersToRemove, SidecarTokenHeader) {
+		t.Errorf("virtual host must remove internal token headers, got %v", host.RequestHeadersToRemove)
+	}
 	var public []string
 	for _, route := range host.Routes {
 		if prefix := route.Match.GetPathSeparatedPrefix(); prefix != "" {
-			if route.TypedPerFilterConfig[extAuthz] == nil {
-				t.Errorf("%s is public but authorized", prefix)
+			cfg := route.TypedPerFilterConfig[extAuthz]
+			if cfg == nil {
+				t.Errorf("%s is public but missing ext_authz per-route config", prefix)
+				continue
+			}
+			var perRoute extauthzv3.ExtAuthzPerRoute
+			if err := cfg.UnmarshalTo(&perRoute); err != nil {
+				t.Fatalf("unmarshal ext_authz per-route config on %s: %v", prefix, err)
+			}
+			if perRoute.GetDisabled() {
+				t.Errorf("%s disables ext_authz instead of scrubbing cookies/headers", prefix)
+			}
+			if perRoute.GetCheckSettings().GetContextExtensions()[publicContextKey] != "true" {
+				t.Errorf("%s missing public context extension: %+v", prefix, &perRoute)
 			}
 			public = append(public, prefix)
 		}
@@ -165,19 +183,37 @@ func TestAnyCredentialAdmitsAndDecisionsAreCached(t *testing.T) {
 	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/"}
 	authz := authorizer(a)
 	ctx := t.Context()
+	// A ticket exchange redirects to the stripped path with Set-Cookie rather
+	// than forwarding ?idekube_ticket= upstream.
 	response, err := authz.Check(ctx, check("abc.ws.example.org", "/?idekube_ticket=good",
 		map[string]string{"cookie": "idekube_ws=stale", TokenHeader: "x"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := response.GetOkResponse()
-	if ok == nil || ok.ResponseHeadersToAdd[0].Header.Value != "idekube_ws=s; Path=/" || ok.HeadersToRemove[0] != TokenHeader {
-		t.Fatalf("got %v", response)
+	code, loc := outcome(t, response)
+	if code != 302 || loc != "/" {
+		t.Fatalf("ticket exchange got code=%d location=%q, want 302 /", code, loc)
+	}
+	var setCookie, cacheControl string
+	for _, h := range response.GetDeniedResponse().GetHeaders() {
+		switch h.GetHeader().GetKey() {
+		case "set-cookie":
+			setCookie = h.GetHeader().GetValue()
+		case "cache-control":
+			cacheControl = h.GetHeader().GetValue()
+		}
+	}
+	if setCookie != "idekube_ws=s; Path=/" || cacheControl != "no-store" {
+		t.Fatalf("ticket exchange headers: set-cookie=%q cache-control=%q", setCookie, cacheControl)
 	}
 	for range 3 {
 		response, _ = authz.Check(ctx, check("abc.ws.example.org", "/x", map[string]string{"cookie": "idekube_ws=good"}))
 		if code, _ := outcome(t, response); code != 200 {
 			t.Fatalf("got %d", code)
+		}
+		if !slices.Contains(response.GetOkResponse().GetHeadersToRemove(), TokenHeader) ||
+			!slices.Contains(response.GetOkResponse().GetHeadersToRemove(), SidecarTokenHeader) {
+			t.Fatalf("ok response missing internal header removals: %+v", response.GetOkResponse())
 		}
 	}
 	if a.asked.Load() != 2 {
@@ -224,23 +260,202 @@ func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
 
 func TestNoDecisionOutlivesItsCredential(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	a := &answer{allowed: true, setCookie: "idekube_ws=s; Path=/", expires: now.Add(time.Second)}
+	a := &answer{allowed: true, expires: now.Add(time.Second)}
 	authz := authorizer(a)
 	authz.now = func() time.Time { return now }
-	request := check("abc.ws.example.org", "/?idekube_ticket=good", nil)
+	request := check("abc.ws.example.org", "/", map[string]string{"cookie": "idekube_ws=good"})
 	if response, _ := authz.Check(t.Context(), request); response.GetOkResponse() == nil {
 		t.Fatalf("got %v", response)
 	}
-	// Once the ticket expired, neither a remembered decision nor, with the
-	// control plane out of reach, a stale one trades it for a session.
+	// Once the session expired, neither a remembered decision nor, with the
+	// control plane out of reach, a stale one admits it.
 	now = now.Add(2 * time.Second)
 	a.err = errors.New("down")
 	response, _ := authz.Check(t.Context(), request)
 	if code, _ := outcome(t, response); code != 503 {
-		t.Fatalf("got %d for an expired ticket", code)
+		t.Fatalf("got %d for an expired session", code)
 	}
 	if a.asked.Load() != 2 {
 		t.Errorf("asked %d times, want again once the credential expired", a.asked.Load())
+	}
+}
+
+func TestTicketNeverCachedOrCoalescedAndStripsSafely(t *testing.T) {
+	// Control plane consumes a single-use ticket once; replay is denied.
+	var consumed atomic.Bool
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	var entered sync.WaitGroup
+	entered.Add(2)
+	authz := NewAuthorizer(func(_ context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error) {
+		n := calls.Add(1)
+		if n <= 2 {
+			entered.Done()
+			<-gate
+		}
+		if in.Ticket == "once" && consumed.CompareAndSwap(false, true) {
+			return &workerv1.Authorized{Allowed: true, SetCookie: "idekube_ws=minted; Path=/; HttpOnly"}, nil
+		}
+		return &workerv1.Authorized{Allowed: false}, nil
+	}, 1, prometheus.NewRegistry())
+	authz.Serve("ws.example.org", "https", "https://idekube.example.org/", []Route{running})
+
+	// Two concurrent requests carrying the same single-use ticket must NOT be
+	// coalesced by singleflight: only one may succeed and mint a cookie.
+	req := check("abc.ws.example.org", "/coder?folder=%2Fx&idekube_ticket=once&tab=1", nil)
+	results := make([]*authv3.CheckResponse, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Go(func() {
+			results[i], _ = authz.Check(t.Context(), req)
+		})
+	}
+	entered.Wait()
+	close(gate)
+	wg.Wait()
+
+	if calls.Load() != 2 {
+		t.Fatalf("concurrent ticket requests coalesced: control plane called %d times, want 2", calls.Load())
+	}
+	redirects, denied := 0, 0
+	for _, r := range results {
+		code, loc := outcome(t, r)
+		switch code {
+		case 302:
+			redirects++
+			if loc != "/coder?folder=%2Fx&tab=1" {
+				t.Fatalf("stripped redirect location = %q, want /coder?folder=%%2Fx&tab=1", loc)
+			}
+		case 401:
+			denied++
+		default:
+			t.Fatalf("unexpected status %d for concurrent single-use ticket", code)
+		}
+	}
+	if redirects != 1 || denied != 1 {
+		t.Fatalf("concurrent single-use ticket got redirects=%d denied=%d, want 1 and 1", redirects, denied)
+	}
+
+	// Ticket must NOT have been cached in a.decided (neither allowed nor denied).
+	authz.mu.RLock()
+	cachedLen := len(authz.decided)
+	authz.mu.RUnlock()
+	if cachedLen != 0 {
+		t.Fatalf("ticket decision was cached in a.decided (%d entries)", cachedLen)
+	}
+
+	// Even when the control plane later goes unreachable, no stale cache may
+	// ever redeem a previously seen ticket.
+	var replayCalls atomic.Int32
+	down := false
+	authz2 := NewAuthorizer(func(_ context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error) {
+		replayCalls.Add(1)
+		if down {
+			return nil, errors.New("unreachable")
+		}
+		return &workerv1.Authorized{Allowed: in.Ticket == "t1", SetCookie: "idekube_ws=s; Path=/"}, nil
+	}, 1, prometheus.NewRegistry())
+	authz2.Serve("ws.example.org", "https", "https://idekube.example.org/", []Route{running})
+
+	r1, _ := authz2.Check(t.Context(), check("abc.ws.example.org", "/?idekube_ticket=t1", nil))
+	if code, loc := outcome(t, r1); code != 302 || loc != "/" {
+		t.Fatalf("first ticket exchange got %d %q", code, loc)
+	}
+	down = true
+	r2, _ := authz2.Check(t.Context(), check("abc.ws.example.org", "/?idekube_ticket=t1", nil))
+	if code, _ := outcome(t, r2); code != 503 {
+		t.Fatalf("replayed ticket while control plane down got %d, want 503 (never stale-cached)", code)
+	}
+	if replayCalls.Load() != 2 {
+		t.Fatalf("replay calls = %d, want 2", replayCalls.Load())
+	}
+
+	// Open-redirect paths must be normalized to same-origin "/".
+	for _, evil := range []string{
+		"//evil.example/?idekube_ticket=t1",
+		"/\\evil.example/?idekube_ticket=t1",
+		"/ok\r\nX-Injected: 1?idekube_ticket=t1",
+	} {
+		if got := stripTicket(evil); got != "/" {
+			t.Errorf("stripTicket(%q) = %q, want /", evil, got)
+		}
+	}
+}
+
+func TestPublicPathsScrubCookiesHeadersAndNeverLeakTickets(t *testing.T) {
+	a := &answer{allowed: true, setCookie: "idekube_ws=fresh; Path=/"}
+	authz := authorizer(a)
+
+	publicCheck := func(path string, headers map[string]string) *authv3.CheckRequest {
+		req := check("abc.ws.example.org", path, headers)
+		req.Attributes.ContextExtensions = map[string]string{publicContextKey: "true"}
+		return req
+	}
+
+	// Mixed cookies on public SSH path: idekube_ws, idekube_session, x-idekube-token,
+	// and x-idekube-sidecar-token are stripped; workspace app cookies survive.
+	resp, err := authz.Check(t.Context(), publicCheck("/_ssh", map[string]string{
+		"cookie":           "app=1; idekube_ws=secret-ws; idekube_session=secret-cp; theme=dark",
+		TokenHeader:        "tok",
+		SidecarTokenHeader: "side-tok",
+	}))
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Fatalf("public /_ssh check got %v, %v", resp, err)
+	}
+	if a.asked.Load() != 0 {
+		t.Fatalf("public route without ticket should not call control plane (asked=%d)", a.asked.Load())
+	}
+	okResp := resp.GetOkResponse()
+	var gotCookie string
+	for _, h := range okResp.GetHeaders() {
+		if h.GetHeader().GetKey() == "cookie" {
+			gotCookie = h.GetHeader().GetValue()
+		}
+	}
+	if gotCookie != "app=1; theme=dark" {
+		t.Fatalf("public rewritten cookie = %q, want %q", gotCookie, "app=1; theme=dark")
+	}
+	for _, hdr := range []string{TokenHeader, SidecarTokenHeader} {
+		if !slices.Contains(okResp.GetHeadersToRemove(), hdr) {
+			t.Fatalf("public route did not remove header %q: %v", hdr, okResp.GetHeadersToRemove())
+		}
+	}
+
+	// Only IDEKube cookies on public path: Cookie header removed entirely.
+	resp, err = authz.Check(t.Context(), publicCheck("/pub/page", map[string]string{
+		"cookie": "idekube_ws=secret-ws; idekube_session=secret-cp",
+	}))
+	if err != nil || resp.Status.Code != int32(codes.OK) {
+		t.Fatalf("public only-idekube-cookie check got %v, %v", resp, err)
+	}
+	if !slices.Contains(resp.GetOkResponse().GetHeadersToRemove(), "cookie") {
+		t.Fatalf("public route kept Cookie header when only IDEKube cookies existed: %+v", resp.GetOkResponse())
+	}
+
+	// Ticket on public path is never forwarded upstream: valid ticket exchanges
+	// via 302 + Set-Cookie; invalid ticket still redirects to stripped path.
+	resp, err = authz.Check(t.Context(), publicCheck("/pub/page?foo=1&idekube_ticket=good", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, loc := outcome(t, resp); code != 302 || loc != "/pub/page?foo=1" {
+		t.Fatalf("public valid ticket got %d %q, want 302 /pub/page?foo=1", code, loc)
+	}
+	resp, err = authz.Check(t.Context(), publicCheck("/pub/page?foo=1&idekube_ticket=bad", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, loc := outcome(t, resp); code != 302 || loc != "/pub/page?foo=1" {
+		t.Fatalf("public invalid ticket got %d %q, want 302 /pub/page?foo=1", code, loc)
+	}
+
+	// Sidecar prefix /.idekube/ is never bypassed even if public context is set.
+	resp, err = authz.Check(t.Context(), publicCheck("/.idekube/api/files", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := outcome(t, resp); code != 401 {
+		t.Fatalf("sidecar route with public context got %d, want 401", code)
 	}
 }
 

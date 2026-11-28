@@ -167,7 +167,9 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	if !ok || domain == "" || id == "" || strings.Contains(id, ".") {
 		return deny(http.StatusNotFound, nil), "unknown_host", false
 	}
-	signin := external + "/workspaces/" + id + "/open?rd=" + url.QueryEscape(request.GetPath())
+	rawPath := request.GetPath()
+	cleanPath := stripTicket(rawPath)
+	signin := external + "/workspaces/" + id + "/open?rd=" + url.QueryEscape(cleanPath)
 	if !running {
 		// The platform shows why, and offers to start it.
 		return deny(http.StatusFound, location(signin)), "not_running", false
@@ -176,19 +178,53 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	if method == "" {
 		method = headers[":method"]
 	}
-	if foreign(method, request.GetScheme(), headers, request.GetPath(), rawHost, workspaceScheme, externalScheme, externalHost) {
+	rawCookie := headers["cookie"]
+	tok := ticket(rawPath)
+	isPublic := req.GetAttributes().GetContextExtensions()[publicContextKey] == "true" && !strings.HasPrefix(rawPath, sidecarPrefix)
+	if isPublic {
+		if tok == "" {
+			return scrubResponse(rawCookie), "public", false
+		}
+		// Never forward ?idekube_ticket= to a public workspace path. Exchange it
+		// on GET/HEAD so opening a workspace rooted at a public path still mints
+		// the session cookie for /.idekube/, then redirect to the clean URL.
+		upper := strings.ToUpper(method)
+		if (upper == "" || upper == http.MethodGet || upper == http.MethodHead) &&
+			a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, a.now()) {
+			in := &workerv1.Authorize{Workspace: id, Ticket: tok}
+			if authorized, answered := a.askDirect(ctx, in); answered && authorized.Allowed {
+				return ticketRedirect(cleanPath, authorized.SetCookie), "allowed", false
+			}
+		}
+		return ticketRedirect(cleanPath, ""), "public", false
+	}
+	if foreign(method, request.GetScheme(), headers, rawPath, rawHost, workspaceScheme, externalScheme, externalHost) {
 		return deny(http.StatusForbidden, nil), "foreign_origin", false
 	}
-	rawCookie := headers["cookie"]
 	in := &workerv1.Authorize{
-		Workspace: id, Ticket: ticket(request.GetPath()), Session: cookie(rawCookie, worker.SessionCookie),
+		Workspace: id, Ticket: tok, Session: cookie(rawCookie, worker.SessionCookie),
 		Token: headers[TokenHeader],
 	}
 	if in.Ticket == "" && in.Session == "" && in.Token == "" {
 		return refuse(headers, signin), "no_credential", false
 	}
-	key := decisionHash(in)
 	now := a.now()
+	if in.Ticket != "" {
+		// Tickets are single-use: never read from or write to a.decided, never
+		// coalesce via singleflight, and never forward ?idekube_ticket= upstream.
+		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, now) {
+			return deny(http.StatusTooManyRequests, nil), "limited", false
+		}
+		authorized, answered := a.askDirect(ctx, in)
+		if !answered {
+			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
+		}
+		if !authorized.Allowed {
+			return refuse(headers, signin), "denied", false
+		}
+		return ticketRedirect(cleanPath, authorized.SetCookie), "allowed", false
+	}
+	key := decisionHash(in)
 	a.mu.RLock()
 	known, ok := a.decided[key]
 	a.mu.RUnlock()
@@ -200,7 +236,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		authorized, answered := a.decide(ctx, string(key[:]), in)
 		switch {
 		case !answered && ok && known.authorized.Allowed && now.Before(known.stale):
-			return a.allow(in, known, rawCookie), "stale", true
+			return scrubResponse(rawCookie), "stale", true
 		case !answered:
 			// Unanswered, which is not remembered: the next request asks again.
 			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
@@ -219,7 +255,7 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	if !known.authorized.Allowed {
 		return refuse(headers, signin), "denied", cached
 	}
-	return a.allow(in, known, rawCookie), "allowed", cached
+	return scrubResponse(rawCookie), "allowed", cached
 }
 
 func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Time) {
@@ -254,11 +290,11 @@ func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Tim
 	a.decided[key] = known
 }
 
-// allow lets a request through, setting the session cookie a ticket traded for
-// and stripping IDEKube session cookies from the upstream Cookie header so
-// malicious code inside the workspace cannot steal a visitor's session JWT.
-func (a *Authorizer) allow(in *workerv1.Authorize, known decision, rawCookie string) *authv3.CheckResponse {
-	remove := []string{TokenHeader}
+// scrubResponse lets a request through while stripping IDEKube session cookies
+// and internal token headers so malicious code inside the workspace cannot
+// steal a visitor's session JWT or forge internal headers.
+func scrubResponse(rawCookie string) *authv3.CheckResponse {
+	remove := []string{TokenHeader, SidecarTokenHeader}
 	var setHeaders []*corev3.HeaderValueOption
 	if cleaned, stripped := stripCookies(rawCookie, worker.SessionCookie, "idekube_session"); stripped {
 		if cleaned == "" {
@@ -270,20 +306,49 @@ func (a *Authorizer) allow(in *workerv1.Authorize, known decision, rawCookie str
 			})
 		}
 	}
-	ok200 := &authv3.OkHttpResponse{
-		HeadersToRemove: remove,
-		Headers:         setHeaders,
-	}
-	if c := known.authorized.SetCookie; c != "" && in.Ticket != "" {
-		ok200.ResponseHeadersToAdd = []*corev3.HeaderValueOption{{
-			Header:       &corev3.HeaderValue{Key: "set-cookie", Value: c},
-			AppendAction: corev3.HeaderValueOption_APPEND_IF_EXISTS_OR_ADD,
-		}}
-	}
 	return &authv3.CheckResponse{
-		Status:       &status.Status{Code: int32(codes.OK)},
-		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: ok200},
+		Status: &status.Status{Code: int32(codes.OK)},
+		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: &authv3.OkHttpResponse{
+			HeadersToRemove: remove,
+			Headers:         setHeaders,
+		}},
 	}
+}
+
+// ticketRedirect sets any exchanged session cookie and redirects the browser
+// to the clean same-origin path without forwarding ?idekube_ticket= upstream.
+func ticketRedirect(target, setCookie string) *authv3.CheckResponse {
+	headers := []*corev3.HeaderValueOption{
+		{Header: &corev3.HeaderValue{Key: "location", Value: target}},
+		{Header: &corev3.HeaderValue{Key: "cache-control", Value: "no-store"}},
+	}
+	if setCookie != "" {
+		headers = append(headers, &corev3.HeaderValueOption{
+			Header:       &corev3.HeaderValue{Key: "set-cookie", Value: setCookie},
+			AppendAction: corev3.HeaderValueOption_APPEND_IF_EXISTS_OR_ADD,
+		})
+	}
+	return deny(http.StatusFound, headers)
+}
+
+// stripTicket removes all idekube_ticket query parameters and normalizes the
+// path to a safe same-origin relative path so Location cannot open-redirect.
+func stripTicket(rawPath string) string {
+	clean, _, _ := strings.Cut(rawPath, "#")
+	pathPart, query, _ := strings.Cut(clean, "?")
+	if !strings.HasPrefix(pathPart, "/") || strings.HasPrefix(pathPart, "//") || strings.HasPrefix(pathPart, "/\\") ||
+		strings.ContainsAny(pathPart, "\r\n") {
+		pathPart = "/"
+	}
+	if query == "" {
+		return pathPart
+	}
+	values, _ := url.ParseQuery(query)
+	values.Del(worker.TicketParam)
+	if encoded := values.Encode(); encoded != "" {
+		return pathPart + "?" + encoded
+	}
+	return pathPart
 }
 
 func stripCookies(header string, drop ...string) (string, bool) {
@@ -385,6 +450,15 @@ func (a *Authorizer) decide(ctx context.Context, key string, in *workerv1.Author
 		return a.ask(ctx, in)
 	})
 	authorized, _ := asked.(*workerv1.Authorized)
+	return authorized, err == nil && authorized != nil
+}
+
+// askDirect asks the control plane without singleflight coalescing, used for
+// single-use tickets so concurrent requests cannot share one redemption.
+func (a *Authorizer) askDirect(ctx context.Context, in *workerv1.Authorize) (*workerv1.Authorized, bool) {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	authorized, err := a.ask(ctx, in)
 	return authorized, err == nil && authorized != nil
 }
 

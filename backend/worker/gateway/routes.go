@@ -36,7 +36,10 @@ const (
 	Node = "gateway"
 	// AccessHeader carries a workspace's access token to the workspace.
 	AccessHeader = "x-idekube-container-access-token"
-	extAuthz     = "envoy.filters.http.ext_authz"
+	// SidecarTokenHeader is never forwarded to workspace containers.
+	SidecarTokenHeader = "x-idekube-sidecar-token"
+	extAuthz           = "envoy.filters.http.ext_authz"
+	publicContextKey   = "public"
 	// Upstream connections close when idle this long, so that what is
 	// counted as traffic is traffic.
 	upstreamIdle = time.Minute
@@ -220,7 +223,7 @@ func virtualHost(r Route, cors *anypb.Any) *routev3.VirtualHost {
 			Name:                 fmt.Sprintf("%s-public-%d", r.ID, len(routes)),
 			Match:                match,
 			Action:               action(),
-			TypedPerFilterConfig: map[string]*anypb.Any{extAuthz: disabled},
+			TypedPerFilterConfig: map[string]*anypb.Any{extAuthz: publicRoute},
 		})
 	}
 	routes = append(routes, &routev3.Route{
@@ -236,6 +239,7 @@ func virtualHost(r Route, cors *anypb.Any) *routev3.VirtualHost {
 			Header:       &corev3.HeaderValue{Key: AccessHeader, Value: r.AccessToken},
 			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
 		}},
+		RequestHeadersToRemove: []string{TokenHeader, SidecarTokenHeader},
 	}
 }
 
@@ -255,8 +259,17 @@ func publicPaths(paths []string) []string {
 	return out
 }
 
-var disabled = func() *anypb.Any {
-	raw, err := anypb.New(&extauthzv3.ExtAuthzPerRoute{Override: &extauthzv3.ExtAuthzPerRoute_Disabled{Disabled: true}})
+// publicRoute keeps ext_authz enabled on public workspace paths so the
+// authorizer always scrubs platform/workspace cookies, internal token headers,
+// and one-time ticket parameters before forwarding upstream.
+var publicRoute = func() *anypb.Any {
+	raw, err := anypb.New(&extauthzv3.ExtAuthzPerRoute{
+		Override: &extauthzv3.ExtAuthzPerRoute_CheckSettings{
+			CheckSettings: &extauthzv3.CheckSettings{
+				ContextExtensions: map[string]string{publicContextKey: "true"},
+			},
+		},
+	})
 	if err != nil {
 		panic(err)
 	}
