@@ -258,6 +258,7 @@ func (q *Queries) SetRunName(ctx context.Context, arg SetRunNameParams) error {
 const startRun = `-- name: StartRun :one
 INSERT INTO backup_runs (actor_name)
 SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM backup_runs WHERE status = 'running')
+ON CONFLICT DO NOTHING
 RETURNING id, name, status, started_at, finished_at, bytes, tables, error, actor_name
 `
 

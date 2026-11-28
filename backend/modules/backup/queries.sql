@@ -2,6 +2,7 @@
 -- One backup is taken at a time, whoever asked for it.
 INSERT INTO backup_runs (actor_name)
 SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM backup_runs WHERE status = 'running')
+ON CONFLICT DO NOTHING
 RETURNING *;
 
 -- name: SetRunName :exec

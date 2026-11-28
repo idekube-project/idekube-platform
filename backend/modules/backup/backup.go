@@ -19,9 +19,11 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -289,7 +291,7 @@ func New(d *module.Deps) *module.Module {
 	return &module.Module{
 		Name:        Name,
 		Migrations:  module.Migrations(migrations),
-		Actions:     []string{"backup.take"},
+		Actions:     []string{"backup.take", "backup.download"},
 		Settings:    []settings.Entry{Section},
 		Permissions: []authz.Permission{{Name: Manage, Description: "Create and download platform backups."}},
 		Grants:      map[string][]string{"admin": {Manage}},
@@ -355,7 +357,7 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 		return objectstore.ErrUnavailable()
 	}
 	run, err := b.runs.startRun(ctx, cmp.Or(asked.By, "system"))
-	if db.IsNotFound(err) {
+	if db.IsNotFound(err) || db.IsUniqueViolation(err) {
 		job.Result = map[string]string{"skipped": "another backup is being taken"}
 		return nil
 	}
@@ -542,6 +544,29 @@ func runOut(r store.BackupRun) RunOut {
 	}
 }
 
+// confirmed requires a non-impersonated sign-in session that recently proved
+// its identity via step-up confirmation (matching user.Users.Confirmed).
+func (b *Backups) confirmed(ctx context.Context, actor *authz.Principal) error {
+	if actor == nil {
+		return apierr.Unauthorized("unauthorized", "missing bearer token")
+	}
+	if actor.Impersonator != nil {
+		return apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
+	}
+	if actor.Session == "" {
+		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
+	}
+	if b.d.Bus == nil || b.d.Bus.Client == nil {
+		return apierr.Forbidden("reauth_required", "confirm who you are first")
+	}
+	key := b.d.Bus.Key("sessions", "confirmed", actor.Session)
+	until, err := b.d.Bus.Client.Do(ctx, b.d.Bus.Client.B().Get().Key(key).Build()).AsInt64()
+	if valkey.IsValkeyNil(err) || (err == nil && until <= b.now().Unix()) {
+		return apierr.Forbidden("reauth_required", "confirm who you are first")
+	}
+	return err
+}
+
 func (b *Backups) routes(a *api.API) {
 	b.readPool = a.ReadPool
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "backups") }
@@ -629,6 +654,9 @@ func (b *Backups) routes(a *api.API) {
 		) (*api.Body[struct {
 			URL string `json:"url"`
 		}], error) {
+			if err := b.confirmed(ctx, r.Actor); err != nil {
+				return nil, err
+			}
 			run, err := store.New(r.Tx).GetRun(ctx, in.ID)
 			if db.IsNotFound(err) || err == nil && run.Status != "done" {
 				return nil, apierr.NotFound("not_found", "no such backup")
@@ -637,8 +665,14 @@ func (b *Backups) routes(a *api.API) {
 				return nil, err
 			}
 			url, err := b.d.Objects.Presign(ctx, run.Name, downloadTTL, "")
+			if err != nil {
+				return nil, err
+			}
+			if err := b.d.Audit.Record(ctx, r.Tx, r.Actor, "backup.download", fmt.Sprint(run.ID), audit.Detail{"name": run.Name}); err != nil {
+				return nil, err
+			}
 			return api.Reply(struct {
 				URL string `json:"url"`
-			}{url}), err
+			}{url}), nil
 		})
 }

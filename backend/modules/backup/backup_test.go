@@ -1,13 +1,17 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,12 +19,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
@@ -872,5 +878,131 @@ func TestBackupPersistsNameBeforeUploadAndPruneSweepsOrphans(t *testing.T) {
 	}
 	if len(remaining) != 1 || remaining[0].Name != runs.runs[0].Name {
 		t.Fatalf("remaining objects = %+v, want only %s", remaining, runs.runs[0].Name)
+	}
+}
+
+func TestStartRunPartialUniqueIndexPreventsConcurrentRunningBackups(t *testing.T) {
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	admin, err := pgxpool.New(t.Context(), baseURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	if err := admin.Ping(t.Context()); err != nil {
+		admin.Close()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	schema := "test_bkp_uniq_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		admin.Close()
+	})
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	pool, err := db.Open(t.Context(), u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	for _, name := range []string{"migrations/00001_backup.sql", "migrations/00002_single_running_backup.sql"} {
+		raw, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, _, _ := strings.Cut(string(raw), "-- +goose Down")
+		up = strings.TrimPrefix(up, "-- +goose Up")
+		if _, err := pool.Exec(t.Context(), up); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+
+	st := store.New(pool)
+	first, err := st.StartRun(t.Context(), "admin")
+	if err != nil {
+		t.Fatalf("first StartRun: %v", err)
+	}
+	// Second concurrent StartRun is skipped cleanly via ON CONFLICT DO NOTHING.
+	if _, err := st.StartRun(t.Context(), "system"); !db.IsNotFound(err) {
+		t.Fatalf("second StartRun err = %v, want db.IsNotFound", err)
+	}
+	// Direct duplicate INSERT with status='running' is rejected by partial unique index.
+	if _, err := pool.Exec(t.Context(), "INSERT INTO backup_runs (actor_name, status) VALUES ('system', 'running')"); !db.IsUniqueViolation(err) {
+		t.Fatalf("direct duplicate running INSERT err = %v, want unique violation", err)
+	}
+	// Once finished, another run starts cleanly and multiple done runs coexist.
+	if err := st.FinishRun(t.Context(), store.FinishRunParams{ID: first.ID, Status: "done", Name: "backups/1.zst"}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.StartRun(t.Context(), "system")
+	if err != nil {
+		t.Fatalf("StartRun after done: %v", err)
+	}
+	if err := st.FinishRun(t.Context(), store.FinishRunParams{ID: second.ID, Status: "done", Name: "backups/2.zst"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDownloadConfirmedCheckEnforcesPersonalAndStepUpAuth(t *testing.T) {
+	valkeyURL := cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15")
+	bBus, err := bus.Open(valkeyURL, "test-bkp-confirm-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+	if err != nil {
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	if err := bBus.Client.Do(t.Context(), bBus.Client.B().Ping().Build()).Error(); err != nil {
+		bBus.Close()
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	t.Cleanup(bBus.Close)
+
+	now := time.Now().UTC()
+	b := &Backups{
+		d:   &module.Deps{Bus: bBus},
+		now: func() time.Time { return now },
+	}
+	assertCode := func(t *testing.T, err error, want string) {
+		t.Helper()
+		var apiErr *apierr.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != want {
+			t.Fatalf("err = %v, want code %q", err, want)
+		}
+	}
+
+	// Impersonated session rejected.
+	imp := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
+	imp.Session = "sess-imp"
+	imp.Impersonator = &authz.Impersonator{ID: uuid.New(), Username: "other-admin"}
+	assertCode(t, b.confirmed(t.Context(), imp), "impersonating")
+
+	// API token (empty Session) rejected.
+	apiTok := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
+	assertCode(t, b.confirmed(t.Context(), apiTok), "reauth_required")
+
+	// Unconfirmed session rejected.
+	sess := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
+	sess.Session = "sess-1"
+	assertCode(t, b.confirmed(t.Context(), sess), "reauth_required")
+
+	// Expired confirmation timestamp rejected.
+	key := bBus.Key("sessions", "confirmed", sess.Session)
+	if err := bBus.Client.Do(t.Context(), bBus.Client.B().Set().Key(key).Value(strconv.FormatInt(now.Add(-time.Second).Unix(), 10)).Ex(time.Minute).Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(t, b.confirmed(t.Context(), sess), "reauth_required")
+
+	// Valid future confirmation accepted.
+	if err := bBus.Client.Do(t.Context(), bBus.Client.B().Set().Key(key).Value(strconv.FormatInt(now.Add(5*time.Minute).Unix(), 10)).Ex(time.Minute).Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.confirmed(t.Context(), sess); err != nil {
+		t.Fatalf("confirmed valid session failed: %v", err)
 	}
 }

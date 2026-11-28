@@ -109,8 +109,14 @@ func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	expect(t, runs.get("items", 0, "status"), any("done"), runs.body)
 	expect(t, runs.get("items", 1, "status"), any("pruned"))
 	latest := num(runs.get("items", 0, "id"))
+	// Downloading a backup requires step-up confirmation and records a backup.download audit entry.
+	unconfirmed := e.GET("/v1/backups/"+strconv.FormatInt(latest, 10)+"/download", admin)
+	expect(t, unconfirmed.status, http.StatusForbidden, unconfirmed.body)
+	expect(t, unconfirmed.get("code"), any("reauth_required"))
+	e.confirm(admin, "admin-password")
 	link := e.GET("/v1/backups/"+strconv.FormatInt(latest, 10)+"/download", admin)
 	expect(t, link.status, http.StatusOK, link.body)
+	expect(t, num(e.GET("/v1/audit?action=backup.download", admin).get("total")), 1)
 	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, link.get("url").(string), nil)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {

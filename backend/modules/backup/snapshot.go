@@ -16,6 +16,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/idekube-project/idekube-platform/backend/modules/worker"
+)
+
+const (
+	// Cap zstd decoder window memory to protect restore against crafted
+	// archives requesting multi-gigabyte decompression windows.
+	maxZstdWindow = 32 << 20
+	// Cap the JSON manifest header line and per-table section header line.
+	maxManifestBytes  = 4 << 20
+	maxTableNameBytes = 4 << 10
 )
 
 // A backup is a zstd stream of: a line of JSON, its manifest; then for each
@@ -194,17 +205,63 @@ func (u *unframer) Read(p []byte) (int, error) {
 // ErrVersions is a backup of another schema than the database's.
 var ErrVersions = errors.New("the backup was taken of another release's schema: restore it with the release that took it, then upgrade")
 
+// readBoundedLine reads a '\n'-terminated line of at most maxBytes bytes from
+// r without consuming past the newline or allocating unbounded memory.
+func readBoundedLine(r *bufio.Reader, maxBytes int64) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if int64(len(line)+len(frag)) > maxBytes {
+			return nil, fmt.Errorf("line exceeds %d bytes", maxBytes)
+		}
+		line = append(line, frag...)
+		if err == nil {
+			return line, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
+
+// validateManifestTables verifies that manifestTables has no duplicates and
+// equals the exact set of current schema tables before any table is truncated.
+func validateManifestTables(manifestTables, schemaTables []string) error {
+	if len(manifestTables) != len(schemaTables) {
+		return fmt.Errorf("backup manifest lists %d tables, schema has %d", len(manifestTables), len(schemaTables))
+	}
+	allowed := make(map[string]struct{}, len(schemaTables))
+	for _, t := range schemaTables {
+		allowed[t] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(manifestTables))
+	for _, t := range manifestTables {
+		if t == "" {
+			return errors.New("backup manifest contains an empty table name")
+		}
+		if _, dup := seen[t]; dup {
+			return fmt.Errorf("backup manifest lists table %q more than once", t)
+		}
+		if _, ok := allowed[t]; !ok {
+			return fmt.Errorf("the database has no table %s", t)
+		}
+		seen[t] = struct{}{}
+	}
+	return nil
+}
+
 // Restore replaces what the database holds with a backup, in one
 // transaction: whatever fails, the database is left as it was. The schema
 // must be the one the backup was taken of.
 func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, error) {
-	z, err := zstd.NewReader(r)
+	z, err := zstd.NewReader(r, zstd.WithDecoderMaxWindow(maxZstdWindow))
 	if err != nil {
 		return Manifest{}, err
 	}
 	defer z.Close()
-	in := bufio.NewReaderSize(z, 1<<20)
-	head, err := in.ReadBytes('\n')
+	in := bufio.NewReaderSize(z, 64<<10)
+	head, err := readBoundedLine(in, maxManifestBytes)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("reading the manifest: %w", err)
 	}
@@ -235,6 +292,9 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	}
 	if !maps.Equal(versions, m.Versions) {
 		return m, ErrVersions
+	}
+	if err := validateManifestTables(m.Tables, tables); err != nil {
+		return m, err
 	}
 	// The foreign keys go while the tables are filled, whatever their order
 	// and though some go round in a circle, and come back as they were,
@@ -277,19 +337,32 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 			return m, fmt.Errorf("disable triggers on %s: %w", table, err)
 		}
 	}
-	for range m.Tables {
-		name, err := in.ReadString('\n')
+	for _, wantTable := range m.Tables {
+		rawName, err := readBoundedLine(in, maxTableNameBytes)
 		if err != nil {
-			return m, fmt.Errorf("reading a table's name: %w", err)
+			return m, fmt.Errorf("reading table %s header: %w", wantTable, err)
 		}
-		table := strings.TrimSuffix(name, "\n")
-		if !slices.Contains(tables, table) {
-			return m, fmt.Errorf("the database has no table %s", table)
+		table := strings.TrimSuffix(string(rawName), "\n")
+		if table != wantTable {
+			return m, fmt.Errorf("backup table section mismatch: got %q, want %q", table, wantTable)
 		}
-		if _, err := tx.Conn().PgConn().CopyFrom(ctx, &unframer{r: in},
+		u := &unframer{r: in}
+		if _, err := tx.Conn().PgConn().CopyFrom(ctx, u,
 			fmt.Sprintf("COPY %s FROM STDIN (FORMAT binary)", pgx.Identifier{table}.Sanitize())); err != nil {
 			return m, fmt.Errorf("%s: %w", table, err)
 		}
+		if !u.done {
+			return m, fmt.Errorf("%s: incomplete table frame stream", table)
+		}
+	}
+	// Drain and verify clean zstd EOF (validating frame checksum and rejecting
+	// truncated streams or trailing bytes) before committing.
+	extra, err := io.ReadAll(io.LimitReader(in, 1))
+	if err != nil {
+		return m, fmt.Errorf("verifying backup stream end: %w", err)
+	}
+	if len(extra) > 0 {
+		return m, errors.New("unexpected trailing data after backup tables")
 	}
 	for _, table := range tables {
 		if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ENABLE TRIGGER USER", pgx.Identifier{table}.Sanitize())); err != nil {
@@ -304,6 +377,14 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	}
 	if err := restoreSequences(ctx, tx, m.Sequences); err != nil {
 		return m, err
+	}
+	// Rotate the persistent restore fence atomically inside the restore
+	// transaction so every agent that observed pre-restore state enters
+	// maintenance on reconnect even within the same 1-minute epoch window.
+	if slices.Contains(tables, "worker_state") && slices.Contains(tables, "workers") {
+		if _, err := worker.RotateRestoreFence(ctx, tx); err != nil {
+			return m, fmt.Errorf("rotating restore fence: %w", err)
+		}
 	}
 	return m, tx.Commit(ctx)
 }
