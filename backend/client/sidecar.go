@@ -19,10 +19,20 @@ import (
 )
 
 const (
-	sidecarPrefix    = "/.idekube/api"
-	gatewayTokenHdr  = "X-Idekube-Token"
-	tokenSafetySlack = time.Minute
+	sidecarPrefix       = "/.idekube/api"
+	gatewayTokenHdr     = "X-Idekube-Token"
+	tokenSafetySlack    = time.Minute
+	maxSidecarJSONBytes = 16 << 20
 )
+
+func decodeSidecarJSON(r io.Reader, limit int64, out any) error {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	err := json.NewDecoder(lr).Decode(out)
+	if lr.N <= 0 {
+		return fmt.Errorf("sidecar JSON response exceeded %d bytes", limit)
+	}
+	return err
+}
 
 // SidecarClient accesses a running workspace's files, tasks and SSH WebSocket
 // tunnel through its worker gateway using short-lived workspace tokens.
@@ -76,7 +86,7 @@ func (s *SidecarClient) ListFiles(ctx context.Context, dirPath string) (FileList
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out FileListing
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeSidecarJSON(resp.Body, maxSidecarJSONBytes, &out); err != nil {
 		return FileListing{}, err
 	}
 	return out, nil
@@ -183,7 +193,7 @@ func (s *SidecarClient) ListTasks(ctx context.Context) ([]TaskState, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out []TaskState
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeSidecarJSON(resp.Body, maxSidecarJSONBytes, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -201,7 +211,7 @@ func (s *SidecarClient) GetTaskLog(ctx context.Context, name string, tailBytes i
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out TaskLog
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeSidecarJSON(resp.Body, maxSidecarJSONBytes, &out); err != nil {
 		return TaskLog{}, err
 	}
 	return out, nil

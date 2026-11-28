@@ -5,6 +5,7 @@ package mcp
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -15,6 +16,10 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	mcpserver "github.com/idekube-project/idekube-platform/backend/mcp"
 )
+
+const maxMCPBodyBytes = 1 << 20
+
+var mcpReadDeadline = 30 * time.Second
 
 // Settings governs the control plane's /v1/mcp endpoint at runtime.
 type Settings struct {
@@ -52,6 +57,10 @@ func routes(d *module.Deps) func(*api.API) {
 		})
 
 		serve := func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(mcpReadDeadline))
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, maxMCPBodyBytes)
+			}
 			cfg := Section.Of(d.Settings)
 			if !cfg.Enabled {
 				a.WriteError(w, r.Context(), apierr.Forbidden("mcp_disabled", "the MCP endpoint is turned off"))
@@ -64,6 +73,12 @@ func routes(d *module.Deps) func(*api.API) {
 			}
 			ip, ua := api.ClientIP(r.Context()), api.UserAgent(r.Context())
 			sub := http.HandlerFunc(func(sw http.ResponseWriter, sr *http.Request) {
+				if d.Guard != nil {
+					if refused := d.Guard.Limit(sr, ip); refused != nil {
+						a.WriteError(sw, sr.Context(), refused)
+						return
+					}
+				}
 				a.Mux.ServeHTTP(sw, api.WithClient(sr, ip, ua))
 			})
 			st := reqState{

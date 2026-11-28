@@ -17,6 +17,40 @@ func splitTeamRef(ref, defaultTeam string) (teamPart, namePart string) {
 	return defaultTeam, ref
 }
 
+const (
+	resolvePageSize  = 200
+	resolveMaxOffset = 100000
+)
+
+// listAllPages paginates through every matching page of a list endpoint so
+// exact-name resolution cannot miss a collision beyond the first page.
+func listAllPages[T any](fetch func(offset int) (Page[T], error)) ([]T, error) {
+	var all []T
+	offset := 0
+	for {
+		page, err := fetch(offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Items...)
+		offset += len(page.Items)
+		if len(page.Items) == 0 {
+			break
+		}
+		if page.Total > 0 {
+			if int64(offset) >= page.Total {
+				break
+			}
+		} else if len(page.Items) < resolvePageSize {
+			break
+		}
+		if offset >= resolveMaxOffset {
+			return nil, fmt.Errorf("too many matching results (%d); narrow the query or specify team/name or ID", page.Total)
+		}
+	}
+	return all, nil
+}
+
 // ResolveTeam resolves a team UUID, "personal", or exact team name to its UUID.
 func (c *Client) ResolveTeam(ctx context.Context, ref string) (uuid.UUID, error) {
 	ref = strings.TrimSpace(ref)
@@ -33,22 +67,43 @@ func (c *Client) ResolveTeam(ctx context.Context, ref string) (uuid.UUID, error)
 		}
 		return *me.PersonalTeamID, nil
 	}
-	page, err := c.ListTeams(ctx, ListOptions{Limit: 200, Q: ref}, "")
+	findIn := func(allTeams bool) (uuid.UUID, bool, error) {
+		items, err := listAllPages(func(offset int) (Page[Team], error) {
+			return c.ListTeams(ctx, ListOptions{Limit: resolvePageSize, Offset: offset, Q: ref, All: allTeams}, "")
+		})
+		if err != nil {
+			return uuid.Nil, false, err
+		}
+		var matches []Team
+		seen := map[uuid.UUID]struct{}{}
+		for _, t := range items {
+			if _, dup := seen[t.ID]; dup {
+				continue
+			}
+			if strings.EqualFold(t.Name, ref) {
+				seen[t.ID] = struct{}{}
+				matches = append(matches, t)
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0].ID, true, nil
+		}
+		if len(matches) > 1 {
+			return uuid.Nil, false, fmt.Errorf("team %q is ambiguous; pass its UUID", ref)
+		}
+		return uuid.Nil, false, nil
+	}
+	id, found, err := findIn(false)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	for _, t := range page.Items {
-		if strings.EqualFold(t.Name, ref) {
-			return t.ID, nil
-		}
+	if found {
+		return id, nil
 	}
-	all, err := c.ListTeams(ctx, ListOptions{Limit: 200, Q: ref, All: true}, "")
-	if err == nil {
-		for _, t := range all.Items {
-			if strings.EqualFold(t.Name, ref) {
-				return t.ID, nil
-			}
-		}
+	if id, found, err := findIn(true); err == nil && found {
+		return id, nil
+	} else if err != nil && strings.Contains(err.Error(), "ambiguous") {
+		return uuid.Nil, err
 	}
 	return uuid.Nil, fmt.Errorf("team %q not found", ref)
 }
@@ -72,16 +127,23 @@ func (c *Client) ResolveWorkspace(ctx context.Context, ref, defaultTeam string) 
 		}
 		teamID = &id
 	}
-	page, err := c.ListWorkspaces(ctx, WorkspaceListOptions{
-		ListOptions: ListOptions{Limit: 200, Q: name},
-		TeamID:      teamID,
+	items, err := listAllPages(func(offset int) (Page[Workspace], error) {
+		return c.ListWorkspaces(ctx, WorkspaceListOptions{
+			ListOptions: ListOptions{Limit: resolvePageSize, Offset: offset, Q: name},
+			TeamID:      teamID,
+		})
 	})
 	if err != nil {
 		return Workspace{}, err
 	}
 	var matches []Workspace
-	for _, ws := range page.Items {
+	seen := map[string]struct{}{}
+	for _, ws := range items {
+		if _, dup := seen[ws.ID]; dup {
+			continue
+		}
 		if ws.ID == name || strings.EqualFold(ws.Name, name) {
+			seen[ws.ID] = struct{}{}
 			matches = append(matches, ws)
 		}
 	}
@@ -129,16 +191,23 @@ func (c *Client) ResolveVolume(ctx context.Context, ref, defaultTeam string) (Vo
 		}
 		teamID = &id
 	}
-	page, err := c.ListVolumes(ctx, VolumeListOptions{
-		ListOptions: ListOptions{Limit: 200, Q: name},
-		TeamID:      teamID,
+	items, err := listAllPages(func(offset int) (Page[Volume], error) {
+		return c.ListVolumes(ctx, VolumeListOptions{
+			ListOptions: ListOptions{Limit: resolvePageSize, Offset: offset, Q: name},
+			TeamID:      teamID,
+		})
 	})
 	if err != nil {
 		return Volume{}, err
 	}
 	var matches []Volume
-	for _, v := range page.Items {
+	seen := map[string]struct{}{}
+	for _, v := range items {
+		if _, dup := seen[v.ID]; dup {
+			continue
+		}
 		if v.ID == name || strings.EqualFold(v.Name, name) {
+			seen[v.ID] = struct{}{}
 			matches = append(matches, v)
 		}
 	}
@@ -170,16 +239,23 @@ func (c *Client) ResolveCluster(ctx context.Context, ref, defaultTeam string) (C
 		}
 		teamID = &id
 	}
-	page, err := c.ListClusters(ctx, ClusterListOptions{
-		ListOptions: ListOptions{Limit: 200, Q: name},
-		TeamID:      teamID,
+	items, err := listAllPages(func(offset int) (Page[Cluster], error) {
+		return c.ListClusters(ctx, ClusterListOptions{
+			ListOptions: ListOptions{Limit: resolvePageSize, Offset: offset, Q: name},
+			TeamID:      teamID,
+		})
 	})
 	if err != nil {
 		return Cluster{}, err
 	}
 	var matches []Cluster
-	for _, cl := range page.Items {
+	seen := map[string]struct{}{}
+	for _, cl := range items {
+		if _, dup := seen[cl.ID]; dup {
+			continue
+		}
 		if cl.ID == name || strings.EqualFold(cl.Name, name) {
+			seen[cl.ID] = struct{}{}
 			matches = append(matches, cl)
 		}
 	}
@@ -207,16 +283,23 @@ func (c *Client) ResolveTemplate(ctx context.Context, ref, defaultTeam string) (
 		}
 		teamID = &id
 	}
-	page, err := c.ListTemplates(ctx, TemplateListOptions{
-		ListOptions: ListOptions{Limit: 200, Q: name},
-		TeamID:      teamID,
+	items, err := listAllPages(func(offset int) (Page[Template], error) {
+		return c.ListTemplates(ctx, TemplateListOptions{
+			ListOptions: ListOptions{Limit: resolvePageSize, Offset: offset, Q: name},
+			TeamID:      teamID,
+		})
 	})
 	if err != nil {
 		return Template{}, err
 	}
 	var matches []Template
-	for _, t := range page.Items {
+	seen := map[uuid.UUID]struct{}{}
+	for _, t := range items {
+		if _, dup := seen[t.ID]; dup {
+			continue
+		}
 		if strings.EqualFold(t.Name, name) {
+			seen[t.ID] = struct{}{}
 			matches = append(matches, t)
 		}
 	}

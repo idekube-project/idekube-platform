@@ -2,8 +2,10 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -239,5 +241,135 @@ func TestNewInProcessDisablesSidecarRedirects(t *testing.T) {
 	}
 	if internalHits.Load() != 0 {
 		t.Fatalf("redirect target received %d requests, want 0", internalHits.Load())
+	}
+}
+
+func TestResolveWorkspaceAndVolumePaginatePast200FuzzyMatches(t *testing.T) {
+	t.Parallel()
+	teamA := uuid.New()
+	teamB := uuid.New()
+
+	// Build 250 workspaces matching fuzzy q="dev": exact "dev" in teamA at index 0,
+	// 248 fuzzy matches in between, and exact "dev" in teamB at index 249 (page 2).
+	allWS := make([]Workspace, 0, 250)
+	allWS = append(allWS, Workspace{ID: "ws000", Name: "dev", TeamID: teamA, TeamName: "team-a"})
+	for i := 1; i <= 248; i++ {
+		allWS = append(allWS, Workspace{ID: fmt.Sprintf("ws%03d", i), Name: fmt.Sprintf("dev-extra-%03d", i), TeamID: teamA, TeamName: "team-a"})
+	}
+	allWS = append(allWS, Workspace{ID: "ws249", Name: "dev", TeamID: teamB, TeamName: "team-b"})
+
+	// Same setup for volumes: exact "data" in teamA at index 0 and teamB at index 249.
+	allVols := make([]Volume, 0, 250)
+	allVols = append(allVols, Volume{ID: "vol000", Name: "data", TeamID: teamA, TeamName: "team-a"})
+	for i := 1; i <= 248; i++ {
+		allVols = append(allVols, Volume{ID: fmt.Sprintf("vol%03d", i), Name: fmt.Sprintf("data-extra-%03d", i), TeamID: teamA, TeamName: "team-a"})
+	}
+	allVols = append(allVols, Volume{ID: "vol249", Name: "data", TeamID: teamB, TeamName: "team-b"})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/workspaces/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "not found"})
+	})
+	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if limit <= 0 {
+			limit = 50
+		}
+		start := min(max(offset, 0), len(allWS))
+		end := min(start+limit, len(allWS))
+		_ = json.NewEncoder(w).Encode(Page[Workspace]{Items: allWS[start:end], Total: int64(len(allWS))})
+	})
+	mux.HandleFunc("GET /v1/volumes/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "not found"})
+	})
+	mux.HandleFunc("GET /v1/volumes", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if limit <= 0 {
+			limit = 50
+		}
+		start := min(max(offset, 0), len(allVols))
+		end := min(start+limit, len(allVols))
+		_ = json.NewEncoder(w).Encode(Page[Volume]{Items: allVols[start:end], Total: int64(len(allVols))})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
+
+	if _, err := c.ResolveWorkspace(t.Context(), "dev", ""); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ResolveWorkspace across 250 fuzzy results = %v, want ambiguity error", err)
+	}
+	if _, err := c.ResolveVolume(t.Context(), "data", ""); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ResolveVolume across 250 fuzzy results = %v, want ambiguity error", err)
+	}
+
+	// Overlapping duplicate IDs across shifting pages must not trigger false ambiguity.
+	dupMux := http.NewServeMux()
+	dupMux.HandleFunc("GET /v1/workspaces/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "not_found", "message": "not found"})
+	})
+	dupMux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if offset == 0 {
+			items := make([]Workspace, 200)
+			for i := range items {
+				items[i] = Workspace{ID: fmt.Sprintf("other%03d", i), Name: fmt.Sprintf("solo-%03d", i), TeamID: teamA, TeamName: "team-a"}
+			}
+			items[199] = Workspace{ID: "ws-unique", Name: "solo", TeamID: teamA, TeamName: "team-a"}
+			_ = json.NewEncoder(w).Encode(Page[Workspace]{Items: items, Total: 201})
+			return
+		}
+		// Page 2 repeats ws-unique due to concurrent insert shifting offsets.
+		_ = json.NewEncoder(w).Encode(Page[Workspace]{
+			Items: []Workspace{{ID: "ws-unique", Name: "solo", TeamID: teamA, TeamName: "team-a"}},
+			Total: 201,
+		})
+	})
+	dupClient := NewInProcess(dupMux, "idk_test", "127.0.0.1", "test")
+	gotWS, err := dupClient.ResolveWorkspace(t.Context(), "solo", "")
+	if err != nil || gotWS.ID != "ws-unique" {
+		t.Fatalf("ResolveWorkspace with shifted duplicate page = (%+v, %v), want ws-unique", gotWS, err)
+	}
+}
+
+func TestSidecarClientBoundsJSONResponseDecoding(t *testing.T) {
+	t.Parallel()
+	oversized := `{"name":"t1","log":"` + strings.Repeat("x", maxSidecarJSONBytes+64) + `"}`
+	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.idekube/api/files":
+			_, _ = w.Write([]byte(`{"path":"` + strings.Repeat("a", maxSidecarJSONBytes+64) + `","entries":[]}`))
+		case "/.idekube/api/tasks":
+			_, _ = w.Write([]byte(`[{"name":"` + strings.Repeat("b", maxSidecarJSONBytes+64) + `","state":"running"}]`))
+		case "/.idekube/api/tasks/t1/log":
+			_, _ = w.Write([]byte(oversized))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(sidecarSrv.Close)
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(WorkspaceToken{
+			Token:     "ws-jwt",
+			URL:       sidecarSrv.URL,
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+		})
+	}))
+	t.Cleanup(apiSrv.Close)
+
+	sc := New(apiSrv.URL, "idk_secret").Sidecar("ws1")
+	if _, err := sc.ListFiles(t.Context(), "/"); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("ListFiles oversized response = %v, want size limit error", err)
+	}
+	if _, err := sc.ListTasks(t.Context()); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("ListTasks oversized response = %v, want size limit error", err)
+	}
+	if _, err := sc.GetTaskLog(t.Context(), "t1", 0); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("GetTaskLog oversized response = %v, want size limit error", err)
 	}
 }
