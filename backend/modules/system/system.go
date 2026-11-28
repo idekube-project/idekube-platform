@@ -79,6 +79,9 @@ func routes(d *module.Deps) func(*api.API) {
 				Body PluginUpdate
 			},
 			) (*api.Body[PluginOut], error) {
+				if r.Actor.Impersonator != nil {
+					return nil, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", r.Actor.Username)
+				}
 				if _, ok := d.Plugins.Info(in.Name); !ok {
 					return nil, apierr.NotFound("not_found", "no plugin named %s in this build", in.Name)
 				}
@@ -119,6 +122,9 @@ func routes(d *module.Deps) func(*api.API) {
 				Body map[string]any
 			},
 			) (*api.Body[SettingsSection], error) {
+				if r.Actor.Impersonator != nil {
+					return nil, apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", r.Actor.Username)
+				}
 				described, err := d.Settings.Update(ctx, r.Tx, in.Name, in.Body)
 				if err != nil {
 					return nil, err
