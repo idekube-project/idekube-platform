@@ -16,6 +16,8 @@ import (
 
 func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 	cfg := Section.Defaults()
+	cfg.TrustedProxies = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128"}
+	cfg.TrustedProxyHops = 0
 	for name, c := range map[string]struct {
 		peer, forwarded, source, header, headerName, headerValue, want string
 	}{
@@ -55,11 +57,80 @@ func TestTheClientIsTheFirstAddressNotOfATrustedProxy(t *testing.T) {
 	}
 }
 
+func TestDefaultTrustedProxiesRejectsPrivatePeersAndEnforcesHopCount(t *testing.T) {
+	defaults := Section.Defaults()
+
+	// By default, RFC1918 and IPv6 ULA peers are NOT trusted as proxies.
+	for _, peer := range []string{"10.0.0.5:4000", "172.16.0.5:4000", "192.168.1.5:4000", "[fd00::5]:4000"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", "1.2.3.4")
+		r.Header.Set("CF-Connecting-IP", "1.2.3.4")
+		want := peer[:len(peer)-5]
+		if peer[0] == '[' {
+			want = "fd00::5"
+		}
+		if got := clientIP(r, defaults); got != want {
+			t.Errorf("default trusted_proxies trusted private peer %s: got %s, want %s", peer, got, want)
+		}
+	}
+
+	// Default trusts loopback for 1 hop only.
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+	r.RemoteAddr = "127.0.0.1:4000"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 127.0.0.2")
+	if got := clientIP(r, defaults); got != "127.0.0.2" {
+		t.Fatalf("loopback 1-hop got %s, want 127.0.0.2", got)
+	}
+
+	// Intranet/VPN client (10.50.1.23) behind ingress (10.244.0.5) spoofing XFF:
+	// with TrustedProxyHops=1, walking stops after unwrapping the ingress peer.
+	intranet := defaults
+	intranet.TrustedProxies = []string{"10.0.0.0/8"}
+	intranet.TrustedProxyHops = 1
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+	r.RemoteAddr = "10.244.0.5:4000"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.50.1.23")
+	if got := clientIP(r, intranet); got != "10.50.1.23" {
+		t.Fatalf("intranet client behind 1 proxy got %s, want 10.50.1.23 (forged XFF must not be followed)", got)
+	}
+
+	// Two-proxy hop count unwraps two trusted hops and stops before spoofed left entry.
+	twoHop := intranet
+	twoHop.TrustedProxies = []string{"10.0.0.0/8", "192.168.1.0/24"}
+	twoHop.TrustedProxyHops = 2
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+	r.RemoteAddr = "10.244.0.5:4000"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.50.1.23, 192.168.1.2")
+	if got := clientIP(r, twoHop); got != "10.50.1.23" {
+		t.Fatalf("2-hop got %s, want 10.50.1.23", got)
+	}
+
+	// If a public client arrives through 1 proxy with TrustedProxyHops=2, walking still
+	// stops at the untrusted public IP rather than trusting a spoofed left hop.
+	r = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
+	r.RemoteAddr = "10.244.0.5:4000"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.7")
+	if got := clientIP(r, twoHop); got != "203.0.113.7" {
+		t.Fatalf("public client with 2-hop budget got %s, want 203.0.113.7", got)
+	}
+}
+
 func TestSettingsCatchWhatTheSchemaCannot(t *testing.T) {
 	s := Section.Defaults()
 	s.TrustedProxies = []string{"10.0.0.0"}
 	if s.Validate() == nil {
 		t.Error("an address is not a network")
+	}
+	s = Section.Defaults()
+	s.TrustedProxyHops = -1
+	if s.Validate() == nil {
+		t.Error("negative trusted_proxy_hops must be rejected")
+	}
+	s = Section.Defaults()
+	s.TrustedProxyHops = 11
+	if s.Validate() == nil {
+		t.Error("trusted_proxy_hops > 10 must be rejected")
 	}
 	s = Section.Defaults()
 	s.Captcha.Provider = "turnstile"
@@ -160,9 +231,8 @@ func TestClientIPCachesTrustedPrefixes(t *testing.T) {
 	}
 
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/meta", nil)
-	r.RemoteAddr = "10.0.0.5:4000"
-	r.Header.Add("X-Forwarded-For", "203.0.113.7, 192.168.1.2")
-	r.Header.Add("X-Forwarded-For", "10.0.0.8")
+	r.RemoteAddr = "127.0.0.1:4000"
+	r.Header.Add("X-Forwarded-For", "198.51.100.1, 203.0.113.7")
 
 	if got := g.ClientIP(r); got != "203.0.113.7" {
 		t.Fatalf("got %s, want 203.0.113.7", got)

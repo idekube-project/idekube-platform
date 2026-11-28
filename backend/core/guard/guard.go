@@ -30,6 +30,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -71,9 +72,10 @@ func (c Captcha) SiteKey() string {
 }
 
 type Settings struct {
-	ClientIPSource string   `json:"client_ip_source" enum:"x_forwarded_for,cf_connecting_ip,x_real_ip,true_client_ip,custom" doc:"How the client's IP address is read when a request arrives through a trusted proxy."`
-	ClientIPHeader string   `json:"client_ip_header" when:"client_ip_source=custom" pattern:"^([A-Za-z0-9-]+)?$" patternDescription:"an HTTP header name such as X-Client-IP" doc:"Custom HTTP header set by the outermost proxy (do not use X-Forwarded-For here). Set it only if nothing can reach the ingress around that proxy."`
-	TrustedProxies []string `json:"trusted_proxies" doc:"Networks (CIDR) of the proxies in front of the API; client address headers are trusted only when the peer belongs to one."`
+	ClientIPSource   string   `json:"client_ip_source" enum:"x_forwarded_for,cf_connecting_ip,x_real_ip,true_client_ip,custom" doc:"How the client's IP address is read when a request arrives through a trusted proxy."`
+	ClientIPHeader   string   `json:"client_ip_header" when:"client_ip_source=custom" pattern:"^([A-Za-z0-9-]+)?$" patternDescription:"an HTTP header name such as X-Client-IP" doc:"Custom HTTP header set by the outermost proxy (do not use X-Forwarded-For here). Set it only if nothing can reach the ingress around that proxy."`
+	TrustedProxies   []string `json:"trusted_proxies" doc:"Networks (CIDR) of the proxies in front of the API; client address headers are trusted only when the peer belongs to one."`
+	TrustedProxyHops int      `json:"trusted_proxy_hops" minimum:"0" maximum:"10" doc:"Maximum number of trusted proxy hops to unwrap from X-Forwarded-For (0 follows all consecutive trusted proxies; 1 trusts only the immediate proxy peer)."`
 	// Request rates, per minute; 0 does not limit.
 	AddressRequests    int `json:"address_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
 	CredentialRequests int `json:"credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
@@ -182,6 +184,9 @@ func (s Settings) Validate() error {
 			return fmt.Errorf("trusted_proxies: %q is not a network such as 10.0.0.0/8", network)
 		}
 	}
+	if s.TrustedProxyHops < 0 || s.TrustedProxyHops > 10 {
+		return errors.New("trusted_proxy_hops: must be between 0 and 10")
+	}
 	if s.ClientIPSource == "custom" {
 		hdr := strings.TrimSpace(s.ClientIPHeader)
 		if hdr == "" {
@@ -213,9 +218,11 @@ func (s Settings) Validate() error {
 var Section = settings.New("security", "Security", func() Settings {
 	return Settings{
 		ClientIPSource: "x_forwarded_for",
-		// Clusters reach the API through private addresses.
-		TrustedProxies:  []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128"},
-		AddressRequests: 3000, CredentialRequests: 600,
+		// Fail closed: trust only loopback by default; deployments behind an ingress
+		// explicitly configure its proxy CIDR(s) and hop count.
+		TrustedProxies:   []string{"127.0.0.0/8", "::1/128"},
+		TrustedProxyHops: 1,
+		AddressRequests:  3000, CredentialRequests: 600,
 		AccountFailures: 5, AddressFailures: 30, FailureWindowS: 900,
 		Captcha: Captcha{Provider: "off", Mode: "failures"},
 	}
@@ -306,9 +313,13 @@ func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string 
 	}
 	values := r.Header.Values("X-Forwarded-For")
 	client := peerIP
-	for i := len(values) - 1; i >= 0 && isTrustedIP(client, trusted); i-- {
+	hops := 0
+	moreHops := func() bool {
+		return cfg.TrustedProxyHops <= 0 || hops < cfg.TrustedProxyHops
+	}
+	for i := len(values) - 1; i >= 0 && isTrustedIP(client, trusted) && moreHops(); i-- {
 		rest := values[i]
-		for rest != "" && isTrustedIP(client, trusted) {
+		for rest != "" && isTrustedIP(client, trusted) && moreHops() {
 			var part string
 			if comma := strings.LastIndexByte(rest, ','); comma >= 0 {
 				part, rest = rest[comma+1:], rest[:comma]
@@ -326,6 +337,7 @@ func clientIPWith(r *http.Request, cfg Settings, trusted []netip.Prefix) string 
 				return client.String()
 			}
 			client = ip
+			hops++
 		}
 	}
 	return client.String()
@@ -359,7 +371,7 @@ func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	g := &Guard{
 		store:        store,
 		TurnstileURL: "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-		HTTP:         &http.Client{Timeout: 10 * time.Second},
+		HTTP:         &http.Client{Timeout: 10 * time.Second, CheckRedirect: outbound.NoRedirect},
 		log:          logging.For("guard"),
 	}
 	g.captchaProviders = map[string]CaptchaVerifier{
