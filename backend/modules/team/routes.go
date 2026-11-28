@@ -277,22 +277,24 @@ func (t *Teams) routes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/teams", "create_team")), api.Require(Create),
 		func(ctx context.Context, r *api.Request, in *struct{ Body TeamCreate }) (*api.Body[TeamDetail], error) {
-			// Serializes the count of owned teams.
+			if err := validateName(in.Body.Name); err != nil {
+				return nil, err
+			}
+			// Lock order: users -> personal team; serializes the count of owned
+			// shared teams with concurrent team creations, promotions, accepts
+			// and succession.
 			if _, err := user.Get(ctx, r.Tx, r.Actor.ID, true); err != nil {
 				return nil, err
 			}
-			owned, err := store.New(r.Tx).CountOwnedSharedTeams(ctx, r.Actor.ID)
-			if err != nil {
+			if personalID, ok, err := personalTeamID(ctx, r.Tx, r.Actor.ID); err != nil {
 				return nil, err
-			}
-			if !r.Actor.Can(Manage) {
-				limit, _, err := t.effectiveMaxOwnedTeams(ctx, r.Tx, r.Actor.ID)
-				if err != nil {
+			} else if ok {
+				if _, err := t.Lock(ctx, r.Tx, personalID); err != nil {
 					return nil, err
 				}
-				if owned >= int64(limit) {
-					return nil, apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
-				}
+			}
+			if err := t.admitOwnedTeam(ctx, r.Tx, r.Actor.ID, r.Actor); err != nil {
+				return nil, err
 			}
 			team, err := t.create(ctx, r.Tx, in.Body.Name, in.Body.Description, nil, r.Actor.ID)
 			if err != nil {
@@ -319,27 +321,43 @@ func (t *Teams) routes(a *api.API) {
 			Body TeamUpdate
 		},
 		) (*api.Body[TeamDetail], error) {
+			if in.Body.Name != nil {
+				if err := validateName(*in.Body.Name); err != nil {
+					return nil, err
+				}
+			}
 			wantsTeamEdit := in.Body.Name != nil || in.Body.Description != nil || in.Body.MemberQuota.Set
 			wantsQuotaEdit := in.Body.Quota.Set || in.Body.CreditPolicy.Set || in.Body.MaxOwnedTeams.Set
 			if wantsQuotaEdit && !canManageQuota(r.Actor) {
 				return nil, apierr.Forbidden("forbidden", "missing permission '%s'", BillingQuota)
 			}
+			checkTeamEdit := func() error {
+				if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
+					if apierr.IsNotFound(err) && canReadBilling(r.Actor) {
+						if _, readErr := visibleForRead(ctx, r.Tx, r.Actor, in.TeamID); readErr == nil {
+							return apierr.Forbidden("forbidden", "requires team admin")
+						}
+					}
+					return err
+				}
+				return nil
+			}
 			if wantsTeamEdit || !wantsQuotaEdit {
 				if !r.Actor.HasScope("teams:write") && !r.Actor.Can(Manage) {
 					return nil, apierr.Forbidden("insufficient_scope", "this token does not have the scope required to edit team settings")
 				}
-				if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
-					if apierr.IsNotFound(err) && canReadBilling(r.Actor) {
-						if _, readErr := visibleForRead(ctx, r.Tx, r.Actor, in.TeamID); readErr == nil {
-							return nil, apierr.Forbidden("forbidden", "requires team admin")
-						}
-					}
+				if err := checkTeamEdit(); err != nil {
 					return nil, err
 				}
 			}
 			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
 				return nil, err
+			}
+			if wantsTeamEdit || !wantsQuotaEdit {
+				if err := checkTeamEdit(); err != nil {
+					return nil, err
+				}
 			}
 			var fields []string
 			if in.Body.Name != nil {
@@ -482,16 +500,29 @@ func (t *Teams) routes(a *api.API) {
 			Body MemberAdd
 		},
 		) (*struct{}, error) {
-			team, err := t.manageMembers(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role)
-			if err != nil {
-				return nil, err
-			}
 			found, err := user.ByUsername(ctx, r.Tx, in.Body.Username)
 			if err != nil {
 				return nil, err
 			}
 			if found == nil || found.Status == "deleting" {
 				return nil, apierr.NotFound("not_found", "no account named '%s'", in.Body.Username)
+			}
+			var extraLock uuid.UUID
+			if in.Body.Role == "owner" {
+				if pID, ok, err := personalTeamID(ctx, r.Tx, found.ID); err != nil {
+					return nil, err
+				} else if ok {
+					extraLock = pID
+				}
+			}
+			team, err := t.manageMembersWith(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role, extraLock)
+			if err != nil {
+				return nil, err
+			}
+			if in.Body.Role == "owner" {
+				if err := t.admitOwnedTeam(ctx, r.Tx, found.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
 				return store.New(tx).AddMember(ctx, store.AddMemberParams{TeamID: team.ID, UserID: found.ID, Role: in.Body.Role})
@@ -512,13 +543,26 @@ func (t *Teams) routes(a *api.API) {
 			Body MemberUpdate
 		},
 		) (*struct{}, error) {
-			team, err := t.manageMembers(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role)
+			var extraLock uuid.UUID
+			if in.Body.Role == "owner" {
+				if pID, ok, err := personalTeamID(ctx, r.Tx, in.UserID); err != nil {
+					return nil, err
+				} else if ok {
+					extraLock = pID
+				}
+			}
+			team, err := t.manageMembersWith(ctx, r.Tx, r.Actor, in.TeamID, in.Body.Role, extraLock)
 			if err != nil {
 				return nil, err
 			}
 			current, err := t.memberRole(ctx, r.Tx, r.Actor, team, in.UserID)
 			if err != nil {
 				return nil, err
+			}
+			if current != "owner" && in.Body.Role == "owner" {
+				if err := t.admitOwnedTeam(ctx, r.Tx, in.UserID, nil); err != nil {
+					return nil, err
+				}
 			}
 			if current == "owner" && in.Body.Role != "owner" {
 				if err := lastOwner(ctx, r.Tx, team.ID); err != nil {
@@ -576,6 +620,9 @@ func (t *Teams) routes(a *api.API) {
 			}
 			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
+				return nil, err
+			}
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, level); err != nil {
 				return nil, err
 			}
 			if team.PersonalUserID != nil {
@@ -662,6 +709,10 @@ func (t *Teams) routes(a *api.API) {
 // Only owners appoint owners. What is checked before the lock is checked
 // again under it: the actor's own role may have changed while it waited.
 func (t *Teams) manageMembers(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, role string) (store.Team, error) {
+	return t.manageMembersWith(ctx, tx, actor, id, role, uuid.Nil)
+}
+
+func (t *Teams) manageMembersWith(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, role string, extraTeam uuid.UUID) (store.Team, error) {
 	may := func() error {
 		_, level, err := visible(ctx, tx, actor, id, Admin)
 		if err == nil && levels[role] > level {
@@ -672,9 +723,24 @@ func (t *Teams) manageMembers(ctx context.Context, tx *db.Tx, actor *authz.Princ
 	if err := may(); err != nil {
 		return store.Team{}, err
 	}
-	team, err := t.Lock(ctx, tx, id)
-	if err != nil {
-		return team, err
+	var (
+		team store.Team
+		err  error
+	)
+	if extraTeam != uuid.Nil && extraTeam != id {
+		locked, lerr := LockAll(ctx, tx, id, extraTeam)
+		if lerr != nil {
+			return store.Team{}, lerr
+		}
+		var ok bool
+		if team, ok = locked[id]; !ok {
+			return store.Team{}, notFound()
+		}
+	} else {
+		team, err = t.Lock(ctx, tx, id)
+		if err != nil {
+			return team, err
+		}
 	}
 	if err := may(); err != nil {
 		return team, err

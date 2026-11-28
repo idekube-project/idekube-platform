@@ -5,13 +5,16 @@
 package team
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -156,15 +159,57 @@ func New(d *module.Deps, users *user.Users) *Teams {
 
 func notFound() error { return apierr.NotFound("not_found", "team not found") }
 
+func validateName(name string) error {
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return apierr.Invalid("name: must not contain control characters")
+		}
+	}
+	return nil
+}
+
 // Lock serializes changes to what a team holds. Every mutation of a team's
 // resources starts here, and reads the resource again after it. Lock order
-// is always team, then workspace, then volume.
-func (t *Teams) Lock(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.Team, error) {
+// is always users -> teams (ascending UUID) -> resource rows.
+func Lock(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.Team, error) {
 	team, err := store.New(tx).LockTeam(ctx, id)
 	if db.IsNotFound(err) || err == nil && team.Status != "active" {
 		return team, notFound()
 	}
 	return team, err
+}
+
+// LockAll locks all active teams among ids in ascending UUID order so
+// operations spanning multiple teams never deadlock. Missing or inactive teams
+// are omitted from the returned map.
+func LockAll(ctx context.Context, tx *db.Tx, ids ...uuid.UUID) (map[uuid.UUID]store.Team, error) {
+	unique := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if id == uuid.Nil || slices.Contains(unique, id) {
+			continue
+		}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return map[uuid.UUID]store.Team{}, nil
+	}
+	slices.SortFunc(unique, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	rows, err := store.New(tx).LockActiveTeams(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	locked := make(map[uuid.UUID]store.Team, len(rows))
+	for _, row := range rows {
+		locked[row.ID] = row
+	}
+	return locked, nil
+}
+
+// Lock serializes changes to what a team holds. Every mutation of a team's
+// resources starts here, and reads the resource again after it. Lock order
+// is always team, then workspace, then volume.
+func (t *Teams) Lock(ctx context.Context, tx *db.Tx, id uuid.UUID) (store.Team, error) {
+	return Lock(ctx, tx, id)
 }
 
 // Personal returns the personal team of an account.
@@ -236,13 +281,14 @@ type Held struct {
 func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Principal, write bool, override Override,
 	what string, read func(lock bool) (T, error), held func(T) Held,
 ) (T, error) {
+	var zero T
 	notFound := apierr.NotFound("not_found", "%s not found", what)
 	found, err := read(false)
 	if db.IsNotFound(err) {
-		return found, notFound
+		return zero, notFound
 	}
 	if err != nil {
-		return found, err
+		return zero, err
 	}
 	h := held(found)
 	err = Authorize(ctx, tx, actor, h.Team, h.Creator, write, override)
@@ -253,15 +299,26 @@ func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Pri
 		return found, err
 	}
 	if _, err := teams.Lock(ctx, tx, h.Team); err != nil {
-		return found, err
+		if apierr.IsNotFound(err) {
+			return zero, notFound
+		}
+		return zero, err
 	}
 	if found, err = read(true); err != nil {
-		return found, err
+		if db.IsNotFound(err) {
+			return zero, notFound
+		}
+		return zero, err
 	}
-	if held(found).Deleted {
+	h = held(found)
+	if h.Deleted {
 		return found, notFound
 	}
-	return found, nil
+	err = Authorize(ctx, tx, actor, h.Team, h.Creator, write, override)
+	if apierr.IsNotFound(err) {
+		return found, notFound
+	}
+	return found, err
 }
 
 // MayCreate checks that actor may create resources in team.
@@ -392,7 +449,7 @@ func resolveMaxOwnedTeams(book plans, custom *int32, planID *uuid.UUID, fallback
 	return fallback, "default"
 }
 
-func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.Team) (int, string, error) {
+func (t *Teams) maxOwnedTeamsWith(ctx context.Context, q db.DBTX, personal store.Team, loadPlans func(context.Context, db.DBTX) (plans, error)) (int, string, error) {
 	ov, err := t.activeQuotaOverride(ctx, q, personal.ID)
 	if err != nil {
 		return 0, "", err
@@ -404,7 +461,7 @@ func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.T
 	if err != nil {
 		return 0, "", err
 	}
-	book, err := t.cachedPlans(ctx, q)
+	book, err := loadPlans(ctx, q)
 	if err != nil {
 		return 0, "", err
 	}
@@ -412,11 +469,17 @@ func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.T
 	return limit, source, nil
 }
 
-// effectiveMaxOwnedTeams resolves the shared-team ownership limit for userID via their personal team.
+func (t *Teams) maxOwnedTeamsOf(ctx context.Context, q db.DBTX, personal store.Team) (int, string, error) {
+	return t.maxOwnedTeamsWith(ctx, q, personal, t.cachedPlans)
+}
+
+// effectiveMaxOwnedTeams resolves the shared-team ownership limit for userID
+// via their personal team, reading plans directly from q (bypassing the
+// in-memory plan cache) so ownership admission sees the latest plan.
 func (t *Teams) effectiveMaxOwnedTeams(ctx context.Context, q db.DBTX, userID uuid.UUID) (int, string, error) {
 	personal, err := store.New(q).PersonalTeam(ctx, &userID)
 	if db.IsNotFound(err) {
-		book, perr := t.cachedPlans(ctx, q)
+		book, perr := t.planCache.read(ctx, q)
 		if perr != nil {
 			return 0, "", perr
 		}
@@ -426,13 +489,59 @@ func (t *Teams) effectiveMaxOwnedTeams(ctx context.Context, q db.DBTX, userID uu
 	if err != nil {
 		return 0, "", err
 	}
-	return t.maxOwnedTeamsOf(ctx, q, personal)
+	return t.maxOwnedTeamsWith(ctx, q, personal, t.planCache.read)
 }
 
-// Delta is extra use of one quota dimension.
+func personalTeamID(ctx context.Context, q db.DBTX, userID uuid.UUID) (uuid.UUID, bool, error) {
+	personal, err := store.New(q).PersonalTeam(ctx, &userID)
+	if db.IsNotFound(err) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	if personal.Status != "active" {
+		return uuid.Nil, false, nil
+	}
+	return personal.ID, true, nil
+}
+
+// admitOwnedTeam enforces effectiveMaxOwnedTeams for userID becoming the owner
+// of another shared team. Pass target when already resolved (e.g. actor == userID);
+// otherwise it checks userID's live permissions on tx.
+func (t *Teams) admitOwnedTeam(ctx context.Context, tx *db.Tx, userID uuid.UUID, target *authz.Principal) error {
+	if target == nil {
+		p, err := user.PrincipalOf(ctx, tx, userID)
+		if err != nil && !apierr.IsNotFound(err) {
+			return err
+		}
+		target = p
+	}
+	if target != nil && target.Can(Manage) {
+		return nil
+	}
+	owned, err := store.New(tx).CountOwnedSharedTeams(ctx, userID)
+	if err != nil {
+		return err
+	}
+	limit, _, err := t.effectiveMaxOwnedTeams(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if owned >= int64(limit) {
+		return apierr.QuotaExceeded("teams", "you may own at most %d teams", limit)
+	}
+	return nil
+}
+
+// Delta is extra use of one quota dimension. Held, when positive, is what the
+// resource already accounts for in the team's current usage (e.g. a running
+// workspace being restarted), so re-admission checks the resource against the
+// live quota without double-counting it.
 type Delta struct {
 	Dimension string
 	N         int64
+	Held      int64
 }
 
 // Admit fails if adding delta would exceed the team's quota, or the limits
@@ -470,9 +579,13 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 				"the team has had no credit for too long: its volumes are kept, but none is made or grown until it has credit again")
 		}
 		limit, limited := quota.of(extra.Dimension)
-		if limited && extra.N > 0 && extra.N > limit-used[extra.Dimension] {
-			return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
-				extra.Dimension, used[extra.Dimension], extra.N, limit)
+		requested := extra.Held + extra.N
+		if limited && (extra.N > 0 || extra.Held > 0) && requested > 0 {
+			base := max(0, used[extra.Dimension]-extra.Held)
+			if requested > limit-base {
+				return apierr.QuotaExceeded(extra.Dimension, "%s quota exceeded: %d used + %d requested > %d",
+					extra.Dimension, base, requested, limit)
+			}
 		}
 	}
 	if err := t.admitMember(ctx, tx, team, creator, delta); err != nil {
@@ -590,66 +703,113 @@ func save(ctx context.Context, tx *db.Tx, team store.Team) (store.Team, error) {
 
 // leaveAll takes an account under deletion out of every team. Its personal
 // team goes; a shared team it was the last owner of passes to the most
-// senior remaining member, or goes when nobody remains.
+// senior remaining active member within their owned-team limit, or goes when
+// nobody eligible remains.
 func (t *Teams) leaveAll(ctx context.Context, tx *db.Tx, u userstore.User) error {
 	q := store.New(tx)
-	personal, err := q.PersonalTeam(ctx, &u.ID)
-	if err != nil && !db.IsNotFound(err) {
-		return err
-	}
-	if err == nil && personal.Status == "active" {
-		if _, err := q.LockTeam(ctx, personal.ID); err != nil {
-			return err
-		}
-		if err := t.markDeleting(ctx, tx, personal); err != nil {
-			return err
-		}
+	personal, personalErr := q.PersonalTeam(ctx, &u.ID)
+	if personalErr != nil && !db.IsNotFound(personalErr) {
+		return personalErr
 	}
 	memberships, err := q.SharedMembershipsOf(ctx, u.ID)
 	if err != nil {
 		return err
 	}
+	lockIDs := make([]uuid.UUID, 0, len(memberships)+1)
+	if personalErr == nil && personal.Status == "active" {
+		lockIDs = append(lockIDs, personal.ID)
+	}
+	var ownedShared []uuid.UUID
 	for _, m := range memberships {
-		if err := t.leave(ctx, tx, m.TeamID, u.ID); err != nil {
+		lockIDs = append(lockIDs, m.TeamID)
+		if m.Role == "owner" {
+			ownedShared = append(ownedShared, m.TeamID)
+		}
+	}
+	if len(ownedShared) > 0 {
+		candidates, err := q.CandidateMembersOfTeams(ctx, store.CandidateMembersOfTeamsParams{
+			TeamIds: ownedShared, UserID: u.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if len(candidates) > 0 {
+			personalIDs, err := q.PersonalTeamsOf(ctx, candidates)
+			if err != nil {
+				return err
+			}
+			lockIDs = append(lockIDs, personalIDs...)
+		}
+	}
+	locked, err := LockAll(ctx, tx, lockIDs...)
+	if err != nil {
+		return err
+	}
+	if personalErr == nil {
+		if pt, ok := locked[personal.ID]; ok {
+			if err := t.markDeleting(ctx, tx, pt); err != nil {
+				return err
+			}
+		}
+	}
+	for _, m := range memberships {
+		team, ok := locked[m.TeamID]
+		if !ok {
+			continue
+		}
+		if err := t.leaveLocked(ctx, tx, team, u.ID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// leave removes a member, handing the team on when it was the last owner.
-func (t *Teams) leave(ctx context.Context, tx *db.Tx, teamID, userID uuid.UUID) error {
+// leaveLocked removes a member from an already-locked team, handing the team on
+// when it was the last owner to the most senior remaining active member within
+// effectiveMaxOwnedTeams.
+func (t *Teams) leaveLocked(ctx context.Context, tx *db.Tx, team store.Team, userID uuid.UUID) error {
 	q := store.New(tx)
-	team, err := t.Lock(ctx, tx, teamID)
-	if err != nil {
-		return err
+	role, err := q.MemberRole(ctx, store.MemberRoleParams{TeamID: team.ID, UserID: userID})
+	if db.IsNotFound(err) {
+		return nil
 	}
-	role, err := q.MemberRole(ctx, store.MemberRoleParams{TeamID: teamID, UserID: userID})
 	if err != nil {
 		return err
 	}
 	if role == "owner" {
-		owners, err := q.CountOwners(ctx, teamID)
+		owners, err := q.CountOwners(ctx, team.ID)
 		if err != nil {
 			return err
 		}
 		if owners == 1 {
-			successor, err := q.Successor(ctx, store.SuccessorParams{TeamID: teamID, UserID: userID})
-			switch {
-			case db.IsNotFound(err):
-				if err := t.markDeleting(ctx, tx, team); err != nil {
-					return err
-				}
-			case err != nil:
+			candidates, err := q.Successors(ctx, store.SuccessorsParams{TeamID: team.ID, UserID: userID})
+			if err != nil {
 				return err
-			default:
-				if err := q.SetMemberRole(ctx, store.SetMemberRoleParams{TeamID: teamID, UserID: successor, Role: "owner"}); err != nil {
+			}
+			promoted := false
+			for _, successor := range candidates {
+				err := t.admitOwnedTeam(ctx, tx, successor, nil)
+				if err == nil {
+					if err := q.SetMemberRole(ctx, store.SetMemberRoleParams{TeamID: team.ID, UserID: successor, Role: "owner"}); err != nil {
+						return err
+					}
+					promoted = true
+					break
+				}
+				var apiErr *apierr.Error
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+					continue
+				}
+				return err
+			}
+			if !promoted {
+				if err := t.markDeleting(ctx, tx, team); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	return q.RemoveMember(ctx, store.RemoveMemberParams{TeamID: teamID, UserID: userID})
+	return q.RemoveMember(ctx, store.RemoveMemberParams{TeamID: team.ID, UserID: userID})
 }
 
 func (t *Teams) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, team store.Team) error {
@@ -876,10 +1036,15 @@ func (t *Teams) admitMember(ctx context.Context, tx *db.Tx, team store.Team, cre
 		return err
 	}
 	for _, extra := range delta {
-		if limit, limited := limits.of(extra.Dimension); limited && extra.N > 0 && extra.N > limit-used[extra.Dimension] {
-			return apierr.New(http.StatusUnprocessableEntity, "member_quota_exceeded."+extra.Dimension,
-				"your %s in this team would exceed what each member may have: %d used + %d requested > %d",
-				extra.Dimension, used[extra.Dimension], extra.N, limit)
+		limit, limited := limits.of(extra.Dimension)
+		requested := extra.Held + extra.N
+		if limited && (extra.N > 0 || extra.Held > 0) && requested > 0 {
+			base := max(0, used[extra.Dimension]-extra.Held)
+			if requested > limit-base {
+				return apierr.New(http.StatusUnprocessableEntity, "member_quota_exceeded."+extra.Dimension,
+					"your %s in this team would exceed what each member may have: %d used + %d requested > %d",
+					extra.Dimension, base, requested, limit)
+			}
 		}
 	}
 	return nil

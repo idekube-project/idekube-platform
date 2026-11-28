@@ -176,8 +176,14 @@ func (t *Teams) requestRoutes(a *api.API) {
 			Body RequestIn
 		},
 		) (*api.Body[RequestOut], error) {
-			team, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin)
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
+				return nil, err
+			}
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
+				return nil, err
+			}
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
 				return nil, err
 			}
 			made := store.CreateRequestParams{
@@ -310,6 +316,23 @@ func (t *Teams) listRequests(ctx context.Context, tx *db.Tx, team *uuid.UUID, st
 // team's lock and the request's row keep two decisions from both holding.
 func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID, status, note string, expiry ExpirySpec) (*api.Body[RequestOut], error) {
 	q := store.New(tx)
+	initial, err := q.GetRequest(ctx, id)
+	if db.IsNotFound(err) {
+		return nil, apierr.NotFound("not_found", "request not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status == "withdrawn" {
+		if _, _, err := visible(ctx, tx, actor, initial.TeamID, Admin); err != nil {
+			return nil, err
+		}
+	}
+	// Lock order: teams -> team_requests.
+	team, err := t.Lock(ctx, tx, initial.TeamID)
+	if err != nil {
+		return nil, err
+	}
 	request, err := q.LockRequest(ctx, id)
 	if db.IsNotFound(err) {
 		return nil, apierr.NotFound("not_found", "request not found")
@@ -317,14 +340,10 @@ func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err != nil {
 		return nil, err
 	}
-	if status == "withdrawn" && (request.RequestedBy == nil || *request.RequestedBy != actor.ID) {
-		if _, _, err := visible(ctx, tx, actor, request.TeamID, Admin); err != nil {
+	if status == "withdrawn" {
+		if _, _, err := visible(ctx, tx, actor, team.ID, Admin); err != nil {
 			return nil, err
 		}
-	}
-	team, err := t.Lock(ctx, tx, request.TeamID)
-	if err != nil {
-		return nil, err
 	}
 	if request.Status != "pending" {
 		return nil, apierr.Conflict("request_decided", "the request is %s already", request.Status)

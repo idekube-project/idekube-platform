@@ -76,13 +76,22 @@ WHERE m.user_id = $1 AND m.role = 'owner' AND t.personal_user_id IS NULL AND t.s
 
 -- name: SharedMembershipsOf :many
 SELECT m.team_id, m.role FROM team_members m JOIN teams t ON t.id = m.team_id
-WHERE m.user_id = $1 AND t.personal_user_id IS NULL AND t.status = 'active';
+WHERE m.user_id = $1 AND t.personal_user_id IS NULL AND t.status = 'active'
+ORDER BY m.team_id;
 
--- name: Successor :one
-SELECT user_id FROM team_members
-WHERE team_id = $1 AND user_id <> $2
-ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, created_at
-LIMIT 1;
+-- name: Successors :many
+SELECT m.user_id FROM team_members m
+JOIN users u ON u.id = m.user_id
+WHERE m.team_id = $1 AND m.user_id <> $2 AND u.status = 'active'
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, m.created_at, m.user_id;
+
+-- name: CandidateMembersOfTeams :many
+SELECT DISTINCT m.user_id FROM team_members m
+WHERE m.team_id = ANY(@team_ids::uuid[]) AND m.user_id <> @user_id;
+
+-- name: PersonalTeamsOf :many
+SELECT id FROM teams
+WHERE personal_user_id = ANY(@user_ids::uuid[]) AND status = 'active';
 
 -- name: Balance :one
 SELECT balance_millis FROM teams WHERE id = $1;
@@ -434,6 +443,9 @@ LIMIT @lim OFFSET @off;
 SELECT count(*) FROM team_requests
 WHERE (sqlc.narg(team_id)::uuid IS NULL OR team_id = sqlc.narg(team_id))
   AND (@status::text = '' OR status = @status);
+
+-- name: GetRequest :one
+SELECT * FROM team_requests WHERE id = $1;
 
 -- name: LockRequest :one
 SELECT * FROM team_requests WHERE id = $1 FOR UPDATE;

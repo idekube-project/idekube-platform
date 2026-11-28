@@ -115,8 +115,6 @@ func (t *Teams) invite(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		}
 		detail["address"] = email
 		detail["token_sealed"] = base64.StdEncoding.EncodeToString(t.d.Signer.Seal([]byte(token)))
-		// -- contract: drop once no release prior to token_sealed runs; older replicas read only "token".
-		detail["token"] = token
 		detail["locale"] = inviter.Locale
 	default:
 		return InvitationOut{}, apierr.Invalid("invite either an account or an address")
@@ -225,9 +223,30 @@ func mine(i store.InvitationRow, actor *authz.Principal) error {
 
 // accept has the actor join the team of an invitation and spends it.
 func (t *Teams) accept(ctx context.Context, tx *db.Tx, actor *authz.Principal, i store.InvitationRow) error {
-	team, err := t.Lock(ctx, tx, i.TeamID)
-	if err != nil {
-		return err
+	var (
+		team store.Team
+		err  error
+	)
+	if i.Role == "owner" {
+		lockIDs := []uuid.UUID{i.TeamID}
+		if pID, ok, perr := personalTeamID(ctx, tx, actor.ID); perr != nil {
+			return perr
+		} else if ok {
+			lockIDs = append(lockIDs, pID)
+		}
+		locked, lerr := LockAll(ctx, tx, lockIDs...)
+		if lerr != nil {
+			return lerr
+		}
+		var ok bool
+		if team, ok = locked[i.TeamID]; !ok {
+			return notFound()
+		}
+	} else {
+		team, err = t.Lock(ctx, tx, i.TeamID)
+		if err != nil {
+			return err
+		}
 	}
 	deleted, err := store.New(tx).DeleteInvitation(ctx, i.ID)
 	if err != nil {
@@ -239,6 +258,11 @@ func (t *Teams) accept(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	level, err := LevelIn(ctx, tx, team.ID, actor.ID)
 	if err != nil || level != None {
 		return err
+	}
+	if i.Role == "owner" {
+		if err := t.admitOwnedTeam(ctx, tx, actor.ID, actor); err != nil {
+			return err
+		}
 	}
 	if err := t.Join(ctx, tx, team.ID, actor.ID, i.Role); err != nil {
 		return err
@@ -323,8 +347,14 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			InvitationPath
 		},
 		) (*struct{}, error) {
-			team, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin)
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
+				return nil, err
+			}
+			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
+				return nil, err
+			}
+			if _, _, err := visible(ctx, r.Tx, r.Actor, in.TeamID, Admin); err != nil {
 				return nil, err
 			}
 			found, err := open(ctx, r.Tx, &in.InvitationID, "")

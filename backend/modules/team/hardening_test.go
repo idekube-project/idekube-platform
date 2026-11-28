@@ -204,8 +204,8 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Invite by email: jobs.payload dual-writes BOTH token_sealed and token for rolling upgrades,
-	// token_sealed is preferred on read, and GET /v1/jobs redacts both fields.
+	// 1. Invite by email: jobs.payload stores ONLY token_sealed (never plaintext token),
+	// token_sealed is preferred on read (with legacy token fallback), and GET /v1/jobs redacts it.
 	var inv InvitationOut
 	if err := db.In(ctx, pool, func(tx *db.Tx) error {
 		var err error
@@ -226,9 +226,8 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 	if !ok || sealedB64 == "" {
 		t.Fatalf("expected non-empty token_sealed in jobs.payload: %s", string(jobPayload))
 	}
-	legacyToken, ok := parsedEvent.Detail["token"].(string)
-	if !ok || legacyToken == "" {
-		t.Fatalf("expected rolling-upgrade dual-write 'token' in jobs.payload: %s", string(jobPayload))
+	if _, hasPlain := parsedEvent.Detail["token"]; hasPlain {
+		t.Fatalf("plaintext 'token' must not be stored in jobs.payload: %s", string(jobPayload))
 	}
 	builtNotice, err := teams.invited(ctx, pool, parsedEvent)
 	if err != nil {
@@ -238,10 +237,10 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 	if !ok || plainToken == "" {
 		t.Fatalf("unexpected notice link: %q", builtNotice.Link)
 	}
-	if legacyToken != plainToken {
-		t.Fatalf("dual-write token mismatch: token=%q vs unsealed=%q", legacyToken, plainToken)
+	if strings.Contains(string(jobPayload), plainToken) {
+		t.Fatalf("plaintext token leaked into jobs.payload: %s", string(jobPayload))
 	}
-	// Verify token_sealed is preferred when both fields are present.
+	// Verify token_sealed is preferred when both fields are present, and legacy "token" still works.
 	preferredEvent := parsedEvent
 	preferredEvent.Detail = map[string]any{
 		"address":      parsedEvent.Detail["address"],
@@ -256,7 +255,20 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 	if err != nil || preferredNotice.Link != "/invitations#"+plainToken {
 		t.Fatalf("expected token_sealed preferred on read, got (%+v, %v)", preferredNotice, err)
 	}
-	// Verify GET /v1/jobs redacts BOTH token and token_sealed.
+	legacyEvent := parsedEvent
+	legacyEvent.Detail = map[string]any{
+		"address": parsedEvent.Detail["address"],
+		"locale":  parsedEvent.Detail["locale"],
+		"name":    parsedEvent.Detail["name"],
+		"role":    parsedEvent.Detail["role"],
+		"inviter": parsedEvent.Detail["inviter"],
+		"token":   "legacy-only-token",
+	}
+	legacyNotice, err := teams.invited(ctx, pool, legacyEvent)
+	if err != nil || legacyNotice.Link != "/invitations#legacy-only-token" {
+		t.Fatalf("expected legacy token fallback on read, got (%+v, %v)", legacyNotice, err)
+	}
+	// Verify GET /v1/jobs redacts token_sealed and never leaks token material.
 	jobAPI := api.New(pool, st, apierr.NewErrors(), "test")
 	adminPrincipal := authz.NewPrincipal(aliceID, "alice", []string{"job_reader"}, map[string][]string{"job_reader": {job.Read}})
 	jobAPI.Authenticate(func(context.Context, db.DBTX, string) (*authz.Principal, error) {
@@ -282,8 +294,11 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 		t.Fatalf("unmarshal GET /v1/jobs (%v): %s", err, rec.Body.String())
 	}
 	redactedDetail := jobPage.Items[0].Payload["detail"].(map[string]any)
-	if redactedDetail["token"] != "[REDACTED]" || redactedDetail["token_sealed"] != "[REDACTED]" {
-		t.Fatalf("GET /v1/jobs did not redact both keys: %+v", redactedDetail)
+	if redactedDetail["token_sealed"] != "[REDACTED]" {
+		t.Fatalf("GET /v1/jobs did not redact token_sealed: %+v", redactedDetail)
+	}
+	if _, hasPlain := redactedDetail["token"]; hasPlain {
+		t.Fatalf("GET /v1/jobs unexpectedly contained plaintext token key: %+v", redactedDetail)
 	}
 	var storedHash []byte
 	if err := pool.QueryRow(ctx, `SELECT token_hash FROM team_invitations WHERE id = $1`, inv.ID).Scan(&storedHash); err != nil {

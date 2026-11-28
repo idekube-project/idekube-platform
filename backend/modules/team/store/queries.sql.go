@@ -399,6 +399,36 @@ func (q *Queries) Balance(ctx context.Context, id uuid.UUID) (int64, error) {
 	return balance_millis, err
 }
 
+const candidateMembersOfTeams = `-- name: CandidateMembersOfTeams :many
+SELECT DISTINCT m.user_id FROM team_members m
+WHERE m.team_id = ANY($1::uuid[]) AND m.user_id <> $2
+`
+
+type CandidateMembersOfTeamsParams struct {
+	TeamIds []uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) CandidateMembersOfTeams(ctx context.Context, arg CandidateMembersOfTeamsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, candidateMembersOfTeams, arg.TeamIds, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const candidates = `-- name: Candidates :many
 SELECT u.id, u.username, u.display_name, u.avatar_version FROM users u
 WHERE u.status = 'active'
@@ -1396,6 +1426,38 @@ func (q *Queries) GetPlan(ctx context.Context, id uuid.UUID) (TeamPlan, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.MaxOwnedTeams,
+	)
+	return i, err
+}
+
+const getRequest = `-- name: GetRequest :one
+SELECT id, team_id, kind, plan_id, quota, credits, reason, status, requested_by, requested_by_name, decided_by, decided_by_name, note, created_at, decided_at, max_owned_teams, credit_validity, credit_expires_at, quota_expires_at, plan_expires_at FROM team_requests WHERE id = $1
+`
+
+func (q *Queries) GetRequest(ctx context.Context, id uuid.UUID) (TeamRequest, error) {
+	row := q.db.QueryRow(ctx, getRequest, id)
+	var i TeamRequest
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Kind,
+		&i.PlanID,
+		&i.Quota,
+		&i.Credits,
+		&i.Reason,
+		&i.Status,
+		&i.RequestedBy,
+		&i.RequestedByName,
+		&i.DecidedBy,
+		&i.DecidedByName,
+		&i.Note,
+		&i.CreatedAt,
+		&i.DecidedAt,
+		&i.MaxOwnedTeams,
+		&i.CreditValidity,
+		&i.CreditExpiresAt,
+		&i.QuotaExpiresAt,
+		&i.PlanExpiresAt,
 	)
 	return i, err
 }
@@ -2459,6 +2521,31 @@ func (q *Queries) PersonalTeam(ctx context.Context, personalUserID *uuid.UUID) (
 	return i, err
 }
 
+const personalTeamsOf = `-- name: PersonalTeamsOf :many
+SELECT id FROM teams
+WHERE personal_user_id = ANY($1::uuid[]) AND status = 'active'
+`
+
+func (q *Queries) PersonalTeamsOf(ctx context.Context, userIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, personalTeamsOf, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planByName = `-- name: PlanByName :one
 SELECT id, name, description, quota, credit_policy, default_for, created_at, updated_at, max_owned_teams FROM team_plans WHERE name = $1
 `
@@ -2857,6 +2944,7 @@ func (q *Queries) SetTeamQuota(ctx context.Context, arg SetTeamQuotaParams) erro
 const sharedMembershipsOf = `-- name: SharedMembershipsOf :many
 SELECT m.team_id, m.role FROM team_members m JOIN teams t ON t.id = m.team_id
 WHERE m.user_id = $1 AND t.personal_user_id IS NULL AND t.status = 'active'
+ORDER BY m.team_id
 `
 
 type SharedMembershipsOfRow struct {
@@ -2901,23 +2989,36 @@ func (q *Queries) SpentSince(ctx context.Context, arg SpentSinceParams) (int64, 
 	return column_1, err
 }
 
-const successor = `-- name: Successor :one
-SELECT user_id FROM team_members
-WHERE team_id = $1 AND user_id <> $2
-ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, created_at
-LIMIT 1
+const successors = `-- name: Successors :many
+SELECT m.user_id FROM team_members m
+JOIN users u ON u.id = m.user_id
+WHERE m.team_id = $1 AND m.user_id <> $2 AND u.status = 'active'
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, m.created_at, m.user_id
 `
 
-type SuccessorParams struct {
+type SuccessorsParams struct {
 	TeamID uuid.UUID
 	UserID uuid.UUID
 }
 
-func (q *Queries) Successor(ctx context.Context, arg SuccessorParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, successor, arg.TeamID, arg.UserID)
-	var user_id uuid.UUID
-	err := row.Scan(&user_id)
-	return user_id, err
+func (q *Queries) Successors(ctx context.Context, arg SuccessorsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, successors, arg.TeamID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const teamInvitations = `-- name: TeamInvitations :many
