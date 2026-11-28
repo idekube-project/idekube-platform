@@ -225,6 +225,9 @@ func (c *Clusters) maintain(ctx context.Context, tx *db.Tx, actor *authz.Princip
 // create makes a cluster of stopped nodes, placed where all of them fit,
 // then starts it unless asked not to.
 func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in ClusterCreate) (store.ClusterCluster, error) {
+	if err := workspace.ValidateName(in.Name); err != nil {
+		return store.ClusterCluster{}, err
+	}
 	if most := Section.Of(c.d.Settings).MaxSize; in.Size > int64(most) {
 		return store.ClusterCluster{}, apierr.Invalid("size: a cluster has at most %d nodes", most)
 	}
@@ -232,6 +235,9 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return store.ClusterCluster{}, err
 	}
 	if _, err := c.teams.Lock(ctx, tx, teamID); err != nil {
+		return store.ClusterCluster{}, err
+	}
+	if err := team.MayCreate(ctx, tx, actor, teamID, override.Manage); err != nil {
 		return store.ClusterCluster{}, err
 	}
 	if in.Extensions == nil {
@@ -359,6 +365,9 @@ func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterClu
 // to mount other volumes; it then grows or shrinks.
 func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, in ClusterUpdate) (store.ClusterCluster, error) {
 	if in.Name != nil {
+		if err := workspace.ValidateName(*in.Name); err != nil {
+			return cluster, err
+		}
 		cluster.Name = *in.Name
 	}
 	if in.Description != nil {

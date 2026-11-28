@@ -4,6 +4,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -94,17 +95,38 @@ func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	}
 	updated := 0
 	for _, row := range rows {
-		sealed, changed, err := c.d.Signer.Reseal(row.SshKey)
-		if err != nil {
-			return updated, err
+		cur := row.SshKey
+		for {
+			sealed, changed, err := c.d.Signer.Reseal(cur)
+			if err != nil {
+				return updated, err
+			}
+			if !changed {
+				break
+			}
+			n, err := q.UpdateClusterSSHKey(ctx, store.UpdateClusterSSHKeyParams{
+				ID: row.ID, SshKey: sealed, OldSshKey: cur,
+			})
+			if err != nil {
+				return updated, err
+			}
+			if n > 0 {
+				updated++
+				break
+			}
+			// Row was concurrently deleted or rotated; reload and retry only if still stale.
+			fresh, err := q.GetClusterSSHKey(ctx, row.ID)
+			if db.IsNotFound(err) {
+				break
+			}
+			if err != nil {
+				return updated, err
+			}
+			if bytes.Equal(fresh, cur) || !c.d.Signer.Stale(fresh) {
+				break
+			}
+			cur = fresh
 		}
-		if !changed {
-			continue
-		}
-		if err := q.UpdateClusterSSHKey(ctx, store.UpdateClusterSSHKeyParams{ID: row.ID, SshKey: sealed}); err != nil {
-			return updated, err
-		}
-		updated++
 	}
 	return updated, nil
 }

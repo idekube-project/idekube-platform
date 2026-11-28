@@ -172,6 +172,17 @@ func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, er
 	return i, err
 }
 
+const getClusterSSHKey = `-- name: GetClusterSSHKey :one
+SELECT ssh_key FROM cluster_clusters WHERE id = $1
+`
+
+func (q *Queries) GetClusterSSHKey(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getClusterSSHKey, id)
+	var ssh_key []byte
+	err := row.Scan(&ssh_key)
+	return ssh_key, err
+}
+
 const listClusters = `-- name: ListClusters :many
 SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters
 WHERE ($1::uuid IS NULL
@@ -532,18 +543,22 @@ func (q *Queries) SetSize(ctx context.Context, arg SetSizeParams) error {
 	return err
 }
 
-const updateClusterSSHKey = `-- name: UpdateClusterSSHKey :exec
-UPDATE cluster_clusters SET ssh_key = $1 WHERE id = $2
+const updateClusterSSHKey = `-- name: UpdateClusterSSHKey :execrows
+UPDATE cluster_clusters SET ssh_key = $1 WHERE id = $2 AND ssh_key IS NOT DISTINCT FROM $3
 `
 
 type UpdateClusterSSHKeyParams struct {
-	SshKey []byte
-	ID     string
+	SshKey    []byte
+	ID        string
+	OldSshKey []byte
 }
 
-func (q *Queries) UpdateClusterSSHKey(ctx context.Context, arg UpdateClusterSSHKeyParams) error {
-	_, err := q.db.Exec(ctx, updateClusterSSHKey, arg.SshKey, arg.ID)
-	return err
+func (q *Queries) UpdateClusterSSHKey(ctx context.Context, arg UpdateClusterSSHKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateClusterSSHKey, arg.SshKey, arg.ID, arg.OldSshKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const watched = `-- name: Watched :many

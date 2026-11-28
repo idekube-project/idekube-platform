@@ -96,5 +96,8 @@ ORDER BY m.cluster_id, v.mount_path;
 -- name: ListClustersForReseal :many
 SELECT id, ssh_key FROM cluster_clusters;
 
--- name: UpdateClusterSSHKey :exec
-UPDATE cluster_clusters SET ssh_key = @ssh_key WHERE id = @id;
+-- name: GetClusterSSHKey :one
+SELECT ssh_key FROM cluster_clusters WHERE id = @id;
+
+-- name: UpdateClusterSSHKey :execrows
+UPDATE cluster_clusters SET ssh_key = @ssh_key WHERE id = @id AND ssh_key IS NOT DISTINCT FROM @old_ssh_key;
