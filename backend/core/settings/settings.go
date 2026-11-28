@@ -1213,31 +1213,31 @@ func checkSecretOrigins(t reflect.Type, path string, incoming, oldEff, newEff, d
 						}
 					}
 				}
-				if originChanged {
-					matchesDepOrigin := true
-					for _, k := range slices.Concat(primaryOrigins, transportMods) {
-						if !originValuesEqual(depDoc[k], newDoc[k]) {
-							matchesDepOrigin = false
-							break
-						}
+				matchesDepOrigin := true
+				for _, k := range slices.Concat(primaryOrigins, transportMods) {
+					if !originValuesEqual(depDoc[k], newDoc[k]) {
+						matchesDepOrigin = false
+						break
 					}
-					for _, k := range secrets {
-						if stringVal(newDoc[k]) == "" {
-							continue
-						}
-						incVal, present := incDoc[k]
-						switch {
-						case !present:
-							// Partial patch omitted the secret while repointing the endpoint.
-							*violations = append(*violations, path+"."+k)
-						case incVal == nil:
-							// Resetting to deployment secret is only safe when origin also reverts to deployment.
-							if !matchesDepOrigin {
-								*violations = append(*violations, path+"."+k)
-							}
-						case incVal == Mask:
+				}
+				for _, k := range secrets {
+					if stringVal(newDoc[k]) == "" {
+						continue
+					}
+					incVal, present := incDoc[k]
+					switch {
+					case present && incVal == nil:
+						// Resetting to a deployment secret is only safe when the effective
+						// origin and transport settings match deployment, even if the
+						// origin was changed in an earlier request.
+						if !matchesDepOrigin {
 							*violations = append(*violations, path+"."+k)
 						}
+					case originChanged && !present:
+						// Partial patch omitted the secret while repointing the endpoint.
+						*violations = append(*violations, path+"."+k)
+					case originChanged && incVal == Mask:
+						*violations = append(*violations, path+"."+k)
 					}
 				}
 			}

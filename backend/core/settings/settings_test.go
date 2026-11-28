@@ -867,3 +867,116 @@ func TestOriginBoundSecretMaskPreservation(t *testing.T) {
 		t.Fatalf("provider non-origin update failed: %v", err)
 	}
 }
+
+func TestOriginBoundSecretTwoStepNullResetBypass(t *testing.T) {
+	pool := setupSettingsPool(t)
+	type s3Settings struct {
+		Endpoint  string `json:"endpoint"`
+		SecretKey Secret `json:"secret_key"`
+	}
+	type notifSettings struct {
+		SMTPHost     string `json:"smtp_host"`
+		SMTPPort     int    `json:"smtp_port"`
+		SMTPSecurity string `json:"smtp_security"`
+		SMTPPassword Secret `json:"smtp_password"`
+	}
+
+	deployFile := filepath.Join(t.TempDir(), "settings.yaml")
+	deployYAML := strings.Join([]string{
+		"s3:",
+		"  endpoint: https://s3.prod.internal",
+		"  secret_key: deploy-s3-secret",
+		"notif:",
+		"  smtp_host: smtp.prod.internal",
+		"  smtp_port: 587",
+		"  smtp_security: starttls",
+		"  smtp_password: deploy-smtp-secret",
+		"",
+	}, "\n")
+	if err := os.WriteFile(deployFile, []byte(deployYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s3Sec := New("s3", "S3", func() s3Settings { return s3Settings{} })
+	notifSec := New("notif", "Notif", func() notifSettings {
+		return notifSettings{SMTPPort: 587, SMTPSecurity: "starttls"}
+	})
+	dbOnlySec := New("db_only", "DB Only", func() s3Settings { return s3Settings{} })
+
+	st := NewStore(pool, deployFile)
+	st.SetSigner(security.NewSigner("twostep-origin-key-0123456789abcdef01234"))
+	for _, entry := range []Entry{s3Sec, notifSec, dbOnlySec} {
+		if err := st.Register(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	update := func(section string, patch Doc) error {
+		return db.In(t.Context(), pool, func(tx *db.Tx) error {
+			_, err := st.Update(t.Context(), tx, section, patch)
+			return err
+		})
+	}
+	assertRejected := func(t *testing.T, err error, desc string) {
+		t.Helper()
+		var apiErr *apierr.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "secret_unknown" {
+			t.Fatalf("%s: got err=%v, want secret_unknown", desc, err)
+		}
+	}
+
+	// 1. Two-step primary origin attack:
+	//    Step 1: change endpoint with a dummy secret (succeeds).
+	//    Step 2: reset secret_key to null to pull back deploy-s3-secret against attacker endpoint (MUST fail).
+	if err := update("s3", Doc{"endpoint": "https://attacker.evil", "secret_key": "dummy"}); err != nil {
+		t.Fatalf("s3 step 1 failed: %v", err)
+	}
+	assertRejected(t, update("s3", Doc{"secret_key": nil}), "s3 2-step null secret reset against overridden endpoint")
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s3Sec.Of(st); got.Endpoint != "https://attacker.evil" || got.SecretKey != "dummy" {
+		t.Fatalf("s3 state after rejected null reset = %+v, want attacker/dummy", got)
+	}
+	// Resetting BOTH endpoint and secret_key to null reverts cleanly to deployment.
+	if err := update("s3", Doc{"endpoint": nil, "secret_key": nil}); err != nil {
+		t.Fatalf("s3 full reset to deployment failed: %v", err)
+	}
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s3Sec.Of(st); got.Endpoint != "https://s3.prod.internal" || got.SecretKey != "deploy-s3-secret" {
+		t.Fatalf("s3 state after full reset = %+v, want deployment values", got)
+	}
+
+	// 2. Two-step transport modifier attack (TLS downgrade & port change):
+	//    Step 1: downgrade smtp_security to "none" with dummy password (succeeds).
+	//    Step 2: reset smtp_password to null to pull back deploy-smtp-secret over plaintext (MUST fail).
+	if err := update("notif", Doc{"smtp_security": "none", "smtp_password": "dummy"}); err != nil {
+		t.Fatalf("notif TLS downgrade step 1 failed: %v", err)
+	}
+	assertRejected(t, update("notif", Doc{"smtp_password": nil}), "notif 2-step null secret reset under downgraded smtp_security")
+	// Reverting smtp_security alongside smtp_password succeeds.
+	if err := update("notif", Doc{"smtp_security": nil, "smtp_password": nil}); err != nil {
+		t.Fatalf("notif revert smtp_security+smtp_password failed: %v", err)
+	}
+	// Same 2-step attack via smtp_port.
+	if err := update("notif", Doc{"smtp_port": 2525, "smtp_password": "dummy"}); err != nil {
+		t.Fatalf("notif port change step 1 failed: %v", err)
+	}
+	assertRejected(t, update("notif", Doc{"smtp_password": nil}), "notif 2-step null secret reset under changed smtp_port")
+
+	// 3. Clearing a DB-only secret via null when deployment has no secret remains allowed.
+	if err := update("db_only", Doc{"endpoint": "https://custom.s3", "secret_key": "db-secret"}); err != nil {
+		t.Fatalf("db_only seed failed: %v", err)
+	}
+	if err := update("db_only", Doc{"secret_key": nil}); err != nil {
+		t.Fatalf("db_only clearing DB secret via null failed: %v", err)
+	}
+	if err := st.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbOnlySec.Of(st).SecretKey; got != "" {
+		t.Fatalf("db_only secret after null reset = %q, want empty", got)
+	}
+}
