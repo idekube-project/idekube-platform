@@ -18,6 +18,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -275,7 +276,7 @@ type Store struct {
 	values      map[string]*atomic.Value
 	hooks       map[string][]Hook
 	schemaHooks map[string][]SchemaHook
-	onReload    []func(context.Context)
+	onReload    []func(context.Context, []string)
 	// One reload at a time, and what the last one found invalid.
 	reloading  sync.Mutex
 	generation atomic.Uint64
@@ -338,9 +339,9 @@ func (s *Store) OnSchema(name string, hook SchemaHook) {
 	s.schemaHooks[name] = append(s.schemaHooks[name], hook)
 }
 
-// OnReload registers a callback invoked after Reload finishes applying fresh
-// settings; called at assembly only.
-func (s *Store) OnReload(fn func(context.Context)) {
+// OnReload registers a callback invoked after Reload applies one or more
+// changed sections, receiving the changed section names; called at assembly only.
+func (s *Store) OnReload(fn func(context.Context, []string)) {
 	s.onReload = append(s.onReload, fn)
 }
 
@@ -432,52 +433,59 @@ func merge(docs ...Doc) Doc {
 // Reloads run one at a time, so that a reload that read before a change
 // cannot store its values after one that read since.
 func (s *Store) Reload(ctx context.Context) error {
-	if err := s.reload(ctx); err != nil {
+	changed, err := s.reload(ctx)
+	if err != nil {
 		return err
 	}
-	for _, fn := range s.onReload {
-		fn(ctx)
+	if len(changed) > 0 {
+		for _, fn := range s.onReload {
+			fn(ctx, changed)
+		}
 	}
 	return nil
 }
 
-func (s *Store) reload(ctx context.Context) error {
+func (s *Store) reload(ctx context.Context) ([]string, error) {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	deployed, err := s.deployment()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	overrides := map[string]Doc{}
 	rows, err := s.pool.Query(ctx, "SELECT name, value FROM settings")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var name string
 		var value Doc
 		if err := rows.Scan(&name, &value); err != nil {
-			return err
+			return nil, err
 		}
 		overrides[name] = value
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	s.apply(deployed, overrides)
-	return nil
+	return s.apply(deployed, overrides), nil
 }
 
-func (s *Store) apply(deployed, overrides map[string]Doc) {
+func (s *Store) apply(deployed, overrides map[string]Doc) []string {
 	problems := map[string]string{}
+	var changed []string
 	for _, section := range s.sections {
-		value, err := section.decode(merge(deployed[section.Name()], overrides[section.Name()]))
+		name := section.Name()
+		value, err := section.decode(merge(deployed[name], overrides[name]))
 		if err != nil {
-			problems[section.Name()] = err.Error()
+			problems[name] = err.Error()
 			continue
 		}
-		s.values[section.Name()].Store(value)
+		if !reflect.DeepEqual(s.values[name].Load(), value) {
+			s.values[name].Store(value)
+			changed = append(changed, name)
+		}
 	}
 	for name, problem := range problems {
 		if s.problems.Load() == nil || (*s.problems.Load())[name] != problem {
@@ -490,8 +498,11 @@ func (s *Store) apply(deployed, overrides map[string]Doc) {
 		overridden[name] = slices.Sorted(maps.Keys(doc))
 	}
 	s.overridden.Store(&overridden)
-	s.generation.Add(1)
-	s.overlays.clear()
+	if len(changed) > 0 {
+		s.generation.Add(1)
+		s.overlays.clear()
+	}
+	return changed
 }
 
 func (s *Store) describe(section Entry, value any) Description {

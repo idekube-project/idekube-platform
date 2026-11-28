@@ -89,11 +89,11 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 // Assemble builds the modules and wires what they contribute. It does no
 // I/O, so it also serves to describe the API without any backing service.
 func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
-	if err := cfg.ValidateSecretKey(); err != nil {
-		return nil, err
-	}
 	app := &App{Config: cfg, ReadPool: pool, metrics: metrics.New(), log: logging.For("app")}
 	store := settings.NewStore(pool, cfg.SettingsFile)
+	store.OnReload(func(context.Context, []string) {
+		app.invalidateMeta()
+	})
 	var publishSettings func(context.Context)
 	if b != nil {
 		publishSettings = b.PublishAfter(settings.Topic)
@@ -454,8 +454,6 @@ func (app *App) refresh(ctx context.Context) {
 				if ctx.Err() == nil {
 					app.log.Error("reloading settings failed", "error", err)
 				}
-			} else {
-				app.invalidateMeta()
 			}
 		}
 	}
@@ -516,6 +514,9 @@ type ResealResult struct {
 // Reseal runs every module's Reseal hook inside its own database transaction,
 // re-encrypting rows sealed with previous secret keys under the current key.
 func (app *App) Reseal(ctx context.Context) ([]ResealResult, error) {
+	if err := app.Config.ValidateSecretKey(); err != nil {
+		return nil, err
+	}
 	var results []ResealResult
 	for _, m := range app.Modules {
 		if m.Reseal == nil {

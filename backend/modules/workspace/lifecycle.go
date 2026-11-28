@@ -294,12 +294,6 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
 		return Workspace{}, err
 	}
-	if start {
-		l := load(created.Workspace)
-		s.adjustLoad(tx, created.Workspace.WorkerID, 1, 1, l.CPUm, l.MemoryMB, l.Devices)
-	} else {
-		s.adjustLoad(tx, created.Workspace.WorkerID, 1, 0, 0, 0, nil)
-	}
 	detail := audit.Detail{"name": w.Name, "template": in.TemplateID.String()}
 	if len(asked) > 0 {
 		detail["extensions"] = extensionKeys(asked)
@@ -414,38 +408,8 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	if w.Desired == "running" {
-		afterLoad := load(*w)
-		s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
-	}
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
 		audit.Detail{"name": w.Name, "fields": in.fields()})
-}
-
-func diffDevices(before, after map[string]int64) map[string]int64 {
-	delta := map[string]int64{}
-	for k, v := range after {
-		if d := v - before[k]; d != 0 {
-			delta[k] = d
-		}
-	}
-	for k, v := range before {
-		if _, ok := after[k]; !ok && v != 0 {
-			delta[k] = -v
-		}
-	}
-	return delta
-}
-
-func negateDevices(src map[string]int64) map[string]int64 {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]int64, len(src))
-	for k, v := range src {
-		out[k] = -v
-	}
-	return out
 }
 
 func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
@@ -494,8 +458,6 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	l := load(*w)
-	s.adjustLoad(tx, w.WorkerID, 0, 1, l.CPUm, l.MemoryMB, l.Devices)
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
 }
 
@@ -529,8 +491,6 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	afterLoad := load(*w)
-	s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.restart", w.ID,
 		audit.Detail{"name": w.Name, "sidecar_image": w.SidecarImage})
 }
@@ -574,12 +534,10 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	// What its worker last said of it, which tells why it did not run.
 	message := w.StatusMessage
-	l := load(*w)
 	w.Desired, w.DisconnectedAt = "stopped", nil
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	s.adjustLoad(tx, w.WorkerID, 0, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID,
 		audit.Detail{"name": w.Name, "reason": reason, "message": message})
 }
@@ -625,20 +583,10 @@ func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 
 func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
 	w := &ws.Workspace
-	wasActive := w.DeletedAt == nil
-	wasRunning := w.Desired == "running"
-	l := load(*w)
 	now := time.Now()
 	w.DeletedAt = &now
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
-	}
-	if wasActive {
-		if wasRunning {
-			s.adjustLoad(tx, w.WorkerID, -1, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
-		} else {
-			s.adjustLoad(tx, w.WorkerID, -1, 0, 0, 0, nil)
-		}
 	}
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
@@ -656,14 +604,6 @@ func (s *Workspaces) forget(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	}
 	if err := s.finalize(ctx, tx, id); err != nil {
 		return err
-	}
-	if ws.Workspace.DeletedAt == nil {
-		if ws.Workspace.Desired == "running" {
-			l := load(ws.Workspace)
-			s.adjustLoad(tx, on, -1, -1, -l.CPUm, -l.MemoryMB, negateDevices(l.Devices))
-		} else {
-			s.adjustLoad(tx, on, -1, 0, 0, 0, nil)
-		}
 	}
 	s.workers.ForgetSidecarTLS(on, id)
 	return s.d.Audit.Record(ctx, tx, actor, "workspace.forget", id,
@@ -703,7 +643,6 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		}
 		for _, ws := range batch {
 			w := &ws.Workspace
-			held := load(*w)
 			if err := refresh(ctx, tx, w); err != nil {
 				return done, err
 			}
@@ -723,8 +662,6 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 			if err := s.converge(ctx, tx, w); err != nil {
 				return done, err
 			}
-			afterLoad := load(*w)
-			s.adjustLoad(tx, w.WorkerID, 0, 0, afterLoad.CPUm-held.CPUm, afterLoad.MemoryMB-held.MemoryMB, diffDevices(held.Devices, afterLoad.Devices))
 			done.Restarted++
 		}
 	}

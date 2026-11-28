@@ -31,6 +31,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -120,9 +121,15 @@ func New(d *module.Deps) *Workers {
 		d.Bus.Subscribe(RevisionsTopic, w.nudgeRevisions)
 	}
 	if d.Settings != nil {
-		d.Settings.OnReload(func(ctx context.Context) { _ = w.recheck(ctx) })
+		d.Settings.OnReload(w.settingsReloaded)
 	}
 	return w
+}
+
+func (w *Workers) settingsReloaded(_ context.Context, changed []string) {
+	if slices.Contains(changed, Defaults.Name()) || slices.Contains(changed, platform.Section.Name()) {
+		w.nudgeSessions()
+	}
 }
 
 // OnDelete registers a callback invoked after a worker is removed; called at

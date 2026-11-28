@@ -14,6 +14,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -466,5 +467,61 @@ func TestStaggerWorkspaceNudges(t *testing.T) {
 		if batches[i].count != want || !batches[i].at.Equal(wantAt) {
 			t.Fatalf("batch %d = %+v, want count=%d at=%v", i, batches[i], want, wantAt)
 		}
+	}
+}
+
+func TestSettingsReloadNudgesSessionsWithoutFlushingPKI(t *testing.T) {
+	workerID := uuid.New()
+	s := &session{check: make(chan struct{}, 1)}
+	w := &Workers{
+		sessions:   map[*session]struct{}{s: {}},
+		stateCache: store.StateRow{InstallationID: uuid.New(), Epoch: 7},
+		stateAt:    time.Now(),
+		caCache: map[uuid.UUID]cachedCA{
+			workerID: {caCert: "ca-pem", fetchedAt: time.Now()},
+		},
+		sidecarCache: map[sidecarCacheKey]cachedSidecarCert{
+			{worker: workerID, workspace: "ws-1"}: {caBundle: "ca-pem"},
+		},
+	}
+
+	// Unrelated settings changes must neither wake sessions nor flush state/PKI caches.
+	w.settingsReloaded(t.Context(), []string{"auth", "billing"})
+	select {
+	case <-s.check:
+		t.Fatal("unrelated settings change unexpectedly woke session")
+	default:
+	}
+	if w.stateAt.IsZero() || len(w.caCache) != 1 || len(w.sidecarCache) != 1 {
+		t.Fatalf("unrelated settings change flushed caches: stateZero=%v ca=%d sidecar=%d",
+			w.stateAt.IsZero(), len(w.caCache), len(w.sidecarCache))
+	}
+
+	// worker and platform settings changes wake sessions WITHOUT flushing state or PKI caches.
+	for _, sec := range []string{Defaults.Name(), platform.Section.Name()} {
+		w.settingsReloaded(t.Context(), []string{"other", sec})
+		select {
+		case <-s.check:
+		default:
+			t.Fatalf("section %q change did not wake session", sec)
+		}
+		if w.stateAt.IsZero() || len(w.caCache) != 1 || len(w.sidecarCache) != 1 {
+			t.Fatalf("section %q change unexpectedly flushed state/PKI caches: stateZero=%v ca=%d sidecar=%d",
+				sec, w.stateAt.IsZero(), len(w.caCache), len(w.sidecarCache))
+		}
+	}
+
+	// Explicit worker bus recheck still flushes state and PKI caches and wakes sessions.
+	if err := w.recheck(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.check:
+	default:
+		t.Fatal("recheck did not wake session")
+	}
+	if !w.stateAt.IsZero() || len(w.caCache) != 0 || len(w.sidecarCache) != 0 {
+		t.Fatalf("recheck did not flush caches: stateZero=%v ca=%d sidecar=%d",
+			w.stateAt.IsZero(), len(w.caCache), len(w.sidecarCache))
 	}
 }

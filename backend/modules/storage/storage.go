@@ -242,7 +242,6 @@ type Volumes struct {
 	loadGroup singleflight.Group
 	loadMap   map[uuid.UUID]workers.Load
 	loadAt    time.Time
-	loadGen   uint64
 }
 
 const volumeLoadCacheTTL = 5 * time.Second
@@ -257,52 +256,7 @@ func (v *Volumes) readPool() *pgxpool.Pool {
 	return nil
 }
 
-func (v *Volumes) adjustLoad(tx *db.Tx, workerID uuid.UUID, delta int64) {
-	if workerID == uuid.Nil || delta == 0 {
-		return
-	}
-	apply := func(context.Context) {
-		v.loadMu.Lock()
-		defer v.loadMu.Unlock()
-		v.loadGen++
-		if v.loadAt.IsZero() {
-			return
-		}
-		l := v.loadMap[workerID]
-		l.Count = max(int64(0), l.Count+delta)
-		v.loadMap[workerID] = l
-	}
-	if tx != nil {
-		tx.OnCommit(apply)
-		return
-	}
-	apply(context.Background())
-}
-
-func (v *Volumes) invalidateLoads(tx *db.Tx) {
-	clearCache := func(context.Context) {
-		v.loadMu.Lock()
-		v.loadGen++
-		v.loadAt = time.Time{}
-		v.loadMu.Unlock()
-	}
-	if tx != nil {
-		tx.OnCommit(clearCache)
-		return
-	}
-	clearCache(context.Background())
-}
-
 func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
-	v.loadMu.Lock()
-	if !v.loadAt.IsZero() && time.Since(v.loadAt) < volumeLoadCacheTTL {
-		out := maps.Clone(v.loadMap)
-		v.loadMu.Unlock()
-		return out, nil
-	}
-	startGen := v.loadGen
-	v.loadMu.Unlock()
-
 	fetch := func(src db.DBTX) (map[uuid.UUID]workers.Load, error) {
 		rows, err := store.New(src).WorkerLoads(ctx)
 		if err != nil {
@@ -314,27 +268,19 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 		}
 		return out, nil
 	}
-
-	pool := v.readPool()
-	// An active transaction on the primary pool must query its own connection
-	// directly and not wait on singleflight or the pool, which would deadlock
-	// when concurrent transactions saturate pool_max_conns waiting on row locks.
-	if tx, ok := q.(*db.Tx); ok && tx.Active() && (pool == nil || v.d == nil || pool == v.d.Pool) {
-		out, err := fetch(tx)
-		if err != nil {
-			return nil, err
-		}
-		v.loadMu.Lock()
-		if v.loadGen == startGen {
-			v.loadMap = out
-			v.loadAt = time.Now()
-		}
-		v.loadMu.Unlock()
-		return maps.Clone(out), nil
+	if tx, ok := q.(*db.Tx); ok && tx.Active() {
+		return fetch(tx)
 	}
+	v.loadMu.Lock()
+	if !v.loadAt.IsZero() && time.Since(v.loadAt) < volumeLoadCacheTTL {
+		out := maps.Clone(v.loadMap)
+		v.loadMu.Unlock()
+		return out, nil
+	}
+	v.loadMu.Unlock()
 
 	src := q
-	if pool != nil {
+	if pool := v.readPool(); pool != nil {
 		src = pool
 	}
 	res, err, _ := v.loadGroup.Do("loads", func() (any, error) {
@@ -344,7 +290,6 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 			v.loadMu.Unlock()
 			return out, nil
 		}
-		startGen := v.loadGen
 		v.loadMu.Unlock()
 
 		out, err := fetch(src)
@@ -352,12 +297,8 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 			return nil, err
 		}
 		v.loadMu.Lock()
-		if v.loadGen == startGen {
-			v.loadMap = out
-			v.loadAt = time.Now()
-		} else {
-			v.loadAt = time.Time{}
-		}
+		v.loadMap = out
+		v.loadAt = time.Now()
 		v.loadMu.Unlock()
 		return maps.Clone(out), nil
 	})
@@ -563,7 +504,6 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 		})
 	}
 	if err == nil && place != nil {
-		v.adjustLoad(tx, *place, 1)
 		v.requested(tx)
 	}
 	return volume, err
@@ -834,7 +774,6 @@ func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on u
 	if _, err := store.New(tx).BindVolume(ctx, store.BindVolumeParams{ID: volume.ID, WorkerID: &on}); err != nil {
 		return err
 	}
-	v.adjustLoad(tx, on, 1)
 	return v.Request(ctx, tx, volume.ID)
 }
 
@@ -962,7 +901,6 @@ func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
 			return err
 		}
 	}
-	v.invalidateLoads(tx)
 	return v.Request(ctx, tx, id)
 }
 
@@ -1194,9 +1132,6 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		if err := v.drop(ctx, tx, volume.ID, *volume.TransferID); err != nil {
 			return err
 		}
-	}
-	if volume.DeletedAt == nil {
-		v.adjustLoad(tx, on, -1)
 	}
 	return v.d.Audit.Record(ctx, tx, actor, "volume.forget", id, audit.Detail{"name": volume.Name, "worker": on})
 }

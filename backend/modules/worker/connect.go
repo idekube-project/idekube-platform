@@ -845,10 +845,9 @@ func (s *session) digested(ctx context.Context, brief *workerv1.Digest) (*worker
 	return &workerv1.Digested{Unchanged: true, Orphans: s.orphans}, nil
 }
 
-// recheck has every session look at its worker now; see topic.
-func (w *Workers) recheck(context.Context) error {
-	w.invalidateState()
-	w.invalidatePKI(uuid.Nil)
+// nudgeSessions wakes every session on this replica to re-evaluate its
+// worker configuration without flushing cached state or PKI material.
+func (w *Workers) nudgeSessions() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for s := range w.sessions {
@@ -857,6 +856,13 @@ func (w *Workers) recheck(context.Context) error {
 		default:
 		}
 	}
+}
+
+// recheck has every session look at its worker now; see topic.
+func (w *Workers) recheck(context.Context) error {
+	w.invalidateState()
+	w.invalidatePKI(uuid.Nil)
+	w.nudgeSessions()
 	return nil
 }
 

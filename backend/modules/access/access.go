@@ -346,16 +346,12 @@ func (a *Access) ticketKey(jti string) string {
 	return a.d.Bus.Key(ticketKeyPrefix, jti)
 }
 
-func (a *Access) registerTicket(ctx context.Context, jti string) {
+func (a *Access) registerTicket(ctx context.Context, jti string) error {
 	if jti == "" || a.d == nil || a.d.Bus == nil || a.d.Bus.Client == nil {
-		return
+		return nil
 	}
 	c := a.d.Bus.Client
-	if err := c.Do(ctx, c.B().Set().Key(a.ticketKey(jti)).Value("1").ExSeconds(int64(ticketTTL.Seconds())).Build()).Error(); err != nil {
-		if a.log != nil {
-			a.log.WarnContext(ctx, "recording single-use workspace ticket failed; falling back to short-TTL verification", "error", err)
-		}
-	}
+	return c.Do(ctx, c.B().Set().Key(a.ticketKey(jti)).Value("1").ExSeconds(int64(ticketTTL.Seconds())).Build()).Error()
 }
 
 func (a *Access) consumeTicket(ctx context.Context, jti string) bool {
@@ -448,22 +444,11 @@ func (a *Access) holder(workspaceID, token string) (held, bool) {
 	return held{account: id, expires: claims.Expires, meta: meta}, true
 }
 
-func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID, needVersion bool) (*authz.Principal, int64, error) {
+func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID) (*authz.Principal, int64, error) {
 	if a.principals != nil {
 		return a.principals.GetVersion(ctx, q, account)
 	}
-	principal, err := user.PrincipalOf(ctx, q, account)
-	if err != nil || !needVersion {
-		return principal, 0, err
-	}
-	var version int64
-	if err := q.QueryRow(ctx, "SELECT credentials_version FROM users WHERE id = $1", account).Scan(&version); err != nil {
-		if db.IsNotFound(err) {
-			return nil, 0, apierr.Unauthorized("unauthorized", "account not found")
-		}
-		return nil, 0, err
-	}
-	return principal, version, nil
+	return user.PrincipalWithVersion(ctx, q, account)
 }
 
 func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID string) (bool, error) {
@@ -475,10 +460,11 @@ func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID
 
 // admits tells whether an account is active, its bound credentials version and
 // sign-in session are still valid, and it is still allowed to open the
-// workspace. It reads autocommit on the read pool with no transaction.
+// workspace. It reads autocommit on the primary pool with no transaction so
+// replication lag cannot poison PrincipalCache or admit revoked access.
 func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bool, error) {
-	pool := a.readPool()
-	principal, version, err := a.principalAndVersion(ctx, pool, h.account, h.meta.hasVersion)
+	pool := a.d.Pool
+	principal, version, err := a.principalAndVersion(ctx, pool, h.account)
 	if _, gone := errors.AsType[*apierr.Error](err); gone {
 		return false, nil
 	}
@@ -687,7 +673,7 @@ func (a *Access) routes(r *api.API) {
 			if base == nil {
 				return nil, apierr.BadRequest("workspace_domain_unset", "no workspace domain is configured")
 			}
-			_, version, err := a.principalAndVersion(ctx, r.Tx, r.Actor.ID, true)
+			_, version, err := user.PrincipalWithVersion(ctx, r.Tx, r.Actor.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -728,12 +714,14 @@ func (a *Access) openURL(ctx context.Context, q db.DBTX, actor *authz.Principal,
 			query = append(query, url.QueryEscape(key)+"="+url.QueryEscape(value))
 		}
 	}
-	_, version, err := a.principalAndVersion(ctx, q, actor.ID, true)
+	_, version, err := user.PrincipalWithVersion(ctx, q, actor.ID)
 	if err != nil {
 		return "", err
 	}
 	jti := security.Token(16)
-	a.registerTicket(ctx, jti)
+	if err := a.registerTicket(ctx, jti); err != nil {
+		return "", err
+	}
 	ticket := a.d.Signer.EncodeClaims(Audience(w.ID), security.Claims{
 		Subject: actor.ID.String(),
 		Session: encodeAccessMeta(version, actor.Session, jti),

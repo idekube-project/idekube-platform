@@ -298,6 +298,10 @@ func canManageQuota(actor *authz.Principal) bool {
 // its own permanent quota, its effective plan's (temporary plan override,
 // assigned baseline plan, or kind default), or the platform's for its kind.
 func (t *Teams) baselineQuota(ctx context.Context, q db.DBTX, team store.Team) (Quota, string, error) {
+	return t.baselineQuotaWith(ctx, q, team, t.cachedPlans)
+}
+
+func (t *Teams) baselineQuotaWith(ctx context.Context, q db.DBTX, team store.Team, loadPlans func(context.Context, db.DBTX) (plans, error)) (Quota, string, error) {
 	raw := team.Quota
 	source := "custom"
 	if !set(raw) {
@@ -306,7 +310,7 @@ func (t *Teams) baselineQuota(ctx context.Context, q db.DBTX, team store.Team) (
 		if err != nil {
 			return Quota{}, "", err
 		}
-		book, err := t.cachedPlans(ctx, q)
+		book, err := loadPlans(ctx, q)
 		if err != nil {
 			return Quota{}, "", err
 		}
@@ -328,6 +332,10 @@ func (t *Teams) baselineQuota(ctx context.Context, q db.DBTX, team store.Team) (
 // quotaWithSource resolves a team's effective quota (active temporary override
 // first, then baseline) along with where it comes from.
 func (t *Teams) quotaWithSource(ctx context.Context, q db.DBTX, team store.Team) (Quota, string, error) {
+	return t.quotaWithSourceUsing(ctx, q, team, t.cachedPlans)
+}
+
+func (t *Teams) quotaWithSourceUsing(ctx context.Context, q db.DBTX, team store.Team, loadPlans func(context.Context, db.DBTX) (plans, error)) (Quota, string, error) {
 	ov, err := t.activeQuotaOverride(ctx, q, team.ID)
 	if err != nil {
 		return Quota{}, "", err
@@ -337,14 +345,7 @@ func (t *Teams) quotaWithSource(ctx context.Context, q db.DBTX, team store.Team)
 		err := json.Unmarshal(ov.Quota, &quota)
 		return quota, "override", err
 	}
-	return t.baselineQuota(ctx, q, team)
-}
-
-// quota is a team's effective quota: active temporary override, its own, its
-// plan's, or the platform's for its kind.
-func (t *Teams) quota(ctx context.Context, q db.DBTX, team store.Team) (Quota, error) {
-	quota, _, err := t.quotaWithSource(ctx, q, team)
-	return quota, err
+	return t.baselineQuotaWith(ctx, q, team, loadPlans)
 }
 
 // set tells whether a JSON column holds a value.
@@ -439,7 +440,23 @@ type Delta struct {
 // order given, or if starting compute would spend credit the team does not
 // have. Call it after Lock.
 func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *uuid.UUID, compute bool, delta ...Delta) error {
-	quota, err := t.quota(ctx, tx, team)
+	var (
+		planBook   plans
+		loadedBook bool
+	)
+	strictPlans := func(ctx context.Context, q db.DBTX) (plans, error) {
+		if loadedBook {
+			return planBook, nil
+		}
+		var err error
+		planBook, err = t.plans(ctx, q)
+		if err != nil {
+			return plans{}, err
+		}
+		loadedBook = true
+		return planBook, nil
+	}
+	quota, _, err := t.quotaWithSourceUsing(ctx, tx, team, strictPlans)
 	if err != nil {
 		return err
 	}
@@ -467,7 +484,11 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 	if _, err := t.expireTeam(ctx, tx, team.ID, t.now()); err != nil {
 		return err
 	}
-	credit, err := t.credit(ctx, tx, team)
+	book, err := strictPlans(ctx, tx)
+	if err != nil {
+		return err
+	}
+	credit, err := t.creditWith(ctx, tx, book, team)
 	if err != nil {
 		return err
 	}

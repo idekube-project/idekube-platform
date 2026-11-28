@@ -717,12 +717,17 @@ func lastOwner(ctx context.Context, tx *db.Tx, team uuid.UUID) error {
 }
 
 // deleteAs deletes a team its owner, or one who manages every team, asks to.
+// What is checked before the lock is checked again under it: the actor's role
+// may have changed while it waited.
 func (t *Teams) deleteAs(ctx context.Context, tx *db.Tx, actor *authz.Principal, id uuid.UUID) error {
 	if _, _, err := visible(ctx, tx, actor, id, Owner); err != nil {
 		return err
 	}
 	team, err := t.Lock(ctx, tx, id)
 	if err != nil {
+		return err
+	}
+	if _, _, err := visible(ctx, tx, actor, id, Owner); err != nil {
 		return err
 	}
 	return t.delete(ctx, tx, actor, team)

@@ -107,14 +107,12 @@ type Workspaces struct {
 	mu            sync.Mutex
 	// The revisions of each worker's running workspaces as last read.
 	read map[uuid.UUID]revisionsRead
-	// Short-TTL relaxed-consistency cache of per-worker placement loads,
-	// updated with O(1) commit deltas on local mutations and refreshed from
-	// the read pool every placementCacheTTL.
+	// Short-TTL cache of per-worker loads for read-only callers; active
+	// transactions bypass it and query their tx directly.
 	loadMu    sync.Mutex
 	loadGroup singleflight.Group
 	loadMap   map[uuid.UUID]workers.Load
 	loadAt    time.Time
-	loadGen   uint64
 }
 
 const placementCacheTTL = 5 * time.Second
@@ -286,77 +284,39 @@ func fetchWorkerLoads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Loa
 	return out, err
 }
 
-// adjustLoad applies an O(1) delta to the cached placement snapshot once tx
-// commits so bursty creates/starts/stops on the same replica see exact loads
-// without re-running full-table LATERAL scans on every request.
-func (s *Workspaces) adjustLoad(tx *db.Tx, workerID uuid.UUID, dCount, dRunning, dCPU, dMem int64, dDevices map[string]int64) {
-	if dCount == 0 && dRunning == 0 && dCPU == 0 && dMem == 0 && len(dDevices) == 0 {
-		return
+func fetchWorkerLoadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
+	q2 := store.New(q)
+	row, err := q2.WorkerLoad(ctx, id)
+	if err != nil {
+		return workers.Load{}, err
 	}
-	devs := maps.Clone(dDevices)
-	apply := func(context.Context) {
-		s.loadMu.Lock()
-		defer s.loadMu.Unlock()
-		s.loadGen++
-		if s.loadAt.IsZero() {
-			return
-		}
-		l := s.loadMap[workerID]
-		if l.Devices == nil {
-			l.Devices = map[string]int64{}
-		}
-		l.Count = max(int64(0), l.Count+dCount)
-		l.Running = max(int64(0), l.Running+dRunning)
-		l.CPUm = max(int64(0), l.CPUm+dCPU)
-		l.MemoryMB = max(int64(0), l.MemoryMB+dMem)
-		for class, delta := range devs {
-			if next := l.Devices[class] + delta; next > 0 {
-				l.Devices[class] = next
-			} else {
-				delete(l.Devices, class)
-			}
-		}
-		s.loadMap[workerID] = l
+	load := workers.Load{
+		Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
 	}
-	if tx != nil {
-		tx.OnCommit(apply)
-		return
+	devices, err := q2.WorkerDevicesOn(ctx, id)
+	for _, row := range devices {
+		load.Devices[row.Accelerator] = row.Devices
 	}
-	apply(context.Background())
+	return load, err
 }
 
-// loads is what the workspaces of each worker hold, for placement. Cached for
-// placementCacheTTL on the read pool with O(1) local commit deltas.
+// loads is what the workspaces of each worker hold. Active transactions bypass
+// the cache so placement and admission see uncommitted in-tx rows and never
+// leak or double-count them; non-tx read callers share a short-TTL read-pool cache.
 func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
+	if tx, ok := q.(*db.Tx); ok && tx.Active() {
+		return fetchWorkerLoads(ctx, tx)
+	}
 	s.loadMu.Lock()
 	if !s.loadAt.IsZero() && time.Since(s.loadAt) < placementCacheTTL {
 		out := cloneLoadMap(s.loadMap)
 		s.loadMu.Unlock()
 		return out, nil
 	}
-	startGen := s.loadGen
 	s.loadMu.Unlock()
 
-	pool := s.readPool()
-	// An active transaction on the primary pool must query its own connection
-	// directly and not wait on singleflight or the pool, which would deadlock
-	// when concurrent transactions saturate pool_max_conns waiting on row locks.
-	if tx, ok := q.(*db.Tx); ok && tx.Active() && (pool == nil || s.d == nil || pool == s.d.Pool) {
-		fetched, err := fetchWorkerLoads(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		s.loadMu.Lock()
-		if s.loadGen == startGen {
-			s.loadMap = fetched
-			s.loadAt = time.Now()
-		}
-		s.loadMu.Unlock()
-		return cloneLoadMap(fetched), nil
-	}
-
 	src := q
-	if pool != nil {
+	if pool := s.readPool(); pool != nil {
 		src = pool
 	}
 	v, err, _ := s.loadGroup.Do("loads", func() (any, error) {
@@ -366,7 +326,6 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 			s.loadMu.Unlock()
 			return out, nil
 		}
-		startGen := s.loadGen
 		s.loadMu.Unlock()
 
 		fetched, err := fetchWorkerLoads(ctx, src)
@@ -374,12 +333,8 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 			return nil, err
 		}
 		s.loadMu.Lock()
-		if s.loadGen == startGen {
-			s.loadMap = fetched
-			s.loadAt = time.Now()
-		} else {
-			s.loadAt = time.Time{}
-		}
+		s.loadMap = fetched
+		s.loadAt = time.Now()
 		s.loadMu.Unlock()
 		return cloneLoadMap(fetched), nil
 	})
@@ -389,13 +344,11 @@ func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]worker
 	return cloneLoadMap(v.(map[uuid.UUID]workers.Load)), nil
 }
 
-// loadOne is what the workspaces of a single worker hold.
+// loadOne is what the workspaces of a single worker hold. It queries q directly
+// using the single-worker queries so active transactions see uncommitted rows
+// without touching the shared cache and GET /v1/workers/{id} reflects live counts.
 func (s *Workspaces) loadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
-	all, err := s.loads(ctx, q)
-	if err != nil {
-		return workers.Load{}, err
-	}
-	return cloneLoad(all[id]), nil
+	return fetchWorkerLoadOne(ctx, q, id)
 }
 
 func (s *Workspaces) forgetWorker(id uuid.UUID) {

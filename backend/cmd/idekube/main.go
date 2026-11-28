@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -199,10 +198,6 @@ func reseal(ctx context.Context, cfg config.Config) error {
 }
 
 func openapi(cfg config.Config) error {
-	// openapi performs no I/O and signs nothing; allow running a release binary without a secret key.
-	if cfg.ValidateSecretKey() != nil {
-		cfg.SecretKey = strings.Repeat("0", config.MinSecretKeyLen)
-	}
 	a, err := app.Assemble(cfg, nil, nil, build)
 	if err != nil {
 		return err

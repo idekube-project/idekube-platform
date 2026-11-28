@@ -98,17 +98,30 @@ func TestReleaseBuildsRequireStrongSecretKey(t *testing.T) {
 		"spaces":  strings.Repeat(" ", 40),
 	} {
 		cfg := config.Config{SecretKey: key}
-		if _, err := Assemble(cfg, nil, nil, func(*module.Deps) []*module.Module { return nil }); err == nil {
-			t.Errorf("%s: Assemble accepted insecure secret key in release build", name)
+		// Assemble performs no I/O (used by openapi) and must succeed without a secret key.
+		a, err := Assemble(cfg, nil, nil, func(*module.Deps) []*module.Module { return nil })
+		if err != nil {
+			t.Errorf("%s: Assemble rejected key in release build: %v", name, err)
+			continue
 		}
 		if _, _, err := Connect(t.Context(), cfg); err == nil {
 			t.Errorf("%s: Connect accepted insecure secret key in release build", name)
 		}
+		if err := a.Serve(t.Context()); err == nil {
+			t.Errorf("%s: Serve accepted insecure secret key in release build", name)
+		}
+		if _, err := a.Reseal(t.Context()); err == nil {
+			t.Errorf("%s: Reseal accepted insecure secret key in release build", name)
+		}
 	}
 
 	strong := config.Config{SecretKey: strings.Repeat("a", config.MinSecretKeyLen)}
-	if _, err := Assemble(strong, nil, nil, func(*module.Deps) []*module.Module { return nil }); err != nil {
+	a, err := Assemble(strong, nil, nil, func(*module.Deps) []*module.Module { return nil })
+	if err != nil {
 		t.Fatalf("Assemble rejected strong 32-byte key in release build: %v", err)
+	}
+	if _, err := a.Reseal(t.Context()); err != nil {
+		t.Fatalf("Reseal rejected strong 32-byte key in release build: %v", err)
 	}
 }
 

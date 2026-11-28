@@ -1,16 +1,24 @@
 package settings
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/idekube-project/idekube-platform/backend/core/db"
 )
 
 func TestMergeIsShallow(t *testing.T) {
@@ -298,4 +306,173 @@ func TestOverlayCacheHitsAndInvalidatesOnReload(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestReloadDiffSkipsNoopAndDetectsSecretChange(t *testing.T) {
+	type plainSection struct {
+		Name string `json:"name"`
+	}
+	type secretSection struct {
+		APIKey Secret `json:"api_key"`
+	}
+	secPlain := New("plain", "Plain", func() plainSection { return plainSection{Name: "default"} })
+	secSecret := New("secret_sec", "Secret", func() secretSection { return secretSection{APIKey: "initial"} })
+
+	st := NewStore(nil, "")
+	if err := st.Register(secPlain); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(secSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	// No-op apply: values match defaults, so nothing changed and generation stays 0.
+	if changed := st.apply(nil, nil); len(changed) != 0 {
+		t.Fatalf("no-op apply changed = %v, want empty", changed)
+	}
+	if gen := st.generation.Load(); gen != 0 {
+		t.Fatalf("no-op apply bumped generation to %d", gen)
+	}
+
+	// Prime overlay cache and verify no-op apply preserves it.
+	if _, err := secPlain.Overlay(st, Doc{"name": "ov"}); err != nil {
+		t.Fatal(err)
+	}
+	if changed := st.apply(nil, nil); len(changed) != 0 {
+		t.Fatalf("second no-op apply changed = %v, want empty", changed)
+	}
+	st.overlays.mu.Lock()
+	overlayCount := len(st.overlays.entries)
+	st.overlays.mu.Unlock()
+	if overlayCount != 1 {
+		t.Fatalf("no-op apply cleared overlays (count=%d)", overlayCount)
+	}
+
+	// Changing only a Secret field MUST be detected (json.Marshal would mask both to Mask).
+	changed := st.apply(nil, map[string]Doc{
+		"secret_sec": {"api_key": "rotated-1"},
+	})
+	if !reflect.DeepEqual(changed, []string{"secret_sec"}) {
+		t.Fatalf("secret change apply = %v, want [secret_sec]", changed)
+	}
+	if gen := st.generation.Load(); gen != 1 {
+		t.Fatalf("secret change generation = %d, want 1", gen)
+	}
+	st.overlays.mu.Lock()
+	overlayCount = len(st.overlays.entries)
+	st.overlays.mu.Unlock()
+	if overlayCount != 0 {
+		t.Fatalf("expected overlays cleared after change, got %d", overlayCount)
+	}
+
+	// Re-applying identical Secret value is a no-op.
+	if changed := st.apply(nil, map[string]Doc{
+		"secret_sec": {"api_key": "rotated-1"},
+	}); len(changed) != 0 {
+		t.Fatalf("unchanged secret apply = %v, want empty", changed)
+	}
+	if gen := st.generation.Load(); gen != 1 {
+		t.Fatalf("unchanged secret bumped generation to %d", gen)
+	}
+
+	// Rotating Secret from non-empty to another non-empty value MUST be detected.
+	changed = st.apply(nil, map[string]Doc{
+		"secret_sec": {"api_key": "rotated-2"},
+	})
+	if !reflect.DeepEqual(changed, []string{"secret_sec"}) {
+		t.Fatalf("secret rotation apply = %v, want [secret_sec]", changed)
+	}
+	if gen := st.generation.Load(); gen != 2 {
+		t.Fatalf("secret rotation generation = %d, want 2", gen)
+	}
+
+	// End-to-end Store.Reload with OnReload against PostgreSQL (if available).
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	schemaName := "settings_test_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
+	admin, err := db.Open(t.Context(), baseURL)
+	if err != nil {
+		return
+	}
+	if err := admin.Ping(t.Context()); err != nil {
+		admin.Close()
+		return
+	}
+	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+schemaName); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
+		admin.Close()
+	})
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	q.Set("search_path", schemaName)
+	parsed.RawQuery = q.Encode()
+	pool, err := db.Open(t.Context(), parsed.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(t.Context(), `
+		CREATE TABLE settings (
+			name varchar(64) PRIMARY KEY,
+			value jsonb DEFAULT '{}' NOT NULL,
+			updated_at timestamptz DEFAULT now() NOT NULL
+		)`); err != nil {
+		t.Fatal(err)
+	}
+
+	dbStore := NewStore(pool, "")
+	if err := dbStore.Register(secPlain); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbStore.Register(secSecret); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	dbStore.OnReload(func(_ context.Context, names []string) {
+		calls = append(calls, append([]string(nil), names...))
+	})
+
+	// Initial no-op reload (empty DB matches defaults): OnReload must NOT fire.
+	if err := dbStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("no-op Reload fired OnReload: %v", calls)
+	}
+
+	// Mutate secret_sec in DB, reload -> OnReload fires with ["secret_sec"].
+	if _, err := pool.Exec(t.Context(), `INSERT INTO settings (name, value) VALUES ('secret_sec', '{"api_key":"db-secret-1"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"secret_sec"}}) {
+		t.Fatalf("OnReload after secret insert = %v, want [[secret_sec]]", calls)
+	}
+
+	// Second reload with no change -> OnReload must NOT fire again.
+	if err := dbStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("repeat unchanged Reload fired OnReload: %v", calls)
+	}
+
+	// Rotate secret in DB -> OnReload fires again.
+	if _, err := pool.Exec(t.Context(), `UPDATE settings SET value = '{"api_key":"db-secret-2"}' WHERE name = 'secret_sec'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbStore.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"secret_sec"}, {"secret_sec"}}) {
+		t.Fatalf("OnReload after secret rotation = %v", calls)
+	}
 }

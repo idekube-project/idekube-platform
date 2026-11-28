@@ -115,6 +115,8 @@ func (t *Teams) invite(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		}
 		detail["address"] = email
 		detail["token_sealed"] = base64.StdEncoding.EncodeToString(t.d.Signer.Seal([]byte(token)))
+		// -- contract: drop once no release prior to token_sealed runs; older replicas read only "token".
+		detail["token"] = token
 		detail["locale"] = inviter.Locale
 	default:
 		return InvitationOut{}, apierr.Invalid("invite either an account or an address")

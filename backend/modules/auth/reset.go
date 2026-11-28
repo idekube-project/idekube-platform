@@ -113,7 +113,14 @@ func (a *Auth) forgot(ctx context.Context, tx *db.Tx, in Forgotten) error {
 		sealed := base64.RawURLEncoding.EncodeToString(a.d.Signer.Seal([]byte(token)))
 		if err := a.d.Events.Publish(ctx, tx, events.Event{
 			ID: "auth.password_reset:" + uuid.NewString(), Type: resetKind, Target: u.ID.String(),
-			Detail: map[string]any{"address": *u.Email, "token_sealed": sealed, "locale": u.Locale, "username": u.Username},
+			Detail: map[string]any{
+				"address":      *u.Email,
+				"token_sealed": sealed,
+				// -- contract: drop once no release prior to token_sealed runs; older replicas read only "token".
+				"token":    token,
+				"locale":   u.Locale,
+				"username": u.Username,
+			},
 		}); err != nil {
 			return err
 		}

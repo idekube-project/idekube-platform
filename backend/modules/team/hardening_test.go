@@ -29,6 +29,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/modules/job"
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
 	userstore "github.com/idekube-project/idekube-platform/backend/modules/user/store"
 )
@@ -68,6 +69,19 @@ func TestInvitationNoticeSealsAndOpensToken(t *testing.T) {
 	})
 	if err != nil || gotPrev.Link != "/invitations#"+rawToken {
 		t.Fatalf("invited previous key = (%+v, %v)", gotPrev, err)
+	}
+
+	// Dual-write event prefers token_sealed over plaintext token.
+	gotBoth, err := teams.invited(t.Context(), nil, events.Event{
+		Detail: map[string]any{
+			"name": "lab", "role": "member", "inviter": "alice",
+			"address": "dave@example.org", "locale": "en",
+			"token_sealed": sealedCurrent,
+			"token":        "legacy-ignored",
+		},
+	})
+	if err != nil || gotBoth.Link != "/invitations#"+rawToken {
+		t.Fatalf("invited dual-write = (%+v, %v), want token_sealed preferred", gotBoth, err)
 	}
 
 	// Rolling-upgrade legacy plaintext fallback still works.
@@ -190,7 +204,8 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Invite by email: jobs.payload MUST contain token_sealed, NOT plaintext token.
+	// 1. Invite by email: jobs.payload dual-writes BOTH token_sealed and token for rolling upgrades,
+	// token_sealed is preferred on read, and GET /v1/jobs redacts both fields.
 	var inv InvitationOut
 	if err := db.In(ctx, pool, func(tx *db.Tx) error {
 		var err error
@@ -207,12 +222,13 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 	if err := json.Unmarshal(jobPayload, &parsedEvent); err != nil {
 		t.Fatalf("unmarshal job payload: %v", err)
 	}
-	if _, hasPlain := parsedEvent.Detail["token"]; hasPlain {
-		t.Fatalf("jobs.payload leaked plaintext 'token' key: %s", string(jobPayload))
-	}
 	sealedB64, ok := parsedEvent.Detail["token_sealed"].(string)
 	if !ok || sealedB64 == "" {
 		t.Fatalf("expected non-empty token_sealed in jobs.payload: %s", string(jobPayload))
+	}
+	legacyToken, ok := parsedEvent.Detail["token"].(string)
+	if !ok || legacyToken == "" {
+		t.Fatalf("expected rolling-upgrade dual-write 'token' in jobs.payload: %s", string(jobPayload))
 	}
 	builtNotice, err := teams.invited(ctx, pool, parsedEvent)
 	if err != nil {
@@ -222,8 +238,52 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 	if !ok || plainToken == "" {
 		t.Fatalf("unexpected notice link: %q", builtNotice.Link)
 	}
-	if bytes.Contains(jobPayload, []byte(plainToken)) {
-		t.Fatalf("plaintext token appeared in jobs.payload: %s", string(jobPayload))
+	if legacyToken != plainToken {
+		t.Fatalf("dual-write token mismatch: token=%q vs unsealed=%q", legacyToken, plainToken)
+	}
+	// Verify token_sealed is preferred when both fields are present.
+	preferredEvent := parsedEvent
+	preferredEvent.Detail = map[string]any{
+		"address":      parsedEvent.Detail["address"],
+		"locale":       parsedEvent.Detail["locale"],
+		"name":         parsedEvent.Detail["name"],
+		"role":         parsedEvent.Detail["role"],
+		"inviter":      parsedEvent.Detail["inviter"],
+		"token_sealed": sealedB64,
+		"token":        "legacy-ignored",
+	}
+	preferredNotice, err := teams.invited(ctx, pool, preferredEvent)
+	if err != nil || preferredNotice.Link != "/invitations#"+plainToken {
+		t.Fatalf("expected token_sealed preferred on read, got (%+v, %v)", preferredNotice, err)
+	}
+	// Verify GET /v1/jobs redacts BOTH token and token_sealed.
+	jobAPI := api.New(pool, st, apierr.NewErrors(), "test")
+	adminPrincipal := authz.NewPrincipal(aliceID, "alice", []string{"job_reader"}, map[string][]string{"job_reader": {job.Read}})
+	jobAPI.Authenticate(func(context.Context, db.DBTX, string) (*authz.Principal, error) {
+		return adminPrincipal, nil
+	})
+	job.New(&module.Deps{Pool: pool, Jobs: runner}).Module().Routes(jobAPI)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/jobs?kind=notice.on.team.invited", nil)
+	req.Header.Set("Authorization", "Bearer test")
+	rec := httptest.NewRecorder()
+	jobAPI.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/jobs = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), plainToken) || strings.Contains(rec.Body.String(), sealedB64) {
+		t.Fatalf("GET /v1/jobs leaked invitation token material: %s", rec.Body.String())
+	}
+	var jobPage struct {
+		Items []struct {
+			Payload map[string]any `json:"payload"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &jobPage); err != nil || len(jobPage.Items) == 0 {
+		t.Fatalf("unmarshal GET /v1/jobs (%v): %s", err, rec.Body.String())
+	}
+	redactedDetail := jobPage.Items[0].Payload["detail"].(map[string]any)
+	if redactedDetail["token"] != "[REDACTED]" || redactedDetail["token_sealed"] != "[REDACTED]" {
+		t.Fatalf("GET /v1/jobs did not redact both keys: %+v", redactedDetail)
 	}
 	var storedHash []byte
 	if err := pool.QueryRow(ctx, `SELECT token_hash FROM team_invitations WHERE id = $1`, inv.ID).Scan(&storedHash); err != nil {
@@ -779,5 +839,193 @@ func TestPruneRetentionJobsAndListPlansCTE(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM team_plan_overrides`).Scan(&remPO); err != nil || remPO != 2 {
 		t.Fatalf("remaining plan overrides = %d (err=%v), want 2 (1 active + 1 recent revoked)", remPO, err)
+	}
+}
+
+func TestAdmitReadsPlansOnTxAndDeleteAsRechecksOwnerUnderLock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool := setupTeamTestDB(t)
+	ctx := t.Context()
+
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS audit_logs (
+			id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+			at timestamptz DEFAULT now() NOT NULL,
+			actor_id uuid,
+			actor_name varchar(128) DEFAULT '' NOT NULL,
+			impersonator_id uuid,
+			impersonator_name varchar(128) DEFAULT '' NOT NULL,
+			action varchar(64) NOT NULL,
+			target varchar(128) DEFAULT '' NOT NULL,
+			ip varchar(64) DEFAULT '' NOT NULL,
+			detail jsonb DEFAULT '{}' NOT NULL
+		);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	st := settings.NewStore(pool, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(BillingSection); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		_, err := st.Update(ctx, tx, "billing", settings.Doc{"enforce": true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	own := &ownership.Registry{}
+	own.Add(
+		func(context.Context, *db.Tx, uuid.UUID, *uuid.UUID) (map[string]int64, error) {
+			return map[string]int64{}, nil
+		},
+		nil,
+		func(context.Context, *db.Tx, uuid.UUID) error { return nil },
+		nil,
+	)
+	ev := events.New(nil)
+	if err := ev.Declare("team", []string{"team.delete"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	teams := &Teams{d: &module.Deps{
+		Pool:      pool,
+		Settings:  st,
+		Ownership: own,
+		Events:    ev,
+		Audit:     audit.New(ev),
+	}}
+
+	q := store.New(pool)
+	var aliceID, bobID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username) VALUES ('alice') RETURNING id`).Scan(&aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username) VALUES ('bob') RETURNING id`).Scan(&bobID); err != nil {
+		t.Fatal(err)
+	}
+	alice := &authz.Principal{ID: aliceID, Username: "alice"}
+
+	// 1. Seed a generous plan (10 workspaces, no spending limit) and warm planCache.
+	generousQuota, _ := json.Marshal(Quota{Workspaces: 10, CPUm: 8000, MemoryMB: 16384})
+	generousPolicy, _ := json.Marshal(Policy{Allowances: []Allowance{}, Limits: []Limit{}})
+	plan, err := q.CreatePlan(ctx, store.CreatePlanParams{
+		Name: "starter", Quota: generousQuota, CreditPolicy: generousPolicy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm, err := q.CreateTeam(ctx, store.CreateTeamParams{Name: "research"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SetTeamPlan(ctx, store.SetTeamPlanParams{ID: tm.ID, PlanID: &plan.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AddMember(ctx, store.AddMemberParams{TeamID: tm.ID, UserID: aliceID, Role: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AddMember(ctx, store.AddMemberParams{TeamID: tm.ID, UserID: bobID, Role: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.AddCredit(ctx, store.AddCreditParams{
+		TeamID: tm.ID, At: time.Now(), Kind: "grant", Amount: 50000, ActorName: "system",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.AddCredit(ctx, store.AddCreditParams{
+		TeamID: tm.ID, At: time.Now(), Kind: "usage", Amount: -5000, ActorName: "system",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm planCache with the generous plan.
+	if _, err := teams.cachedPlans(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tighten plan directly in DB WITHOUT invalidating planCache (simulating a dropped Valkey bus notice).
+	tightQuota, _ := json.Marshal(Quota{Workspaces: 1, CPUm: 8000, MemoryMB: 16384})
+	tightPolicy, _ := json.Marshal(Policy{Allowances: []Allowance{}, Limits: []Limit{{Period: "day", Credits: 2}}})
+	if _, err := pool.Exec(ctx, `UPDATE team_plans SET quota = $2, credit_policy = $3 WHERE id = $1`,
+		plan.ID, tightQuota, tightPolicy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Admit must bypass stale planCache and enforce the fresh DB quota on tx.
+	err = db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, tm.ID)
+		if err != nil {
+			return err
+		}
+		return teams.Admit(ctx, tx, locked, nil, false, Delta{Dimension: "workspaces", N: 2})
+	})
+	var aerr *apierr.Error
+	if !errors.As(err, &aerr) || aerr.Code != "quota_exceeded.workspaces" {
+		t.Fatalf("Admit with tightened DB quota = %v, want quota_exceeded.workspaces", err)
+	}
+
+	// Admit must also enforce the fresh DB credit spending limit on tx.
+	err = db.In(ctx, pool, func(tx *db.Tx) error {
+		locked, err := teams.Lock(ctx, tx, tm.ID)
+		if err != nil {
+			return err
+		}
+		return teams.Admit(ctx, tx, locked, nil, true, Delta{Dimension: "workspaces", N: 1})
+	})
+	if !errors.As(err, &aerr) || aerr.Code != "insufficient_credit" {
+		t.Fatalf("Admit with tightened DB credit limit = %v, want insufficient_credit", err)
+	}
+
+	// 2. deleteAs re-checks Owner permission after acquiring t.Lock:
+	// tx1 locks the team and demotes alice to member (uncommitted);
+	// tx2's deleteAs passes pre-lock visible(..., Owner) and blocks on t.Lock;
+	// tx1 commits, and tx2 must reject alice with 403 forbidden instead of deleting the team.
+	tx1 := db.Begin(pool)
+	defer tx1.Rollback(ctx)
+	if _, err := teams.Lock(ctx, tx1, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.New(tx1).SetMemberRole(ctx, store.SetMemberRoleParams{
+		TeamID: tm.ID, UserID: aliceID, Role: "member",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	delErrCh := make(chan error, 1)
+	go func() {
+		delErrCh <- db.In(ctx, pool, func(tx *db.Tx) error {
+			return teams.deleteAs(ctx, tx, alice, tm.ID)
+		})
+	}()
+
+	// Wait until tx2 is blocked waiting on tx1's row lock.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted)`).Scan(&waiting); err == nil && waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tx1.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	delErr := <-delErrCh
+	if !errors.As(delErr, &aerr) || aerr.Status != http.StatusForbidden {
+		t.Fatalf("deleteAs after concurrent demotion = %v, want 403 forbidden", delErr)
+	}
+	still, err := q.GetTeam(ctx, tm.ID)
+	if err != nil || still.Status != "active" {
+		t.Fatalf("team status after rejected deleteAs = %q (err=%v), want active", still.Status, err)
 	}
 }

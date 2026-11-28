@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -383,5 +384,108 @@ func TestOpenAPIRouteServesContractWithETag(t *testing.T) {
 	handler.ServeHTTP(rec304, req304)
 	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
 		t.Fatalf("status = %d len = %d, want 304 empty", rec304.Code, rec304.Body.Len())
+	}
+}
+
+func TestMetaCacheSurvivesNoopReloadAndInvalidatesOnSettingsChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	baseURL := os.Getenv("IDEKUBE_TEST_DATABASE_URL")
+	if baseURL == "" {
+		baseURL = "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	admin, err := db.Open(ctx, baseURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	if err := admin.Ping(ctx); err != nil {
+		admin.Close()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	schema := fmt.Sprintf("meta_reload_test_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		admin.Close()
+	})
+	parsedURL, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsedURL.Query()
+	q.Set("search_path", schema)
+	parsedURL.RawQuery = q.Encode()
+	cfgPool, err := db.Open(ctx, parsedURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cfgPool.Close)
+	if _, err := cfgPool.Exec(ctx, `
+		CREATE TABLE settings (
+			name varchar(64) PRIMARY KEY,
+			value jsonb DEFAULT '{}' NOT NULL,
+			updated_at timestamptz DEFAULT now() NOT NULL
+		)`); err != nil {
+		t.Fatal(err)
+	}
+
+	type bannerSettings struct {
+		Text string `json:"text"`
+	}
+	bannerSec := settings.New("banner", "Banner", func() bannerSettings { return bannerSettings{Text: "hello"} })
+
+	a, err := Assemble(config.Config{}, cfgPool, nil, func(d *module.Deps) []*module.Module {
+		return []*module.Module{{
+			Name:     "banner",
+			Settings: []settings.Entry{bannerSec},
+			Public: module.Tells(func(context.Context, db.DBTX) (map[string]string, error) {
+				return map[string]string{"text": bannerSec.Of(d.Settings).Text}, nil
+			}),
+		}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Deps.Settings.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := a.Handler()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/meta", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/meta = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// No-op Reload must NOT invalidate metaCache.
+	if err := a.Deps.Settings.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.metaCache.mu.RLock()
+	cached := a.metaCache.entry != nil
+	a.metaCache.mu.RUnlock()
+	if !cached {
+		t.Fatal("no-op Settings.Reload unexpectedly invalidated metaCache")
+	}
+
+	// Actual settings change Reload MUST invalidate metaCache.
+	if _, err := cfgPool.Exec(ctx, `INSERT INTO settings (name, value) VALUES ('banner', '{"text":"updated"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Deps.Settings.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.metaCache.mu.RLock()
+	cleared := a.metaCache.entry == nil
+	a.metaCache.mu.RUnlock()
+	if !cleared {
+		t.Fatal("changed Settings.Reload did not invalidate metaCache")
 	}
 }
