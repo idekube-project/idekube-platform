@@ -601,3 +601,28 @@ func TestListWalkAndDeletePrefix(t *testing.T) {
 type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	o, _, _ := newTestStore(t, settingsFor(redirector.URL))
+	if err := o.Check(t.Context()); err == nil {
+		t.Fatal("expected Check to fail on 302 redirect")
+	}
+	if _, err := o.Open(t.Context(), "file.bin"); err == nil {
+		t.Fatal("expected Open to fail on 302 redirect")
+	}
+	if hits := targetHits.Load(); hits != 0 {
+		t.Fatalf("objectstore followed redirect to target %d times, want 0", hits)
+	}
+}

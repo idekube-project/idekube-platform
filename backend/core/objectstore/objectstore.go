@@ -27,6 +27,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -88,6 +89,7 @@ func ErrUnavailable() *apierr.Error {
 
 func newHTTPClient() *http.Client {
 	return &http.Client{
+		CheckRedirect: outbound.NoRedirect,
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
