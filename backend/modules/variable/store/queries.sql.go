@@ -45,6 +45,22 @@ func (q *Queries) DeleteWorkspaceVariable(ctx context.Context, arg DeleteWorkspa
 	return result.RowsAffected(), nil
 }
 
+const getVariableForReseal = `-- name: GetVariableForReseal :one
+SELECT id, value FROM variables WHERE id = $1
+`
+
+type GetVariableForResealRow struct {
+	ID    uuid.UUID
+	Value []byte
+}
+
+func (q *Queries) GetVariableForReseal(ctx context.Context, id uuid.UUID) (GetVariableForResealRow, error) {
+	row := q.db.QueryRow(ctx, getVariableForReseal, id)
+	var i GetVariableForResealRow
+	err := row.Scan(&i.ID, &i.Value)
+	return i, err
+}
+
 const listUserVariables = `-- name: ListUserVariables :many
 SELECT id, user_id, workspace_id, name, value, created_at, updated_at FROM variables WHERE user_id = $1 ORDER BY name
 `
@@ -241,18 +257,22 @@ func (q *Queries) SidecarVariables(ctx context.Context, arg SidecarVariablesPara
 	return items, nil
 }
 
-const updateVariableValue = `-- name: UpdateVariableValue :exec
-UPDATE variables SET value = $1 WHERE id = $2
+const updateVariableValueCAS = `-- name: UpdateVariableValueCAS :execrows
+UPDATE variables SET value = $1 WHERE id = $2 AND value = $3
 `
 
-type UpdateVariableValueParams struct {
-	Value []byte
-	ID    uuid.UUID
+type UpdateVariableValueCASParams struct {
+	Value    []byte
+	ID       uuid.UUID
+	OldValue []byte
 }
 
-func (q *Queries) UpdateVariableValue(ctx context.Context, arg UpdateVariableValueParams) error {
-	_, err := q.db.Exec(ctx, updateVariableValue, arg.Value, arg.ID)
-	return err
+func (q *Queries) UpdateVariableValueCAS(ctx context.Context, arg UpdateVariableValueCASParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateVariableValueCAS, arg.Value, arg.ID, arg.OldValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const userVariablesBesides = `-- name: UserVariablesBesides :one

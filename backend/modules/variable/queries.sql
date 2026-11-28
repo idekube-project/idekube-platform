@@ -43,5 +43,8 @@ WHERE v.workspace_id = w.id OR @creators::boolean AND v.user_id = w.created_by;
 -- name: ListVariablesForReseal :many
 SELECT id, value FROM variables;
 
--- name: UpdateVariableValue :exec
-UPDATE variables SET value = @value WHERE id = @id;
+-- name: GetVariableForReseal :one
+SELECT id, value FROM variables WHERE id = @id;
+
+-- name: UpdateVariableValueCAS :execrows
+UPDATE variables SET value = @value WHERE id = @id AND value = @old_value;

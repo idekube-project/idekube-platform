@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"embed"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -295,6 +296,8 @@ func boolOrder(b bool) int {
 	return 0
 }
 
+const maxResealAttempts = 8
+
 func (v *Variables) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	q := store.New(tx)
 	rows, err := q.ListVariablesForReseal(ctx)
@@ -303,17 +306,43 @@ func (v *Variables) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	}
 	updated := 0
 	for _, row := range rows {
-		sealed, changed, err := v.d.Signer.Reseal(row.Value)
-		if err != nil {
-			return updated, err
+		cur := row.Value
+		done := false
+		for range maxResealAttempts {
+			sealed, changed, err := v.d.Signer.Reseal(cur)
+			if err != nil {
+				return updated, err
+			}
+			if !changed {
+				done = true
+				break
+			}
+			n, err := q.UpdateVariableValueCAS(ctx, store.UpdateVariableValueCASParams{
+				ID: row.ID, Value: sealed, OldValue: cur,
+			})
+			if err != nil {
+				return updated, err
+			}
+			if n == 1 {
+				updated++
+				done = true
+				break
+			}
+			// Concurrent writer updated or deleted the row; reload and only
+			// reseal if the latest ciphertext is still stale.
+			fresh, err := q.GetVariableForReseal(ctx, row.ID)
+			if db.IsNotFound(err) {
+				done = true
+				break
+			}
+			if err != nil {
+				return updated, err
+			}
+			cur = fresh.Value
 		}
-		if !changed {
-			continue
+		if !done {
+			return updated, fmt.Errorf("variable %s changed concurrently during reseal", row.ID)
 		}
-		if err := q.UpdateVariableValue(ctx, store.UpdateVariableValueParams{ID: row.ID, Value: sealed}); err != nil {
-			return updated, err
-		}
-		updated++
 	}
 	return updated, nil
 }
