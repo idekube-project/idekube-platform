@@ -5541,12 +5541,19 @@ export interface components {
         VolumeCreate: {
             /** @description A volume class the worker offers; empty takes its default one. */
             class?: string;
+            /** @description Pre-existing Kubernetes PVC name on worker_id to adopt without mutating or deleting it; requires storage:manage. */
+            external_claim?: string;
             name: string;
-            /** Format: int64 */
-            size_mb: number;
+            /** @description Optional override when adopting an external PVC (ReadWriteMany); defaults to the chosen volume class's shared flag. */
+            shared?: boolean | null;
+            /**
+             * Format: int64
+             * @description Required for managed volumes; optional when adopting an external PVC (observed from cluster capacity).
+             */
+            size_mb?: number;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
-            /** @description The worker to create it on; unset leaves it on none until a workspace mounts it. */
+            /** @description The worker to create it on; required when external_claim is set, otherwise unset leaves it on none until a workspace mounts it. */
             worker_id?: string | null;
         };
         VolumeOut: {
@@ -5572,6 +5579,10 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             created_by: string | null;
+            /** @description Whether this volume adopts a pre-existing cluster PVC that IDEKube never mutates or deletes. */
+            external: boolean;
+            /** @description Underlying cluster PVC name; shown only to callers with storage:read, storage:maintain or storage:manage. */
+            external_claim?: string;
             id: string;
             /**
              * Format: date-time

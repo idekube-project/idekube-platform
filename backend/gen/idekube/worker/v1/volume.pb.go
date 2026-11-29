@@ -95,7 +95,15 @@ type VolumeSpec struct {
 	// Filled, before it is ready, with a copy of what the volume of this id
 	// on the same worker holds: pending while the copy goes on, failed when
 	// it cannot be made. Feature volume.clone.
-	CloneOf       string `protobuf:"bytes,7,opt,name=clone_of,json=cloneOf,proto3" json:"clone_of,omitempty"`
+	CloneOf string `protobuf:"bytes,7,opt,name=clone_of,json=cloneOf,proto3" json:"clone_of,omitempty"`
+	// Pre-existing PVC name in the worker namespace adopted by an admin.
+	// When non-empty, ApplyVolume only verifies existence and capacity without
+	// mutating labels/spec, and DeleteVolume is never called.
+	// Feature volume.external.v1.
+	ExternalClaim string `protobuf:"bytes,8,opt,name=external_claim,json=externalClaim,proto3" json:"external_claim,omitempty"`
+	// Source PVC name when cloning from an adopted external volume; empty
+	// defaults to VolumeName(clone_of). Feature volume.external.v1.
+	CloneOfClaim  string `protobuf:"bytes,9,opt,name=clone_of_claim,json=cloneOfClaim,proto3" json:"clone_of_claim,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -175,6 +183,20 @@ func (x *VolumeSpec) GetExisting() bool {
 func (x *VolumeSpec) GetCloneOf() string {
 	if x != nil {
 		return x.CloneOf
+	}
+	return ""
+}
+
+func (x *VolumeSpec) GetExternalClaim() string {
+	if x != nil {
+		return x.ExternalClaim
+	}
+	return ""
+}
+
+func (x *VolumeSpec) GetCloneOfClaim() string {
+	if x != nil {
+		return x.CloneOfClaim
 	}
 	return ""
 }
@@ -304,7 +326,7 @@ var File_idekube_worker_v1_volume_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\n" +
-	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"\xd3\x01\n" +
+	"\x1eidekube/worker/v1/volume.proto\x12\x11idekube.worker.v1\"\xa0\x02\n" +
 	"\n" +
 	"VolumeSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
@@ -313,7 +335,9 @@ const file_idekube_worker_v1_volume_proto_rawDesc = "" +
 	"\x06shared\x18\x04 \x01(\bR\x06shared\x127\n" +
 	"\btransfer\x18\x05 \x01(\v2\x1b.idekube.worker.v1.TransferR\btransfer\x12\x1a\n" +
 	"\bexisting\x18\x06 \x01(\bR\bexisting\x12\x19\n" +
-	"\bclone_of\x18\a \x01(\tR\acloneOf\"^\n" +
+	"\bclone_of\x18\a \x01(\tR\acloneOf\x12%\n" +
+	"\x0eexternal_claim\x18\b \x01(\tR\rexternalClaim\x12$\n" +
+	"\x0eclone_of_claim\x18\t \x01(\tR\fcloneOfClaim\"^\n" +
 	"\bTransfer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12B\n" +
 	"\tdirection\x18\x02 \x01(\x0e2$.idekube.worker.v1.TransferDirectionR\tdirection\"\\\n" +

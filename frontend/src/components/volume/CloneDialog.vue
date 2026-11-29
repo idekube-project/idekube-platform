@@ -16,12 +16,13 @@ const volume = defineModel<Schemas['VolumeOut'] | undefined>({ required: true })
 const { t } = useI18n()
 const { current } = useTeam()
 const form = reactive({ name: '', team_id: '', storage_mb: 0 as number | null })
+const minSize = (v?: Schemas['VolumeOut']) => Math.max(v?.size_mb ?? 0, v?.capacity_mb ?? 0, 64)
 watch(volume, (from) => {
   if (from)
     Object.assign(form, {
       name: t('volume.clone.name', { name: from.name }),
       team_id: current.value?.id ?? '',
-      storage_mb: from.size_mb,
+      storage_mb: minSize(from),
     })
 })
 
@@ -58,7 +59,7 @@ const clone = useAction(
     <ResourceFields
       v-model="form"
       :keys="['storage_mb']"
-      :min="{ storage_mb: volume?.size_mb ?? 64 }"
+      :min="{ storage_mb: minSize(volume) }"
       :labels="{ storage_mb: t('volume.size') }"
     />
   </FormDialog>

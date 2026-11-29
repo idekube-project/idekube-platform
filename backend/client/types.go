@@ -344,6 +344,8 @@ type Volume struct {
 	CapacityMB    *int64     `json:"capacity_mb"`
 	Class         string     `json:"class"`
 	Shared        bool       `json:"shared"`
+	External      bool       `json:"external"`
+	ExternalClaim string     `json:"external_claim,omitempty"`
 	Phase         string     `json:"phase"`
 	Archive       *string    `json:"archive"`
 	ArchivedMB    *int64     `json:"archived_mb"`
@@ -361,12 +363,13 @@ type Volume struct {
 
 // VolumeCreate creates a persistent volume.
 type VolumeCreate struct {
-	Name     string     `json:"name"`
-	SizeMB   int64      `json:"size_mb"`
-	Class    string     `json:"class,omitempty"`
-	Shared   bool       `json:"shared,omitempty"`
-	TeamID   *uuid.UUID `json:"team_id,omitempty"`
-	WorkerID *uuid.UUID `json:"worker_id,omitempty"`
+	Name          string     `json:"name"`
+	SizeMB        int64      `json:"size_mb,omitempty"`
+	Class         string     `json:"class,omitempty"`
+	Shared        bool       `json:"shared,omitempty"`
+	TeamID        *uuid.UUID `json:"team_id,omitempty"`
+	WorkerID      *uuid.UUID `json:"worker_id,omitempty"`
+	ExternalClaim string     `json:"external_claim,omitempty"`
 }
 
 // VolumeUpdate resizes or renames a volume.

@@ -350,6 +350,9 @@ func (v *Volumes) gcArchivesPage(ctx context.Context, job *jobs.Job, now time.Ti
 // archive asks for a volume to be archived: no workspace that runs may
 // mount it meanwhile.
 func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
+	if volume.ExternalClaim != "" {
+		return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be archived")
+	}
 	if !v.d.Objects.Configured() {
 		return volume, objectstore.Unset()
 	}
@@ -533,7 +536,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 				return nil, err
 			}
 			volume, err = v.archiveAs(ctx, r.Tx, r.Actor, volume)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	restore := op(http.MethodPost, "/v1/volumes/{volume_id}/restore", "restore_volume")
@@ -553,7 +556,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 				workerID = in.Body.WorkerID
 			}
 			volume, err = v.restore(ctx, r.Tx, r.Actor, volume, workerID)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")
@@ -578,7 +581,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
 				return nil, err
 			}
-			return v.reply(ctx, r.Tx, kept, nil)
+			return v.reply(ctx, r.Tx, r.Actor, kept, nil)
 		})
 }
 

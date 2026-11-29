@@ -56,9 +56,10 @@ type FakeDriver struct {
 	// The generation each resource was last applied from, by id.
 	generations map[string]uint64
 	// How many applies and deletes reached the driver.
-	commands int
-	forced   *workerv1.Observation
-	failure  error
+	commands       int
+	deletedVolumes []string
+	forced         *workerv1.Observation
+	failure        error
 	// What applying any volume is observed as, when set.
 	volumeSeen *workerv1.Observation
 }
@@ -107,8 +108,15 @@ func (f *FakeDriver) ApplyVolume(_ context.Context, spec *workerv1.VolumeSpec) (
 func (f *FakeDriver) DeleteVolume(_ context.Context, id string) (*workerv1.Observation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deletedVolumes = append(f.deletedVolumes, id)
 	delete(f.volumes, id)
 	return &workerv1.Observation{Phase: workerv1.Phase_PHASE_ABSENT}, nil
+}
+
+func (f *FakeDriver) volumeDeletes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deletedVolumes)
 }
 
 func (f *FakeDriver) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {

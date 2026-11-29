@@ -144,5 +144,11 @@ describe('rules', () => {
     expect(violation('Bad Header', { pattern: '^([A-Za-z0-9-]+)?$' })).toBe(
       t('form.rules.httpHeader'),
     )
+    expect(violation('pvc-assets', rules.claimName)).toBeUndefined()
+    expect(violation('data.shared-1', rules.claimName)).toBeUndefined()
+    expect(violation('vol-abc1234567', rules.claimName)).toBe(t('form.rules.claimNamePrefix'))
+    expect(violation('BadName', rules.claimName)).toBe(t('form.rules.claimName'))
+    expect(violation('a..b', rules.claimName)).toBe(t('form.rules.claimName'))
+    expect(violation('a'.repeat(254), rules.claimName)).toBe(t('form.tooLong', { n: 253 }))
   })
 })

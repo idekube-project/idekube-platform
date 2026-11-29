@@ -39,8 +39,8 @@ func (q *Queries) ActiveArchiveTransfers(ctx context.Context, transferIds []uuid
 const archive = `-- name: Archive :one
 UPDATE volumes SET archive = 'out', transfer_id = $1, phase = 'archiving', generation = generation + 1,
     status_code = '', status_message = ''
-WHERE id = $2 AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+WHERE id = $2 AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL AND external_claim = ''
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type ArchiveParams struct {
@@ -84,6 +84,7 @@ func (q *Queries) Archive(ctx context.Context, arg ArchiveParams) (Volume, error
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -134,7 +135,7 @@ func (q *Queries) ArchivedMounts(ctx context.Context, workspaceID string) ([]str
 
 const archivingOnWorker = `-- name: ArchivingOnWorker :one
 SELECT count(*)::bigint FROM volumes
-WHERE worker_id = $1 AND deleted_at IS NULL
+WHERE worker_id = $1 AND deleted_at IS NULL AND external_claim = ''
   AND (archive = 'out' OR (archive = 'archived' AND phase <> 'archived') OR (archive IS NULL AND phase = 'ready'))
 `
 
@@ -149,7 +150,7 @@ const billableStorage = `-- name: BillableStorage :one
 SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL AND (worker_id IS NOT NULL OR archive = 'archived')
+WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR archive = 'archived')
 `
 
 type BillableStorageRow struct {
@@ -160,6 +161,7 @@ type BillableStorageRow struct {
 // A volume is charged for once it has a worker, which holds its storage,
 // and for no more than its claim holds while it grows; an archived one for
 // what its archive holds (even if its original worker was removed).
+// Adopted external volumes are excluded.
 func (q *Queries) BillableStorage(ctx context.Context, teamID uuid.UUID) (BillableStorageRow, error) {
 	row := q.db.QueryRow(ctx, billableStorage, teamID)
 	var i BillableStorageRow
@@ -169,7 +171,7 @@ func (q *Queries) BillableStorage(ctx context.Context, teamID uuid.UUID) (Billab
 
 const bindVolume = `-- name: BindVolume :one
 UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type BindVolumeParams struct {
@@ -213,6 +215,7 @@ func (q *Queries) BindVolume(ctx context.Context, arg BindVolumeParams) (Volume,
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -220,7 +223,7 @@ func (q *Queries) BindVolume(ctx context.Context, arg BindVolumeParams) (Volume,
 const cancelArchive = `-- name: CancelArchive :one
 UPDATE volumes SET archive = NULL, transfer_id = NULL, generation = generation + 1
 WHERE id = $1 AND archive = 'out'
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 // An archive that failed to be made is given up on: the volume stays.
@@ -259,6 +262,7 @@ func (q *Queries) CancelArchive(ctx context.Context, id string) (Volume, error) 
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -387,23 +391,24 @@ func (q *Queries) CreateMount(ctx context.Context, arg CreateMountParams) error 
 }
 
 const createVolume = `-- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-        CASE WHEN $9::uuid IS NULL THEN 'unbound' ELSE 'pending' END, $10)
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, external_claim)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10,
+        CASE WHEN $10::uuid IS NULL THEN 'unbound' ELSE 'pending' END, $11, $9)
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type CreateVolumeParams struct {
-	ID         string
-	TeamID     uuid.UUID
-	CreatedBy  *uuid.UUID
-	Name       string
-	SizeMB     int64
-	Class      string
-	Shared     bool
-	AutoDelete bool
-	WorkerID   *uuid.UUID
-	CloneOf    *string
+	ID            string
+	TeamID        uuid.UUID
+	CreatedBy     *uuid.UUID
+	Name          string
+	SizeMB        int64
+	Class         string
+	Shared        bool
+	AutoDelete    bool
+	ExternalClaim string
+	WorkerID      *uuid.UUID
+	CloneOf       *string
 }
 
 func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Volume, error) {
@@ -416,6 +421,7 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 		arg.Class,
 		arg.Shared,
 		arg.AutoDelete,
+		arg.ExternalClaim,
 		arg.WorkerID,
 		arg.CloneOf,
 	)
@@ -452,6 +458,7 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -471,11 +478,11 @@ func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) error 
 }
 
 const deleteUnbound = `-- name: DeleteUnbound :many
-DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL
+DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
 RETURNING transfer_id
 `
 
-// A volume on no worker has nothing to remove from a cluster.
+// A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
 func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]*uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, deleteUnbound, id)
 	if err != nil {
@@ -520,7 +527,7 @@ func (q *Queries) DetachAllMounts(ctx context.Context, volumeID string) (int64, 
 
 const drainableOnWorker = `-- name: DrainableOnWorker :many
 SELECT id FROM volumes
-WHERE worker_id = $1 AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
+WHERE worker_id = $1 AND deleted_at IS NULL AND external_claim = '' AND archive IS NULL AND phase = 'ready'
 ORDER BY team_id, id
 LIMIT $2
 `
@@ -563,7 +570,7 @@ func (q *Queries) FailedArchiveOnWorker(ctx context.Context, workerID *uuid.UUID
 }
 
 const getVolume = `-- name: GetVolume :one
-SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes WHERE id = $1
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim FROM volumes WHERE id = $1
 `
 
 func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
@@ -601,13 +608,14 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
 
 const heldBy = `-- name: HeldBy :many
 SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept, archive
-FROM volumes WHERE worker_id = $1::uuid
+FROM volumes WHERE worker_id = $1::uuid AND external_claim = ''
 `
 
 type HeldByRow struct {
@@ -620,6 +628,7 @@ type HeldByRow struct {
 }
 
 // The rows of a worker, as a snapshot of its cluster is compared with them.
+// Adopted external volumes are not managed by IDEKube and excluded from cluster snapshots.
 func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, error) {
 	rows, err := q.db.Query(ctx, heldBy, workerID)
 	if err != nil {
@@ -648,7 +657,7 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 }
 
 const homeOf = `-- name: HomeOf :one
-SELECT v.id, v.name, v.size_mb, v.class, v.workspace_id, v.mount_path, v.auto_delete, v.created_at, v.updated_at, v.generation, v.observed_generation, v.reconcile_at, v.deleted_at, v.phase, v.status_message, v.team_id, v.created_by, v.last_used_at, v.worker_id, v.lease_until, v.claims, v.failures, v.status_code, v.shared, v.bound_at, v.capacity_mb, v.clone_of, v.archive, v.transfer_id, v.archived_mb, v.archived_at FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+SELECT v.id, v.name, v.size_mb, v.class, v.workspace_id, v.mount_path, v.auto_delete, v.created_at, v.updated_at, v.generation, v.observed_generation, v.reconcile_at, v.deleted_at, v.phase, v.status_message, v.team_id, v.created_by, v.last_used_at, v.worker_id, v.lease_until, v.claims, v.failures, v.status_code, v.shared, v.bound_at, v.capacity_mb, v.clone_of, v.archive, v.transfer_id, v.archived_mb, v.archived_at, v.external_claim FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.auto_delete AND v.clone_of IS NULL AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
 ORDER BY v.created_at, v.id
@@ -690,6 +699,7 @@ func (q *Queries) HomeOf(ctx context.Context, workspaceID string) (Volume, error
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -729,7 +739,7 @@ func (q *Queries) HomesOf(ctx context.Context, volumeIds []string) ([]HomesOfRow
 
 const idleVolumes = `-- name: IdleVolumes :many
 SELECT v.id FROM volumes v
-WHERE v.archive IS NULL AND v.phase = 'ready' AND v.deleted_at IS NULL
+WHERE v.archive IS NULL AND v.phase = 'ready' AND v.deleted_at IS NULL AND v.external_claim = ''
   AND coalesce(v.last_used_at, v.created_at) < now() - make_interval(days => $1)
   AND NOT EXISTS (
     SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
@@ -793,16 +803,17 @@ func (q *Queries) InUse(ctx context.Context, volumeID string) (bool, error) {
 }
 
 const listMounts = `-- name: ListMounts :many
-SELECT m.volume_id, m.mount_path, m.read_only
+SELECT m.volume_id, m.mount_path, m.read_only, v.external_claim
 FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
 WHERE m.workspace_id = $1 AND v.deleted_at IS NULL
 ORDER BY m.mount_path
 `
 
 type ListMountsRow struct {
-	VolumeID  string
-	MountPath string
-	ReadOnly  bool
+	VolumeID      string
+	MountPath     string
+	ReadOnly      bool
+	ExternalClaim string
 }
 
 // What a workspace mounts, by path; a volume being deleted is no longer.
@@ -815,7 +826,12 @@ func (q *Queries) ListMounts(ctx context.Context, workspaceID string) ([]ListMou
 	var items []ListMountsRow
 	for rows.Next() {
 		var i ListMountsRow
-		if err := rows.Scan(&i.VolumeID, &i.MountPath, &i.ReadOnly); err != nil {
+		if err := rows.Scan(
+			&i.VolumeID,
+			&i.MountPath,
+			&i.ReadOnly,
+			&i.ExternalClaim,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -851,7 +867,7 @@ func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]str
 }
 
 const listVolumes = `-- name: ListVolumes :many
-SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim FROM volumes
 WHERE ($1::uuid IS NULL
        OR ($2::boolean AND team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1 AND m.role IN ('owner', 'admin'))
@@ -940,6 +956,7 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 			&i.TransferID,
 			&i.ArchivedMb,
 			&i.ArchivedAt,
+			&i.ExternalClaim,
 		); err != nil {
 			return nil, err
 		}
@@ -952,7 +969,7 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Vol
 }
 
 const lockVolume = `-- name: LockVolume :one
-SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes WHERE id = $1 FOR UPDATE
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim FROM volumes WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockVolume(ctx context.Context, id string) (Volume, error) {
@@ -990,12 +1007,13 @@ func (q *Queries) LockVolume(ctx context.Context, id string) (Volume, error) {
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
 
 const lockVolumes = `-- name: LockVolumes :many
-SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at FROM volumes
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim FROM volumes
 WHERE id = ANY($1::text[]) OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = $2)
 ORDER BY id
 FOR UPDATE
@@ -1049,6 +1067,7 @@ func (q *Queries) LockVolumes(ctx context.Context, arg LockVolumesParams) ([]Vol
 			&i.TransferID,
 			&i.ArchivedMb,
 			&i.ArchivedAt,
+			&i.ExternalClaim,
 		); err != nil {
 			return nil, err
 		}
@@ -1209,7 +1228,7 @@ func (q *Queries) MountsOf(ctx context.Context, volumeIds []string) ([]MountsOfR
 const recreate = `-- name: Recreate :one
 UPDATE volumes SET bound_at = NULL, phase = 'pending', status_message = ''
 WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 // A lost volume is claimed again, holding nothing, as someone asked.
@@ -1248,6 +1267,7 @@ func (q *Queries) Recreate(ctx context.Context, id string) (Volume, error) {
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -1295,7 +1315,7 @@ SET archive = 'in',
     status_code = '',
     status_message = ''
 WHERE id = $3 AND archive = 'archived' AND deleted_at IS NULL
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type RestoreParams struct {
@@ -1339,6 +1359,7 @@ func (q *Queries) Restore(ctx context.Context, arg RestoreParams) (Volume, error
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -1537,7 +1558,7 @@ const storageUsage = `-- name: StorageUsage :one
 SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL
+WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = ''
   AND ($2::uuid IS NULL OR created_by = $2)
 `
 
@@ -1552,7 +1573,7 @@ type StorageUsageRow struct {
 }
 
 // What a team's volumes hold: an archived one holds what its archive does,
-// or its size until that is known.
+// or its size until that is known. Adopted external volumes are excluded.
 func (q *Queries) StorageUsage(ctx context.Context, arg StorageUsageParams) (StorageUsageRow, error) {
 	row := q.db.QueryRow(ctx, storageUsage, arg.TeamID, arg.Creator)
 	var i StorageUsageRow
@@ -1586,7 +1607,7 @@ func (q *Queries) Transferring(ctx context.Context, id string) (TransferringRow,
 const ungrow = `-- name: Ungrow :one
 UPDATE volumes SET size_mb = $1
 WHERE id = $2 AND size_mb = $3 AND size_mb > $1
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type UngrowParams struct {
@@ -1632,6 +1653,7 @@ func (q *Queries) Ungrow(ctx context.Context, arg UngrowParams) (Volume, error) 
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -1731,7 +1753,7 @@ func (q *Queries) Unshare(ctx context.Context, arg UnshareParams) (int64, error)
 const updateVolume = `-- name: UpdateVolume :one
 UPDATE volumes SET name = $2, size_mb = $3, auto_delete = $4
 WHERE id = $1
-RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at
+RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim
 `
 
 type UpdateVolumeParams struct {
@@ -1781,6 +1803,7 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 		&i.TransferID,
 		&i.ArchivedMb,
 		&i.ArchivedAt,
+		&i.ExternalClaim,
 	)
 	return i, err
 }
@@ -1788,7 +1811,7 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 const versionOn = `-- name: VersionOn :one
 SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
                                ',' ORDER BY id)), '')::text
-FROM volumes WHERE worker_id = $1::uuid
+FROM volumes WHERE worker_id = $1::uuid AND external_claim = ''
 `
 
 // What of a worker's rows a snapshot of its cluster is compared with, in brief.

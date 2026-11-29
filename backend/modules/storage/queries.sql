@@ -55,9 +55,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, external_claim)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, sqlc.narg('worker_id'),
-        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END, sqlc.narg('clone_of'))
+        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END, sqlc.narg('clone_of'), $9)
 RETURNING *;
 
 -- name: BindVolume :one
@@ -66,8 +66,8 @@ UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id
 RETURNING *;
 
 -- name: DeleteUnbound :many
--- A volume on no worker has nothing to remove from a cluster.
-DELETE FROM volumes WHERE id = $1 AND worker_id IS NULL
+-- A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
+DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
 RETURNING transfer_id;
 
 -- name: UpdateVolume :one
@@ -84,28 +84,29 @@ DELETE FROM volumes WHERE id = $1;
 
 -- name: StorageUsage :one
 -- What a team's volumes hold: an archived one holds what its archive does,
--- or its size until that is known.
+-- or its size until that is known. Adopted external volumes are excluded.
 SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = @team_id AND deleted_at IS NULL
+WHERE team_id = @team_id AND deleted_at IS NULL AND external_claim = ''
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));
 
 -- name: BillableStorage :one
 -- A volume is charged for once it has a worker, which holds its storage,
 -- and for no more than its claim holds while it grows; an archived one for
 -- what its archive holds (even if its original worker was removed).
+-- Adopted external volumes are excluded.
 SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL AND (worker_id IS NOT NULL OR archive = 'archived');
+WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR archive = 'archived');
 
 -- name: ListOwnedVolumes :many
 SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListMounts :many
 -- What a workspace mounts, by path; a volume being deleted is no longer.
-SELECT m.volume_id, m.mount_path, m.read_only
+SELECT m.volume_id, m.mount_path, m.read_only, v.external_claim
 FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
 WHERE m.workspace_id = $1 AND v.deleted_at IS NULL
 ORDER BY m.mount_path;
@@ -171,8 +172,9 @@ GROUP BY worker_id;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
+-- Adopted external volumes are not managed by IDEKube and excluded from cluster snapshots.
 SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept, archive
-FROM volumes WHERE worker_id = @worker_id::uuid;
+FROM volumes WHERE worker_id = @worker_id::uuid AND external_claim = '';
 
 -- name: MarkBound :exec
 -- The first time a volume is ready, it may hold data from then on.
@@ -209,7 +211,7 @@ RETURNING *;
 -- What of a worker's rows a snapshot of its cluster is compared with, in brief.
 SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
                                ',' ORDER BY id)), '')::text
-FROM volumes WHERE worker_id = @worker_id::uuid;
+FROM volumes WHERE worker_id = @worker_id::uuid AND external_claim = '';
 
 -- name: HomesOf :many
 -- The workspaces that volumes were made with and only they mount.
@@ -292,7 +294,7 @@ SELECT EXISTS (
 -- Asks for a ready volume to be archived under a new transfer.
 UPDATE volumes SET archive = 'out', transfer_id = @transfer_id, phase = 'archiving', generation = generation + 1,
     status_code = '', status_message = ''
-WHERE id = @id AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL
+WHERE id = @id AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL AND external_claim = ''
 RETURNING *;
 
 -- name: Archived :exec
@@ -340,7 +342,7 @@ ORDER BY v.name;
 -- name: IdleVolumes :many
 -- Ready volumes unused for long, which no running workspace mounts.
 SELECT v.id FROM volumes v
-WHERE v.archive IS NULL AND v.phase = 'ready' AND v.deleted_at IS NULL
+WHERE v.archive IS NULL AND v.phase = 'ready' AND v.deleted_at IS NULL AND v.external_claim = ''
   AND coalesce(v.last_used_at, v.created_at) < now() - make_interval(days => @days)
   AND NOT EXISTS (
     SELECT 1 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
@@ -356,7 +358,7 @@ SELECT transfer_id FROM volumes WHERE transfer_id = ANY(@transfer_ids::uuid[]);
 
 -- name: DrainableOnWorker :many
 SELECT id FROM volumes
-WHERE worker_id = @worker_id AND deleted_at IS NULL AND archive IS NULL AND phase = 'ready'
+WHERE worker_id = @worker_id AND deleted_at IS NULL AND external_claim = '' AND archive IS NULL AND phase = 'ready'
 ORDER BY team_id, id
 LIMIT @lim;
 
@@ -367,7 +369,7 @@ WHERE worker_id = @worker_id AND deleted_at IS NULL
 
 -- name: ArchivingOnWorker :one
 SELECT count(*)::bigint FROM volumes
-WHERE worker_id = @worker_id AND deleted_at IS NULL
+WHERE worker_id = @worker_id AND deleted_at IS NULL AND external_claim = ''
   AND (archive = 'out' OR (archive = 'archived' AND phase <> 'archived') OR (archive IS NULL AND phase = 'ready'));
 
 -- name: FailedArchiveOnWorker :one

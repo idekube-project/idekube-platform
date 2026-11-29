@@ -524,6 +524,7 @@ type Volume struct {
 	TransferID         *uuid.UUID
 	ArchivedMb         *int64
 	ArchivedAt         *time.Time
+	ExternalClaim      string
 }
 
 type VolumeMount struct {

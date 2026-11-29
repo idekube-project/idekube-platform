@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -34,8 +35,8 @@ const (
 
 func cloneJobName(id string) string { return "clone-" + id }
 
-// cloneJob copies the claim of from into the claim of id.
-func cloneJob(id, from, namespace string, cfg worker.Config, labels map[string]string, owner *corev1.PersistentVolumeClaim) *batchv1ac.JobApplyConfiguration {
+// cloneJob copies the claim fromClaim into the claim of id.
+func cloneJob(id, fromClaim, namespace string, cfg worker.Config, labels map[string]string, owner *corev1.PersistentVolumeClaim) *batchv1ac.JobApplyConfiguration {
 	container := corev1ac.Container().
 		WithName("copy").
 		WithImage(Mirrored(cfg.Sidecar.Image, cfg.RegistryMirrors)).
@@ -64,7 +65,7 @@ func cloneJob(id, from, namespace string, cfg worker.Config, labels map[string]s
 		WithContainers(container).
 		WithVolumes(
 			corev1ac.Volume().WithName("from").WithPersistentVolumeClaim(
-				corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(VolumeName(from)).WithReadOnly(true)),
+				corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(fromClaim).WithReadOnly(true)),
 			corev1ac.Volume().WithName("to").WithPersistentVolumeClaim(
 				corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(VolumeName(id))),
 		)
@@ -89,12 +90,18 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	if spec.CloneOf == "" || claim.Annotations[ClonedAnnotation] == "true" {
 		return nil, nil
 	}
+	if spec.CloneOfClaim != "" {
+		if err := worker.ValidateClaimName(spec.CloneOfClaim); err != nil {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+		}
+	}
+	sourceClaim := cmp.Or(spec.CloneOfClaim, VolumeName(spec.CloneOf))
 	client, ns := d.client, d.namespace
 	cfg := d.settings()
 	if cfg.Sidecar.Image == "" {
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
 	}
-	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, VolumeName(spec.CloneOf), metav1.GetOptions{}); apierrors.IsNotFound(err) {
+	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, sourceClaim, metav1.GetOptions{}); apierrors.IsNotFound(err) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
 	} else if err != nil {
 		return nil, err
@@ -107,7 +114,7 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 		if w := d.worker.Load(); w != nil && *w != "" {
 			labels[WorkerLabel] = *w
 		}
-		_, err = jobs.Apply(ctx, cloneJob(spec.Id, spec.CloneOf, ns, cfg, labels, claim), applyOptions)
+		_, err = jobs.Apply(ctx, cloneJob(spec.Id, sourceClaim, ns, cfg, labels, claim), applyOptions)
 		if err != nil {
 			return nil, err
 		}

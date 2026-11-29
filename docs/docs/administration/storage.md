@@ -41,6 +41,18 @@ Mark a class `shared` only if its StorageClass supports `ReadWriteMany` across n
 
 A volume created without a worker has no claim until a workspace mounts it (phase `unbound`); its worker is then the workspace's, chosen in the same transaction. Placing a workspace takes the classes of such volumes into account.
 
+## Adopting external PersistentVolumeClaims
+
+Administrators with `storage:manage` can adopt a pre-existing PersistentVolumeClaim in a worker's workspaces namespace (such as a shared dataset or cloud file-service claim) from **Volumes -> Adopt existing volume** or `POST /v1/volumes` with `external_claim` and `worker_id` (`size_mb` is optional and observed from cluster capacity; `shared` optionally overrides the class's sharing mode). The worker must run an agent that advertises `volume.external.v1`.
+
+Adopted external volumes follow strict non-destructive invariants:
+
+- **Read-only cluster verification.** The worker agent only reads the PVC to confirm that it exists, is not already managed by IDEKube (`idekube.io/volume` / `app.kubernetes.io/managed-by=idekube`), and supports `ReadWriteMany` when marked `shared`. Claim names starting with `vol-` are rejected so platform-managed claims can never be adopted. IDEKube never applies or mutates labels, annotations, or specs on an adopted PVC.
+- **Unregister without deleting data.** Deleting an adopted volume — directly, in a batch, or when its team is deleted — removes only the PostgreSQL record and never deletes the underlying PVC in Kubernetes.
+- **No quota or billing impact.** Adopted volumes are excluded from team `storage_mb` quotas, billable storage, idle archiving, worker drain, and cluster snapshot diffs.
+- **Supported operations.** Adopted volumes can be renamed, mounted by workspaces (and shared with teams as `ro`, `rw`, or `clone`), and cloned into regular managed volumes. Resizing, archiving, and recreating empty are rejected with `volume_external`; manage the PVC directly in Kubernetes instead.
+- **Claim name visibility.** Every caller who can see the volume receives `external: true`, while `external_claim` is returned only to callers with `storage:read`, `storage:maintain`, or `storage:manage`.
+
 ## Behaviour to expect
 
 - **Pending volumes.** With a StorageClass that binds on first use (`WaitForFirstConsumer`), a volume stays `pending` until a workspace that mounts it is scheduled. This is normal.

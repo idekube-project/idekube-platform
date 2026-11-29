@@ -44,6 +44,9 @@ export default {
     tooShort: 'At least {n} characters.',
     rules: {
       label: 'Lower-case letters, digits and dashes, starting and ending with a letter or digit.',
+      claimName:
+        'A valid Kubernetes PVC name: lower-case letters, digits, dashes and dots, starting and ending with a letter or digit.',
+      claimNamePrefix: 'External PVC names cannot start with the reserved “vol-” prefix.',
       slug: 'Lower-case letters, digits and dashes, starting with a letter or digit.',
       role: 'Lower-case letters, digits and underscores, starting with a letter; at most 32.',
       username: "Letters, digits and . _ {'@'} -, starting with a letter or digit; at most 64.",
@@ -613,9 +616,41 @@ export default {
     fixedSize: 'Volumes of this class keep their size.',
     lastUsed: 'Last used',
     shared: 'Shared',
+    external: 'External',
     readOnly: 'Read-only',
     editMounts: 'Edit mounts',
     mountedBy: 'Mounted by',
+    adopt: {
+      action: 'Adopt existing volume',
+      title: 'Adopt existing volume',
+      submit: 'Adopt volume',
+      created: 'Adopted external volume “{name}”',
+      mode: 'Volume source',
+      modeCreate: 'Create volume',
+      modeExternal: 'Adopt existing PVC',
+      pvcSection: 'External PersistentVolumeClaim',
+      pvcSectionHint:
+        'IDEKube only verifies this pre-existing PVC and mounts it into workspaces. It never mutates labels, resizes, archives, or deletes the underlying PVC, and it does not count against team storage quotas.',
+      claimName: 'PVC name',
+      claimNameHint:
+        'Name of a pre-existing PersistentVolumeClaim in the worker’s workspace namespace (cannot start with “vol-”).',
+      shared: 'Shared across workspaces (ReadWriteMany)',
+      sharedHint:
+        'Allow multiple workspaces to mount this PVC simultaneously. The underlying PVC must have the ReadWriteMany access mode.',
+      infoTitle: 'External PersistentVolumeClaim',
+      infoHint:
+        'This record adopts a pre-existing cluster PVC. Manage its size and lifecycle directly in Kubernetes; deleting this record only unregisters it from IDEKube.',
+      observedCapacity: 'Observed capacity',
+      accessMode: 'Access mode',
+      rwx: 'Shared (ReadWriteMany)',
+      rwo: 'Exclusive (ReadWriteOnce)',
+      delete: 'Unregister volume',
+      deleteTitle: 'Unregister external volume “{name}”?',
+      deleteBody:
+        'This only removes the volume record from IDEKube. The underlying Kubernetes PVC and its data will NOT be deleted.',
+      deleteMixedBody:
+        'Managed volumes and their data will be permanently deleted. Adopted external volumes will only be unregistered from IDEKube; their underlying Kubernetes PVCs will NOT be deleted.',
+    },
   },
   template: {
     deleteManyTitle: 'Delete {n} template? | Delete {n} templates?',
@@ -1847,8 +1882,10 @@ export default {
     overview: 'Overview',
     automatic: 'Automatic',
     firstUse: 'When first mounted',
+    pick: 'Choose a worker',
     deferHint: 'Placed alongside the first workspace that mounts it.',
     placeHint: 'Automatic picks the worker with the most room. It cannot move later.',
+    requiredHint: 'Select the worker cluster where this resource resides.',
     fixedByVolumes: 'It runs on the worker of the volumes it mounts.',
     enroll: 'Enroll worker',
     search: 'Search workers by name',
@@ -2145,6 +2182,9 @@ export default {
     volume_clone_busy:
       'This volume is mounted by a running workspace and cannot be cloned right now. Stop that workspace first.',
     volume_empty: 'The volume holds nothing yet to clone.',
+    volume_external:
+      'This operation is not supported for an adopted external volume; manage its PVC directly in Kubernetes.',
+    volume_external_claim_taken: 'That external PVC is already adopted on this worker.',
     volume_too_small: 'A clone holds at least as much as the volume it is cloned from.',
     volume_lost:
       'The workspace mounts a lost volume. Recreate it empty or unmount it, then start again.',

@@ -12,6 +12,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
@@ -92,6 +93,29 @@ func together(n workers.Need, count int64) workers.Need {
 		n.Features = append(n.Features, worker.Gang)
 	}
 	return n
+}
+
+func appendFeatures(dst []worker.Feature, more ...worker.Feature) []worker.Feature {
+	for _, f := range more {
+		if !slices.Contains(dst, f) {
+			dst = append(dst, f)
+		}
+	}
+	return dst
+}
+
+// mountFeatures returns the worker features required by a workspace's mounted volumes.
+func (s *Workspaces) mountFeatures(ctx context.Context, q db.DBTX, workspaceID string) ([]worker.Feature, error) {
+	mounts, err := storage.ResolvedMounts(ctx, q, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range mounts {
+		if m.ClaimName != "" {
+			return []worker.Feature{worker.ExternalVolumes}, nil
+		}
+	}
+	return nil, nil
 }
 
 func (s *Workspaces) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, error) {

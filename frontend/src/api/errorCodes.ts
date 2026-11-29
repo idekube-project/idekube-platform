@@ -117,6 +117,8 @@ export const errorCodes = [
   'volume_clone_busy',
   'volume_elsewhere',
   'volume_empty',
+  'volume_external',
+  'volume_external_claim_taken',
   'volume_fixed_size',
   'volume_in_use',
   'volume_lost',

@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -229,6 +230,11 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		if err := worker.ValidateMountPath(mount.Path); err != nil {
 			return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
 		}
+		if mount.ClaimName != "" {
+			if err := worker.ValidateClaimName(mount.ClaimName); err != nil {
+				return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
+			}
+		}
 	}
 	for _, network := range spec.Networks {
 		if !slices.Contains(cfg.Networks, network) {
@@ -322,10 +328,11 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		pod.WithTolerations(toleration)
 	}
 	for _, mount := range spec.Mounts {
-		claim := VolumeName(mount.VolumeId)
+		volName := VolumeName(mount.VolumeId)
+		claimName := cmp.Or(mount.ClaimName, volName)
 		container.WithVolumeMounts(volumeMount(mount))
-		pod.WithVolumes(corev1ac.Volume().WithName(claim).
-			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(claim)))
+		pod.WithVolumes(corev1ac.Volume().WithName(volName).
+			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(claimName)))
 	}
 	if spec.ShmMb > 0 {
 		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("shm").WithMountPath("/dev/shm"))

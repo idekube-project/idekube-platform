@@ -12,6 +12,9 @@ message Mount {
   string path = 2;
   // Feature mount.read_only.
   bool read_only = 3;
+  // Actual PVC claimName to mount; empty defaults to "vol-" + volume_id.
+  // Populated by control plane from volumes.external_claim. Feature volume.external.v1.
+  string claim_name = 4;
 }
 
 // Devices of one class the worker offers, e.g. GPUs or NPUs of a model.

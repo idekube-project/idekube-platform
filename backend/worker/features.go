@@ -100,6 +100,8 @@ var (
 	// TaskRoot runs template tasks marked root: true with a scrubbed environment,
 	// synchronous pre-supervisord init, and symlink-safe root task state.
 	TaskRoot = Feature{"task.root", 1}
+	// ExternalVolumes adopts pre-existing cluster PVCs without mutating or deleting them.
+	ExternalVolumes = Feature{"volume.external", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -124,6 +126,14 @@ var asks = []struct {
 	{MultiAccelerator, func(a *workerv1.Apply) bool { return len(a.GetWorkspace().GetAccelerators()) > 0 }},
 	{SidecarMTLS, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetSidecarTls() != nil }},
 	{TaskRoot, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetRootTasks() }},
+	{ExternalVolumes, func(a *workerv1.Apply) bool {
+		if v := a.GetVolume(); v != nil && (v.GetExternalClaim() != "" || v.GetCloneOfClaim() != "") {
+			return true
+		}
+		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), func(m *workerv1.Mount) bool {
+			return m.GetClaimName() != ""
+		})
+	}},
 }
 
 // Needs are the features an agent must have to apply a resource.

@@ -151,7 +151,10 @@ func (f *fakeCluster) Statuses() ([]*workerv1.ObjectStatus, error) {
 			})
 		}
 	}
-	for id := range f.volumes {
+	for id, spec := range f.volumes {
+		if spec.GetExternalClaim() != "" {
+			continue
+		}
 		out = append(out, &workerv1.ObjectStatus{
 			Object: worker.Ref(worker.Volume, id), Generation: f.generations[id], Phase: workerv1.Phase_PHASE_READY,
 		})
@@ -181,7 +184,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -991,4 +994,90 @@ func TestWorkers_SidecarMTLSProvisioningAndRollingUpgrade(t *testing.T) {
 	if legacySpec.SidecarTls != nil {
 		t.Fatal("pre-upgrade agent without sidecar.mtls.v1 unexpectedly received SidecarTls")
 	}
+}
+
+// Adopting, mounting, or starting a workspace with an adopted external volume
+// requires volume.external.v1 on the worker's agent; snapshot sync ignores
+// external volumes so they never trigger stale/lost/wiped false alarms.
+func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	personal := e.personal(alice)
+
+	// An outdated agent lacking volume.external.v1 rejects adoption immediately.
+	oldCreated := e.POST("/v1/workers", root, map[string]any{"name": "old-ext"})
+	expect(t, oldCreated.status, http.StatusCreated, oldCreated.body)
+	oldID := oldCreated.get("worker", "id").(string)
+	oldCluster := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
+	_, stopOld := e.runAgent(oldCreated.get("token").(string), "old-ext", "ws.oldext.example.org", oldCluster)
+	defer stopOld()
+
+	rejected := e.POST("/v1/volumes", root, map[string]any{
+		"name": "assets", "team_id": personal, "worker_id": oldID, "external_claim": "pvc-assets", "shared": true,
+	})
+	expect(t, rejected.status, http.StatusUnprocessableEntity, rejected.body)
+	expect(t, rejected.get("code"), any("worker_outdated"), rejected.body)
+
+	// Enroll a modern worker, adopt an external volume, and verify snapshot sync
+	// (where Statuses() omits unmanaged external PVCs) never marks it lost or wipes the worker.
+	modern := e.enroll("modern-ext", "ws.modext.example.org")
+	adopted := e.POST("/v1/volumes", root, map[string]any{
+		"name": "shared-assets", "team_id": personal, "worker_id": modern.id, "external_claim": "pvc-assets", "shared": true,
+	})
+	expect(t, adopted.status, http.StatusCreated, adopted.body)
+	extID := adopted.get("id").(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
+
+	// Reconnect a fresh agent session so snapshot comparison runs against an empty cluster PVC list.
+	modern.stop()
+	_, stopModern2 := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", modern.fakeCluster)
+	defer stopModern2()
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
+	expect(t, e.worker(modern.id).get("state"), any("active"))
+
+	// Create two stopped workspaces on modern: one mounting extID, one without it,
+	// then replace the worker's agent with one lacking volume.external.v1.
+	ws := e.workspace(alice, template, map[string]any{
+		"start":   false,
+		"volumes": []any{map[string]any{"volume_id": extID, "mount_path": "/data"}},
+	})
+	wsID := ws["id"].(string)
+	wsPlain := e.workspace(alice, template, map[string]any{
+		"name":      "plain",
+		"start":     false,
+		"worker_id": modern.id,
+	})
+	wsPlainID := wsPlain["id"].(string)
+
+	stopModern2()
+	downgraded := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
+	_, stopDown := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", downgraded)
+	defer stopDown()
+	e.eventually("downgraded agent replaces external volume capability", func() bool {
+		return !e.fleet.Registry.HasFeature(mustUUID(t, modern.id), worker.Workspace, worker.ExternalVolumes)
+	})
+
+	// Creating another workspace mounting the external volume fails with worker_outdated.
+	createFail := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "blocked", "template_id": template,
+		"volumes": []any{map[string]any{"volume_id": extID, "mount_path": "/data"}},
+	})
+	expect(t, createFail.status, http.StatusUnprocessableEntity, createFail.body)
+	expect(t, createFail.get("code"), any("worker_outdated"), createFail.body)
+
+	// Starting, updating, or remounting onto the external volume fails with worker_outdated.
+	startFail := e.POST("/v1/workspaces/"+wsID+"/start", alice, nil)
+	expect(t, startFail.status, http.StatusUnprocessableEntity, startFail.body)
+	expect(t, startFail.get("code"), any("worker_outdated"), startFail.body)
+
+	patchFail := e.PATCH("/v1/workspaces/"+wsID, alice, map[string]any{"name": "renamed"})
+	expect(t, patchFail.status, http.StatusUnprocessableEntity, patchFail.body)
+	expect(t, patchFail.get("code"), any("worker_outdated"), patchFail.body)
+
+	remountFail := e.PUT("/v1/workspaces/"+wsPlainID+"/mounts", alice, map[string]any{
+		"mounts": []any{map[string]any{"volume_id": extID, "mount_path": "/ext"}},
+	})
+	expect(t, remountFail.status, http.StatusUnprocessableEntity, remountFail.body)
+	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
 }

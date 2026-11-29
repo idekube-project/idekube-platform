@@ -210,7 +210,7 @@ func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
 		worker.VolumeTransfers, worker.Bandwidth, worker.StrictIdle, worker.MultiAccelerator, worker.SidecarMTLS,
-		worker.TaskRoot,
+		worker.TaskRoot, worker.ExternalVolumes,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)
@@ -757,6 +757,9 @@ func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
 }
 
 func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
+	if spec.ExternalClaim != "" {
+		return d.verifyExternalVolume(ctx, spec)
+	}
 	client, ns := d.client, d.namespace
 	claims := client.CoreV1().PersistentVolumeClaims(ns)
 	live, err := d.liveClaim(ctx, spec.Id, spec.Existing)
@@ -807,6 +810,40 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 		return moving, err
 	}
 	return claimState(claim, spec.SizeMb), nil
+}
+
+// verifyExternalVolume performs a strictly read-only check on an admin-adopted
+// pre-existing PVC without ever creating, applying, or mutating cluster objects.
+func (d *Driver) verifyExternalVolume(ctx context.Context, spec *workerv1.VolumeSpec) (*workerv1.Observation, error) {
+	if err := worker.ValidateClaimName(spec.ExternalClaim); err != nil {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+	}
+	claim, err := d.client.CoreV1().PersistentVolumeClaims(d.namespace).Get(ctx, spec.ExternalClaim, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if spec.Existing {
+			return worker.Seen(workerv1.Phase_PHASE_ABSENT,
+				fmt.Sprintf("external PVC %q is missing from underlying storage", spec.ExternalClaim)), nil
+		}
+		return worker.Seen(workerv1.Phase_PHASE_FAILED,
+			fmt.Sprintf("external PVC %q was not found in workspace namespace", spec.ExternalClaim)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if claim.Labels[VolumeLabel] != "" || claim.Labels["app.kubernetes.io/managed-by"] == "idekube" {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED,
+			fmt.Sprintf("PVC %q is already managed by IDEKube and cannot be adopted as external", spec.ExternalClaim)), nil
+	}
+	if spec.Shared && !slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteMany) {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED,
+			fmt.Sprintf("external PVC %q does not have ReadWriteMany access mode", spec.ExternalClaim)), nil
+	}
+	// Pass size=0 so an adopted PVC is never marked "growing"; report actual capacity.
+	seen := claimState(claim, 0)
+	if seen.CapacityMb == 0 {
+		seen.CapacityMb = requestedOf(claim)
+	}
+	return seen, nil
 }
 
 // liveClaim returns a volume's claim from the synced informer cache when
@@ -908,6 +945,9 @@ func (d *Driver) DeleteVolume(ctx context.Context, id string) (*workerv1.Observa
 		claimExists = false
 	} else if err != nil {
 		return nil, err
+	} else if claim.Labels[VolumeLabel] != id || claim.Labels["app.kubernetes.io/managed-by"] != "idekube" {
+		// Never delete a PVC not managed by IDEKube (defense-in-depth for external/unmanaged claims).
+		return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
 	} else if owner, foreign := d.foreignWorker(claim); foreign {
 		return nil, fmt.Errorf("%w: volume %s belongs to worker %s", worker.ErrForeignObject, id, owner)
 	}

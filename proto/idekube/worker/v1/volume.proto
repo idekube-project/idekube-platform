@@ -26,6 +26,14 @@ message VolumeSpec {
   // on the same worker holds: pending while the copy goes on, failed when
   // it cannot be made. Feature volume.clone.
   string clone_of = 7;
+  // Pre-existing PVC name in the worker namespace adopted by an admin.
+  // When non-empty, ApplyVolume only verifies existence and capacity without
+  // mutating labels/spec, and DeleteVolume is never called.
+  // Feature volume.external.v1.
+  string external_claim = 8;
+  // Source PVC name when cloning from an adopted external volume; empty
+  // defaults to VolumeName(clone_of). Feature volume.external.v1.
+  string clone_of_claim = 9;
 }
 
 // Moving all a volume holds to an object of the object store, to archive

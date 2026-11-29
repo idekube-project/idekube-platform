@@ -6,6 +6,7 @@ import {
   Ban,
   Copy,
   HardDrive,
+  Link2,
   Pencil,
   Plus,
   RotateCcw,
@@ -201,11 +202,19 @@ const batch = useAction(
 )
 async function confirmBatch(action: 'delete' | 'archive') {
   const n = selected.value.length
+  const allExternal =
+    selectedVolumes.value.length > 0 && selectedVolumes.value.every((volume) => volume.external)
+  const someExternal = selectedVolumes.value.some((volume) => volume.external)
+  const deleteBody = allExternal
+    ? t('volume.adopt.deleteBody')
+    : someExternal
+      ? t('volume.adopt.deleteMixedBody')
+      : t('volume.deleteBody')
   const confirmed = await confirm(
     action === 'delete'
       ? {
           title: t('volume.deleteManyTitle', n),
-          body: `${selected.value.map(nameOf).join(', ')}\n\n${t('volume.deleteBody')}`,
+          body: `${selected.value.map(nameOf).join(', ')}\n\n${deleteBody}`,
           action: t('volume.delete'),
         }
       : {
@@ -230,9 +239,11 @@ function onRestored(failed: string[]) {
 }
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({
-    title: t('volume.deleteTitle', { name: volume.name }),
-    body: t('volume.deleteBody'),
-    action: t('volume.delete'),
+    title: t(volume.external ? 'volume.adopt.deleteTitle' : 'volume.deleteTitle', {
+      name: volume.name,
+    }),
+    body: t(volume.external ? 'volume.adopt.deleteBody' : 'volume.deleteBody'),
+    action: t(volume.external ? 'volume.adopt.delete' : 'volume.delete'),
   })
   if (confirmed) remove.mutate(volume)
 }
@@ -261,7 +272,10 @@ async function confirmRemove(volume: Volume) {
           v-if="!archivedView"
           variant="outline"
           size="sm"
-          :disabled="batch.isPending.value"
+          :disabled="
+            batch.isPending.value ||
+            (selectedVolumes.length > 0 && selectedVolumes.every((volume) => volume.external))
+          "
           @click="confirmBatch('archive')"
         >
           <Archive />{{ t('volume.archives.archive') }}
@@ -314,13 +328,24 @@ async function confirmRemove(volume: Volume) {
         "
         @update:model-value="(value) => (view = value)"
       />
-      <Button :as="RouterLink" :to="{ name: 'volume-new' }" class="ml-auto">
-        <Plus />{{ t('volume.create') }}
-      </Button>
+      <div class="ml-auto flex items-center gap-2">
+        <Button
+          v-if="can('storage:manage')"
+          :as="RouterLink"
+          :to="{ name: 'volume-new', query: { mode: 'external' } }"
+          variant="outline"
+        >
+          <Link2 />{{ t('volume.adopt.action') }}
+        </Button>
+        <Button :as="RouterLink" :to="{ name: 'volume-new' }">
+          <Plus />{{ t('volume.create') }}
+        </Button>
+      </div>
     </template>
     <template #cell-name="{ row }">
       <span class="flex flex-wrap items-center gap-2 font-medium">
         {{ row.name }}
+        <Badge v-if="row.external" variant="muted">{{ t('volume.external') }}</Badge>
         <Badge v-if="row.auto_delete" variant="muted">{{ t('volume.home') }}</Badge>
         <Badge v-if="row.shared" variant="muted">{{ t('volume.shared') }}</Badge>
         <Badge v-if="rowShareAccess(row)" variant="muted">{{
@@ -332,7 +357,13 @@ async function confirmRemove(volume: Volume) {
       {{ row.personal ? t('team.personalOf', { name: row.team_name }) : row.team_name }}
     </template>
     <template #cell-size="{ row }">
-      <span class="whitespace-nowrap tabular-nums">{{ size(row.size_mb, locale) }}</span>
+      <span class="whitespace-nowrap tabular-nums">{{
+        row.external && row.size_mb === 0
+          ? row.capacity_mb
+            ? size(row.capacity_mb, locale)
+            : '—'
+          : size(row.size_mb, locale)
+      }}</span>
       <span v-if="row.archived_mb" class="text-muted-foreground block text-xs">{{
         t('volume.archives.holds', { size: size(row.archived_mb, locale) })
       }}</span>
@@ -367,7 +398,7 @@ async function confirmRemove(volume: Volume) {
     <template #actions="{ row }">
       <template v-if="row.phase !== 'deleting'">
         <IconButton
-          v-if="canManage(row) && row.phase === 'lost'"
+          v-if="canManage(row) && row.phase === 'lost' && !row.external"
           :label="t('volume.recreate')"
           @click="confirmRecreate(row)"
         >
@@ -382,7 +413,7 @@ async function confirmRemove(volume: Volume) {
         </IconButton>
         <template v-if="canMaintain(row)">
           <IconButton
-            v-if="archives && row.phase === 'ready' && !row.archive"
+            v-if="archives && row.phase === 'ready' && !row.archive && !row.external"
             :label="t('volume.archives.archive')"
             @click="confirmArchive(row)"
           >

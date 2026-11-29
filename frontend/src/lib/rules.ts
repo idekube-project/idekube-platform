@@ -5,6 +5,7 @@ export interface Rule {
   pattern?: string
   minLength?: number
   maxLength?: number
+  check?: (value: string) => string | undefined
 }
 
 /**
@@ -14,6 +15,7 @@ export interface Rule {
  */
 export const forms: Record<string, string> = {
   '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$': 'label',
+  '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$': 'claimName',
   '^[a-z0-9][a-z0-9-]*$': 'slug',
   '^[a-z0-9][a-z0-9-]{0,31}$': 'slug',
   '^[a-z][a-z0-9_]{0,31}$': 'role',
@@ -36,6 +38,13 @@ export const forms: Record<string, string> = {
 export const rules = {
   // A DNS label: what Kubernetes names objects by.
   label: { pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63 },
+  // A Kubernetes DNS subdomain PVC name, excluding IDEKube's reserved "vol-" prefix.
+  claimName: {
+    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$',
+    maxLength: 253,
+    check: (value: string) =>
+      value.startsWith('vol-') ? i18n.global.t('form.rules.claimNamePrefix') : undefined,
+  },
   slug: { pattern: '^[a-z0-9][a-z0-9-]*$', maxLength: 64 },
   role: { pattern: '^[a-z][a-z0-9_]{0,31}$' },
   username: { pattern: '^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$' },
@@ -58,5 +67,6 @@ export function violation(value: string | null | undefined, rule: Rule): string 
     return t('form.tooShort', { n: rule.minLength })
   if (rule.pattern && !new RegExp(rule.pattern, 'u').test(value))
     return t(`form.rules.${forms[rule.pattern] ?? 'other'}`)
+  if (rule.check) return rule.check(value)
   return undefined
 }

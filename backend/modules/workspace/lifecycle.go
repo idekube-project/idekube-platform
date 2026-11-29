@@ -258,10 +258,14 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	// yet go where it does, which must offer their classes.
 	var bound *uuid.UUID
 	var pending []string
+	var hasExternal bool
 	for _, m := range in.Volumes {
 		volume, err := s.volumes.CheckMount(ctx, tx, actor, m.VolumeID, teamID)
 		if err != nil {
 			return Workspace{}, err
+		}
+		if volume.ExternalClaim != "" {
+			hasExternal = true
 		}
 		switch {
 		case volume.WorkerID == nil:
@@ -274,6 +278,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		}
 	}
 	needs := together(need(spec, w, in.VolumeClass), in.Group)
+	if hasExternal {
+		needs.Features = appendFeatures(needs.Features, worker.ExternalVolumes)
+	}
 	if start && needs.Count == 0 {
 		needs.Count = 1
 	}
@@ -442,6 +449,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return ws, err
 	}
 	needs := need(spec, *w, "")
+	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	needs.Features = appendFeatures(needs.Features, extraFeatures...)
 	if w.Desired == "running" {
 		needs.Count, needs.Held = 1, held
 	}
@@ -503,6 +515,11 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, err
 	}
 	needs := need(spec, *w, "")
+	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	needs.Features = appendFeatures(needs.Features, extraFeatures...)
 	needs.Count = 1
 	on, err := s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	if err != nil {
@@ -539,6 +556,11 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		return ws, err
 	}
 	needs := need(spec, *w, "")
+	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	needs.Features = appendFeatures(needs.Features, extraFeatures...)
 	needs.Count, needs.Held = 1, held
 	on, err := s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	if err != nil {

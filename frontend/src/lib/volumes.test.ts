@@ -17,6 +17,7 @@ const baseVolume = (overrides: Partial<Volume> = {}): Volume => ({
   capacity_mb: 1024,
   class: 'standard',
   shared: false,
+  external: false,
   auto_delete: false,
   archive: null,
   archived_at: null,

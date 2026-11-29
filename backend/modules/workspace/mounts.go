@@ -13,6 +13,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
+	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -45,6 +46,15 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	mounted, unmounted, err := s.volumes.Remount(ctx, tx, mounter(*w, actor), want)
 	if err != nil || len(mounted)+len(unmounted) == 0 {
 		return ws, err
+	}
+	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
+	if err != nil {
+		return ws, err
+	}
+	if len(extraFeatures) > 0 {
+		if _, err := s.workers.Offers(ctx, tx, w.WorkerID, workers.Need{Volume: true, Features: extraFeatures}); err != nil {
+			return ws, err
+		}
 	}
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err

@@ -7831,12 +7831,25 @@
             "description": "A volume class the worker offers; empty takes its default one.",
             "type": "string"
           },
+          "external_claim": {
+            "description": "Pre-existing Kubernetes PVC name on worker_id to adopt without mutating or deleting it; requires storage:manage.",
+            "maxLength": 253,
+            "type": "string"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
           },
+          "shared": {
+            "description": "Optional override when adopting an external PVC (ReadWriteMany); defaults to the chosen volume class's shared flag.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "size_mb": {
+            "description": "Required for managed volumes; optional when adopting an external PVC (observed from cluster capacity).",
             "format": "int64",
             "maximum": 1073741824,
             "minimum": 64,
@@ -7850,7 +7863,7 @@
             ]
           },
           "worker_id": {
-            "description": "The worker to create it on; unset leaves it on none until a workspace mounts it.",
+            "description": "The worker to create it on; required when external_claim is set, otherwise unset leaves it on none until a workspace mounts it.",
             "type": [
               "string",
               "null"
@@ -7858,8 +7871,7 @@
           }
         },
         "required": [
-          "name",
-          "size_mb"
+          "name"
         ],
         "type": "object"
       },
@@ -7916,6 +7928,14 @@
               "string",
               "null"
             ]
+          },
+          "external": {
+            "description": "Whether this volume adopts a pre-existing cluster PVC that IDEKube never mutates or deletes.",
+            "type": "boolean"
+          },
+          "external_claim": {
+            "description": "Underlying cluster PVC name; shown only to callers with storage:read, storage:maintain or storage:manage.",
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -8003,6 +8023,7 @@
           "capacity_mb",
           "class",
           "shared",
+          "external",
           "phase",
           "archive",
           "archived_mb",

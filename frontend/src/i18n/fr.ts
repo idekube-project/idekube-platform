@@ -45,6 +45,10 @@ export default {
     rules: {
       label:
         'Lettres minuscules, chiffres et tirets, commençant et finissant par une lettre ou un chiffre.',
+      claimName:
+        'Un nom de PVC Kubernetes valide : lettres minuscules, chiffres, tirets et points, commençant et finissant par une lettre ou un chiffre.',
+      claimNamePrefix:
+        'Le nom d’un PVC externe ne peut pas commencer par le préfixe réservé « vol- ».',
       slug: 'Lettres minuscules, chiffres et tirets, commençant par une lettre ou un chiffre.',
       role: 'Lettres minuscules, chiffres et tirets bas, commençant par une lettre ; 32 au plus.',
       username:
@@ -625,9 +629,41 @@ export default {
     fixedSize: 'Les volumes de cette classe gardent leur taille.',
     lastUsed: 'Dernière utilisation',
     shared: 'Partagé',
+    external: 'Externe',
     readOnly: 'Lecture seule',
     editMounts: 'Modifier les montages',
     mountedBy: 'Monté par',
+    adopt: {
+      action: 'Adopter un volume existant',
+      title: 'Adopter un volume existant',
+      submit: 'Adopter le volume',
+      created: 'Volume externe « {name} » adopté',
+      mode: 'Source du volume',
+      modeCreate: 'Créer un volume',
+      modeExternal: 'Adopter un PVC existant',
+      pvcSection: 'PersistentVolumeClaim externe',
+      pvcSectionHint:
+        'IDEKube vérifie uniquement ce PVC préexistant et le monte dans les espaces. Il ne modifie jamais ses étiquettes, ne le redimensionne pas, ne l’archive pas, ne le supprime pas et ne le compte pas dans les quotas de stockage.',
+      claimName: 'Nom du PVC',
+      claimNameHint:
+        'Nom d’un PersistentVolumeClaim préexistant dans l’espace de noms du nœud (ne peut pas commencer par « vol- »).',
+      shared: 'Partagé entre espaces (ReadWriteMany)',
+      sharedHint:
+        'Autoriser plusieurs espaces à monter ce PVC simultanément. Le PVC sous-jacent doit disposer du mode d’accès ReadWriteMany.',
+      infoTitle: 'PersistentVolumeClaim externe',
+      infoHint:
+        'Cet enregistrement adopte un PVC préexistant du cluster. Gérez sa taille et son cycle de vie directement dans Kubernetes ; supprimer cet enregistrement ne fait que le désinscrire d’IDEKube.',
+      observedCapacity: 'Capacité observée',
+      accessMode: 'Mode d’accès',
+      rwx: 'Partagé (ReadWriteMany)',
+      rwo: 'Exclusif (ReadWriteOnce)',
+      delete: 'Désinscrire le volume',
+      deleteTitle: 'Désinscrire le volume externe « {name} » ?',
+      deleteBody:
+        'Cela supprime uniquement l’enregistrement dans IDEKube. Le PVC Kubernetes sous-jacent et ses données ne seront PAS supprimés.',
+      deleteMixedBody:
+        'Les volumes gérés et leurs données seront définitivement supprimés. Les volumes externes adoptés seront uniquement désinscrits d’IDEKube ; leurs PVC Kubernetes ne seront PAS supprimés.',
+    },
   },
   template: {
     deleteManyTitle: 'Supprimer {n} modèle ? | Supprimer {n} modèles ?',
@@ -1885,8 +1921,10 @@ export default {
     overview: 'Aperçu',
     automatic: 'Automatique',
     firstUse: 'Au premier montage',
+    pick: 'Choisir un nœud',
     deferHint: 'Placé sur le même nœud que le premier espace qui le monte.',
     placeHint: 'Automatique choisit le nœud le moins chargé. Il ne pourra pas changer ensuite.',
+    requiredHint: 'Choisissez le nœud où réside cette ressource.',
     fixedByVolumes: 'Il s’exécute sur le nœud des volumes qu’il monte.',
     enroll: 'Enregistrer un nœud',
     search: 'Rechercher un nœud par nom',
@@ -2196,6 +2234,9 @@ export default {
     volume_clone_busy:
       'Ce volume est monté par un espace en cours d’exécution et ne peut pas être cloné pour le moment. Arrêtez d’abord cet espace.',
     volume_empty: 'Le volume ne contient encore rien à cloner.',
+    volume_external:
+      'Cette opération n’est pas prise en charge pour un volume externe adopté ; gérez son PVC directement dans Kubernetes.',
+    volume_external_claim_taken: 'Ce PVC externe est déjà adopté sur ce nœud.',
     volume_too_small: 'Un clone contient au moins autant que le volume d’origine.',
     volume_lost:
       "L'espace de travail monte un volume perdu. Recréez-le vide ou démontez-le, puis redémarrez.",

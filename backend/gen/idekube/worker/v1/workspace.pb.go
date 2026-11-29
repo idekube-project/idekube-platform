@@ -28,7 +28,10 @@ type Mount struct {
 	VolumeId string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	Path     string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
 	// Feature mount.read_only.
-	ReadOnly      bool `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	ReadOnly bool `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	// Actual PVC claimName to mount; empty defaults to "vol-" + volume_id.
+	// Populated by control plane from volumes.external_claim. Feature volume.external.v1.
+	ClaimName     string `protobuf:"bytes,4,opt,name=claim_name,json=claimName,proto3" json:"claim_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -82,6 +85,13 @@ func (x *Mount) GetReadOnly() bool {
 		return x.ReadOnly
 	}
 	return false
+}
+
+func (x *Mount) GetClaimName() string {
+	if x != nil {
+		return x.ClaimName
+	}
+	return ""
 }
 
 // Devices of one class the worker offers, e.g. GPUs or NPUs of a model.
@@ -556,11 +566,13 @@ var File_idekube_worker_v1_workspace_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\n" +
-	"!idekube/worker/v1/workspace.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/network.proto\"U\n" +
+	"!idekube/worker/v1/workspace.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/network.proto\"t\n" +
 	"\x05Mount\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1b\n" +
-	"\tread_only\x18\x03 \x01(\bR\breadOnly\"9\n" +
+	"\tread_only\x18\x03 \x01(\bR\breadOnly\x12\x1d\n" +
+	"\n" +
+	"claim_name\x18\x04 \x01(\tR\tclaimName\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\rR\x05count\"\xfe\b\n" +

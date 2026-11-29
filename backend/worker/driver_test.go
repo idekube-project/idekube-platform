@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -121,6 +122,24 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 	if _, err := d.Apply(context.Background(), rootTasks); !errors.Is(err, ErrOutdated) {
 		t.Fatalf("older agent accepted root_tasks: %v, want ErrOutdated", err)
 	}
+	extVol := &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
+		Id: "v1", ExternalClaim: "pvc-assets",
+	}}}
+	if got := Needs(extVol); len(got) != 1 || got[0] != ExternalVolumes {
+		t.Fatalf("external volume needs %v, want [%s]", got, ExternalVolumes)
+	}
+	cloneExt := &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
+		Id: "v2", CloneOf: "v1", CloneOfClaim: "pvc-assets",
+	}}}
+	if got := Needs(cloneExt); len(got) != 2 || got[0] != VolumeClones || got[1] != ExternalVolumes {
+		t.Fatalf("clone of external volume needs %v, want [%s %s]", got, VolumeClones, ExternalVolumes)
+	}
+	extMount := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Mounts: []*workerv1.Mount{{VolumeId: "v1", Path: "/data", ClaimName: "pvc-assets"}},
+	}}}
+	if got := Needs(extMount); len(got) != 1 || got[0] != ExternalVolumes {
+		t.Fatalf("external workspace mount needs %v, want [%s]", got, ExternalVolumes)
+	}
 	if r.HasFeature(one, Workspace, SidecarMTLS) {
 		t.Fatal("HasFeature reported true when no agent lists SidecarMTLS")
 	}
@@ -161,6 +180,22 @@ func TestFeaturesAreNamedWithTheirVersion(t *testing.T) {
 	for _, ask := range asks {
 		if _, err := ParseFeature(ask.feature.String()); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestValidateClaimName(t *testing.T) {
+	for _, valid := range []string{"pvc-assets", "a", "data.shared-1", strings.Repeat("a", 253)} {
+		if err := ValidateClaimName(valid); err != nil {
+			t.Errorf("ValidateClaimName(%q) unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"", "vol-abc1234567", "vol-", "UpperCase", "-leading", "trailing-",
+		".dot", "dot.", "a..b", "a.-b", "a-.b", "has space", "a/b", strings.Repeat("a", 254),
+	} {
+		if err := ValidateClaimName(invalid); err == nil {
+			t.Errorf("ValidateClaimName(%q) accepted invalid claim name", invalid)
 		}
 	}
 }

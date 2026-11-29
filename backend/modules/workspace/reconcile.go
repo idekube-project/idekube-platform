@@ -48,7 +48,7 @@ func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
 // workerSpec is what the cluster must run for a workspace.
 func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.WorkspaceSpec, error) {
 	w := ws.Workspace
-	mounts, err := storage.Mounts(ctx, s.d.Pool, w.ID)
+	mounts, err := storage.ResolvedMounts(ctx, s.d.Pool, w.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,12 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		}
 	}
 	for _, m := range mounts {
-		out.Mounts = append(out.Mounts, &workerv1.Mount{VolumeId: m.VolumeID, Path: m.MountPath, ReadOnly: m.ReadOnly})
+		out.Mounts = append(out.Mounts, &workerv1.Mount{
+			VolumeId:  m.VolumeID,
+			Path:      m.MountPath,
+			ReadOnly:  m.ReadOnly,
+			ClaimName: m.ClaimName,
+		})
 	}
 	if out.Running && s.workers.Registry.HasFeature(w.WorkerID, worker.Workspace, worker.SidecarMTLS) {
 		sidecarTLS, err := s.workers.MintSidecarTLS(ctx, w.WorkerID, w.ID)

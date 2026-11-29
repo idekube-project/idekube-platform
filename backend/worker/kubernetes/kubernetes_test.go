@@ -1957,3 +1957,192 @@ func TestTeardownInformerLagNeverDeletesNetworkPolicyWhilePodOrSetExists(t *test
 		}
 	})
 }
+
+func TestExternalVolumeVerifyReadOnlyAndSafetyGuards(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	if !slices.Contains(driver.Features(), worker.ExternalVolumes) {
+		t.Fatalf("driver.Features() = %v, missing %s", driver.Features(), worker.ExternalVolumes)
+	}
+
+	claims := client.CoreV1().PersistentVolumeClaims("workspaces")
+	original := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "pvc-assets",
+			Namespace:   "workspaces",
+			Labels:      map[string]string{"ops.example.org/dataset": "shared"},
+			Annotations: map[string]string{"ops.example.org/owner": "platform-team"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(20<<40, resource.BinarySI)},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{
+			Phase:    corev1.ClaimBound,
+			Capacity: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(20<<40, resource.BinarySI)},
+		},
+	}
+	if _, err := claims.Create(ctx, original, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := claims.Get(ctx, "pvc-assets", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify read-only GET on valid external RWX PVC: zero mutations, exact capacity reported.
+	client.ClearActions()
+	seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: "ext0000001", Class: "standard", Shared: true, ExternalClaim: "pvc-assets",
+	}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen.Phase != workerv1.Phase_PHASE_READY || seen.CapacityMb != 20*1024*1024 {
+		t.Fatalf("ApplyVolume(external) = %+v, want READY with 20TiB capacity", seen)
+	}
+	for _, a := range client.Actions() {
+		if a.GetVerb() != "get" || a.GetResource().Resource != "persistentvolumeclaims" {
+			t.Fatalf("ApplyVolume(external) performed non-read-only action: %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+	after, err := claims.Get(ctx, "pvc-assets", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(before, after) {
+		t.Fatalf("external PVC mutated!\nbefore: %+v\nafter:  %+v", before, after)
+	}
+
+	// Bound PVC with empty status.capacity falls back to requested storage.
+	reqOnly := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-req-only", Namespace: "workspaces"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(10<<30, resource.BinarySI)},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	if _, err := claims.Create(ctx, reqOnly, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	seen, err = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: "ext0000002", Class: "standard", Shared: false, ExternalClaim: "pvc-req-only",
+	}, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_READY || seen.CapacityMb != 10240 {
+		t.Fatalf("req-only external PVC got %+v, %v; want READY 10240 MiB", seen, err)
+	}
+	// Requesting Shared=true on an RWO PVC fails.
+	seen, err = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: "ext0000002", Class: "standard", Shared: true, ExternalClaim: "pvc-req-only",
+	}, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED || !strings.Contains(seen.Message, "ReadWriteMany") {
+		t.Fatalf("RWO PVC with Shared=true got %+v, %v; want PHASE_FAILED mentioning ReadWriteMany", seen, err)
+	}
+
+	// Reject PVCs managed by IDEKube (either managed-by=idekube or idekube.io/volume label).
+	for _, badPVC := range []*corev1.PersistentVolumeClaim{
+		{ObjectMeta: metav1.ObjectMeta{Name: "managed-pvc", Namespace: "workspaces", Labels: map[string]string{"app.kubernetes.io/managed-by": "idekube"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "labeled-pvc", Namespace: "workspaces", Labels: map[string]string{VolumeLabel: "abc123"}}},
+	} {
+		if _, err := claims.Create(ctx, badPVC, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+			Id: "ext0000003", Class: "standard", ExternalClaim: badPVC.Name,
+		}, 1)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+			t.Fatalf("managed PVC %q got %+v, %v; want PHASE_FAILED", badPVC.Name, seen, err)
+		}
+	}
+
+	// Reject reserved "vol-" prefix and invalid names without touching the API server.
+	client.ClearActions()
+	for _, bad := range []string{"vol-abc1234567", "InvalidName", "a..b"} {
+		seen, err := driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+			Id: "ext0000004", Class: "standard", ExternalClaim: bad,
+		}, 1)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+			t.Fatalf("invalid claim %q got %+v, %v; want PHASE_FAILED", bad, seen, err)
+		}
+	}
+	if len(client.Actions()) != 0 {
+		t.Fatalf("invalid external_claim touched cluster: %v", client.Actions())
+	}
+
+	// Missing PVC: FAILED on initial adoption (Existing=false), ABSENT once previously bound (Existing=true).
+	seen, err = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: "ext0000005", Class: "standard", ExternalClaim: "pvc-missing", Existing: false,
+	}, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("missing initial external PVC got %+v, %v; want PHASE_FAILED", seen, err)
+	}
+	seen, err = driver.ApplyVolume(ctx, &workerv1.VolumeSpec{
+		Id: "ext0000005", Class: "standard", ExternalClaim: "pvc-missing", Existing: true,
+	}, 2)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("missing existing external PVC got %+v, %v; want PHASE_ABSENT", seen, err)
+	}
+
+	// DeleteVolume safety guard: refuses to delete an unmanaged PVC even if its name collides with vol-<id>.
+	unmanaged := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vol-unmanaged", Namespace: "workspaces"},
+	}
+	if _, err := claims.Create(ctx, unmanaged, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	seen, err = driver.DeleteVolume(ctx, "unmanaged")
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_ABSENT {
+		t.Fatalf("DeleteVolume on unmanaged PVC got %+v, %v; want PHASE_ABSENT no-op", seen, err)
+	}
+	if _, err := claims.Get(ctx, "vol-unmanaged", metav1.GetOptions{}); err != nil {
+		t.Fatalf("DeleteVolume deleted an unmanaged PVC: %v", err)
+	}
+}
+
+func TestCloneFromExternalVolumeUsesCloneOfClaim(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	driver := WithClient(client, "default", "", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Sidecar.Image = "sidecar:test"
+	driver.Configure(cfg)
+
+	claims := client.CoreV1().PersistentVolumeClaims("default")
+	ext := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-course-template", Namespace: "default"},
+		Spec:       corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	if _, err := claims.Create(ctx, ext, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid clone_of_claim fails without creating a clone job.
+	badClone := &workerv1.VolumeSpec{Id: "vbad", SizeMb: 1024, Class: "standard", CloneOf: "ext1", CloneOfClaim: "vol-forbidden"}
+	if seen, err := driver.ApplyVolume(ctx, badClone, 1); err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("invalid clone_of_claim got %+v, %v; want PHASE_FAILED", seen, err)
+	}
+
+	clone := &workerv1.VolumeSpec{Id: "vclone", SizeMb: 1024, Class: "standard", CloneOf: "ext1", CloneOfClaim: "pvc-course-template"}
+	seen, err := driver.ApplyVolume(ctx, clone, 1)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+		t.Fatalf("clone of external PVC got %+v, %v; want PHASE_PENDING", seen, err)
+	}
+	job, err := client.BatchV1().Jobs("default").Get(ctx, "clone-vclone", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	if pod.Volumes[0].PersistentVolumeClaim.ClaimName != "pvc-course-template" || !pod.Volumes[0].PersistentVolumeClaim.ReadOnly {
+		t.Fatalf("clone job source volume = %+v, want ClaimName=pvc-course-template ReadOnly=true", pod.Volumes[0].PersistentVolumeClaim)
+	}
+	if pod.Volumes[1].PersistentVolumeClaim.ClaimName != "vol-vclone" {
+		t.Fatalf("clone job target volume = %+v, want vol-vclone", pod.Volumes[1].PersistentVolumeClaim)
+	}
+}

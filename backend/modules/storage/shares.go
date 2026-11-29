@@ -205,7 +205,7 @@ func (v *Volumes) shareRoutes(a *api.API) {
 			if err == nil {
 				err = v.share(ctx, r.Tx, r.Actor, volume, in.TeamID, in.Body.Access)
 			}
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	unshare := op(http.MethodDelete, "/v1/volumes/{volume_id}/shares/{team_id}", "unshare_volume")

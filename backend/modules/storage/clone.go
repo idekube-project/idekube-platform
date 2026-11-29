@@ -101,20 +101,27 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return source, err
 	}
-	size := source.SizeMB
+	baseSize := source.SizeMB
+	if source.CapacityMb != nil && *source.CapacityMb > baseSize {
+		baseSize = *source.CapacityMb
+	}
+	size := baseSize
 	if in.SizeMB != nil {
-		if *in.SizeMB < source.SizeMB {
+		if *in.SizeMB < baseSize {
 			return source, apierr.New(http.StatusUnprocessableEntity, "volume_too_small",
-				"a clone holds at least the %d MiB of the volume it is cloned from", source.SizeMB)
+				"a clone holds at least the %d MiB of the volume it is cloned from", baseSize)
 		}
 		size = *in.SizeMB
+	}
+	if size < 64 {
+		return source, apierr.Conflict("volume_empty", "the volume holds nothing yet to clone")
 	}
 	if err := v.teams.Admit(ctx, tx, lockedTarget, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: size}); err != nil {
 		return source, err
 	}
 	made, err := v.Insert(ctx, tx, NewVolume{
 		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: size, Class: source.Class,
-		Worker: *source.WorkerID, CloneOf: source.ID,
+		Worker: *source.WorkerID, CloneOf: source.ID, CloneOfExternal: source.ExternalClaim != "",
 	})
 	if err != nil {
 		return made, err
@@ -133,6 +140,6 @@ func (v *Volumes) cloneRoutes(a *api.API) {
 		},
 		) (*api.Body[VolumeOut], error) {
 			made, err := v.clone(ctx, r.Tx, r.Actor, in.VolumeID, in.Body)
-			return v.reply(ctx, r.Tx, made, err)
+			return v.reply(ctx, r.Tx, r.Actor, made, err)
 		})
 }

@@ -372,6 +372,7 @@ func setupStorageLockDB(t *testing.T) (*pgxpool.Pool, *Volumes) {
 		"00011_indexes.sql",
 		"00012_sharing_and_restore.sql",
 		"00013_indexes.sql",
+		"00014_external_volumes.sql",
 	} {
 		raw, err := migrations.ReadFile("migrations/" + f)
 		if err != nil {
@@ -388,7 +389,7 @@ func setupStorageLockDB(t *testing.T) (*pgxpool.Pool, *Volumes) {
 func TestVolumeNameRejectsControlChars(t *testing.T) {
 	v := newTestVolumes(t, objectstore.Settings{}, ArchiveSettings{})
 	for _, bad := range []string{"bad\nvol", "bad\rvol", "bad\x00vol", "bad\tvol", "bad\x1bvol", "bad\x7f"} {
-		_, err := v.create(t.Context(), nil, &authz.Principal{ID: uuid.New()}, uuid.New(), VolumeCreate{Name: bad, SizeMB: 1024})
+		_, err := v.create(t.Context(), nil, &authz.Principal{ID: uuid.New()}, uuid.New(), VolumeCreate{Name: bad, SizeMB: new(int64(1024))})
 		assertAPIError(t, err, http.StatusUnprocessableEntity, "invalid")
 		_, err = v.clone(t.Context(), nil, &authz.Principal{ID: uuid.New()}, "vol-1", VolumeClone{Name: bad})
 		assertAPIError(t, err, http.StatusUnprocessableEntity, "invalid")
@@ -595,7 +596,7 @@ func TestVolumeCloneTOCTOUAndBidirectionalLockOrder(t *testing.T) {
 	errCh = make(chan error, 1)
 	go func() {
 		errCh <- db.In(ctx, pool, func(tx *db.Tx) error {
-			_, err := v.create(ctx, tx, bob, teamB, VolumeCreate{Name: "demoted-vol", SizeMB: 1024})
+			_, err := v.create(ctx, tx, bob, teamB, VolumeCreate{Name: "demoted-vol", SizeMB: new(int64(1024))})
 			return err
 		})
 	}()

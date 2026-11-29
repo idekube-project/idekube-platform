@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +65,20 @@ func ValidateMountPath(p string) error {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return fmt.Errorf("mount path %q is under reserved path %s", p, prefix)
 		}
+	}
+	return nil
+}
+
+var claimNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// ValidateClaimName checks that name is a valid Kubernetes DNS subdomain PVC name
+// and does not collide with platform-managed "vol-*" claim names.
+func ValidateClaimName(name string) error {
+	if name == "" || len(name) > 253 || !claimNamePattern.MatchString(name) {
+		return fmt.Errorf("external_claim %q must be a valid Kubernetes PVC name", name)
+	}
+	if strings.HasPrefix(name, "vol-") {
+		return fmt.Errorf("external_claim %q cannot start with reserved prefix 'vol-'", name)
 	}
 	return nil
 }

@@ -68,13 +68,15 @@ type VolumeOut struct {
 	ID     string    `json:"id"`
 	TeamID uuid.UUID `json:"team_id"`
 	team.Belonging
-	CreatedBy  *uuid.UUID `json:"created_by"`
-	Name       string     `json:"name"`
-	SizeMB     int64      `json:"size_mb"`
-	CapacityMB *int64     `json:"capacity_mb" doc:"What its claim holds, as its worker last said; less than size_mb while it grows."`
-	Class      string     `json:"class"`
-	Shared     bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
-	Phase      string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting,archiving,archived,restoring" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked. archived: its contents are in the object store and it holds no storage on its worker until restored."`
+	CreatedBy     *uuid.UUID `json:"created_by"`
+	Name          string     `json:"name"`
+	SizeMB        int64      `json:"size_mb"`
+	CapacityMB    *int64     `json:"capacity_mb" doc:"What its claim holds, as its worker last said; less than size_mb while it grows."`
+	Class         string     `json:"class"`
+	Shared        bool       `json:"shared" doc:"Whether several workspaces may mount it at once."`
+	External      bool       `json:"external" doc:"Whether this volume adopts a pre-existing cluster PVC that IDEKube never mutates or deletes."`
+	ExternalClaim string     `json:"external_claim,omitempty" doc:"Underlying cluster PVC name; shown only to callers with storage:read, storage:maintain or storage:manage."`
+	Phase         string     `json:"phase" enum:"unbound,pending,ready,failed,lost,deleting,archiving,archived,restoring" doc:"unbound: on no worker yet, until a workspace mounts it. lost: it held data, and its claim is gone from its worker's cluster; it is recreated empty only when asked. archived: its contents are in the object store and it holds no storage on its worker until restored."`
 	// What its archive holds, compressed, once made.
 	Archive       *string    `json:"archive" enum:"out,archived,in" doc:"out: being archived; archived; in: being restored; null for a plain volume."`
 	ArchivedMB    *int64     `json:"archived_mb" doc:"What its archive holds, compressed; null unless archived."`
@@ -145,7 +147,7 @@ type MountOut struct {
 }
 
 // out describes volumes with where they are mounted.
-func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) ([]VolumeOut, error) {
+func (v *Volumes) out(ctx context.Context, q db.DBTX, actor *authz.Principal, volumes ...store.Volume) ([]VolumeOut, error) {
 	ids := make([]string, len(volumes))
 	for i, v := range volumes {
 		ids[i] = v.ID
@@ -183,15 +185,19 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 	for _, row := range shared {
 		shares[row.VolumeID] = append(shares[row.VolumeID], ShareOut{TeamID: row.TeamID, TeamName: row.TeamName, Access: row.Access})
 	}
+	showExternal := actor != nil && (actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage))
 	out := make([]VolumeOut, len(volumes))
 	for i, vol := range volumes {
 		out[i] = VolumeOut{
 			ID: vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
-			Class: vol.Class, Shared: vol.Shared,
+			Class: vol.Class, Shared: vol.Shared, External: vol.ExternalClaim != "",
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
 			Archive: vol.Archive, ArchivedMB: vol.ArchivedMb, ArchivedAt: vol.ArchivedAt,
 			AutoDelete: vol.AutoDelete, WorkerID: vol.WorkerID, CreatedAt: vol.CreatedAt, LastUsedAt: vol.LastUsedAt,
 			Belonging: belongs[vol.TeamID], Shares: append([]ShareOut{}, shares[vol.ID]...),
+		}
+		if showExternal && vol.ExternalClaim != "" {
+			out[i].ExternalClaim = vol.ExternalClaim
 		}
 		if m, ok := managed[vol.ID]; ok {
 			out[i].Managed = &m
@@ -200,11 +206,11 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, volumes ...store.Volume) (
 	return out, nil
 }
 
-func (v *Volumes) reply(ctx context.Context, q db.DBTX, volume store.Volume, err error) (*api.Body[VolumeOut], error) {
+func (v *Volumes) reply(ctx context.Context, q db.DBTX, actor *authz.Principal, volume store.Volume, err error) (*api.Body[VolumeOut], error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := v.out(ctx, q, volume)
+	out, err := v.out(ctx, q, actor, volume)
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +218,13 @@ func (v *Volumes) reply(ctx context.Context, q db.DBTX, volume store.Volume, err
 }
 
 type VolumeCreate struct {
-	Name     string                  `json:"name" minLength:"1" maxLength:"128"`
-	SizeMB   int64                   `json:"size_mb" minimum:"64" maximum:"1073741824"`
-	Class    string                  `json:"class" required:"false" doc:"A volume class the worker offers; empty takes its default one."`
-	TeamID   api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
-	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; unset leaves it on none until a workspace mounts it."`
+	Name          string                  `json:"name" minLength:"1" maxLength:"128"`
+	SizeMB        *int64                  `json:"size_mb,omitempty" required:"false" minimum:"64" maximum:"1073741824" doc:"Required for managed volumes; optional when adopting an external PVC (observed from cluster capacity)."`
+	Class         string                  `json:"class" required:"false" doc:"A volume class the worker offers; empty takes its default one."`
+	TeamID        api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
+	WorkerID      api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to create it on; required when external_claim is set, otherwise unset leaves it on none until a workspace mounts it."`
+	ExternalClaim string                  `json:"external_claim,omitempty" required:"false" maxLength:"253" doc:"Pre-existing Kubernetes PVC name on worker_id to adopt without mutating or deleting it; requires storage:manage."`
+	Shared        *bool                   `json:"shared,omitempty" nullable:"true" doc:"Optional override when adopting an external PVC (ReadWriteMany); defaults to the chosen volume class's shared flag."`
 }
 
 type VolumeClone struct {
@@ -461,15 +469,41 @@ type NewVolume struct {
 	Chosen bool
 	// The volume of the same worker it is filled from, as a clone.
 	CloneOf string
+	// True when CloneOf refers to an adopted external volume, requiring
+	// worker.ExternalVolumes in addition to worker.VolumeClones.
+	CloneOfExternal bool
+	// Pre-existing cluster PVC name adopted by an admin without creating,
+	// mutating or deleting it.
+	ExternalClaim string
+	// Optional shared (RWX) override when adopting an external PVC.
+	SharedOverride *bool
 }
 
 // Insert creates a volume and schedules it. The caller holds the team lock
 // and has checked the quota.
 func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Volume, error) {
+	if in.ExternalClaim != "" {
+		if in.CloneOf != "" {
+			return store.Volume{}, apierr.Invalid("external_claim cannot be combined with clone_of")
+		}
+		if in.Worker == uuid.Nil {
+			return store.Volume{}, apierr.Invalid("external_claim requires worker_id")
+		}
+		if err := worker.ValidateClaimName(in.ExternalClaim); err != nil {
+			return store.Volume{}, apierr.Invalid("external_claim: %v", err)
+		}
+	}
 	needs := workers.Need{VolumeClass: in.Class, Volume: true}
 	var cloneOf *string
 	if in.CloneOf != "" {
-		needs.Features, cloneOf = []worker.Feature{worker.VolumeClones}, &in.CloneOf
+		needs.Features = append(needs.Features, worker.VolumeClones)
+		cloneOf = &in.CloneOf
+		if in.CloneOfExternal {
+			needs.Features = append(needs.Features, worker.ExternalVolumes)
+		}
+	}
+	if in.ExternalClaim != "" {
+		needs.Features = append(needs.Features, worker.ExternalVolumes)
 	}
 	var (
 		cfg   worker.Config
@@ -498,6 +532,10 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 		return store.Volume{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
 			"volume class %q is offered by no worker", name)
 	}
+	shared := class.Shared
+	if in.ExternalClaim != "" && in.SharedOverride != nil {
+		shared = *in.SharedOverride
+	}
 	if in.MountedBy != "" {
 		if err := worker.ValidateMountPath(in.MountPath); err != nil {
 			return store.Volume{}, apierr.Invalid("mount_path: %v", err)
@@ -506,7 +544,8 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	q := store.New(tx)
 	volume, err := q.CreateVolume(ctx, store.CreateVolumeParams{
 		ID: security.ShortID(), TeamID: in.Team, CreatedBy: in.Creator, Name: in.Name, SizeMB: in.SizeMB,
-		Class: name, Shared: class.Shared, AutoDelete: in.AutoDelete, WorkerID: place, CloneOf: cloneOf,
+		Class: name, Shared: shared, AutoDelete: in.AutoDelete, WorkerID: place, CloneOf: cloneOf,
+		ExternalClaim: in.ExternalClaim,
 	})
 	if err != nil {
 		return volume, err
@@ -526,6 +565,29 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := validateVolumeName(in.Name); err != nil {
 		return store.Volume{}, err
 	}
+	external := in.ExternalClaim != ""
+	if external {
+		if !actor.Can(Manage) {
+			return store.Volume{}, apierr.Forbidden("forbidden", "adopting an external volume requires %s", Manage)
+		}
+		if err := worker.ValidateClaimName(in.ExternalClaim); err != nil {
+			return store.Volume{}, apierr.Invalid("external_claim: %v", err)
+		}
+		if !in.WorkerID.Valid || in.WorkerID.Value == uuid.Nil {
+			return store.Volume{}, apierr.Invalid("external_claim requires worker_id")
+		}
+	} else {
+		if in.Shared != nil {
+			return store.Volume{}, apierr.Invalid("shared can only be set when adopting an external volume")
+		}
+		if in.SizeMB == nil {
+			return store.Volume{}, apierr.Invalid("size_mb is required")
+		}
+	}
+	var sizeMB int64
+	if in.SizeMB != nil {
+		sizeMB = *in.SizeMB
+	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return store.Volume{}, err
 	}
@@ -536,18 +598,24 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return store.Volume{}, err
 	}
-	if err := v.teams.Admit(ctx, tx, locked, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: in.SizeMB}); err != nil {
-		return store.Volume{}, err
+	if !external {
+		if err := v.teams.Admit(ctx, tx, locked, &actor.ID, false, team.Delta{Dimension: "storage_mb", N: sizeMB}); err != nil {
+			return store.Volume{}, err
+		}
 	}
 	volume, err := v.Insert(ctx, tx, NewVolume{
-		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: in.SizeMB, Class: in.Class,
+		Team: teamID, Creator: &actor.ID, Name: in.Name, SizeMB: sizeMB, Class: in.Class,
 		Worker: in.WorkerID.Value, Chosen: in.WorkerID.Valid,
+		ExternalClaim: in.ExternalClaim, SharedOverride: in.Shared,
 	})
 	if err != nil {
 		return volume, err
 	}
-	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.create", volume.ID,
-		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
+	detail := audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB}
+	if external {
+		detail["external_claim"] = volume.ExternalClaim
+	}
+	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.create", volume.ID, detail)
 }
 
 // save writes a volume's attributes back; resized volumes need Request.
@@ -597,12 +665,33 @@ func HomeOf(ctx context.Context, q db.DBTX, workspace string) (Home, bool, error
 	return Home{ID: v.ID, SizeMB: v.SizeMB, Class: v.Class}, err == nil, err
 }
 
+// ResolvedMount carries the underlying cluster claim name for worker reconciliation
+// without exposing ClaimName on public Mount request/response DTOs.
+type ResolvedMount struct {
+	Mount
+	ClaimName string
+}
+
 // Mounts lists what a workspace mounts, by path.
 func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
 	rows, err := store.New(q).ListMounts(ctx, workspace)
 	mounts := make([]Mount, len(rows))
 	for i, r := range rows {
 		mounts[i] = Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, ReadOnly: r.ReadOnly}
+	}
+	return mounts, err
+}
+
+// ResolvedMounts lists what a workspace mounts, by path, including any adopted
+// external PVC claim name for worker reconciliation.
+func ResolvedMounts(ctx context.Context, q db.DBTX, workspace string) ([]ResolvedMount, error) {
+	rows, err := store.New(q).ListMounts(ctx, workspace)
+	mounts := make([]ResolvedMount, len(rows))
+	for i, r := range rows {
+		mounts[i] = ResolvedMount{
+			Mount:     Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, ReadOnly: r.ReadOnly},
+			ClaimName: r.ExternalClaim,
+		}
 	}
 	return mounts, err
 }
@@ -762,6 +851,13 @@ func (v *Volumes) cloneForMount(ctx context.Context, tx *db.Tx, to Mounter, sour
 				"volume %s is in use by a running workspace and cannot be cloned while mounted; stop that workspace first", source.Name)
 		}
 	}
+	baseSize := source.SizeMB
+	if source.CapacityMb != nil && *source.CapacityMb > baseSize {
+		baseSize = *source.CapacityMb
+	}
+	if baseSize < 64 {
+		return store.Volume{}, apierr.Conflict("volume_empty", "the volume holds nothing yet to clone")
+	}
 	var creator *uuid.UUID
 	if to.Actor != nil {
 		creator = &to.Actor.ID
@@ -770,12 +866,13 @@ func (v *Volumes) cloneForMount(ctx context.Context, tx *db.Tx, to Mounter, sour
 	if err != nil {
 		return store.Volume{}, err
 	}
-	if err := v.teams.Admit(ctx, tx, lockedTeam, creator, false, team.Delta{Dimension: "storage_mb", N: source.SizeMB}); err != nil {
+	if err := v.teams.Admit(ctx, tx, lockedTeam, creator, false, team.Delta{Dimension: "storage_mb", N: baseSize}); err != nil {
 		return store.Volume{}, err
 	}
 	made, err := v.Insert(ctx, tx, NewVolume{
-		Team: to.Team, Creator: creator, Name: text.Clip(source.Name+" copy", 128), SizeMB: source.SizeMB,
+		Team: to.Team, Creator: creator, Name: text.Clip(source.Name+" copy", 128), SizeMB: baseSize,
 		Class: source.Class, AutoDelete: true, Worker: *source.WorkerID, CloneOf: source.ID,
+		CloneOfExternal: source.ExternalClaim != "",
 	})
 	if err != nil {
 		return made, err
@@ -844,6 +941,9 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		volume.Name = *in.Name
 	}
 	if in.SizeMB != nil && *in.SizeMB != volume.SizeMB {
+		if volume.ExternalClaim != "" {
+			return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be resized; manage its PVC directly in Kubernetes")
+		}
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
 		}
@@ -976,6 +1076,9 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		return reconcile.Outcome{}, err
 	}
 	if volume.DeletedAt != nil {
+		if volume.ExternalClaim != "" {
+			return reconcile.Outcome{Phase: "deleting", Gone: true}, nil
+		}
 		seen, err := driver.Delete(ctx, worker.Ref(worker.Volume, volume.ID))
 		if err != nil {
 			return reconcile.Outcome{}, err
@@ -984,6 +1087,9 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
 	if volume.Archive != nil && *volume.Archive == archiveArchived {
+		if volume.ExternalClaim != "" {
+			return reconcile.Outcome{Phase: "failed", Message: "an adopted external volume cannot be archived"}, nil
+		}
 		// Archived, it holds no claim.
 		seen, err := driver.Delete(ctx, worker.Ref(worker.Volume, volume.ID))
 		if err != nil {
@@ -994,12 +1100,24 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		}
 		return reconcile.Outcome{Phase: archived}, nil
 	}
+	cloneSrc := cloneOf(volume)
+	var cloneOfClaim string
+	if cloneSrc != "" {
+		src, err := store.New(v.d.Pool).GetVolume(ctx, cloneSrc)
+		if err != nil && !db.IsNotFound(err) {
+			return reconcile.Outcome{}, err
+		}
+		if err == nil {
+			cloneOfClaim = src.ExternalClaim
+		}
+	}
 	transfer := transferOf(volume)
 	seen, err := driver.Apply(ctx, &workerv1.Apply{Spec: &workerv1.Apply_Volume{Volume: &workerv1.VolumeSpec{
 		Id: volume.ID, SizeMb: uint64(volume.SizeMB), Class: volume.Class, Shared: volume.Shared,
 		// A volume restored is claimed anew, holding nothing until its archive is in.
 		Existing: volume.BoundAt != nil && transfer.GetDirection() != workerv1.TransferDirection_TRANSFER_DIRECTION_IN,
-		CloneOf:  cloneOf(volume), Transfer: transfer,
+		CloneOf:  cloneSrc, CloneOfClaim: cloneOfClaim, Transfer: transfer,
+		ExternalClaim: volume.ExternalClaim,
 	}}, Generation: uint64(claimed.Generation)})
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -1024,7 +1142,7 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 			return reconcile.Outcome{}, err
 		}
 	}
-	if seen.Phase == workerv1.Phase_PHASE_FAILED && seen.CapacityMb > 0 && int64(seen.CapacityMb) < volume.SizeMB {
+	if volume.ExternalClaim == "" && seen.Phase == workerv1.Phase_PHASE_FAILED && seen.CapacityMb > 0 && int64(seen.CapacityMb) < volume.SizeMB {
 		return v.ungrow(ctx, volume, int64(seen.CapacityMb), seen.Message)
 	}
 	if seen.Phase == workerv1.Phase_PHASE_ABSENT {
@@ -1160,6 +1278,9 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 
 // recreate claims a lost volume again, holding nothing.
 func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
+	if volume.ExternalClaim != "" {
+		return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be recreated")
+	}
 	recreated, err := store.New(tx).Recreate(ctx, volume.ID)
 	if db.IsNotFound(err) {
 		return volume, apierr.Conflict("volume_not_lost", "only a lost volume is recreated")
@@ -1270,7 +1391,7 @@ func (v *Volumes) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			items, err := v.out(ctx, r.Tx, rows...)
+			items, err := v.out(ctx, r.Tx, r.Actor, rows...)
 			return api.Reply(api.Page[VolumeOut]{Items: items, Total: total}), err
 		})
 
@@ -1284,13 +1405,13 @@ func (v *Volumes) routes(a *api.API) {
 				}
 			}
 			volume, err := v.create(ctx, r.Tx, r.Actor, teamID, in.Body)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/volumes/{volume_id}", "get_volume"), readScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.Get(ctx, r.Tx, r.Actor, in.VolumeID, false)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/volumes/{volume_id}", "update_volume"), writeScope,
@@ -1304,7 +1425,7 @@ func (v *Volumes) routes(a *api.API) {
 				return nil, err
 			}
 			volume, err = v.update(ctx, r.Tx, r.Actor, volume, in.Body)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/volumes/{volume_id}/recreate", "recreate_volume"), writeScope,
@@ -1314,7 +1435,7 @@ func (v *Volumes) routes(a *api.API) {
 				return nil, err
 			}
 			volume, err = v.recreate(ctx, r.Tx, r.Actor, volume)
-			return v.reply(ctx, r.Tx, volume, err)
+			return v.reply(ctx, r.Tx, r.Actor, volume, err)
 		})
 
 	batch := op(http.MethodPost, "/v1/volumes/batch", "batch_volumes")
@@ -1389,6 +1510,8 @@ func (v *Volumes) Module() *module.Module {
 				"the volume is mounted by another workspace, and only shared volumes are mounted by several"),
 			"uq_volume_mounts_workspace_id_mount_path": apierr.Conflict("mount_path_taken",
 				"another volume of the workspace is mounted at that path"),
+			"uq_volumes_worker_external_claim": apierr.Conflict("volume_external_claim_taken",
+				"that external claim is already adopted on this worker"),
 		},
 		Reconcilers: []*reconcile.Reconciler{v.Reconciler},
 		Usage:       usage,

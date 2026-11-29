@@ -474,3 +474,65 @@ func TestTaskRootFeatureAndSpecDigest(t *testing.T) {
 		t.Fatal("SpecDigest must change when RootTasks flips so StatefulSet recreates cleanly")
 	}
 }
+
+func TestBuildWorkspaceExternalVolumeClaimName(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	base := &workerv1.WorkspaceSpec{
+		Id: "ws1", Running: true, Image: "coder", Port: 8080, CpuM: 1000, MemoryMb: 1024,
+		SidecarImage: "sidecar:latest",
+		Mounts: []*workerv1.Mount{
+			{VolumeId: "home000001", Path: "/home/idekube"},
+			{VolumeId: "ext0000001", Path: "/data/assets", ReadOnly: true, ClaimName: "pvc-assets.shared-1"},
+		},
+	}
+	objects, err := BuildWorkspace(base, cfg, "workspaces", "http://agent:8081", Agent{}.Owned())
+	if err != nil {
+		t.Fatal(err)
+	}
+	podSpec := objects.StatefulSet.Spec.Template.Spec
+	claimsByVol := map[string]string{}
+	for _, v := range podSpec.Volumes {
+		if v.Name != nil && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName != nil {
+			claimsByVol[*v.Name] = *v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	if claimsByVol["vol-home000001"] != "vol-home000001" {
+		t.Fatalf("managed mount claim = %q, want vol-home000001", claimsByVol["vol-home000001"])
+	}
+	if claimsByVol["vol-ext0000001"] != "pvc-assets.shared-1" {
+		t.Fatalf("external mount claim = %q, want pvc-assets.shared-1", claimsByVol["vol-ext0000001"])
+	}
+	// Both workspace and sidecar containers reference the volume by its bounded vol-<id> name.
+	foundWS, foundSC := false, false
+	for _, vm := range podSpec.Containers[0].VolumeMounts {
+		if vm.Name != nil && *vm.Name == "vol-ext0000001" && vm.MountPath != nil && *vm.MountPath == "/data/assets" && vm.ReadOnly != nil && *vm.ReadOnly {
+			foundWS = true
+		}
+	}
+	for _, vm := range podSpec.InitContainers[0].VolumeMounts {
+		if vm.Name != nil && *vm.Name == "vol-ext0000001" && vm.ReadOnly != nil && *vm.ReadOnly {
+			foundSC = true
+		}
+	}
+	if !foundWS || !foundSC {
+		t.Fatalf("external mount missing from containers: workspace=%v sidecar=%v", foundWS, foundSC)
+	}
+
+	// Changing ClaimName changes SpecDigest so pods roll cleanly.
+	other := proto.CloneOf(base)
+	other.Mounts[1].ClaimName = "pvc-assets.shared-2"
+	if SpecDigest(base) == SpecDigest(other) {
+		t.Fatal("SpecDigest did not change when Mount.ClaimName changed")
+	}
+
+	// Invalid ClaimName is rejected with Unoffered.
+	for _, bad := range []string{"vol-abc123", "BAD_NAME", "a..b"} {
+		badSpec := proto.CloneOf(base)
+		badSpec.Mounts[1].ClaimName = bad
+		if _, err := BuildWorkspace(badSpec, cfg, "workspaces", "http://agent:8081", Agent{}.Owned()); err == nil {
+			t.Fatalf("BuildWorkspace accepted invalid ClaimName %q", bad)
+		} else if _, ok := errors.AsType[Unoffered](err); !ok {
+			t.Fatalf("BuildWorkspace(%q) err = %v, want Unoffered", bad, err)
+		}
+	}
+}

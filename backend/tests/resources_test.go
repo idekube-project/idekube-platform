@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -593,4 +594,143 @@ func TestWorkspaces_BandwidthLimitedAndCountedAgainstQuota(t *testing.T) {
 	less := e.POST("/v1/workspaces", alice, map[string]any{"name": "less", "template_id": template, "bandwidth_mbps": 50})
 	expect(t, less.status, http.StatusCreated, less.body)
 	expect(t, num(e.GET("/v1/teams/"+e.personal(alice), alice).get("usage", "used", "bandwidth_mbps")), 150)
+}
+
+func TestWorkspaces_ExternalVolumeAdoption(t *testing.T) {
+	e := setup(t)
+	root, alice, bob, template := e.admin(), e.alice(), e.user("bob"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member"})
+	localWorker := e.local.String()
+
+	// Give the team a tight 2 GiB storage quota to prove a 20 TiB external PVC is exempt.
+	expect(t, e.PATCH("/v1/teams/"+lab, root, map[string]any{
+		"quota": map[string]any{"workspaces": 5, "cpu_m": 16000, "memory_mb": 16384, "storage_mb": 2048},
+	}).status, http.StatusOK)
+
+	// Regular users and team admins without storage:manage cannot adopt external PVCs.
+	forbid := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "forbidden", "team_id": lab, "worker_id": localWorker, "external_claim": "pvc-assets",
+	})
+	expect(t, forbid.status, http.StatusForbidden, forbid.body)
+
+	// Validation: missing worker_id or reserved "vol-" prefix fails with 422 invalid.
+	noWorker := e.POST("/v1/volumes", root, map[string]any{
+		"name": "noworker", "team_id": lab, "external_claim": "pvc-assets",
+	})
+	expect(t, noWorker.status, http.StatusUnprocessableEntity, noWorker.body)
+	reserved := e.POST("/v1/volumes", root, map[string]any{
+		"name": "reserved", "team_id": lab, "worker_id": localWorker, "external_claim": "vol-abc1234567",
+	})
+	expect(t, reserved.status, http.StatusUnprocessableEntity, reserved.body)
+
+	// Admin adopts a 20 TiB shared external PVC without specifying size_mb.
+	const twentyTiB = uint64(20 * 1024 * 1024)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_READY, CapacityMb: twentyTiB}
+	created := e.POST("/v1/volumes", root, map[string]any{
+		"name": "course-assets", "team_id": lab, "worker_id": localWorker,
+		"external_claim": "pvc-assets", "shared": true,
+	})
+	expect(t, created.status, http.StatusCreated, created.body)
+	extID := created.get("id").(string)
+	expect(t, created.get("external"), any(true))
+	expect(t, created.get("external_claim"), any("pvc-assets"))
+	expect(t, created.get("shared"), any(true))
+	expect(t, num(created.get("size_mb")), 0)
+
+	// Duplicate adoption of the same (worker_id, external_claim) returns 409 volume_external_claim_taken.
+	dup := e.POST("/v1/volumes", root, map[string]any{
+		"name": "dup", "team_id": lab, "worker_id": localWorker, "external_claim": "pvc-assets",
+	})
+	expect(t, dup.status, http.StatusConflict, dup.body)
+	expect(t, dup.get("code"), any("volume_external_claim_taken"), dup.body)
+
+	e.reconcile()
+	e.driver.volumeSeen = nil
+	expect(t, e.driver.volume(extID).GetExternalClaim(), "pvc-assets")
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
+	expect(t, num(e.GET("/v1/volumes/"+extID, root).get("capacity_mb")), int64(twentyTiB))
+
+	// Quota usage remains 0 despite adopting a 20 TiB external PVC.
+	expect(t, num(e.GET("/v1/teams/"+lab, alice).get("usage", "used", "storage_mb")), 0)
+
+	// Non-admin team members see external=true, but external_claim is redacted.
+	expect(t, e.PUT("/v1/volumes/"+extID+"/shares/"+lab, root, map[string]any{"access": "ro"}).status, http.StatusOK)
+	aliceView := e.GET("/v1/volumes/"+extID, alice)
+	expect(t, aliceView.status, http.StatusOK, aliceView.body)
+	expect(t, aliceView.get("external"), any(true))
+	if _, leaked := aliceView.body.(map[string]any)["external_claim"]; leaked {
+		t.Fatalf("external_claim leaked to non-admin caller: %v", aliceView.body)
+	}
+	bobList := e.GET("/v1/volumes?team_id="+lab, bob)
+	expect(t, bobList.status, http.StatusOK, bobList.body)
+	if _, leaked := bobList.get("items", 0).(map[string]any)["external_claim"]; leaked {
+		t.Fatalf("external_claim leaked in list to regular member: %v", bobList.body)
+	}
+
+	// Incompatible operations (resize, archive, recreate) return 409 volume_external; rename works.
+	expect(t, e.PATCH("/v1/volumes/"+extID, root, map[string]any{"size_mb": 2048}).get("code"), any("volume_external"))
+	expect(t, e.POST("/v1/volumes/"+extID+"/archive", root, nil).get("code"), any("volume_external"))
+	expect(t, e.POST("/v1/volumes/"+extID+"/recreate", root, nil).get("code"), any("volume_external"))
+	expect(t, e.PATCH("/v1/volumes/"+extID, root, map[string]any{"name": "shared-assets"}).status, http.StatusOK)
+
+	// Mounting into a workspace populates Mount.ClaimName = "pvc-assets".
+	ws := e.workspace(bob, template, map[string]any{
+		"team_id": lab,
+		"volumes": []any{map[string]any{"volume_id": extID, "mount_path": "/assets", "read_only": true}},
+	})
+	wsID := ws["id"].(string)
+	e.reconcile()
+	wsSpec := e.driver.workspace(wsID)
+	var foundMount *workerv1.Mount
+	for _, m := range wsSpec.GetMounts() {
+		if m.GetVolumeId() == extID {
+			foundMount = m
+		}
+	}
+	if foundMount == nil || foundMount.GetClaimName() != "pvc-assets" || !foundMount.GetReadOnly() {
+		t.Fatalf("workspace external mount = %+v, want ClaimName=pvc-assets ReadOnly=true", foundMount)
+	}
+
+	// Cloning from an external volume works and passes CloneOfClaim to the driver.
+	// Use a 512 MiB external volume so cloning fits in the team's 1 GiB quota.
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_READY, CapacityMb: 512}
+	smallExt := e.POST("/v1/volumes", root, map[string]any{
+		"name": "tpl-vol", "team_id": lab, "worker_id": localWorker,
+		"external_claim": "pvc-template", "shared": true,
+	}).get("id").(string)
+	e.reconcile()
+	e.driver.volumeSeen = nil
+	cloned := e.POST("/v1/volumes/"+smallExt+"/clone", root, map[string]any{"name": "tpl-copy", "team_id": lab})
+	expect(t, cloned.status, http.StatusCreated, cloned.body)
+	cloneID := cloned.get("id").(string)
+	expect(t, cloned.get("external"), any(false))
+	expect(t, num(cloned.get("size_mb")), 512)
+	e.reconcile()
+	if got := e.driver.volume(cloneID); got.GetCloneOf() != smallExt || got.GetCloneOfClaim() != "pvc-template" {
+		t.Fatalf("clone VolumeSpec = %+v, want CloneOf=%s CloneOfClaim=pvc-template", got, smallExt)
+	}
+
+	// Deleting an external volume removes the DB row immediately with ZERO driver.Delete calls.
+	expect(t, e.DELETE("/v1/volumes/"+smallExt, root).status, http.StatusNoContent)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+smallExt, root).status, http.StatusNotFound)
+	if slices.Contains(e.driver.volumeDeletes(), smallExt) {
+		t.Fatalf("driver.DeleteVolume was called on external volume %s!", smallExt)
+	}
+
+	// Team deletion (storage.release) also removes an adopted external volume row with ZERO driver.Delete calls.
+	tmpTeam := e.team(alice, "disposable", nil)
+	tmpExt := e.POST("/v1/volumes", root, map[string]any{
+		"name": "team-ext", "team_id": tmpTeam, "worker_id": localWorker,
+		"external_claim": "pvc-disposable-ext", "shared": true,
+	})
+	expect(t, tmpExt.status, http.StatusCreated, tmpExt.body)
+	tmpExtID := tmpExt.get("id").(string)
+	e.reconcile()
+	expect(t, e.DELETE("/v1/teams/"+tmpTeam, alice).status, http.StatusNoContent)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+tmpExtID, root).status, http.StatusNotFound)
+	if slices.Contains(e.driver.volumeDeletes(), tmpExtID) {
+		t.Fatalf("driver.DeleteVolume was called on external volume %s during team release!", tmpExtID)
+	}
 }
