@@ -109,10 +109,61 @@ for g in /usr/bin/git /usr/local/bin/git /opt/conda/bin/git /opt/conda/envs/*/bi
     configure_git "$g"
 done
 
-# Tasks: supervisord runs them as the user once the services have started
-# and the sidecar has written the configuration, which may come later.
+# Lock down /run/idekube-tasks with root ownership and the sticky bit so the
+# workspace user can manage their own non-root task state in the top level
+# while being unable to rename, remove, or symlink /run/idekube-tasks/root.
+if [ -d /run/idekube-tasks ]; then
+    chown 0:0 /run/idekube-tasks
+    chmod 1777 /run/idekube-tasks
+    rm -rf /run/idekube-tasks/root
+    mkdir -m 0755 /run/idekube-tasks/root
+    chown 0:0 /run/idekube-tasks/root
+    chmod 0755 /run/idekube-tasks/root
+fi
+mkdir -p -m 0700 /var/lib/idekube/tasks
+chown 0:0 /var/lib/idekube/tasks
+chmod 0700 /var/lib/idekube/tasks
+
+# Root init tasks run synchronously in declaration order before supervisord
+# starts services. Under normal startup the sidecar startupProbe guarantees
+# $run/revision is already present; if the sidecar opened fail-open, wait up
+# to 10s before letting supervisord proceed and deferring to run-root-tasks.sh.
+if [ ! -s "$run/revision" ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ -s "$run/revision" ] && break
+        sleep 1
+    done
+fi
+if [ -s "$run/revision" ]; then
+    if [ -s "$run/root-init.sh" ]; then
+        /usr/bin/env -i \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/root USER=root LOGNAME=root \
+            /bin/bash --noprofile --norc "$run/root-init.sh" || true
+    fi
+    : > /var/lib/idekube/tasks/.boot-init-ran
+fi
+
+# Tasks: supervisord runs non-root tasks as the user once the services have
+# started, and root command tasks (or deferred root init on a fail-open start)
+# in a dedicated root program with a scrubbed environment.
 if [ -d /etc/supervisor/conf.d ]; then
-    chown "$user" /run/idekube-tasks
+    rm -f /etc/supervisor/conf.d/zz-idekube-root-tasks.conf
+    if [ ! -s "$run/revision" ] || [ -s "$run/root-tasks.sh" ]; then
+        cat > /etc/supervisor/conf.d/zz-idekube-root-tasks.conf <<EOF
+[program:idekube-root-tasks]
+command=/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root USER=root LOGNAME=root /bin/bash --noprofile --norc $run/run-root-tasks.sh
+user=root
+directory=/root
+priority=998
+autorestart=false
+startsecs=0
+stdout_logfile=/run/idekube-tasks/root/.supervisor.log
+stdout_logfile_maxbytes=4MB
+stdout_logfile_backups=1
+redirect_stderr=true
+EOF
+    fi
     cat > /etc/supervisor/conf.d/zz-idekube-tasks.conf <<EOF
 [program:idekube-tasks]
 command=/bin/bash $run/run-tasks.sh

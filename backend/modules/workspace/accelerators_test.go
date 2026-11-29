@@ -77,3 +77,25 @@ func TestEquipMultiAcceleratorValidationAndSync(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedRequiresTaskRootWhenTemplateHasRootTasks(t *testing.T) {
+	w := store.Workspace{CPUm: 2000, MemoryMB: 4096}
+	plain := template.Spec{Tasks: []template.Task{{Name: "deps", Init: "echo hi"}}}
+	if n := need(plain, w, ""); slices.Contains(n.Features, worker.TaskRoot) {
+		t.Fatalf("plain template unexpectedly required TaskRoot: %v", n.Features)
+	}
+
+	privileged := template.Spec{
+		Resources: template.Resources{Accelerators: []string{"a100", "t4"}},
+		Tasks:     []template.Task{{Name: "setup", Init: "mkdir -p /etc/idekube", Root: true}},
+	}
+	if err := equip(privileged, &w, []AcceleratorRequest{{Class: "a100", Count: 1}, {Class: "t4", Count: 1}}); err != nil {
+		t.Fatalf("equip: %v", err)
+	}
+	n := together(need(privileged, w, ""), 2)
+	for _, want := range []worker.Feature{worker.MultiAccelerator, worker.TaskRoot, worker.Gang} {
+		if !slices.Contains(n.Features, want) {
+			t.Errorf("features = %v, missing %s", n.Features, want)
+		}
+	}
+}

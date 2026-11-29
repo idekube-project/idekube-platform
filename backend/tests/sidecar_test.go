@@ -367,3 +367,98 @@ func TestWorkspaces_SSHKeysLivePushAndRevocation(t *testing.T) {
 	e.reconcile()
 	expect(t, e.sidecar(e.local, noSSHID).AuthorizedKeys, "")
 }
+
+func TestWorkspaces_RootTasksGatedByWorkerFeatureAndPropagatedToSidecar(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+
+	rootTpl := e.publish(root, `name: root-tpl
+image: nginx
+health: ""
+resources: {cpu: 500m, memory: 512Mi, storage: 1Gi}
+tasks:
+  - name: sys-setup
+    root: true
+    init: mkdir -p /etc/idekube
+  - name: user-deps
+    init: echo ok
+`, "public")
+	plainTpl := e.publish(root, `name: plain-tpl
+image: nginx
+health: ""
+resources: {cpu: 500m, memory: 512Mi, storage: 1Gi}
+tasks:
+  - name: user-deps
+    init: echo ok
+`, "public")
+
+	// Enroll a legacy worker lacking worker.TaskRoot.
+	createdWorker := e.POST("/v1/workers", root, map[string]any{"name": "legacy-worker"})
+	expect(t, createdWorker.status, http.StatusCreated, createdWorker.body)
+	legacyID := createdWorker.get("worker", "id").(string)
+	legacyFeatures := make([]worker.Feature, 0, len(features))
+	for _, f := range features {
+		if f != worker.TaskRoot {
+			legacyFeatures = append(legacyFeatures, f)
+		}
+	}
+	e.runAgent(createdWorker.get("token").(string), "legacy-worker", "legacy.example.org",
+		&fakeCluster{FakeDriver: fakeDriver(), features: legacyFeatures})
+	e.eventually("legacy agent reports features", func() bool {
+		agents, _ := e.GET("/v1/workers/"+legacyID, root).get("agents").([]any)
+		return len(agents) == 1
+	})
+	expect(t, e.PATCH("/v1/workers/"+legacyID, root, map[string]any{"state": "active"}).status, http.StatusOK)
+
+	// 1. Creating a root-task workspace on a legacy worker fails with 422 worker_outdated.
+	refusedCreate := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "root-legacy", "template_id": rootTpl, "worker_id": legacyID,
+	})
+	expect(t, refusedCreate.status, http.StatusUnprocessableEntity, refusedCreate.body)
+	expect(t, refusedCreate.get("code").(string), "worker_outdated")
+
+	// 2. Switching a plain workspace on the legacy worker to a root-task template fails with 422 worker_outdated.
+	plainWS := e.workspace(alice, plainTpl, map[string]any{"name": "plain-legacy", "worker_id": legacyID})
+	plainID := plainWS["id"].(string)
+	refusedUpdate := e.PATCH("/v1/workspaces/"+plainID, alice, map[string]any{"template_id": rootTpl})
+	expect(t, refusedUpdate.status, http.StatusUnprocessableEntity, refusedUpdate.body)
+	expect(t, refusedUpdate.get("code").(string), "worker_outdated")
+
+	// 3. When plainTpl publishes a new revision with a root task, restart succeeds on e.local
+	// while restart and stop+start on the legacy worker fail with 422 worker_outdated.
+	plainLocalID := e.workspace(alice, plainTpl, map[string]any{"name": "plain-local", "worker_id": e.local.String()})["id"].(string)
+	expect(t, e.PUT("/v1/templates/"+plainTpl+"/draft", root, map[string]any{"source": `name: plain-tpl
+image: nginx
+health: ""
+resources: {cpu: 500m, memory: 512Mi, storage: 1Gi}
+tasks:
+  - name: sys-upgrade
+    root: true
+    init: mkdir -p /etc/idekube
+`}).status, http.StatusOK)
+	expect(t, e.POST("/v1/templates/"+plainTpl+"/revisions/2/submit", root, nil).status, http.StatusOK)
+	expect(t, e.POST("/v1/templates/"+plainTpl+"/revisions/2/approve", root, map[string]any{}).status, http.StatusOK)
+	refusedRestart := e.POST("/v1/workspaces/batch", alice, map[string]any{
+		"ids": []string{plainLocalID, plainID}, "action": "restart",
+	})
+	expect(t, refusedRestart.status, http.StatusOK, refusedRestart.body)
+	expect(t, refusedRestart.get("succeeded", 0).(string), plainLocalID)
+	expect(t, refusedRestart.get("failed", plainID, "code").(string), "worker_outdated")
+	expect(t, e.POST("/v1/workspaces/"+plainID+"/stop", alice, nil).status, http.StatusOK)
+	refusedStart := e.POST("/v1/workspaces/"+plainID+"/start", alice, nil)
+	expect(t, refusedStart.status, http.StatusUnprocessableEntity, refusedStart.body)
+	expect(t, refusedStart.get("code").(string), "worker_outdated")
+
+	// 4. Creating on a worker that advertises task.root.v1 succeeds and propagates Root/RootTasks.
+	ws := e.workspace(alice, rootTpl, map[string]any{"name": "root-ok", "worker_id": e.local.String()})
+	wsID := ws["id"].(string)
+	e.reconcile()
+	spec := e.driver.workspace(wsID)
+	if spec == nil || !spec.RootTasks {
+		t.Fatalf("reconciled WorkspaceSpec.RootTasks = %v, want true", spec)
+	}
+	cfg := e.sidecar(e.local, wsID)
+	if len(cfg.Tasks) != 2 || !cfg.Tasks[0].Root || cfg.Tasks[0].Name != "sys-setup" || cfg.Tasks[1].Root {
+		t.Fatalf("SidecarConfig.Tasks = %+v", cfg.Tasks)
+	}
+}

@@ -711,7 +711,59 @@ export default {
     approve: 'Approve',
     reject: 'Reject',
     reviewHint:
-      'Check the image and where it comes from, the command, endpoints served without sign-in, the runtime and the default resources.',
+      'Check the image and where it comes from, the command, root tasks, endpoints served without sign-in, the runtime and the default resources.',
+    tasks: {
+      title: 'Tasks',
+      hint: 'Shell scripts run when the workspace starts. Changes stay synced with the YAML document above.',
+      count: '{count} task | {count} tasks',
+      rootBadge: 'root ({count}): {names}',
+      empty: 'No tasks yet. Add one below or insert a common snippet.',
+      add: 'Add task',
+      snippetsLabel: 'Snippets:',
+      snippets: {
+        copyTemplate: 'Copy template files',
+        systemSetup: 'System setup (root)',
+        setupPython: 'Install Python deps',
+        devServer: 'Dev server',
+      },
+      invalidYaml: 'Fix the YAML syntax in the document above before editing tasks visually.',
+      customEntrypointNote:
+        'This template overrides command, which skips the image startup hooks; tasks will not run.',
+      expand: 'Expand task',
+      collapse: 'Collapse task',
+      nameLabel: 'Task name',
+      namePlaceholder: 'e.g. copy-template',
+      duplicateName: 'Another task is already named “{name}”.',
+      identityUser: 'idekube',
+      identityRoot: 'root',
+      moveUp: 'Move task up',
+      moveDown: 'Move task down',
+      remove: 'Remove task',
+      rootLabel: 'Run as root',
+      rootHint: 'Runs as UID 0 in a scrubbed environment; requires template review approval.',
+      rootWarningTitle: 'Privileged root task',
+      rootWarningBody:
+        'init runs synchronously as root in declaration order before supervisord starts services (once per container start, sentinel in /var/lib/idekube/tasks); command runs as root in a dedicated supervisord program. Both run under env -i (HOME=/root, --noprofile --norc) and require a reviewer to approve this revision.',
+      initLabel: 'Init script (init)',
+      initPlaceholder: 'Shell commands to initialize the workspace…',
+      initHintUser:
+        'Runs once per home volume as the workspace user. If home is "", guard idempotency on a mounted volume yourself.',
+      initHintRoot:
+        'Runs synchronously as root before services start on every fresh container (blocks readiness and counts toward start timeout).',
+      commandLabel: 'Start command (command)',
+      commandPlaceholder: 'Long-running or per-start shell command…',
+      commandHintUser: 'Runs at every start as the workspace user after init succeeds.',
+      commandHintRoot:
+        'Runs at every start as root in a dedicated supervisord program after root init succeeds.',
+      bytesCount: '{used} / {max} bytes',
+    },
+    rootTasksWarning: {
+      bannerTitle: 'This revision includes root task(s): {names}',
+      bannerBody:
+        'Review every init and command script line by line before approving. Root init tasks run synchronously as UID 0 before services start; root commands run as root under supervisord.',
+      approveConfirm:
+        'Approving this revision allows the following task(s) to run as root inside workspace containers: {names}.',
+    },
     changes: 'Changes',
     publishedTitle: 'Published',
     approvedBy: 'approved by {name} on {when}',
@@ -1967,6 +2019,7 @@ export default {
   },
   tasks: {
     title: 'Tasks',
+    root: 'root',
     pending: 'Pending',
     running: 'Running',
     succeeded: 'Done',

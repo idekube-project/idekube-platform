@@ -78,6 +78,11 @@ message WorkspaceSpec {
   // agent listener. Excluded from SpecDigest so rotation updates the Secret
   // without restarting pods. Feature sidecar.mtls.v1.
   SidecarTLS sidecar_tls = 28;
+  // True when the workspace's template declares at least one root task.
+  // Gates Apply via worker.TaskRoot so older agents/sidecars (which use
+  // DiscardUnknown: true on SidecarConfig) never silently downgrade root tasks
+  // to non-root. Feature task.root.v1.
+  bool root_tasks = 29;
 }
 
 // Per-workspace mTLS material mounted exclusively into the idekube sidecar

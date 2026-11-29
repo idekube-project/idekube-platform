@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -459,5 +460,17 @@ func TestMountPathValidationAndSidecarIsolation(t *testing.T) {
 				t.Fatalf("sidecar user volume %s mounted at %v, want /volumes/<index>", *vm.Name, vm.MountPath)
 			}
 		}
+	}
+}
+
+func TestTaskRootFeatureAndSpecDigest(t *testing.T) {
+	d := &Driver{}
+	if !slices.Contains(d.Features(), worker.TaskRoot) {
+		t.Fatalf("Driver.Features() = %v, missing %s", d.Features(), worker.TaskRoot)
+	}
+	base := &workerv1.WorkspaceSpec{Id: "ws1", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512}
+	withRoot := &workerv1.WorkspaceSpec{Id: "ws1", Image: "nginx", Port: 80, CpuM: 500, MemoryMb: 512, RootTasks: true}
+	if SpecDigest(base) == SpecDigest(withRoot) {
+		t.Fatal("SpecDigest must change when RootTasks flips so StatefulSet recreates cleanly")
 	}
 }

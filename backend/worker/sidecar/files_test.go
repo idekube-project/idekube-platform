@@ -807,3 +807,131 @@ func TestCleanupStaleUploadsRemovesOnlyExpiredRegularTempFiles(t *testing.T) {
 		t.Errorf("symlink %s should not have been removed or followed: %v", link, err)
 	}
 }
+
+func TestRootTaskStateAndLogIsolatedFromUserTasksDir(t *testing.T) {
+	tasksDir, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("TOP-SECRET-DATA\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hostile non-root user plants forged state and a symlink in top-level TasksDir
+	// matching the root task's name BEFORE root/ even exists.
+	if err := os.WriteFile(filepath.Join(tasksDir, "sys-init.exit"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(tasksDir, "sys-init.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "user-task.exit"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tasksDir, "user-task.log"), []byte("user ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := &Files{
+		Token:      "t0ken",
+		TasksDir:   tasksDir,
+		Tasks:      func() []string { return []string{"user-task", "sys-init"} },
+		IsRootTask: func(name string) bool { return name == "sys-init" },
+	}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	srv := httptest.NewServer(files.Guard(mux))
+	defer srv.Close()
+
+	get := func(route string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+Prefix+route, nil)
+		req.Header.Set(AccessHeader, "t0ken")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. Without root/, root task must stay pending and never fall back to forged top-level files.
+	code, raw := get("/api/tasks")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/tasks = %d %s", code, raw)
+	}
+	var listed []TaskState
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].Name != "user-task" || listed[0].Root || listed[0].State != "succeeded" {
+		t.Fatalf("user-task = %+v", listed)
+	}
+	if listed[1].Name != "sys-init" || !listed[1].Root || listed[1].State != "pending" || listed[1].ExitCode != nil || listed[1].Log != "" {
+		t.Fatalf("forged top-level files leaked into root task: %+v", listed[1])
+	}
+
+	code, raw = get("/api/tasks/sys-init/log")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/tasks/sys-init/log = %d %s", code, raw)
+	}
+	var logResp TaskLog
+	if err := json.Unmarshal(raw, &logResp); err != nil {
+		t.Fatal(err)
+	}
+	if !logResp.Root || logResp.State != "pending" || logResp.Log != "" {
+		t.Fatalf("forged top-level log leaked into root taskLog: %+v", logResp)
+	}
+
+	// 2. Real root/ state is served exclusively from root/ (including .log.1 + .log).
+	rootDir := filepath.Join(tasksDir, "root")
+	if err := os.Mkdir(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "sys-init.exit"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "sys-init.log.1"), []byte("part1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "sys-init.log"), []byte("part2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, raw = get("/api/tasks")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/tasks = %d", code)
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed[1].State != "succeeded" || !listed[1].Root || listed[1].Log != "part2\n" {
+		t.Fatalf("root task from root/: %+v", listed[1])
+	}
+
+	code, raw = get("/api/tasks/sys-init/log")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/tasks/sys-init/log = %d %s", code, raw)
+	}
+	if err := json.Unmarshal(raw, &logResp); err != nil {
+		t.Fatal(err)
+	}
+	if !logResp.Root || logResp.State != "succeeded" || logResp.Log != "part1\npart2\n" {
+		t.Fatalf("root taskLog from root/: %+v", logResp)
+	}
+
+	// 3. Symlinked root/ subdirectory is refused with 403 and never leaks outside files.
+	if err := os.RemoveAll(rootDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, rootDir); err != nil {
+		t.Fatal(err)
+	}
+	code, _ = get("/api/tasks/sys-init/log")
+	if code != http.StatusForbidden {
+		t.Fatalf("symlinked root/ returned %d, want 403", code)
+	}
+	code, raw = get("/api/tasks")
+	if code != http.StatusOK || strings.Contains(string(raw), "TOP-SECRET-DATA") {
+		t.Fatalf("GET /api/tasks leaked outside data via symlinked root/: %d %s", code, raw)
+	}
+}

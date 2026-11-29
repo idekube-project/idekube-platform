@@ -122,7 +122,7 @@ An `ssh` endpoint is always served without the platform's sign-in: SSH authentic
 
 ### Tasks
 
-Tasks run when a workspace starts, as its user, in the home directory, with the user's [variables](account.md#environment-variables), each in the background while the editor is already usable:
+Tasks run when a workspace starts. By default (`root: false`), each task runs in the background as the workspace's user, in the home directory, with the user's [variables](account.md#environment-variables), while the editor is already usable:
 
 ```yaml
 tasks:
@@ -130,13 +130,22 @@ tasks:
     init: pip install -r requirements.txt
   - name: notebook
     command: jupyter lab --port 8888 --no-browser
+  - name: system-setup
+    root: true
+    init: |
+      set -e
+      mkdir -p /etc/idekube
 ```
 
-- `init` runs once per home volume: the first start, and again only on a new home. A task whose `init` fails stops there.
+- `init` runs once per home volume: the first start, and again only on a new home. If `home: ""` is set, guard idempotency on a mounted volume yourself. A task whose `init` fails stops there.
 - `command` runs at every start, after `init`.
-- A task has an `init`, a `command` or both; at most 16 tasks, with distinct names.
+- `root` (optional, default `false`) runs the task as `root` with a scrubbed environment (`env -i`, `HOME=/root`, `bash --noprofile --norc`):
+  - A `root` task's `init` runs **synchronously in declaration order** inside `50-idekube.sh` before `supervisord` starts workspace services, blocking readiness until done (counted toward `start_timeout_s`). Its sentinel lives on the container rootfs (`/var/lib/idekube/tasks/<name>`, `0700 root:root`), so it runs once per fresh container start.
+  - A `root` task's `command` runs in a dedicated `user=root` `supervisord` program after `init` succeeds.
+  - Templates with `root: true` tasks emit a warning in the editor, require review approval (`template:review`) before anyone can launch them, and only run on workers advertising `task.root.v1`.
+- A task has an `init`, a `command` or both; at most 16 tasks, with distinct names, and at most 16 KiB per script.
 
-Each task's output is kept in `/run/idekube-tasks/<name>.log`, and its exit status, once it ends, in `<name>.exit`; the workspace's panel shows both. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
+Non-root task output is kept in `/run/idekube-tasks/<name>.log` (and `<name>.exit`), while root task output is isolated in `/run/idekube-tasks/root/<name>.log` (and `<name>.exit`); the workspace's **Tasks** panel shows both. The template editor also provides a structured **Tasks** section synced bidirectionally with the YAML document. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
 
 ### Fields of plugins
 

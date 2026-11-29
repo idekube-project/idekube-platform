@@ -923,6 +923,7 @@ type TaskState struct {
 	State    string `json:"state"`
 	ExitCode *int   `json:"exit_code"`
 	Log      string `json:"log"`
+	Root     bool   `json:"root,omitempty"`
 }
 
 // TaskLog holds full or tailed output of a single workspace task.
@@ -932,4 +933,5 @@ type TaskLog struct {
 	ExitCode  *int   `json:"exit_code"`
 	Log       string `json:"log"`
 	Truncated bool   `json:"truncated"`
+	Root      bool   `json:"root,omitempty"`
 }

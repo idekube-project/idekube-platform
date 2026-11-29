@@ -778,10 +778,15 @@ func (x *GitSource) GetMode() string {
 type Task struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// Runs once, on a home that has not run it yet.
+	// Runs once, on a home that has not run it yet (or once per container start
+	// before services start when root is true).
 	Init string `protobuf:"bytes,2,opt,name=init,proto3" json:"init,omitempty"`
 	// Runs at every start, after init.
-	Command       string `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
+	Command string `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
+	// Runs as root with a scrubbed environment: init runs synchronously in
+	// 50-idekube.sh before supervisord starts; command runs in a dedicated
+	// root supervisord program. Feature task.root.v1.
+	Root          bool `protobuf:"varint,4,opt,name=root,proto3" json:"root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -835,6 +840,13 @@ func (x *Task) GetCommand() string {
 		return x.Command
 	}
 	return ""
+}
+
+func (x *Task) GetRoot() bool {
+	if x != nil {
+		return x.Root
+	}
+	return false
 }
 
 type Revisions struct {
@@ -937,11 +949,12 @@ const file_idekube_worker_v1_sidecar_proto_rawDesc = "" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\x12\x18\n" +
 	"\ashallow\x18\x03 \x01(\bR\ashallow\x12\x12\n" +
-	"\x04mode\x18\x04 \x01(\tR\x04mode\"H\n" +
+	"\x04mode\x18\x04 \x01(\tR\x04mode\"\\\n" +
 	"\x04Task\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04init\x18\x02 \x01(\tR\x04init\x12\x18\n" +
-	"\acommand\x18\x03 \x01(\tR\acommand\"\x98\x01\n" +
+	"\acommand\x18\x03 \x01(\tR\acommand\x12\x12\n" +
+	"\x04root\x18\x04 \x01(\bR\x04root\"\x98\x01\n" +
 	"\tRevisions\x12L\n" +
 	"\n" +
 	"workspaces\x18\x01 \x03(\v2,.idekube.worker.v1.Revisions.WorkspacesEntryR\n" +

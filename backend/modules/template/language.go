@@ -66,6 +66,7 @@ type task struct {
 	Name    string   `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" patternDescription:"lower-case letters, digits and dashes"`
 	Init    string   `json:"init,omitempty" maxLength:"16384"`
 	Command string   `json:"command,omitempty" maxLength:"16384"`
+	Root    bool     `json:"root,omitempty"`
 }
 
 type resources struct {
@@ -118,11 +119,17 @@ type Spec struct {
 	Tasks       []Task            `json:"tasks"`
 }
 
-// Task is a shell command a workspace runs when it starts, as its user.
+// Task is a shell command a workspace runs when it starts.
 type Task struct {
 	Name    string `json:"name"`
-	Init    string `json:"init" doc:"Runs once per home volume, e.g. to install dependencies."`
+	Init    string `json:"init" doc:"Runs once per home volume (or once per container start before services when root is true)."`
 	Command string `json:"command" doc:"Runs at every start, after init, e.g. a development server."`
+	Root    bool   `json:"root" doc:"Runs as root with a scrubbed environment; init executes synchronously before supervisord starts services. Requires template review approval."`
+}
+
+// HasRootTasks reports whether any task in the template runs as root.
+func (s Spec) HasRootTasks() bool {
+	return slices.ContainsFunc(s.Tasks, func(t Task) bool { return t.Root })
 }
 
 type Resources struct {
@@ -375,7 +382,13 @@ func resolve(d document) (Spec, []Problem) {
 			fail(at, "a task needs an init, a command or both")
 		}
 		tasks[t.Name] = true
-		spec.Tasks = append(spec.Tasks, Task{Name: t.Name, Init: t.Init, Command: t.Command})
+		spec.Tasks = append(spec.Tasks, Task{Name: t.Name, Init: t.Init, Command: t.Command, Root: t.Root})
+		if t.Root {
+			problems = append(problems, Problem{
+				Path: at + ".root", Severity: "warning",
+				Message: "runs as root in the workspace container; init runs before services start and requires careful template review",
+			})
+		}
 	}
 	if len(d.Command) > 0 {
 		problems = append(problems, Problem{

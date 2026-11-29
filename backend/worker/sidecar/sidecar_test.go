@@ -469,3 +469,80 @@ func TestRotateRejectsSymlinksAndTruncatesToMaxLog(t *testing.T) {
 		t.Fatal("targetExistsInMounts falsely reported missing repo as existing")
 	}
 }
+
+func TestSidecarApplyWritesRootTaskScriptsAndRotateSkipsRootDir(t *testing.T) {
+	dir, tasksDir := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ssh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Options{Dir: dir, TasksDir: tasksDir, Token: "access", AgentToken: "agent", Listen: "127.0.0.1:0",
+		Log: slog.New(slog.DiscardHandler)})
+
+	if err := s.apply(&workerv1.SidecarConfig{
+		Revision: 1,
+		Tasks: []*workerv1.Task{
+			{Name: "user-init", Init: "echo user"},
+			{Name: "sys-init", Init: "echo root-init", Command: "echo root-cmd", Root: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := s.taskNames(); len(got) != 2 || got[0] != "user-init" || got[1] != "sys-init" {
+		t.Fatalf("taskNames = %v", got)
+	}
+	if s.isRootTask("user-init") || !s.isRootTask("sys-init") || s.isRootTask("missing") {
+		t.Fatalf("isRootTask mismatch: user=%v sys=%v missing=%v",
+			s.isRootTask("user-init"), s.isRootTask("sys-init"), s.isRootTask("missing"))
+	}
+	for _, script := range []string{"tasks.sh", "root-init.sh", "root-tasks.sh"} {
+		info, err := os.Stat(filepath.Join(dir, script))
+		if err != nil || info.Mode().Perm() != 0o755 || info.Size() == 0 {
+			t.Fatalf("%s: info=%v err=%v", script, info, err)
+		}
+	}
+
+	// Sidecar.Run writes run-root-tasks.sh (0755) alongside run-tasks.sh.
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "run-root-tasks.sh")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for run-root-tasks.sh")
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "run-root-tasks.sh")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("run-root-tasks.sh mode = %v, err = %v", info, err)
+	}
+
+	// Sidecar.rotate() rotates top-level user logs and skips root/ cleanly.
+	rootDir := filepath.Join(tasksDir, "root")
+	if err := os.Mkdir(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootLog := filepath.Join(rootDir, "sys-init.log")
+	if err := os.WriteFile(rootLog, make([]byte, maxLog+128), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userLog := filepath.Join(tasksDir, "user-init.log")
+	if err := os.WriteFile(userLog, make([]byte, maxLog+128), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.rotate()
+	if info, err := os.Stat(userLog); err != nil || info.Size() != 0 {
+		t.Fatalf("user-init.log after rotate: %v, %v", info, err)
+	}
+	if info, err := os.Stat(rootLog); err != nil || info.Size() != maxLog+128 {
+		t.Fatalf("root/sys-init.log should be skipped by sidecar.rotate: %v, %v", info, err)
+	}
+	if _, err := os.Stat(rootLog + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("sidecar.rotate unexpectedly rotated root/sys-init.log: %v", err)
+	}
+}

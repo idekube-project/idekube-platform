@@ -181,7 +181,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {

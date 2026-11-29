@@ -65,7 +65,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB), BandwidthMbps: uint32(w.BandwidthMbps),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
-		SidecarToken: w.SidecarToken,
+		SidecarToken: w.SidecarToken, RootTasks: spec.HasRootTasks(),
 	}
 	devices := DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)
 	switch len(devices) {

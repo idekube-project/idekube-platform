@@ -99,6 +99,8 @@ type Files struct {
 	TasksDir string
 	// The names of the template's tasks.
 	Tasks func() []string
+	// Reports whether a task runs as root (its state lives strictly under root/).
+	IsRootTask func(name string) bool
 	// Optional overrides for request bounds; 0 uses production defaults.
 	MaxUploadBytes     int64
 	UploadIdleTimeout  time.Duration
@@ -208,6 +210,7 @@ type TaskState struct {
 	State    string `json:"state" enum:"pending,running,succeeded,failed"`
 	ExitCode *int   `json:"exit_code"`
 	Log      string `json:"log" doc:"The end of its output."`
+	Root     bool   `json:"root,omitempty" doc:"Whether this task runs as root."`
 }
 
 type TaskLog struct {
@@ -216,6 +219,7 @@ type TaskLog struct {
 	ExitCode  *int   `json:"exit_code"`
 	Log       string `json:"log"`
 	Truncated bool   `json:"truncated" doc:"Whether earlier output was dropped by log rotation or tail_bytes."`
+	Root      bool   `json:"root,omitempty" doc:"Whether this task runs as root."`
 }
 
 func init() {
@@ -782,28 +786,62 @@ func readTailRegular(f *os.File, size, limit int64) ([]byte, bool, error) {
 	return data, truncated, nil
 }
 
+func (f *Files) isRootTask(name string) bool {
+	return f.IsRootTask != nil && f.IsRootTask(name)
+}
+
+// openRootTasksDir opens the confined root/ subdirectory inside TasksDir
+// without following symlinks. Returns (nil, nil) when root/ does not exist yet.
+func openRootTasksDir(root *os.Root) (*os.Root, error) {
+	if root == nil {
+		return nil, nil
+	}
+	info, err := root.Lstat("root")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, errNotRegular
+	}
+	return root.OpenRoot("root")
+}
+
 func (f *Files) tasks() []TaskState {
 	out := []TaskState{}
-	var root *os.Root
+	var root, rootSub *os.Root
 	if f.TasksDir != "" {
 		root, _ = os.OpenRoot(f.TasksDir)
 		if root != nil {
 			defer func() { _ = root.Close() }()
+			if sub, err := openRootTasksDir(root); err == nil && sub != nil {
+				rootSub = sub
+				defer func() { _ = rootSub.Close() }()
+			}
 		}
 	}
 	for _, name := range f.Tasks() {
-		state := TaskState{Name: name, State: "pending"}
-		if root == nil {
+		isRoot := f.isRootTask(name)
+		state := TaskState{Name: name, State: "pending", Root: isRoot}
+		// Root tasks strictly read from root/ and never fall back to the
+		// user-writable top-level tasks directory.
+		dir := root
+		if isRoot {
+			dir = rootSub
+		}
+		if dir == nil {
 			out = append(out, state)
 			continue
 		}
-		if code, ok, err := readExitInRoot(root, name); err == nil && ok {
+		if code, ok, err := readExitInRoot(dir, name); err == nil && ok {
 			state.ExitCode, state.State = &code, "failed"
 			if code == 0 {
 				state.State = "succeeded"
 			}
 		}
-		if logFile, info, err := openRegularInRoot(root, name+".log", os.O_RDONLY); err == nil {
+		if logFile, info, err := openRegularInRoot(dir, name+".log", os.O_RDONLY); err == nil {
 			if state.State == "pending" {
 				state.State = "running"
 			}
@@ -820,7 +858,8 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 	if f.Tasks == nil || !slices.Contains(f.Tasks(), name) {
 		return TaskLog{}, huma.Error404NotFound("no such task")
 	}
-	out := TaskLog{Name: name, State: "pending"}
+	isRoot := f.isRootTask(name)
+	out := TaskLog{Name: name, State: "pending", Root: isRoot}
 	if f.TasksDir == "" {
 		return out, nil
 	}
@@ -833,7 +872,23 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	if code, ok, err := readExitInRoot(root, name); err != nil {
+	dir := root
+	if isRoot {
+		sub, err := openRootTasksDir(root)
+		if err != nil {
+			if errors.Is(err, errNotRegular) {
+				return TaskLog{}, huma.Error403Forbidden("invalid root task directory")
+			}
+			return TaskLog{}, refused(err)
+		}
+		if sub == nil {
+			return out, nil
+		}
+		defer func() { _ = sub.Close() }()
+		dir = sub
+	}
+
+	if code, ok, err := readExitInRoot(dir, name); err != nil {
 		if errors.Is(err, errNotRegular) {
 			return TaskLog{}, huma.Error403Forbidden("invalid task state file")
 		}
@@ -850,7 +905,7 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 		limit = maxTaskLogBytes
 	}
 
-	currFile, currInfo, currErr := openRegularInRoot(root, name+".log", os.O_RDONLY)
+	currFile, currInfo, currErr := openRegularInRoot(dir, name+".log", os.O_RDONLY)
 	if currErr != nil && !errors.Is(currErr, os.ErrNotExist) {
 		if errors.Is(currErr, errNotRegular) {
 			return TaskLog{}, huma.Error403Forbidden("invalid task log file")
@@ -861,7 +916,7 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 		defer func() { _ = currFile.Close() }()
 	}
 
-	prevFile, prevInfo, prevErr := openRegularInRoot(root, name+".log.1", os.O_RDONLY)
+	prevFile, prevInfo, prevErr := openRegularInRoot(dir, name+".log.1", os.O_RDONLY)
 	if prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
 		if errors.Is(prevErr, errNotRegular) {
 			return TaskLog{}, huma.Error403Forbidden("invalid task log file")

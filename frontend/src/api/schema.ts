@@ -5256,9 +5256,11 @@ export interface components {
         Task: {
             /** @description Runs at every start, after init, e.g. a development server. */
             command: string;
-            /** @description Runs once per home volume, e.g. to install dependencies. */
+            /** @description Runs once per home volume (or once per container start before services when root is true). */
             init: string;
             name: string;
+            /** @description Runs as root with a scrubbed environment; init executes synchronously before supervisord starts services. Requires template review approval. */
+            root: boolean;
         };
         TeamBatch: {
             /** @enum {string} */

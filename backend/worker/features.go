@@ -97,6 +97,9 @@ var (
 	// SidecarMTLS authenticates the agent and workspace sidecar mutually over
 	// TLS on SidecarAgentPort, moving /agent/v1 off the plain HTTP listener.
 	SidecarMTLS = Feature{"sidecar.mtls", 1}
+	// TaskRoot runs template tasks marked root: true with a scrubbed environment,
+	// synchronous pre-supervisord init, and symlink-safe root task state.
+	TaskRoot = Feature{"task.root", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -120,6 +123,7 @@ var asks = []struct {
 	{Bandwidth, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetBandwidthMbps() > 0 }},
 	{MultiAccelerator, func(a *workerv1.Apply) bool { return len(a.GetWorkspace().GetAccelerators()) > 0 }},
 	{SidecarMTLS, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetSidecarTls() != nil }},
+	{TaskRoot, func(a *workerv1.Apply) bool { return a.GetWorkspace().GetRootTasks() }},
 }
 
 // Needs are the features an agent must have to apply a resource.

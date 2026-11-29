@@ -725,7 +725,62 @@ export default {
     approve: 'Approuver',
     reject: 'Refuser',
     reviewHint:
-      'Vérifiez l’image et sa provenance, la commande, les points d’accès servis sans connexion, le runtime et les ressources par défaut.',
+      'Vérifiez l’image et sa provenance, la commande, les tâches root, les points d’accès servis sans connexion, le runtime et les ressources par défaut.',
+    tasks: {
+      title: 'Tâches',
+      hint: 'Scripts shell exécutés au démarrage de l’espace de travail. Synchronisés avec le document YAML ci-dessus.',
+      count: '{count} tâche | {count} tâches',
+      rootBadge: 'root ({count}) : {names}',
+      empty: 'Aucune tâche pour l’instant. Ajoutez-en une ou insérez un modèle courant.',
+      add: 'Ajouter une tâche',
+      snippetsLabel: 'Extraits :',
+      snippets: {
+        copyTemplate: 'Copier les fichiers du modèle',
+        systemSetup: 'Initialisation système (root)',
+        setupPython: 'Installer les dépendances Python',
+        devServer: 'Serveur de développement',
+      },
+      invalidYaml:
+        'Corrigez d’abord la syntaxe YAML du document ci-dessus pour modifier les tâches visuellement.',
+      customEntrypointNote:
+        'Ce modèle remplace command, ce qui ignore les hooks de démarrage de l’image ; les tâches ne s’exécuteront pas.',
+      expand: 'Déplier la tâche',
+      collapse: 'Replier la tâche',
+      nameLabel: 'Nom de la tâche',
+      namePlaceholder: 'ex. copy-template',
+      duplicateName: 'Une autre tâche porte déjà le nom « {name} ».',
+      identityUser: 'idekube',
+      identityRoot: 'root',
+      moveUp: 'Monter la tâche',
+      moveDown: 'Descendre la tâche',
+      remove: 'Supprimer la tâche',
+      rootLabel: 'Exécuter en tant que root',
+      rootHint:
+        'Exécutée sous UID 0 dans un environnement nettoyé ; requiert l’approbation d’un relecteur.',
+      rootWarningTitle: 'Tâche privilégiée root',
+      rootWarningBody:
+        'init s’exécute de façon synchrone en tant que root dans l’ordre de déclaration avant le démarrage des services supervisord (une fois par conteneur, témoin dans /var/lib/idekube/tasks) ; command s’exécute en tant que root dans un programme supervisord dédié. Les deux utilisent env -i (HOME=/root, --noprofile --norc) et exigent une validation en relecture.',
+      initLabel: 'Script d’initialisation (init)',
+      initPlaceholder: 'Commandes shell pour initialiser l’espace de travail…',
+      initHintUser:
+        'Exécuté une fois par volume personnel sous l’utilisateur de l’espace. Si home vaut "", assurez l’idempotence sur un volume monté.',
+      initHintRoot:
+        'Exécuté de façon synchrone en tant que root avant les services à chaque nouveau conteneur (bloque la disponibilité et compte dans le délai de démarrage).',
+      commandLabel: 'Commande de démarrage (command)',
+      commandPlaceholder: 'Commande shell persistante ou exécutée à chaque démarrage…',
+      commandHintUser:
+        'Exécutée à chaque démarrage sous l’utilisateur de l’espace après le succès de init.',
+      commandHintRoot:
+        'Exécutée à chaque démarrage en tant que root dans un programme supervisord dédié après le succès de init.',
+      bytesCount: '{used} / {max} octets',
+    },
+    rootTasksWarning: {
+      bannerTitle: 'Cette révision contient des tâches root : {names}',
+      bannerBody:
+        'Relisez ligne par ligne chaque script init et command avant d’approuver. Les tâches init root s’exécutent de façon synchrone sous UID 0 avant les services ; les commandes root tournent sous root dans supervisord.',
+      approveConfirm:
+        'Approuver cette révision autorise l’exécution en tant que root des tâches suivantes dans les conteneurs d’espace de travail : {names}.',
+    },
     changes: 'Modifications',
     publishedTitle: 'Publié',
     approvedBy: 'approuvée par {name} le {when}',
@@ -2004,6 +2059,7 @@ export default {
   },
   tasks: {
     title: 'Tâches',
+    root: 'root',
     pending: 'En attente',
     running: 'En cours',
     succeeded: 'Terminée',

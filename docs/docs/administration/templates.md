@@ -11,7 +11,7 @@ The Templates page has a **Review** tab for holders of `template:review` (the bu
 - **Approve** publishes the revision. A reviewer cannot approve a revision they wrote; another reviewer does, or someone with `template:manage`. New workspaces are created from it, and existing ones pick it up at their next start.
 - **Reject** needs a note telling the author why. The author's next edit starts a new draft.
 
-What to look for: the image and where it comes from, `command` and `args`, `public` endpoints (served without the platform's sign-in), the `runtime`, and resource defaults that would exhaust users' quotas.
+What to look for: the image and where it comes from, `command` and `args`, `tasks` marked `root: true` (highlighted with a warning banner on the review page and in the approval dialog; read every `init` and `command` script line by line), `public` endpoints (served without the platform's sign-in), the `runtime`, and resource defaults that would exhaust users' quotas.
 
 A submitted revision never changes. If the author withdraws it, it stays withdrawn; an approval therefore always covers the exact document the reviewer read. Approval and rejection are in the audit log as `template.approve` and `template.reject`, with the note.
 

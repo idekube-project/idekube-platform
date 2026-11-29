@@ -26,6 +26,12 @@ var Hook string
 //go:embed run-tasks.sh
 var RunTasks string
 
+// RunRootTasks runs root template tasks (and deferred root init on fail-open
+// starts) under supervisord as root while keeping their logs rotated.
+//
+//go:embed run-root-tasks.sh
+var RunRootTasks string
+
 // GitCredentialHelper answers git credential lookups from the sidecar over
 // its Unix domain socket without writing credentials to disk.
 //
@@ -252,13 +258,19 @@ workspace=%s
 }
 
 // Tasks is the script supervisord runs as the user to put files in place,
-// one step after the other, then run the template's tasks, each in the
-// background: its init once per home, then its command. Each step and task
+// one step after the other, then run the template's non-root tasks, each in
+// the background: its init once per home, then its command. Each step and task
 // leaves its output in <name>.log and, once done, its status in <name>.exit.
 // Steps that fetch ask the agent at agent, as the workspace with its token.
 func Tasks(provision []*workerv1.Provision, tasks []*workerv1.Task, agent, workspace string) string {
 	steps := workspaceProvisionSteps(provision)
-	if len(steps) == 0 && len(tasks) == 0 {
+	var nonRoot []*workerv1.Task
+	for _, t := range tasks {
+		if !t.GetRoot() {
+			nonRoot = append(nonRoot, t)
+		}
+	}
+	if len(steps) == 0 && len(nonRoot) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -289,8 +301,109 @@ task() {
 		writeProvisionCalls(&b, steps)
 		b.WriteString("fi\n")
 	}
-	for _, t := range tasks {
+	for _, t := range nonRoot {
 		fmt.Fprintf(&b, "task %s %s %s &\n", quote(t.Name), quote(t.Init), quote(t.Command))
+	}
+	b.WriteString("wait\n")
+	return b.String()
+}
+
+// RootInitTasks renders the script run synchronously as root by 50-idekube.sh
+// before supervisord starts services. Each init runs once per container rootfs
+// in template declaration order with a scrubbed environment and a 4 MiB
+// non-SIGPIPE output cap.
+func RootInitTasks(tasks []*workerv1.Task) string {
+	var inits []*workerv1.Task
+	for _, t := range tasks {
+		if t.GetRoot() && t.GetInit() != "" {
+			inits = append(inits, t)
+		}
+	}
+	if len(inits) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`#!/bin/bash
+# Root init tasks, run synchronously as root before supervisord starts.
+umask 022
+state=${IDEKUBE_ROOT_TASKS_DIR:-/run/idekube-tasks/root}
+inited=${IDEKUBE_ROOT_INITED_DIR:-/var/lib/idekube/tasks}
+max_log=${IDEKUBE_ROOT_MAX_LOG:-4194304}
+mkdir -p -m 0755 "$state"
+mkdir -p -m 0700 "$inited"
+root_init_task() {
+    local name=$1 init=$2 has_cmd=$3
+    if [ -e "$inited/$name" ]; then
+        [ "$has_cmd" = "0" ] && echo 0 > "$state/$name.exit"
+        return 0
+    fi
+    rm -f "$state/$name.exit"
+    (
+        env -i \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/root USER=root LOGNAME=root \
+            /bin/bash --noprofile --norc -c "$init"
+    ) 2>&1 | { head -c "$max_log" >> "$state/$name.log"; cat > /dev/null; }
+    local rc=${PIPESTATUS[0]}
+    if [ "$rc" = "0" ]; then
+        : > "$inited/$name"
+        [ "$has_cmd" = "0" ] && echo 0 > "$state/$name.exit"
+    else
+        echo "$rc" > "$state/$name.exit"
+    fi
+}
+`)
+	for _, t := range inits {
+		hasCmd := "0"
+		if t.GetCommand() != "" {
+			hasCmd = "1"
+		}
+		fmt.Fprintf(&b, "root_init_task %s %s %s\n", quote(t.Name), quote(t.Init), hasCmd)
+	}
+	return b.String()
+}
+
+// RootCommandTasks renders the script run by supervisord (user=root) after root
+// init tasks. Tasks with an init only run their command when the container-rootfs
+// init sentinel exists.
+func RootCommandTasks(tasks []*workerv1.Task) string {
+	var cmds []*workerv1.Task
+	for _, t := range tasks {
+		if t.GetRoot() && t.GetCommand() != "" {
+			cmds = append(cmds, t)
+		}
+	}
+	if len(cmds) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`#!/bin/bash
+# Root command tasks, run by supervisord (user=root) after root init tasks.
+umask 022
+state=${IDEKUBE_ROOT_TASKS_DIR:-/run/idekube-tasks/root}
+inited=${IDEKUBE_ROOT_INITED_DIR:-/var/lib/idekube/tasks}
+mkdir -p -m 0755 "$state"
+root_command_task() {
+    local name=$1 has_init=$2 command=$3
+    if [ "$has_init" = "1" ] && [ ! -e "$inited/$name" ]; then
+        return 0
+    fi
+    rm -f "$state/$name.exit"
+    (
+        exec env -i \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            HOME=/root USER=root LOGNAME=root \
+            /bin/bash --noprofile --norc -c "$command"
+    ) >> "$state/$name.log" 2>&1
+    echo $? > "$state/$name.exit"
+}
+`)
+	for _, t := range cmds {
+		hasInit := "0"
+		if t.GetInit() != "" {
+			hasInit = "1"
+		}
+		fmt.Fprintf(&b, "root_command_task %s %s %s &\n", quote(t.Name), hasInit, quote(t.Command))
 	}
 	b.WriteString("wait\n")
 	return b.String()

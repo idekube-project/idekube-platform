@@ -112,12 +112,24 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 	if got := Needs(mtls); len(got) != 1 || got[0] != SidecarMTLS {
 		t.Fatalf("sidecar tls needs %v, want [%s]", got, SidecarMTLS)
 	}
+	rootTasks := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		RootTasks: true,
+	}}}
+	if got := Needs(rootTasks); len(got) != 1 || got[0] != TaskRoot {
+		t.Fatalf("root tasks needs %v, want [%s]", got, TaskRoot)
+	}
+	if _, err := d.Apply(context.Background(), rootTasks); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("older agent accepted root_tasks: %v, want ErrOutdated", err)
+	}
 	if r.HasFeature(one, Workspace, SidecarMTLS) {
 		t.Fatal("HasFeature reported true when no agent lists SidecarMTLS")
 	}
 
 	next := Feature{Gang.Name, Gang.Version + 1}
-	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next, SidecarMTLS})
+	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next, SidecarMTLS, TaskRoot})
+	if by(t, d, nil, rootTasks) != "newer" {
+		t.Fatal("root tasks did not route to agent advertising TaskRoot")
+	}
 	if !r.HasFeature(one, Workspace, SidecarMTLS) {
 		t.Fatal("HasFeature reported false when active agent lists SidecarMTLS")
 	}

@@ -40,7 +40,7 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 		return nil, err
 	}
 	for _, t := range spec.Tasks {
-		out.Tasks = append(out.Tasks, &workerv1.Task{Name: t.Name, Init: t.Init, Command: t.Command})
+		out.Tasks = append(out.Tasks, &workerv1.Task{Name: t.Name, Init: t.Init, Command: t.Command, Root: t.Root})
 	}
 	if out.AuthorizedKeys, err = s.authorizedKeys(ctx, ws, spec); err != nil {
 		return nil, err

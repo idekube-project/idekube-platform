@@ -67,7 +67,10 @@ func need(spec template.Spec, w store.Workspace, volumeClass string) workers.Nee
 		Runtime: spec.Runtime, Networks: spec.Networks, VolumeClass: volumeClass,
 	}
 	if len(devices) > 1 {
-		n.Features = []worker.Feature{worker.MultiAccelerator}
+		n.Features = append(n.Features, worker.MultiAccelerator)
+	}
+	if spec.HasRootTasks() {
+		n.Features = append(n.Features, worker.TaskRoot)
 	}
 	return n
 }

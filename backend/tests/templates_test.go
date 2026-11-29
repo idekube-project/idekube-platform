@@ -224,3 +224,35 @@ func TestTemplates_MoveBetweenTeamsAndPlatform(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/stop", alice, nil).status, http.StatusOK)
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/start", alice, nil).status, http.StatusOK)
 }
+
+func TestTemplates_RootTasksRequireReviewAndEmitWarning(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	src := `name: root-course
+image: nginx
+health: ""
+resources: {cpu: 500m, memory: 512Mi, storage: 1Gi}
+tasks:
+  - name: system-setup
+    root: true
+    init: mkdir -p /etc/idekube
+`
+	checked := e.POST("/v1/template-language/check", alice, map[string]any{"source": src})
+	expect(t, checked.status, http.StatusOK, checked.body)
+	expect(t, checked.get("problems", 0, "path").(string), "tasks.0.root")
+	expect(t, checked.get("problems", 0, "severity").(string), "warning")
+	expect(t, checked.get("spec", "tasks", 0, "root").(bool), true)
+
+	created := e.POST("/v1/templates", alice, map[string]any{"source": src})
+	expect(t, created.status, http.StatusCreated, created.body)
+	id := created.get("id").(string)
+
+	// Unapproved draft with root tasks cannot be launched.
+	expect(t, e.POST("/v1/workspaces", alice, map[string]any{"name": "blocked", "template_id": id}).get("code").(string),
+		"template_unavailable")
+
+	expect(t, e.POST("/v1/templates/"+id+"/revisions/1/submit", alice, nil).status, http.StatusOK)
+	approved := e.POST("/v1/templates/"+id+"/revisions/1/approve", root, map[string]any{"note": "reviewed root init"})
+	expect(t, approved.status, http.StatusOK, approved.body)
+	expect(t, approved.get("published", "spec", "tasks", 0, "root").(bool), true)
+}

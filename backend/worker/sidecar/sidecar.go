@@ -73,6 +73,11 @@ type Options struct {
 	Log     *slog.Logger
 }
 
+type taskIndex struct {
+	names []string
+	root  map[string]bool
+}
+
 // Sidecar is told by its worker's agent what to write, and makes no request
 // of its own: what it may do reaches no further than its workspace.
 type Sidecar struct {
@@ -84,7 +89,7 @@ type Sidecar struct {
 	// Starting at 0 ensures the agent re-pushes configuration into memory after
 	// a sidecar restart.
 	revision  atomic.Int64
-	tasks     atomic.Pointer[[]string]
+	tasks     atomic.Pointer[taskIndex]
 	httpAddr  atomic.Pointer[string]
 	agentAddr atomic.Pointer[string]
 	git       *gitCredStore
@@ -144,6 +149,9 @@ func (s *Sidecar) Run(ctx context.Context) error {
 	if err := write(filepath.Join(s.Dir, "run-tasks.sh"), RunTasks, 0o755); err != nil {
 		return err
 	}
+	if err := write(filepath.Join(s.Dir, "run-root-tasks.sh"), RunRootTasks, 0o755); err != nil {
+		return err
+	}
 	if err := write(filepath.Join(s.Dir, "git-credential.sh"), GitCredentialHelper, 0o755); err != nil {
 		return err
 	}
@@ -156,7 +164,10 @@ func (s *Sidecar) Run(ctx context.Context) error {
 		mux.HandleFunc("GET "+agentPrefix+"/revision", s.agent(s.current))
 		mux.HandleFunc("PUT "+agentPrefix+"/config", s.agent(s.configure))
 	}
-	files := &Files{Mounts: s.Mounts, VolumeMounts: s.VolumeMounts, Token: s.Token, TasksDir: s.TasksDir, Tasks: s.taskNames}
+	files := &Files{
+		Mounts: s.Mounts, VolumeMounts: s.VolumeMounts, Token: s.Token, TasksDir: s.TasksDir,
+		Tasks: s.taskNames, IsRootTask: s.isRootTask,
+	}
 	served := http.NewServeMux()
 	files.Routes(API(served, s.Version), served)
 	mux.Handle(Prefix+"/", files.Guard(served))
@@ -274,10 +285,17 @@ func (s *Sidecar) Run(ctx context.Context) error {
 }
 
 func (s *Sidecar) taskNames() []string {
-	if names := s.tasks.Load(); names != nil {
-		return *names
+	if idx := s.tasks.Load(); idx != nil {
+		return idx.names
 	}
 	return nil
+}
+
+func (s *Sidecar) isRootTask(name string) bool {
+	if idx := s.tasks.Load(); idx != nil {
+		return idx.root[name]
+	}
+	return false
 }
 
 func (s *Sidecar) patience() time.Duration {
@@ -483,6 +501,8 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 		{"sidecar-steps", SidecarStepsList(cfg.Provision), 0o644},
 		{"provision.sh", Provision(cfg.Provision, s.AgentURL, s.Workspace), 0o755},
 		{"tasks.sh", Tasks(cfg.Provision, cfg.Tasks, s.AgentURL, s.Workspace), 0o755},
+		{"root-init.sh", RootInitTasks(cfg.Tasks), 0o755},
+		{"root-tasks.sh", RootCommandTasks(cfg.Tasks), 0o755},
 	}
 	for _, f := range files {
 		if err := write(filepath.Join(s.Dir, f.name), f.content, f.mode); err != nil {
@@ -491,14 +511,20 @@ func (s *Sidecar) apply(cfg *workerv1.SidecarConfig) error {
 	}
 	s.gitStore().update(cfg)
 	s.cloneRunner().sync(cfg)
-	names := make([]string, 0, len(cfg.Provision)+len(cfg.Tasks))
+	idx := &taskIndex{
+		names: make([]string, 0, len(cfg.Provision)+len(cfg.Tasks)),
+		root:  map[string]bool{},
+	}
 	for _, p := range cfg.Provision {
-		names = append(names, p.Id)
+		idx.names = append(idx.names, p.Id)
 	}
 	for _, t := range cfg.Tasks {
-		names = append(names, t.Name)
+		idx.names = append(idx.names, t.Name)
+		if t.GetRoot() {
+			idx.root[t.Name] = true
+		}
 	}
-	s.tasks.Store(&names)
+	s.tasks.Store(idx)
 	// The revision is written last: the tasks start once it is.
 	if err := write(filepath.Join(s.Dir, "revision"), strconv.FormatInt(cfg.Revision, 10), 0o644); err != nil {
 		return err

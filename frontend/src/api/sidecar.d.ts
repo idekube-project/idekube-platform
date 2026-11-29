@@ -132,6 +132,8 @@ export interface components {
             exit_code: number | null;
             log: string;
             name: string;
+            /** @description Whether this task runs as root. */
+            root?: boolean;
             /** @enum {string} */
             state: "pending" | "running" | "succeeded" | "failed";
             /** @description Whether earlier output was dropped by log rotation or tail_bytes. */
@@ -143,6 +145,8 @@ export interface components {
             /** @description The end of its output. */
             log: string;
             name: string;
+            /** @description Whether this task runs as root. */
+            root?: boolean;
             /** @enum {string} */
             state: "pending" | "running" | "succeeded" | "failed";
         };

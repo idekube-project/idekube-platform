@@ -109,10 +109,15 @@ message GitSource {
 // A task of the workspace's template, run when it starts.
 message Task {
   string name = 1;
-  // Runs once, on a home that has not run it yet.
+  // Runs once, on a home that has not run it yet (or once per container start
+  // before services start when root is true).
   string init = 2;
   // Runs at every start, after init.
   string command = 3;
+  // Runs as root with a scrubbed environment: init runs synchronously in
+  // 50-idekube.sh before supervisord starts; command runs in a dedicated
+  // root supervisord program. Feature task.root.v1.
+  bool root = 4;
 }
 
 message Revisions {

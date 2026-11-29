@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Send,
   Trash2,
+  TriangleAlert,
   Undo2,
   X,
 } from 'lucide-vue-next'
@@ -41,7 +42,7 @@ import { useMe } from '@/composables/me'
 import { useTeamSearch } from '@/composables/team'
 import { errorText } from '@/i18n/errors'
 import { dateTime, relativeTime } from '@/lib/format'
-import { STATUS_TONE, type Revision } from '@/lib/templates'
+import { STATUS_TONE, rootTasksOf, type Revision } from '@/lib/templates'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -59,6 +60,7 @@ const { data: history } = useQuery({
 })
 
 const open = computed(() => template.value?.open)
+const openRootTasks = computed(() => rootTasksOf(open.value?.spec))
 const published = computed(() => template.value?.published)
 const writable = computed(() => !!template.value?.writable)
 const reviewer = computed(() => can('template:review'))
@@ -396,6 +398,26 @@ const who = (name?: string | null) => name ?? t('template.someone')
       <p v-if="open.status === 'pending' && reviewer" class="text-muted-foreground text-xs">
         {{ t('template.reviewHint') }}
       </p>
+      <div
+        v-if="openRootTasks.length"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3 text-sm"
+      >
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-1">
+          <p class="font-medium">
+            {{
+              t('template.rootTasksWarning.bannerTitle', {
+                count: openRootTasks.length,
+                names: openRootTasks.join(', '),
+              })
+            }}
+          </p>
+          <p class="text-xs opacity-90">
+            {{ t('template.rootTasksWarning.bannerBody') }}
+          </p>
+        </div>
+      </div>
       <TabPanels
         v-model="openTab"
         :label="t('template.revision', { number: open.number })"
@@ -516,6 +538,20 @@ const who = (name?: string | null) => name ?? t('template.someone')
     :loading="decide.isPending.value"
     @submit="decide.mutate()"
   >
+    <div
+      v-if="review.approve && openRootTasks.length"
+      role="alert"
+      class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3 text-sm"
+    >
+      <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <p>
+        {{
+          t('template.rootTasksWarning.approveConfirm', {
+            names: openRootTasks.join(', '),
+          })
+        }}
+      </p>
+    </div>
     <FormField :label="t('template.note')" :hint="review.approve ? t('form.optional') : undefined">
       <Textarea v-model="review.note" rows="4" maxlength="4000" :required="!review.approve" />
     </FormField>

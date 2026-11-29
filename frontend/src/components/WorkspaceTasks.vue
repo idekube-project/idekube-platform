@@ -29,6 +29,7 @@ const tones = { pending: 'muted', running: 'info', succeeded: 'soft', failed: 'd
     >
       <summary class="flex cursor-pointer items-center gap-2.5 px-3 py-2">
         <span class="flex-1 font-mono text-xs font-medium">{{ task.name }}</span>
+        <Badge v-if="task.root" variant="warning">{{ t('tasks.root') }}</Badge>
         <Badge :variant="tones[task.state]">
           {{ t(`tasks.${task.state}`)
           }}<template v-if="task.exit_code"> · {{ task.exit_code }}</template>

@@ -241,3 +241,55 @@ func TestHomeMountPathValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRootTasksWarnAndDecode(t *testing.T) {
+	source := `name: course
+image: nginx
+tasks:
+  - name: copy-template
+    init: cp -rn /home/idekube/template/. /home/idekube/workspace/
+  - name: system-setup
+    root: true
+    init: mkdir -p /etc/idekube
+    command: sleep infinity
+`
+	parsed := Parse(source, offers)
+	if err := parsed.Err(); err != nil {
+		t.Fatalf("root task warning must not block saving: %v", err)
+	}
+	if !parsed.Spec.HasRootTasks() {
+		t.Fatal("HasRootTasks() = false, want true")
+	}
+	if len(parsed.Spec.Tasks) != 2 || parsed.Spec.Tasks[0].Root || !parsed.Spec.Tasks[1].Root {
+		t.Fatalf("tasks = %+v", parsed.Spec.Tasks)
+	}
+	var rootWarn *Problem
+	for i := range parsed.Problems {
+		if parsed.Problems[i].Path == "tasks.1.root" {
+			rootWarn = &parsed.Problems[i]
+			break
+		}
+	}
+	if rootWarn == nil || rootWarn.Severity != "warning" || rootWarn.Line != 7 {
+		t.Fatalf("root warning = %+v, want warning at tasks.1.root line 7 (all: %+v)", rootWarn, parsed.Problems)
+	}
+
+	decoded, err := Decode(parsed.Document)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !decoded.HasRootTasks() || !decoded.Tasks[1].Root || decoded.Tasks[0].Root {
+		t.Fatalf("decoded tasks = %+v", decoded.Tasks)
+	}
+
+	plain := Parse("name: plain\nimage: nginx\ntasks:\n  - name: deps\n    init: echo ok\n", offers)
+	if plain.Err() != nil || plain.Spec.HasRootTasks() || len(plain.Problems) != 0 {
+		t.Fatalf("plain template: err=%v hasRoot=%v problems=%+v", plain.Err(), plain.Spec.HasRootTasks(), plain.Problems)
+	}
+
+	// A root task with neither init nor command is still rejected.
+	empty := Parse("name: bad\nimage: nginx\ntasks:\n  - name: nope\n    root: true\n", offers)
+	if empty.Err() == nil {
+		t.Fatal("root task without init or command must fail validation")
+	}
+}

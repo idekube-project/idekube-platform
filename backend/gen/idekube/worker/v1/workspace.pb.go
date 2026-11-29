@@ -193,7 +193,12 @@ type WorkspaceSpec struct {
 	// Per-workspace mTLS server certificate and CA bundle for the sidecar's
 	// agent listener. Excluded from SpecDigest so rotation updates the Secret
 	// without restarting pods. Feature sidecar.mtls.v1.
-	SidecarTls    *SidecarTLS `protobuf:"bytes,28,opt,name=sidecar_tls,json=sidecarTls,proto3" json:"sidecar_tls,omitempty"`
+	SidecarTls *SidecarTLS `protobuf:"bytes,28,opt,name=sidecar_tls,json=sidecarTls,proto3" json:"sidecar_tls,omitempty"`
+	// True when the workspace's template declares at least one root task.
+	// Gates Apply via worker.TaskRoot so older agents/sidecars (which use
+	// DiscardUnknown: true on SidecarConfig) never silently downgrade root tasks
+	// to non-root. Feature task.root.v1.
+	RootTasks     bool `protobuf:"varint,29,opt,name=root_tasks,json=rootTasks,proto3" json:"root_tasks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -410,6 +415,13 @@ func (x *WorkspaceSpec) GetSidecarTls() *SidecarTLS {
 	return nil
 }
 
+func (x *WorkspaceSpec) GetRootTasks() bool {
+	if x != nil {
+		return x.RootTasks
+	}
+	return false
+}
+
 // Per-workspace mTLS material mounted exclusively into the idekube sidecar
 // container.
 type SidecarTLS struct {
@@ -551,7 +563,7 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\tread_only\x18\x03 \x01(\bR\breadOnly\"9\n" +
 	"\vAccelerator\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\rR\x05count\"\xdf\b\n" +
+	"\x05count\x18\x02 \x01(\rR\x05count\"\xfe\b\n" +
 	"\rWorkspaceSpec\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\bR\arunning\x12\x14\n" +
@@ -581,7 +593,9 @@ const file_idekube_worker_v1_workspace_proto_rawDesc = "" +
 	"\rsidecar_token\x18\x18 \x01(\tR\fsidecarToken\x12+\n" +
 	"\x04gang\x18\x19 \x01(\v2\x17.idekube.worker.v1.GangR\x04gang\x12>\n" +
 	"\vsidecar_tls\x18\x1c \x01(\v2\x1d.idekube.worker.v1.SidecarTLSR\n" +
-	"sidecarTls\x1a6\n" +
+	"sidecarTls\x12\x1d\n" +
+	"\n" +
+	"root_tasks\x18\x1d \x01(\bR\trootTasks\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +

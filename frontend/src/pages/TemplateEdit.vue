@@ -12,6 +12,7 @@ import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
 import TeamField from '@/components/TeamField.vue'
 import TemplateSummary from '@/components/TemplateSummary.vue'
+import TemplateTasksEditor from '@/components/TemplateTasksEditor.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
@@ -236,6 +237,10 @@ const save = useAction(
         <p v-else-if="check" class="text-primary flex items-center gap-2">
           <CircleCheck class="size-4" aria-hidden="true" />{{ t('template.noProblems') }}
         </p>
+      </FormSection>
+
+      <FormSection :title="t('template.tasks.title')" :hint="t('template.tasks.hint')">
+        <TemplateTasksEditor v-model="draft.source" :problems="current ? problems : []" />
       </FormSection>
     </template>
 
