@@ -1,6 +1,8 @@
 package template
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -93,5 +95,23 @@ func TestOutputTeamLevelMemoizationAndFastPaths(t *testing.T) {
 	lookups, insides, writables = run([]string{Read, Review})
 	if lookups != 0 || insides != 101 || writables != 0 {
 		t.Fatalf("read/review lookups=%d insides=%d writables=%d, want 0, 101, 0", lookups, insides, writables)
+	}
+}
+
+func TestAcceleratorOutIncludesDescriptionAndIsOpaque(t *testing.T) {
+	raw, err := json.Marshal(AcceleratorOut{
+		Name: "ascend-910b3-1-4", Title: "Ascend 910B3 · 1/4", Description: "16 GB HBM · course labs",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"description":"16 GB HBM · course labs"`) {
+		t.Fatalf("AcceleratorOut missing description: %s", s)
+	}
+	for _, forbidden := range []string{"resource", "extra_resources", "scheduler_name", "annotations"} {
+		if strings.Contains(s, `"`+forbidden+`"`) {
+			t.Fatalf("AcceleratorOut leaked %q: %s", forbidden, s)
+		}
 	}
 }

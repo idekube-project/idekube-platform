@@ -39,7 +39,7 @@ import { boundWorker, mountable } from '@/lib/volumes'
 // The form of a workspace, of each node alike, and what a cluster adds: how
 // many nodes, and the volumes they all mount.
 const { t, locale } = useI18n()
-const { title: tierTitle } = useAccelerators()
+const { title: tierTitle, description: tierDescription } = useAccelerators()
 const tierLabel = useTierLabel()
 const router = useRouter()
 // With an id, the form changes that cluster; without, it creates one.
@@ -437,7 +437,11 @@ async function submit() {
         <FormField
           v-if="tiers.length > 1"
           :label="t('workspace.tier')"
-          :hint="t('workspace.tierHint')"
+          :hint="
+            tierDescription(draft.accelerator)
+              ? `${tierDescription(draft.accelerator)} · ${t('workspace.tierHint')}`
+              : t('workspace.tierHint')
+          "
         >
           <OptionSelect
             v-model="draft.accelerator"

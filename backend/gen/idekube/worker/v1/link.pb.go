@@ -1599,7 +1599,8 @@ type Inventory struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	CpuM     uint64                 `protobuf:"varint,1,opt,name=cpu_m,json=cpuM,proto3" json:"cpu_m,omitempty"`
 	MemoryMb uint64                 `protobuf:"varint,2,opt,name=memory_mb,json=memoryMb,proto3" json:"memory_mb,omitempty"`
-	// Accelerator class -> devices on the nodes of that class.
+	// Accelerator class -> max schedulable units of that class across matching
+	// nodes (sum over matching nodes of min_r floor(allocatable[r] / unit[r])).
 	Accelerators   map[string]uint32 `protobuf:"bytes,3,rep,name=accelerators,proto3" json:"accelerators,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	StorageClasses []string          `protobuf:"bytes,4,rep,name=storage_classes,json=storageClasses,proto3" json:"storage_classes,omitempty"`
 	RuntimeClasses []string          `protobuf:"bytes,5,rep,name=runtime_classes,json=runtimeClasses,proto3" json:"runtime_classes,omitempty"`
@@ -1615,8 +1616,17 @@ type Inventory struct {
 	LargestMemoryMb uint64 `protobuf:"varint,9,opt,name=largest_memory_mb,json=largestMemoryMb,proto3" json:"largest_memory_mb,omitempty"`
 	// Those of storage_classes that do not let a claim grow.
 	FixedStorageClasses []string `protobuf:"bytes,10,rep,name=fixed_storage_classes,json=fixedStorageClasses,proto3" json:"fixed_storage_classes,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Sum of allocatable Kubernetes extended resources referenced by configured
+	// accelerator classes across eligible nodes (counted once per node).
+	// Feature accelerator.slices.v1.
+	ExtendedResources map[string]uint64 `protobuf:"bytes,11,rep,name=extended_resources,json=extendedResources,proto3" json:"extended_resources,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// Same extended-resource totals partitioned by AcceleratorClass PoolKey
+	// (canonical NodeSelector + Tolerations), so disjoint GPU/NPU pools sharing
+	// the same Kubernetes resource key do not cross-subsidize each other.
+	// Feature accelerator.slices.v1.
+	ResourcePools []*ResourcePool `protobuf:"bytes,12,rep,name=resource_pools,json=resourcePools,proto3" json:"resource_pools,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Inventory) Reset() {
@@ -1719,6 +1729,74 @@ func (x *Inventory) GetFixedStorageClasses() []string {
 	return nil
 }
 
+func (x *Inventory) GetExtendedResources() map[string]uint64 {
+	if x != nil {
+		return x.ExtendedResources
+	}
+	return nil
+}
+
+func (x *Inventory) GetResourcePools() []*ResourcePool {
+	if x != nil {
+		return x.ResourcePools
+	}
+	return nil
+}
+
+// Allocatable extended resources for one canonical node selector + tolerations
+// pool.
+type ResourcePool struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Selector      string                 `protobuf:"bytes,1,opt,name=selector,proto3" json:"selector,omitempty"`
+	Resources     map[string]uint64      `protobuf:"bytes,2,rep,name=resources,proto3" json:"resources,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResourcePool) Reset() {
+	*x = ResourcePool{}
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourcePool) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourcePool) ProtoMessage() {}
+
+func (x *ResourcePool) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourcePool.ProtoReflect.Descriptor instead.
+func (*ResourcePool) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ResourcePool) GetSelector() string {
+	if x != nil {
+		return x.Selector
+	}
+	return ""
+}
+
+func (x *ResourcePool) GetResources() map[string]uint64 {
+	if x != nil {
+		return x.Resources
+	}
+	return nil
+}
+
 type NetworkPolicyCheck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// enforced, unenforced, or unknown when the check could not tell.
@@ -1733,7 +1811,7 @@ type NetworkPolicyCheck struct {
 
 func (x *NetworkPolicyCheck) Reset() {
 	*x = NetworkPolicyCheck{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[14]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1745,7 +1823,7 @@ func (x *NetworkPolicyCheck) String() string {
 func (*NetworkPolicyCheck) ProtoMessage() {}
 
 func (x *NetworkPolicyCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[14]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1758,7 +1836,7 @@ func (x *NetworkPolicyCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkPolicyCheck.ProtoReflect.Descriptor instead.
 func (*NetworkPolicyCheck) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{14}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *NetworkPolicyCheck) GetState() string {
@@ -1793,7 +1871,7 @@ type Changed struct {
 
 func (x *Changed) Reset() {
 	*x = Changed{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[15]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1805,7 +1883,7 @@ func (x *Changed) String() string {
 func (*Changed) ProtoMessage() {}
 
 func (x *Changed) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[15]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1818,7 +1896,7 @@ func (x *Changed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Changed.ProtoReflect.Descriptor instead.
 func (*Changed) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{15}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Changed) GetObjects() []*Object {
@@ -1841,7 +1919,7 @@ type ObjectStatus struct {
 
 func (x *ObjectStatus) Reset() {
 	*x = ObjectStatus{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[16]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1853,7 +1931,7 @@ func (x *ObjectStatus) String() string {
 func (*ObjectStatus) ProtoMessage() {}
 
 func (x *ObjectStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[16]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1866,7 +1944,7 @@ func (x *ObjectStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObjectStatus.ProtoReflect.Descriptor instead.
 func (*ObjectStatus) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{16}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ObjectStatus) GetObject() *Object {
@@ -1909,7 +1987,7 @@ type Statuses struct {
 
 func (x *Statuses) Reset() {
 	*x = Statuses{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[17]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1921,7 +1999,7 @@ func (x *Statuses) String() string {
 func (*Statuses) ProtoMessage() {}
 
 func (x *Statuses) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[17]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1934,7 +2012,7 @@ func (x *Statuses) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Statuses.ProtoReflect.Descriptor instead.
 func (*Statuses) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{17}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Statuses) GetObjects() []*ObjectStatus {
@@ -1978,7 +2056,7 @@ type Digest struct {
 
 func (x *Digest) Reset() {
 	*x = Digest{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[18]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1990,7 +2068,7 @@ func (x *Digest) String() string {
 func (*Digest) ProtoMessage() {}
 
 func (x *Digest) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[18]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2003,7 +2081,7 @@ func (x *Digest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Digest.ProtoReflect.Descriptor instead.
 func (*Digest) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{18}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *Digest) GetObjects() uint32 {
@@ -2033,7 +2111,7 @@ type Digested struct {
 
 func (x *Digested) Reset() {
 	*x = Digested{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[19]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2045,7 +2123,7 @@ func (x *Digested) String() string {
 func (*Digested) ProtoMessage() {}
 
 func (x *Digested) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[19]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2058,7 +2136,7 @@ func (x *Digested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Digested.ProtoReflect.Descriptor instead.
 func (*Digested) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{19}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Digested) GetUnchanged() bool {
@@ -2087,7 +2165,7 @@ type Orphans struct {
 
 func (x *Orphans) Reset() {
 	*x = Orphans{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[20]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2099,7 +2177,7 @@ func (x *Orphans) String() string {
 func (*Orphans) ProtoMessage() {}
 
 func (x *Orphans) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[20]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2112,7 +2190,7 @@ func (x *Orphans) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Orphans.ProtoReflect.Descriptor instead.
 func (*Orphans) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{20}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Orphans) GetObjects() []*Object {
@@ -2139,7 +2217,7 @@ type Authorize struct {
 
 func (x *Authorize) Reset() {
 	*x = Authorize{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[21]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2151,7 +2229,7 @@ func (x *Authorize) String() string {
 func (*Authorize) ProtoMessage() {}
 
 func (x *Authorize) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[21]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2164,7 +2242,7 @@ func (x *Authorize) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Authorize.ProtoReflect.Descriptor instead.
 func (*Authorize) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{21}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Authorize) GetWorkspace() string {
@@ -2209,7 +2287,7 @@ type Authorized struct {
 
 func (x *Authorized) Reset() {
 	*x = Authorized{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[22]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2221,7 +2299,7 @@ func (x *Authorized) String() string {
 func (*Authorized) ProtoMessage() {}
 
 func (x *Authorized) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[22]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2234,7 +2312,7 @@ func (x *Authorized) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Authorized.ProtoReflect.Descriptor instead.
 func (*Authorized) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{22}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Authorized) GetAllowed() bool {
@@ -2275,7 +2353,7 @@ type Activity struct {
 
 func (x *Activity) Reset() {
 	*x = Activity{}
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[23]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2287,7 +2365,7 @@ func (x *Activity) String() string {
 func (*Activity) ProtoMessage() {}
 
 func (x *Activity) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_link_proto_msgTypes[23]
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2300,7 +2378,7 @@ func (x *Activity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Activity.ProtoReflect.Descriptor instead.
 func (*Activity) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{23}
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Activity) GetBytes() map[string]uint64 {
@@ -2436,7 +2514,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\aCommand\x120\n" +
 	"\x05apply\x18\x05 \x01(\v2\x18.idekube.worker.v1.ApplyH\x00R\x05apply\x123\n" +
 	"\x06delete\x18\x06 \x01(\v2\x19.idekube.worker.v1.ObjectH\x00R\x06deleteB\x06\n" +
-	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\x9b\x04\n" +
+	"\x04bodyJ\x04\b\x01\x10\x05R\x0fapply_workspaceR\x10delete_workspaceR\fapply_volumeR\rdelete_volume\"\x8d\x06\n" +
 	"\tInventory\x12\x13\n" +
 	"\x05cpu_m\x18\x01 \x01(\x04R\x04cpuM\x12\x1b\n" +
 	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\x12R\n" +
@@ -2449,10 +2527,21 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\rlargest_cpu_m\x18\b \x01(\x04R\vlargestCpuM\x12*\n" +
 	"\x11largest_memory_mb\x18\t \x01(\x04R\x0flargestMemoryMb\x122\n" +
 	"\x15fixed_storage_classes\x18\n" +
-	" \x03(\tR\x13fixedStorageClasses\x1a?\n" +
+	" \x03(\tR\x13fixedStorageClasses\x12b\n" +
+	"\x12extended_resources\x18\v \x03(\v23.idekube.worker.v1.Inventory.ExtendedResourcesEntryR\x11extendedResources\x12F\n" +
+	"\x0eresource_pools\x18\f \x03(\v2\x1f.idekube.worker.v1.ResourcePoolR\rresourcePools\x1a?\n" +
 	"\x11AcceleratorsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"c\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\x1aD\n" +
+	"\x16ExtendedResourcesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xb6\x01\n" +
+	"\fResourcePool\x12\x1a\n" +
+	"\bselector\x18\x01 \x01(\tR\bselector\x12L\n" +
+	"\tresources\x18\x02 \x03(\v2..idekube.worker.v1.ResourcePool.ResourcesEntryR\tresources\x1a<\n" +
+	"\x0eResourcesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"c\n" +
 	"\x12NetworkPolicyCheck\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1d\n" +
@@ -2538,7 +2627,7 @@ func file_idekube_worker_v1_link_proto_rawDescGZIP() []byte {
 }
 
 var file_idekube_worker_v1_link_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_idekube_worker_v1_link_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_idekube_worker_v1_link_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_idekube_worker_v1_link_proto_goTypes = []any{
 	(Phase)(0),                 // 0: idekube.worker.v1.Phase
 	(ErrorCode)(0),             // 1: idekube.worker.v1.ErrorCode
@@ -2556,81 +2645,87 @@ var file_idekube_worker_v1_link_proto_goTypes = []any{
 	(*Resume)(nil),             // 13: idekube.worker.v1.Resume
 	(*Command)(nil),            // 14: idekube.worker.v1.Command
 	(*Inventory)(nil),          // 15: idekube.worker.v1.Inventory
-	(*NetworkPolicyCheck)(nil), // 16: idekube.worker.v1.NetworkPolicyCheck
-	(*Changed)(nil),            // 17: idekube.worker.v1.Changed
-	(*ObjectStatus)(nil),       // 18: idekube.worker.v1.ObjectStatus
-	(*Statuses)(nil),           // 19: idekube.worker.v1.Statuses
-	(*Digest)(nil),             // 20: idekube.worker.v1.Digest
-	(*Digested)(nil),           // 21: idekube.worker.v1.Digested
-	(*Orphans)(nil),            // 22: idekube.worker.v1.Orphans
-	(*Authorize)(nil),          // 23: idekube.worker.v1.Authorize
-	(*Authorized)(nil),         // 24: idekube.worker.v1.Authorized
-	(*Activity)(nil),           // 25: idekube.worker.v1.Activity
-	nil,                        // 26: idekube.worker.v1.Inventory.AcceleratorsEntry
-	nil,                        // 27: idekube.worker.v1.Statuses.StrangersEntry
-	nil,                        // 28: idekube.worker.v1.Activity.BytesEntry
-	nil,                        // 29: idekube.worker.v1.Activity.WsBytesEntry
-	nil,                        // 30: idekube.worker.v1.Activity.ActiveConnectionsEntry
-	(*Sidecar)(nil),            // 31: idekube.worker.v1.Sidecar
-	(*Blob)(nil),               // 32: idekube.worker.v1.Blob
-	(*Usage)(nil),              // 33: idekube.worker.v1.Usage
-	(*TransferTarget)(nil),     // 34: idekube.worker.v1.TransferTarget
-	(*SidecarConfig)(nil),      // 35: idekube.worker.v1.SidecarConfig
-	(*Revisions)(nil),          // 36: idekube.worker.v1.Revisions
-	(*BlobURL)(nil),            // 37: idekube.worker.v1.BlobURL
-	(*WorkspaceSpec)(nil),      // 38: idekube.worker.v1.WorkspaceSpec
-	(*VolumeSpec)(nil),         // 39: idekube.worker.v1.VolumeSpec
+	(*ResourcePool)(nil),       // 16: idekube.worker.v1.ResourcePool
+	(*NetworkPolicyCheck)(nil), // 17: idekube.worker.v1.NetworkPolicyCheck
+	(*Changed)(nil),            // 18: idekube.worker.v1.Changed
+	(*ObjectStatus)(nil),       // 19: idekube.worker.v1.ObjectStatus
+	(*Statuses)(nil),           // 20: idekube.worker.v1.Statuses
+	(*Digest)(nil),             // 21: idekube.worker.v1.Digest
+	(*Digested)(nil),           // 22: idekube.worker.v1.Digested
+	(*Orphans)(nil),            // 23: idekube.worker.v1.Orphans
+	(*Authorize)(nil),          // 24: idekube.worker.v1.Authorize
+	(*Authorized)(nil),         // 25: idekube.worker.v1.Authorized
+	(*Activity)(nil),           // 26: idekube.worker.v1.Activity
+	nil,                        // 27: idekube.worker.v1.Inventory.AcceleratorsEntry
+	nil,                        // 28: idekube.worker.v1.Inventory.ExtendedResourcesEntry
+	nil,                        // 29: idekube.worker.v1.ResourcePool.ResourcesEntry
+	nil,                        // 30: idekube.worker.v1.Statuses.StrangersEntry
+	nil,                        // 31: idekube.worker.v1.Activity.BytesEntry
+	nil,                        // 32: idekube.worker.v1.Activity.WsBytesEntry
+	nil,                        // 33: idekube.worker.v1.Activity.ActiveConnectionsEntry
+	(*Sidecar)(nil),            // 34: idekube.worker.v1.Sidecar
+	(*Blob)(nil),               // 35: idekube.worker.v1.Blob
+	(*Usage)(nil),              // 36: idekube.worker.v1.Usage
+	(*TransferTarget)(nil),     // 37: idekube.worker.v1.TransferTarget
+	(*SidecarConfig)(nil),      // 38: idekube.worker.v1.SidecarConfig
+	(*Revisions)(nil),          // 39: idekube.worker.v1.Revisions
+	(*BlobURL)(nil),            // 40: idekube.worker.v1.BlobURL
+	(*WorkspaceSpec)(nil),      // 41: idekube.worker.v1.WorkspaceSpec
+	(*VolumeSpec)(nil),         // 42: idekube.worker.v1.VolumeSpec
 }
 var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	0,  // 0: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
 	1,  // 1: idekube.worker.v1.Frame.error_code:type_name -> idekube.worker.v1.ErrorCode
 	4,  // 2: idekube.worker.v1.Frame.hello:type_name -> idekube.worker.v1.Hello
 	15, // 3: idekube.worker.v1.Frame.inventory:type_name -> idekube.worker.v1.Inventory
-	17, // 4: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
-	23, // 5: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
-	25, // 6: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
-	31, // 7: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
-	32, // 8: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
-	19, // 9: idekube.worker.v1.Frame.statuses:type_name -> idekube.worker.v1.Statuses
+	18, // 4: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
+	24, // 5: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
+	26, // 6: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
+	34, // 7: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
+	35, // 8: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
+	20, // 9: idekube.worker.v1.Frame.statuses:type_name -> idekube.worker.v1.Statuses
 	9,  // 10: idekube.worker.v1.Frame.maintenance:type_name -> idekube.worker.v1.Maintenance
 	10, // 11: idekube.worker.v1.Frame.logs:type_name -> idekube.worker.v1.Logs
 	12, // 12: idekube.worker.v1.Frame.health:type_name -> idekube.worker.v1.Health
-	33, // 13: idekube.worker.v1.Frame.usage:type_name -> idekube.worker.v1.Usage
-	34, // 14: idekube.worker.v1.Frame.transfer_target:type_name -> idekube.worker.v1.TransferTarget
-	20, // 15: idekube.worker.v1.Frame.digest:type_name -> idekube.worker.v1.Digest
+	36, // 13: idekube.worker.v1.Frame.usage:type_name -> idekube.worker.v1.Usage
+	37, // 14: idekube.worker.v1.Frame.transfer_target:type_name -> idekube.worker.v1.TransferTarget
+	21, // 15: idekube.worker.v1.Frame.digest:type_name -> idekube.worker.v1.Digest
 	7,  // 16: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
 	14, // 17: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
 	2,  // 18: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
-	24, // 19: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
-	35, // 20: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
-	36, // 21: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
-	37, // 22: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
-	22, // 23: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
-	21, // 24: idekube.worker.v1.Frame.digested:type_name -> idekube.worker.v1.Digested
+	25, // 19: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
+	38, // 20: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
+	39, // 21: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
+	40, // 22: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
+	23, // 23: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
+	22, // 24: idekube.worker.v1.Frame.digested:type_name -> idekube.worker.v1.Digested
 	13, // 25: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
-	38, // 26: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	39, // 27: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
+	41, // 26: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	42, // 27: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
 	8,  // 28: idekube.worker.v1.Configure.sidecar_tls:type_name -> idekube.worker.v1.SidecarAgentTLS
 	11, // 29: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
 	6,  // 30: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
 	5,  // 31: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
-	26, // 32: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	16, // 33: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
-	5,  // 34: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
-	5,  // 35: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
-	0,  // 36: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
-	18, // 37: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
-	27, // 38: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
-	5,  // 39: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
-	5,  // 40: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
-	28, // 41: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
-	29, // 42: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
-	30, // 43: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
-	44, // [44:44] is the sub-list for method output_type
-	44, // [44:44] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	27, // 32: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	17, // 33: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
+	28, // 34: idekube.worker.v1.Inventory.extended_resources:type_name -> idekube.worker.v1.Inventory.ExtendedResourcesEntry
+	16, // 35: idekube.worker.v1.Inventory.resource_pools:type_name -> idekube.worker.v1.ResourcePool
+	29, // 36: idekube.worker.v1.ResourcePool.resources:type_name -> idekube.worker.v1.ResourcePool.ResourcesEntry
+	5,  // 37: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
+	5,  // 38: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
+	0,  // 39: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
+	19, // 40: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
+	30, // 41: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
+	5,  // 42: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
+	5,  // 43: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
+	31, // 44: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	32, // 45: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
+	33, // 46: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
+	47, // [47:47] is the sub-list for method output_type
+	47, // [47:47] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_link_proto_init() }
@@ -2682,7 +2777,7 @@ func file_idekube_worker_v1_link_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_link_proto_rawDesc), len(file_idekube_worker_v1_link_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   29,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

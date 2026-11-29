@@ -71,16 +71,16 @@ A new workspace or volume is placed on a worker:
 
 - A workspace that mounts existing volumes goes to their worker. Volumes on different workers cannot be mounted together, and a volume of another worker cannot be attached later: a workspace and its volumes always share a worker.
 - A user may choose the worker when there are several. A cordoned worker cannot be chosen, and one that does not offer what the workspace or volume asks for is refused.
-- Otherwise the candidates are the **active** workers that offer what the workspace asks for (its device class, runtime, networks and volume class) and, for devices, still have enough of them free according to what their nodes report.
+- Otherwise the candidates are the **active** workers that offer what the workspace asks for (its device class, runtime, networks and volume class), run agents supporting its required features (such as `accelerator.slices.v1` for fractional slice classes), and, for devices, still have enough per-class and shared physical pool capacity free according to what their nodes report.
 - An online worker is preferred to one that is not. Among those left, the one with the least CPU of running workspaces relative to its nodes' CPU and its **weight** is chosen; volumes go to the worker with the fewest volumes relative to its weight.
 
-A workspace is refused on a worker none of whose nodes can hold it, or that has fewer accelerators of its class than it asks, as the worker's nodes last reported; an inventory not reported for 30 minutes is not held against it. Several workspaces that go at once, such as a cluster's nodes, must also fit together besides what runs there.
+A workspace is refused on a worker none of whose nodes can hold it, or that lacks per-class or shared physical extended-resource capacity for the accelerators it asks, as the worker's nodes last reported; an inventory not reported for 30 minutes is not held against it. Several workspaces that go at once, such as a cluster's nodes, must also fit together besides what runs there.
 
 Placement spreads load; it reserves nothing. Two workspaces created at the same moment may both land on the last free device, and the cluster's scheduler then keeps one pending until the device is free.
 
 A worker is **cordoned** from its page: it keeps what it has, its workspaces still start and stop, but it takes nothing new. Moving a workspace and its volumes to another worker is not possible yet.
 
-Users see every worker's title, whether it is online and whether it takes new workspaces, and the device and volume classes it offers (`GET /v1/workers/locations`); nothing else of it.
+Users see every worker's title, whether it is online and whether it takes new workspaces, and the device classes (name, title, optional description and available capacity) and volume classes it offers (`GET /v1/workers/locations`); underlying Kubernetes resource names, scheduler names and pod annotations are never exposed.
 
 ## When a worker shrinks
 

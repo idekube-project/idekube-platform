@@ -38,19 +38,20 @@ The `team.meter` job runs every minute. It samples what each team holds and char
 
 ## GPU tiers
 
-Devices are priced by their [accelerator class](templates.md#device-classes-and-runtimes), so a fleet with several kinds of GPU or NPU charges each kind at its own rate:
+Devices are priced by their [accelerator class](templates.md#device-classes-and-runtimes), including opaque fractional slice classes, so a fleet with several GPU/NPU models or slice sizes charges each tier at its own hourly rate:
 
 ```yaml
 billing:
   prices:
     gpu: 1              # any class not listed below
     accelerators:
-      t4: 0.5
-      a100: 8
-      h100: 20
+      ascend-910b3-1-8: 2
+      ascend-910b3-1-4: 4
+      ascend-910b3-1-2: 7.5
+      a100-1-4: 3
 ```
 
-The usage entries of the ledger break devices down by class, as `gpu:<class>`. Templates may offer several classes for users to choose from; together with [per-class quotas](quotas.md#per-class-device-limits), tiers let an installation give everyone cheap devices and keep the expensive ones for some teams.
+In **Settings → Billing** (and per-class quotas in **Settings → Teams**), the `accelerators` map picker lists the configured accelerator classes so administrators select tiers by name without typing raw keys. The usage entries of the ledger break devices down by class, as `gpu:<class>`. Templates may offer several classes for users to choose from; together with [per-class quotas](quotas.md#per-class-device-limits), tiers let an installation give everyone cheap devices or smaller slices and keep expensive tiers for some teams.
 
 ## Credit
 

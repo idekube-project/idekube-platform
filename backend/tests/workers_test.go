@@ -184,7 +184,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -1080,4 +1080,161 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 	})
 	expect(t, remountFail.status, http.StatusUnprocessableEntity, remountFail.body)
 	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
+}
+
+func TestWorkers_MixedSliceAcceleratorsOpaqueGatedAndSharedCapacity(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+
+	ascend18 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-8", Title: "Ascend 910B3 1/8", Description: "8 GB HBM",
+		Resource:       "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 8000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+		Tolerations:    []worker.Toleration{},
+		Annotations:    map[string]string{},
+	}
+	ascend14 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-4", Title: "Ascend 910B3 1/4", Description: "16 GB HBM",
+		Resource:       "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 16000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+		Tolerations:    []worker.Toleration{},
+		Annotations:    map[string]string{},
+	}
+	ascend12 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-2", Title: "Ascend 910B3 1/2", Description: "32 GB HBM",
+		Resource:       "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 32000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+		Tolerations:    []worker.Toleration{},
+		Annotations:    map[string]string{},
+	}
+	cfg := worker.DefaultConfig()
+	cfg.Accelerators = []worker.AcceleratorClass{ascend18, ascend14, ascend12}
+	e.configure("worker", cfg)
+
+	// Non-admin responses expose description and strip all underlying Kubernetes keys.
+	lang := e.GET("/v1/template-language", alice)
+	expect(t, lang.status, http.StatusOK, lang.body)
+	langRaw, _ := json.Marshal(lang.body)
+	for _, secret := range []string{"huawei.com/Ascend910B3", "extra_resources", "scheduler_name", "annotations"} {
+		if strings.Contains(string(langRaw), secret) {
+			t.Fatalf("/v1/template-language leaked %q: %s", secret, langRaw)
+		}
+	}
+	if !strings.Contains(string(langRaw), "16 GB HBM") {
+		t.Fatalf("/v1/template-language missing tier description: %s", langRaw)
+	}
+
+	// Pre-upgrade agent without accelerator.slices.v1 rejects sliced workspace creation.
+	legacyCreated := e.POST("/v1/workers", root, map[string]any{"name": "legacy-slice"})
+	expect(t, legacyCreated.status, http.StatusCreated, legacyCreated.body)
+	legacyID := legacyCreated.get("worker", "id").(string)
+	legacyCluster := &fakeCluster{
+		FakeDriver: fakeDriver(),
+		features:   slices.Clone(worker.Baseline),
+		inventory: &workerv1.Inventory{
+			CpuM: 16000, MemoryMb: 65536, LargestCpuM: 16000, LargestMemoryMb: 65536,
+			Accelerators: map[string]uint32{"ascend-910b3-1-4": 4},
+		},
+	}
+	_, stopLegacy := e.runAgent(legacyCreated.get("token").(string), "legacy-slice", "ws.legacy-slice.example.org", legacyCluster)
+	defer stopLegacy()
+
+	// Upgraded agent reports shared 64 GB Ascend physical pool.
+	slicedCreated := e.POST("/v1/workers", root, map[string]any{"name": "sliced-npu"})
+	expect(t, slicedCreated.status, http.StatusCreated, slicedCreated.body)
+	slicedID := slicedCreated.get("worker", "id").(string)
+	slicedCluster := &fakeCluster{
+		FakeDriver: fakeDriver(),
+		inventory: &workerv1.Inventory{
+			CpuM: 32000, MemoryMb: 131072, LargestCpuM: 32000, LargestMemoryMb: 131072,
+			Accelerators: map[string]uint32{"ascend-910b3-1-8": 8, "ascend-910b3-1-4": 4, "ascend-910b3-1-2": 2},
+			ExtendedResources: map[string]uint64{
+				"huawei.com/Ascend910B3":        8,
+				"huawei.com/Ascend910B3-memory": 64000,
+			},
+			ResourcePools: []*workerv1.ResourcePool{{
+				Selector: ascend14.PoolKey(),
+				Resources: map[string]uint64{
+					"huawei.com/Ascend910B3":        8,
+					"huawei.com/Ascend910B3-memory": 64000,
+				},
+			}},
+		},
+	}
+	_, stopSliced := e.runAgent(slicedCreated.get("token").(string), "sliced-npu", "ws.sliced.example.org", slicedCluster)
+	defer stopSliced()
+
+	e.eventually("legacy worker inventory reported", func() bool {
+		return e.worker(legacyID).get("inventory", "accelerators", "ascend-910b3-1-4") != nil
+	})
+	e.eventually("sliced worker inventory reported", func() bool {
+		return e.worker(slicedID).get("inventory", "extended_resources", "huawei.com/Ascend910B3-memory") != nil
+	})
+
+	tmpl := e.publish(root, "name: npu\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n  accelerator: {classes: [ascend-910b3-1-8, ascend-910b3-1-4, ascend-910b3-1-2], count: 1}\n", "public")
+	quota := map[string]any{"workspaces": 10, "cpu_m": 16000, "memory_mb": 32768, "storage_mb": 16384, "gpu": 10}
+	expect(t, e.PATCH("/v1/teams/"+e.personal(alice), root, map[string]any{"quota": quota}).status, http.StatusOK)
+
+	// Outdated agent refuses sliced tier with worker_outdated.
+	outdated := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "old", "template_id": tmpl, "worker_id": legacyID, "accelerator": "ascend-910b3-1-4",
+	})
+	expect(t, outdated.status, http.StatusUnprocessableEntity, outdated.body)
+	expect(t, outdated.get("code").(string), "worker_outdated")
+
+	// Start 1x 1/2 (32 GB) + 1x 1/4 (16 GB) on upgraded worker -> 16 GB left.
+	half := e.workspace(alice, tmpl, map[string]any{"name": "half", "worker_id": slicedID, "accelerator": "ascend-910b3-1-2"})
+	quarter := e.workspace(alice, tmpl, map[string]any{"name": "quarter", "worker_id": slicedID, "accelerator": "ascend-910b3-1-4"})
+	e.reconcile()
+	if spec := slicedCluster.workspace(half["id"].(string)); spec == nil || spec.Accelerator.GetClass() != "ascend-910b3-1-2" {
+		t.Fatalf("half workspace did not reconcile to sliced worker: %+v", spec)
+	}
+	if spec := slicedCluster.workspace(quarter["id"].(string)); spec == nil || spec.Accelerator.GetClass() != "ascend-910b3-1-4" {
+		t.Fatalf("quarter workspace did not reconcile to sliced worker: %+v", spec)
+	}
+
+	// Second 1/2 must be rejected (worker_full).
+	oversell := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "half-2", "template_id": tmpl, "worker_id": slicedID, "accelerator": "ascend-910b3-1-2",
+	})
+	expect(t, oversell.status, http.StatusConflict, oversell.body)
+	expect(t, oversell.get("code").(string), "worker_full")
+
+	// /v1/workers/locations reports 1/2: 0, 1/4: 1, 1/8: 2, exposes description, and never leaks K8s keys.
+	locs := e.GET("/v1/workers/locations", alice)
+	expect(t, locs.status, http.StatusOK, locs.body)
+	locsRaw, _ := json.Marshal(locs.body)
+	for _, secret := range []string{"huawei.com/Ascend910B3", "extra_resources", "scheduler_name", "annotations"} {
+		if strings.Contains(string(locsRaw), secret) {
+			t.Fatalf("/v1/workers/locations leaked %q: %s", secret, locsRaw)
+		}
+	}
+	var found bool
+	for _, item := range locs.body.([]any) {
+		if dig(item, "id").(string) != slicedID {
+			continue
+		}
+		found = true
+		avail := map[string]int64{}
+		descs := map[string]string{}
+		for _, detail := range dig(item, "accelerator_details").([]any) {
+			name := dig(detail, "name").(string)
+			avail[name] = num(dig(detail, "available"))
+			if d, ok := dig(detail, "description").(string); ok {
+				descs[name] = d
+			}
+		}
+		if avail["ascend-910b3-1-2"] != 0 || avail["ascend-910b3-1-4"] != 1 || avail["ascend-910b3-1-8"] != 2 {
+			t.Fatalf("locations shared available = %v, want 1-2:0 1-4:1 1-8:2", avail)
+		}
+		if descs["ascend-910b3-1-4"] != "16 GB HBM" || descs["ascend-910b3-1-2"] != "32 GB HBM" {
+			t.Fatalf("locations descriptions = %v", descs)
+		}
+	}
+	if !found {
+		t.Fatal("sliced worker not found in /v1/workers/locations")
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strings"
@@ -586,4 +587,56 @@ func TestBalanceTriggerBackfillAndMeterBatch(t *testing.T) {
 		t.Fatalf("goose Down 00006 failed: %v", err)
 	}
 	execMigration(t, pool, "00006_balance_and_indexes.sql")
+}
+
+func TestMixedSliceAcceleratorBillingAndValidation(t *testing.T) {
+	prices := Prices{
+		GPU: 1.0,
+		Accelerators: map[string]float64{
+			"ascend-910b3-1-8": 2.0,
+			"ascend-910b3-1-4": 4.0,
+			"ascend-910b3-1-2": 7.5,
+			"a100-1-4":         3.25,
+		},
+	}
+
+	// Each slice class meters independently via gpu:<class>; unlisted classes fall back to GPU.
+	cases := map[string]float64{
+		Devices("ascend-910b3-1-8"): 2.0,
+		Devices("ascend-910b3-1-4"): 4.0,
+		Devices("ascend-910b3-1-2"): 7.5,
+		Devices("a100-1-4"):         3.25,
+		Devices("unlisted-tier"):    1.0,
+	}
+	for dim, want := range cases {
+		if got := prices.of(dim); got != want {
+			t.Errorf("Prices.of(%q) = %v, want %v", dim, got, want)
+		}
+	}
+
+	// 15 minutes (0.25h) of 1x 1/2 (7.5/h) + 2x 1/8 (2.0/h each) = 1.875 + 1.0 = 2.875 credits.
+	hours := 0.25
+	costHalf := millis(1 * prices.of(Devices("ascend-910b3-1-2")) * hours)
+	costEighth := millis(2 * prices.of(Devices("ascend-910b3-1-8")) * hours)
+	if costHalf != 1875 || costEighth != 1000 {
+		t.Fatalf("mixed slice millicredits = (%d, %d), want (1875, 1000)", costHalf, costEighth)
+	}
+
+	// Valid billing passes Validate(); negative, NaN, Inf, and empty class key are rejected.
+	if err := (Billing{Prices: prices}).Validate(); err != nil {
+		t.Fatalf("valid Billing rejected: %v", err)
+	}
+	for name, bad := range map[string]Billing{
+		"negative slice price": {Prices: Prices{Accelerators: map[string]float64{"a100-1-4": -1}}},
+		"NaN slice price":      {Prices: Prices{Accelerators: map[string]float64{"a100-1-4": math.NaN()}}},
+		"+Inf slice price":     {Prices: Prices{Accelerators: map[string]float64{"a100-1-4": math.Inf(1)}}},
+		"-Inf slice price":     {Prices: Prices{Accelerators: map[string]float64{"a100-1-4": math.Inf(-1)}}},
+		"empty class key":      {Prices: Prices{Accelerators: map[string]float64{"  ": 2}}},
+		"negative cpu price":   {Prices: Prices{CPUCore: -0.5}},
+		"NaN gpu price":        {Prices: Prices{GPU: math.NaN()}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: expected Validate() error, got nil", name)
+		}
+	}
 }

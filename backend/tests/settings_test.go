@@ -27,9 +27,9 @@ func project(node any, key string) any {
 				continue
 			}
 			switch {
-			case k == "description":
+			case k == "description" && key != "properties" && key != "$defs":
 				out[k] = strings.Join(strings.Fields(v.(string)), " ")
-			case k == "additionalProperties" && reflect.DeepEqual(v, map[string]any{}):
+			case k == "additionalProperties" && key != "properties" && key != "$defs" && reflect.DeepEqual(v, map[string]any{}):
 				out[k] = true
 			default:
 				out[k] = project(v, k)

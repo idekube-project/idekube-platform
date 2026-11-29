@@ -1436,7 +1436,11 @@ export default {
         AcceleratorClass: {
           name: '名称',
           title: '显示名称',
+          description: '档位说明',
           resource: '资源名',
+          extra_resources: '附加扩展资源',
+          scheduler_name: '调度器名称',
+          annotations: 'Pod 注解',
           node_selector: '所在节点',
           runtime_class: 'RuntimeClass',
           tolerations: '容忍的污点',
@@ -1574,7 +1578,13 @@ export default {
         },
         AcceleratorClass: {
           name: '模板引用它的名字。',
+          description:
+            '展示给用户的档位说明（例如显存大小或适用场景），不会暴露底层 Kubernetes 资源名。',
           resource: '设备的扩展资源名，例如 nvidia.com/gpu。',
+          extra_resources:
+            '每单位设备额外申请的 Kubernetes 扩展资源，例如 huawei.com/Ascend910B3-memory 或 nvidia.com/gpumem。',
+          scheduler_name: '可选的 Pod schedulerName，例如 hami-scheduler。',
+          annotations: '可选的 Pod 模板注解，例如 nvidia.com/use-gputype。平台保留前缀不可使用。',
           node_selector: '拥有这些设备的节点的标签。',
           runtime_class: '模板未指定运行时时使用。',
         },

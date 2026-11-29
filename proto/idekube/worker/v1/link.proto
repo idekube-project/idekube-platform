@@ -261,7 +261,8 @@ message Command {
 message Inventory {
   uint64 cpu_m = 1;
   uint64 memory_mb = 2;
-  // Accelerator class -> devices on the nodes of that class.
+  // Accelerator class -> max schedulable units of that class across matching
+  // nodes (sum over matching nodes of min_r floor(allocatable[r] / unit[r])).
   map<string, uint32> accelerators = 3;
   repeated string storage_classes = 4;
   repeated string runtime_classes = 5;
@@ -277,6 +278,22 @@ message Inventory {
   uint64 largest_memory_mb = 9;
   // Those of storage_classes that do not let a claim grow.
   repeated string fixed_storage_classes = 10;
+  // Sum of allocatable Kubernetes extended resources referenced by configured
+  // accelerator classes across eligible nodes (counted once per node).
+  // Feature accelerator.slices.v1.
+  map<string, uint64> extended_resources = 11;
+  // Same extended-resource totals partitioned by AcceleratorClass PoolKey
+  // (canonical NodeSelector + Tolerations), so disjoint GPU/NPU pools sharing
+  // the same Kubernetes resource key do not cross-subsidize each other.
+  // Feature accelerator.slices.v1.
+  repeated ResourcePool resource_pools = 12;
+}
+
+// Allocatable extended resources for one canonical node selector + tolerations
+// pool.
+message ResourcePool {
+  string selector = 1;
+  map<string, uint64> resources = 2;
 }
 
 message NetworkPolicyCheck {

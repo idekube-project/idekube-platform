@@ -266,10 +266,17 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 			continue
 		}
 		class, _ := cfg.Accelerator(device.Class)
-		resourceCounts[class.Resource] += uint64(device.Count)
+		for res, perUnit := range class.UnitResources() {
+			if perUnit <= 0 {
+				continue
+			}
+			resourceCounts[res] += uint64(perUnit) * uint64(device.Count)
+		}
 	}
 	for _, res := range slices.Sorted(maps.Keys(resourceCounts)) {
-		limits[corev1.ResourceName(res)] = quantity("%d", resourceCounts[res])
+		q := quantity("%d", resourceCounts[res])
+		limits[corev1.ResourceName(res)] = q
+		requests[corev1.ResourceName(res)] = q
 	}
 	runtime := plan.RuntimeClass
 	nodeSelector := plan.NodeSelector
@@ -345,6 +352,9 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 	if runtime != "" {
 		pod.WithRuntimeClassName(runtime)
 	}
+	if plan.SchedulerName != "" {
+		pod.WithSchedulerName(plan.SchedulerName)
+	}
 	pod.WithContainers(container).
 		WithInitContainers(sidecar(spec, cfg, agentURL)).
 		WithVolumes(
@@ -368,6 +378,17 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 			})
 	}
 	podTemplate := corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)
+	if len(plan.Annotations) > 0 {
+		classAnnotations := make(map[string]string, len(plan.Annotations))
+		for k, v := range plan.Annotations {
+			if !worker.IsReservedPodAnnotation(k) {
+				classAnnotations[k] = v
+			}
+		}
+		if len(classAnnotations) > 0 {
+			podTemplate.WithAnnotations(classAnnotations)
+		}
+	}
 	if spec.SidecarTls != nil {
 		podTemplate.WithAnnotations(map[string]string{SidecarMTLSAnnotation: "1"})
 	}

@@ -1,6 +1,12 @@
 import { useQuery } from '@tanstack/vue-query'
-import { computed } from 'vue'
+import { computed, type MaybeRefOrGetter } from 'vue'
 import { apiQuery, locationsQuery } from '@/api/query'
+
+export interface AcceleratorClassSummary {
+  name: string
+  title: string
+  description?: string
+}
 
 export interface ClusterOffer {
   id: string
@@ -19,35 +25,54 @@ export interface AcceleratorAvailability {
   clusters: ClusterOffer[]
 }
 
-// The device classes offered across workers, with titles and live capacity.
-export function useAccelerators() {
+// The device classes offered across workers, with titles, opaque descriptions
+// and live capacity.
+export function useAccelerators(enabled: MaybeRefOrGetter<boolean> = true) {
   const { data } = useQuery({
     ...apiQuery('/v1/template-language'),
     staleTime: 60_000,
+    enabled,
   })
-  const { data: locations } = useQuery(locationsQuery)
+  const { data: locations } = useQuery({
+    ...locationsQuery,
+    enabled,
+  })
 
-  const classes = computed(() => {
-    const listed = data.value?.accelerators ?? []
-    if (listed.length) return listed
-    const seen = new Map<string, { name: string; title: string }>()
+  const classes = computed<AcceleratorClassSummary[]>(() => {
+    const seen = new Map<string, AcceleratorClassSummary>()
+    for (const offered of data.value?.accelerators ?? []) {
+      seen.set(offered.name, {
+        name: offered.name,
+        title: offered.title,
+        description: offered.description,
+      })
+    }
     for (const loc of locations.value ?? []) {
       for (const detail of loc.accelerator_details ?? []) {
-        if (!seen.has(detail.name))
-          seen.set(detail.name, { name: detail.name, title: detail.title })
+        const existing = seen.get(detail.name)
+        if (!existing) {
+          seen.set(detail.name, {
+            name: detail.name,
+            title: detail.title,
+            description: detail.description,
+          })
+        } else {
+          if (!existing.title && detail.title) existing.title = detail.title
+          if (!existing.description && detail.description) existing.description = detail.description
+        }
       }
     }
     return [...seen.values()]
   })
 
   const title = (name: string) => {
-    const fromTemplate = classes.value.find((offered) => offered.name === name)?.title
-    if (fromTemplate) return fromTemplate
-    for (const loc of locations.value ?? []) {
-      const detail = loc.accelerator_details?.find((d) => d.name === name)
-      if (detail?.title) return detail.title
-    }
+    const fromClasses = classes.value.find((offered) => offered.name === name)?.title
+    if (fromClasses) return fromClasses
     return name
+  }
+
+  const description = (name: string) => {
+    return classes.value.find((offered) => offered.name === name)?.description ?? ''
   }
 
   const availability = (name: string, workerId?: string): AcceleratorAvailability => {
@@ -89,5 +114,5 @@ export function useAccelerators() {
     )
   }
 
-  return { classes, locations, title, availability, commonWorkers }
+  return { classes, locations, title, description, availability, commonWorkers }
 }

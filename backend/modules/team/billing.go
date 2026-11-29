@@ -100,6 +100,31 @@ type Billing struct {
 	GraceDays      int32   `json:"storage_grace_days" unit:"days" minimum:"0" doc:"How long a team without credit keeps using its volumes; past that they are frozen, kept and charged, but neither made nor grown, until it has credit again. 0 never freezes them."`
 }
 
+// Validate rejects negative, non-finite, or empty-keyed prices.
+func (b Billing) Validate() error {
+	for name, price := range map[string]float64{
+		"cpu_core":    b.Prices.CPUCore,
+		"memory_gib":  b.Prices.MemoryGiB,
+		"storage_gib": b.Prices.StorageGiB,
+		"archive_gib": b.Prices.ArchiveGiB,
+		"gpu":         b.Prices.GPU,
+		"network_gib": b.Prices.NetworkGiB,
+	} {
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+			return fmt.Errorf("prices.%s must be a non-negative finite number", name)
+		}
+	}
+	for class, price := range b.Prices.Accelerators {
+		if strings.TrimSpace(class) == "" {
+			return fmt.Errorf("prices.accelerators: accelerator class name must not be empty")
+		}
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+			return fmt.Errorf("prices.accelerators[%q] must be a non-negative finite number", class)
+		}
+	}
+	return nil
+}
+
 var BillingSection = settings.New("billing", "Billing", func() Billing {
 	return Billing{
 		WarnHours: 24, GraceDays: 14,

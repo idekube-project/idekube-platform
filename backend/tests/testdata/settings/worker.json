@@ -4,6 +4,30 @@
     "$defs": {
       "AcceleratorClass": {
         "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Optional Pod template annotations for this class, e.g. nvidia.com/use-gputype: A100.",
+            "title": "Annotations",
+            "type": "object",
+            "x-advanced": true
+          },
+          "description": {
+            "description": "Optional tier description shown to users (e.g. workload suitability or slice size), never exposing raw Kubernetes resource names.",
+            "maxLength": 256,
+            "title": "Description",
+            "type": "string"
+          },
+          "extra_resources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Additional Kubernetes extended resources requested per device unit (e.g. huawei.com/Ascend910B3-memory: 16000 or nvidia.com/gpumem: 16000).",
+            "title": "Extra Resources",
+            "type": "object",
+            "x-advanced": true
+          },
           "name": {
             "description": "What templates name the class by.",
             "maxLength": 63,
@@ -32,6 +56,13 @@
             "type": "string",
             "x-advanced": true
           },
+          "scheduler_name": {
+            "description": "Optional Kubernetes pod schedulerName for this class, e.g. hami-scheduler.",
+            "maxLength": 63,
+            "title": "Scheduler Name",
+            "type": "string",
+            "x-advanced": true
+          },
           "title": {
             "description": "Shown to users, e.g. NVIDIA A100 80 GB.",
             "title": "Title",
@@ -52,7 +83,11 @@
         "x-order": [
           "name",
           "title",
+          "description",
           "resource",
+          "extra_resources",
+          "scheduler_name",
+          "annotations",
           "runtime_class",
           "node_selector",
           "tolerations"

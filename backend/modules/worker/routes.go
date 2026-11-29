@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,16 +24,18 @@ import (
 )
 
 type Inventory struct {
-	CPUm            int64            `json:"cpu_m"`
-	MemoryMB        int64            `json:"memory_mb"`
-	Accelerators    map[string]int64 `json:"accelerators" doc:"Devices per accelerator class."`
-	StorageClasses  []string         `json:"storage_classes"`
-	FixedClasses    []string         `json:"fixed_storage_classes" doc:"Those of its storage classes that do not let a volume grow."`
-	RuntimeClasses  []string         `json:"runtime_classes"`
-	NetworkPolicies *NetworkCheck    `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
-	LargestCPUm     int64            `json:"largest_cpu_m" doc:"What the largest node workspaces may run on can allocate."`
-	LargestMemoryMB int64            `json:"largest_memory_mb"`
-	ReportedAt      time.Time        `json:"reported_at" doc:"When an agent took it."`
+	CPUm              int64                       `json:"cpu_m"`
+	MemoryMB          int64                       `json:"memory_mb"`
+	Accelerators      map[string]int64            `json:"accelerators" doc:"Devices per accelerator class."`
+	StorageClasses    []string                    `json:"storage_classes"`
+	FixedClasses      []string                    `json:"fixed_storage_classes" doc:"Those of its storage classes that do not let a volume grow."`
+	RuntimeClasses    []string                    `json:"runtime_classes"`
+	NetworkPolicies   *NetworkCheck               `json:"network_policies,omitempty" doc:"Absent until an agent of the worker has checked."`
+	LargestCPUm       int64                       `json:"largest_cpu_m" doc:"What the largest node workspaces may run on can allocate."`
+	LargestMemoryMB   int64                       `json:"largest_memory_mb"`
+	ExtendedResources map[string]int64            `json:"extended_resources,omitempty" doc:"Allocatable Kubernetes extended resources referenced by accelerator classes, counted once per node."`
+	ResourcePools     map[string]map[string]int64 `json:"resource_pools,omitempty" doc:"Allocatable extended resources partitioned by canonical node selector and tolerations pool."`
+	ReportedAt        time.Time                   `json:"reported_at" doc:"When an agent took it."`
 }
 
 // NetworkCheck is whether a worker's cluster enforces NetworkPolicy, as one
@@ -66,6 +69,25 @@ func inventoryOf(in *workerv1.Inventory) Inventory {
 	}
 	for class, n := range in.Accelerators {
 		out.Accelerators[class] = int64(n)
+	}
+	if len(in.ExtendedResources) > 0 {
+		out.ExtendedResources = make(map[string]int64, len(in.ExtendedResources))
+		for res, n := range in.ExtendedResources {
+			out.ExtendedResources[res] = int64(min(n, math.MaxInt64))
+		}
+	}
+	if len(in.ResourcePools) > 0 {
+		out.ResourcePools = make(map[string]map[string]int64, len(in.ResourcePools))
+		for _, pool := range in.ResourcePools {
+			if pool == nil || len(pool.Resources) == 0 {
+				continue
+			}
+			m := make(map[string]int64, len(pool.Resources))
+			for res, n := range pool.Resources {
+				m[res] = int64(min(n, math.MaxInt64))
+			}
+			out.ResourcePools[pool.Selector] = m
+		}
 	}
 	if check := in.NetworkPolicies; check != nil {
 		out.NetworkPolicies = &NetworkCheck{State: check.State, Message: check.Message, CheckedAt: time.Unix(check.CheckedAt, 0).UTC()}
@@ -234,11 +256,12 @@ type RotateCAOut struct {
 
 // LocationAccelerator is a device class a worker offers, with its cluster capacity.
 type LocationAccelerator struct {
-	Name      string `json:"name"`
-	Title     string `json:"title"`
-	Total     int64  `json:"total" doc:"Devices of this class on the worker's nodes, as last reported."`
-	Available int64  `json:"available" doc:"Devices not held by workspaces meant to run."`
-	Known     bool   `json:"known" doc:"Whether an agent of the worker has reported its inventory."`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty" doc:"Optional human-readable tier description."`
+	Total       int64  `json:"total" doc:"Devices of this class on the worker's nodes, as last reported."`
+	Available   int64  `json:"available" doc:"Devices not held by workspaces meant to run."`
+	Known       bool   `json:"known" doc:"Whether an agent of the worker has reported its inventory."`
 }
 
 // Location is a worker as those who place workspaces and volumes see it.
@@ -393,11 +416,12 @@ func (w *Workers) routes(a *api.API) {
 					location.Accelerators = append(location.Accelerators, class.Name)
 					total := inv.Accelerators[class.Name]
 					location.AcceleratorDetails = append(location.AcceleratorDetails, LocationAccelerator{
-						Name:      class.Name,
-						Title:     cmp.Or(class.Title, class.Name),
-						Total:     total,
-						Available: max(int64(0), total-running.Devices[class.Name]),
-						Known:     known,
+						Name:        class.Name,
+						Title:       cmp.Or(class.Title, class.Name),
+						Description: class.Description,
+						Total:       total,
+						Available:   availableForClass(cfg, inv, running, class.Name),
+						Known:       known,
 					})
 				}
 				for _, class := range cfg.VolumeClasses {

@@ -1505,7 +1505,11 @@ export default {
         AcceleratorClass: {
           name: 'Name',
           title: 'Shown as',
+          description: 'Description',
           resource: 'Resource',
+          extra_resources: 'Extra resources',
+          scheduler_name: 'Scheduler',
+          annotations: 'Pod annotations',
           node_selector: 'Nodes',
           runtime_class: 'RuntimeClass',
           tolerations: 'Tolerated taints',
@@ -1649,7 +1653,14 @@ export default {
         },
         AcceleratorClass: {
           name: 'What templates name it by.',
+          description:
+            'Shown to users as the tier description, without exposing Kubernetes resource keys.',
           resource: 'Extended resource of the devices, e.g. nvidia.com/gpu.',
+          extra_resources:
+            'Additional Kubernetes extended resources requested per device unit, e.g. huawei.com/Ascend910B3-memory or nvidia.com/gpumem.',
+          scheduler_name: 'Optional Kubernetes pod schedulerName, e.g. hami-scheduler.',
+          annotations:
+            'Optional pod annotations for this class, e.g. nvidia.com/use-gputype. Platform prefixes are reserved.',
           node_selector: 'Labels of the nodes that have the devices.',
           runtime_class: 'Unless the template names a runtime.',
         },

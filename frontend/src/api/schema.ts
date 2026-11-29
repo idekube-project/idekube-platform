@@ -3169,6 +3169,7 @@ export interface components {
             token: string;
         };
         AcceleratorOut: {
+            description?: string;
             name: string;
             title: string;
         };
@@ -3931,6 +3932,10 @@ export interface components {
             };
             /** Format: int64 */
             cpu_m: number;
+            /** @description Allocatable Kubernetes extended resources referenced by accelerator classes, counted once per node. */
+            extended_resources?: {
+                [key: string]: number;
+            };
             /** @description Those of its storage classes that do not let a volume grow. */
             fixed_storage_classes: string[];
             /**
@@ -3949,6 +3954,12 @@ export interface components {
              * @description When an agent took it.
              */
             reported_at: string;
+            /** @description Allocatable extended resources partitioned by canonical node selector and tolerations pool. */
+            resource_pools?: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             runtime_classes: string[];
             storage_classes: string[];
         };
@@ -4153,6 +4164,8 @@ export interface components {
              * @description Devices not held by workspaces meant to run.
              */
             available: number;
+            /** @description Optional human-readable tier description. */
+            description?: string;
             /** @description Whether an agent of the worker has reported its inventory. */
             known: boolean;
             name: string;

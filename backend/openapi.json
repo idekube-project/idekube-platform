@@ -139,6 +139,9 @@
       "AcceleratorOut": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -2555,6 +2558,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "extended_resources": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Allocatable Kubernetes extended resources referenced by accelerator classes, counted once per node.",
+            "type": "object"
+          },
           "fixed_storage_classes": {
             "description": "Those of its storage classes that do not let a volume grow.",
             "items": {
@@ -2583,6 +2594,17 @@
             "description": "When an agent took it.",
             "format": "date-time",
             "type": "string"
+          },
+          "resource_pools": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "description": "Allocatable extended resources partitioned by canonical node selector and tolerations pool.",
+            "type": "object"
           },
           "runtime_classes": {
             "items": {
@@ -3242,6 +3264,10 @@
             "description": "Devices not held by workspaces meant to run.",
             "format": "int64",
             "type": "integer"
+          },
+          "description": {
+            "description": "Optional human-readable tier description.",
+            "type": "string"
           },
           "known": {
             "description": "Whether an agent of the worker has reported its inventory.",

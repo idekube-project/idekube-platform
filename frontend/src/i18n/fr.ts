@@ -1533,7 +1533,11 @@ export default {
         AcceleratorClass: {
           name: 'Nom',
           title: 'Nom affiché',
+          description: 'Description',
           resource: 'Ressource',
+          extra_resources: 'Ressources supplémentaires',
+          scheduler_name: 'Ordonnanceur',
+          annotations: 'Annotations du pod',
           node_selector: 'Nœuds',
           runtime_class: 'RuntimeClass',
           tolerations: 'Teintes tolérées',
@@ -1680,7 +1684,14 @@ export default {
         },
         AcceleratorClass: {
           name: 'Le nom par lequel les modèles la désignent.',
+          description:
+            'Description du niveau montrée aux utilisateurs, sans exposer les clés de ressources Kubernetes.',
           resource: 'Ressource étendue des appareils, p. ex. nvidia.com/gpu.',
+          extra_resources:
+            'Ressources étendues Kubernetes demandées en plus par unité, p. ex. huawei.com/Ascend910B3-memory ou nvidia.com/gpumem.',
+          scheduler_name: 'Nom d’ordonnanceur Kubernetes facultatif, p. ex. hami-scheduler.',
+          annotations:
+            'Annotations de pod facultatives pour cette classe, p. ex. nvidia.com/use-gputype. Les préfixes de la plateforme sont réservés.',
           node_selector: 'Étiquettes des nœuds qui ont les appareils.',
           runtime_class: 'Sauf si le modèle en nomme une.',
         },

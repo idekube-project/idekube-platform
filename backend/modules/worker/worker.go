@@ -337,11 +337,27 @@ func (w *Workers) features(ctx context.Context, q db.DBTX) (map[uuid.UUID][]stri
 	return features, err
 }
 
-// lacks is the first feature need asks for that the worker's connected
-// agents, if any, do not have.
-func (n Need) lacks(features map[uuid.UUID][]string, id uuid.UUID) string {
+// requiredFeatures returns the features need asks for, adding
+// AcceleratorSlices whenever any requested device class uses slice settings.
+func (n Need) requiredFeatures(cfg worker.Config) []worker.Feature {
+	devs := n.devices()
+	if len(devs) == 0 || !cfg.NeedsSliceFeature(slices.Collect(maps.Keys(devs))) {
+		return n.Features
+	}
+	if slices.Contains(n.Features, worker.AcceleratorSlices) {
+		return n.Features
+	}
+	out := make([]worker.Feature, len(n.Features)+1)
+	copy(out, n.Features)
+	out[len(n.Features)] = worker.AcceleratorSlices
+	return out
+}
+
+// lacksFor is the first feature need asks for on a worker with cfg that its
+// connected agents, if any, do not have.
+func (n Need) lacksFor(cfg worker.Config, features map[uuid.UUID][]string, id uuid.UUID) string {
 	have, connected := features[id]
-	for _, f := range n.Features {
+	for _, f := range n.requiredFeatures(cfg) {
 		if connected && !slices.Contains(have, f.String()) {
 			return f.String()
 		}
@@ -394,18 +410,15 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 			return fmt.Sprintf("%d accelerators of class %q", want, class)
 		}
 	}
+	if len(devs) > 0 && !extendedRoomOK(cfg, inv, Load{}, Load{}, devs, 1) {
+		return "enough accelerator capacity"
+	}
 	if n.Count == 0 {
 		return ""
 	}
 	short := cpu*n.Count > inv.CPUm-busyCPU || memory*n.Count > inv.MemoryMB-busyMemory
-	if !short {
-		for _, class := range slices.Sorted(maps.Keys(devs)) {
-			busy := running.Devices[class] - n.Held.Devices[class]
-			if devs[class]*n.Count > inv.Accelerators[class]-busy {
-				short = true
-				break
-			}
-		}
+	if !short && len(devs) > 0 {
+		short = !extendedRoomOK(cfg, inv, running, n.Held, devs, n.Count)
 	}
 	if short {
 		if n.Count == 1 {
@@ -477,6 +490,36 @@ func shortfall(cfg worker.Config, inv Inventory, running Load) string {
 	for _, class := range slices.Sorted(maps.Keys(running.Devices)) {
 		if n := running.Devices[class]; n > inv.Accelerators[class] {
 			lacks = append(lacks, fmt.Sprintf("%d accelerators of class %q of %d", n, class, inv.Accelerators[class]))
+		}
+	}
+	if len(inv.ExtendedResources) > 0 || len(inv.ResourcePools) > 0 {
+		usedGlobal, usedPool := extendedUsage(cfg, running.Devices)
+		reportedGlobal := map[string]bool{}
+		for _, res := range slices.Sorted(maps.Keys(usedGlobal)) {
+			capG, ok := inv.ExtendedResources[res]
+			if !ok {
+				continue
+			}
+			if usedGlobal[res] > capG {
+				reportedGlobal[res] = true
+				lacks = append(lacks, fmt.Sprintf("%d of %d extended resource %q", usedGlobal[res], capG, res))
+			}
+		}
+		for _, pk := range slices.Sorted(maps.Keys(usedPool)) {
+			poolCap, ok := inv.ResourcePools[pk]
+			if !ok {
+				continue
+			}
+			for _, res := range slices.Sorted(maps.Keys(usedPool[pk])) {
+				capP, ok := poolCap[res]
+				if !ok || usedPool[pk][res] <= capP {
+					continue
+				}
+				if reportedGlobal[res] && usedPool[pk][res] == usedGlobal[res] && capP == inv.ExtendedResources[res] {
+					continue
+				}
+				lacks = append(lacks, fmt.Sprintf("%d of %d extended resource %q in pool", usedPool[pk][res], capP, res))
+			}
 		}
 	}
 	return text.Clip(strings.Join(lacks, "; "), 256)
@@ -551,13 +594,14 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 		}
 		return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s is not available in this environment", unmet)
 	}
-	if len(need.Features) > 0 {
+	required := need.requiredFeatures(cfg)
+	if len(required) > 0 {
 		agentFeatures, err := store.New(q).WorkerAgentFeatures(ctx, id)
 		if err != nil {
 			return cfg, err
 		}
 		if agentFeatures.Connected {
-			for _, f := range need.Features {
+			for _, f := range required {
 				if !slices.Contains(agentFeatures.Features, f.String()) {
 					return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_outdated",
 						"this compute environment needs an update to support the requested feature")
@@ -619,7 +663,7 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			unmet = cmp.Or(unmet, why)
 			continue
 		}
-		if lacks := need.lacks(features, row.Worker.ID); lacks != "" {
+		if lacks := need.lacksFor(cfg, features, row.Worker.ID); lacks != "" {
 			unmet = cmp.Or(unmet, "the required capability")
 			continue
 		}
@@ -636,10 +680,13 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			short := ""
 			for _, class := range slices.Sorted(maps.Keys(devs)) {
 				want := devs[class]
-				if free := inv.Accelerators[class] - running.Devices[class]; free < want {
+				if free := availableForClass(cfg, inv, running, class); free < want {
 					short = fmt.Sprintf("%d free devices of class %q", want, class)
 					break
 				}
+			}
+			if short == "" && !extendedRoomOK(cfg, inv, running, Load{}, devs, max(need.Count, 1)) {
+				short = "enough free accelerator capacity"
 			}
 			if short != "" {
 				unmet = cmp.Or(unmet, short)

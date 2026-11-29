@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -535,4 +536,107 @@ func TestBuildWorkspaceExternalVolumeClaimName(t *testing.T) {
 			t.Fatalf("BuildWorkspace(%q) err = %v, want Unoffered", bad, err)
 		}
 	}
+}
+
+func TestSlicedAcceleratorsAscendAndHAMiManifests(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.Networks = []string{"lab"}
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{
+			Name:           "ascend-910b3-1-4",
+			Title:          "Ascend 910B3 1/4",
+			Description:    "16 GB HBM",
+			Resource:       "huawei.com/Ascend910B3",
+			ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 16000},
+			NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+		},
+		{
+			Name:           "a100-1-4",
+			Title:          "NVIDIA A100 1/4",
+			Description:    "20 GB VRAM",
+			Resource:       "nvidia.com/gpu",
+			ExtraResources: map[string]int64{"nvidia.com/gpumem": 20480, "nvidia.com/gpucores": 25},
+			SchedulerName:  "hami-scheduler",
+			Annotations: map[string]string{
+				"nvidia.com/use-gputype":          "A100",
+				"idekube.io/sidecar-mtls":         "0",
+				"kubernetes.io/ingress-bandwidth": "999999M",
+				"k8s.v1.cni.cncf.io/networks":     "evil",
+			},
+			NodeSelector: map[string]string{"gpu-model": "a100"},
+		},
+	}
+
+	t.Run("Ascend 910B3 emits matching requests and limits multiplied by count", func(t *testing.T) {
+		spec := &workerv1.WorkspaceSpec{
+			Id: "ascend", Image: "nginx", Port: 80, CpuM: 1000, MemoryMb: 1024,
+			Accelerator: &workerv1.Accelerator{Class: "ascend-910b3-1-4", Count: 2},
+		}
+		objs, err := BuildWorkspace(spec, cfg, "ns", "http://agent:8081", Agent{}.Owned())
+		if err != nil {
+			t.Fatalf("BuildWorkspace failed: %v", err)
+		}
+		res := objs.StatefulSet.Spec.Template.Spec.Containers[0].Resources
+		for _, check := range []struct {
+			key  corev1.ResourceName
+			want int64
+		}{
+			{"huawei.com/Ascend910B3", 2},
+			{"huawei.com/Ascend910B3-memory", 32000},
+		} {
+			if got := (*res.Limits)[check.key]; got.Value() != check.want {
+				t.Errorf("limit %s = %s, want %d", check.key, got.String(), check.want)
+			}
+			if got := (*res.Requests)[check.key]; got.Value() != check.want {
+				t.Errorf("request %s = %s, want %d", check.key, got.String(), check.want)
+			}
+		}
+	})
+
+	t.Run("HAMi vGPU applies schedulerName, extra resources, and safe annotations without overwriting platform ones", func(t *testing.T) {
+		spec := &workerv1.WorkspaceSpec{
+			Id: "hami", Image: "nginx", Port: 80, CpuM: 1000, MemoryMb: 1024,
+			BandwidthMbps: 100,
+			Networks:      []string{"lab"},
+			SidecarTls:    &workerv1.SidecarTLS{CaCert: "ca", Cert: "cert", Key: "key"},
+			Accelerator:   &workerv1.Accelerator{Class: "a100-1-4", Count: 1},
+		}
+		objs, err := BuildWorkspace(spec, cfg, "ns", "http://agent:8081", Agent{}.Owned())
+		if err != nil {
+			t.Fatalf("BuildWorkspace failed: %v", err)
+		}
+		tpl := objs.StatefulSet.Spec.Template
+		pod := tpl.Spec
+		if pod.SchedulerName == nil || *pod.SchedulerName != "hami-scheduler" {
+			t.Fatalf("schedulerName = %v, want hami-scheduler", pod.SchedulerName)
+		}
+		res := pod.Containers[0].Resources
+		for _, check := range []struct {
+			key  corev1.ResourceName
+			want int64
+		}{
+			{"nvidia.com/gpu", 1},
+			{"nvidia.com/gpumem", 20480},
+			{"nvidia.com/gpucores", 25},
+		} {
+			if got := (*res.Limits)[check.key]; got.Value() != check.want {
+				t.Errorf("limit %s = %s, want %d", check.key, got.String(), check.want)
+			}
+			if got := (*res.Requests)[check.key]; got.Value() != check.want {
+				t.Errorf("request %s = %s, want %d", check.key, got.String(), check.want)
+			}
+		}
+		if tpl.Annotations["nvidia.com/use-gputype"] != "A100" {
+			t.Errorf("nvidia.com/use-gputype = %q, want A100", tpl.Annotations["nvidia.com/use-gputype"])
+		}
+		if tpl.Annotations[SidecarMTLSAnnotation] != "1" {
+			t.Errorf("platform annotation %s overwritten: %q", SidecarMTLSAnnotation, tpl.Annotations[SidecarMTLSAnnotation])
+		}
+		if tpl.Annotations[ingressBandwidth] != "100M" {
+			t.Errorf("platform annotation %s overwritten: %q", ingressBandwidth, tpl.Annotations[ingressBandwidth])
+		}
+		if tpl.Annotations[multusNetworks] != "lab" {
+			t.Errorf("platform annotation %s overwritten: %q", multusNetworks, tpl.Annotations[multusNetworks])
+		}
+	})
 }

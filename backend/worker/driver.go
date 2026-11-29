@@ -185,20 +185,38 @@ func (r *Registry) OnAttach(f func()) {
 // goes to one of the worker's agents that applies the kind and has the
 // features it needs, taking turns between those that are not stopping.
 func (r *Registry) Get(worker uuid.UUID, kind string) (Driver, error) {
-	if _, err := r.pick(worker, kind, nil); err != nil {
+	return r.GetRequiring(worker, kind)
+}
+
+// GetRequiring returns a driver of worker for resources of kind whose Apply
+// commands are routed exclusively to agents listing every required feature
+// in addition to those implied by the command payload.
+func (r *Registry) GetRequiring(worker uuid.UUID, kind string, features ...Feature) (Driver, error) {
+	if _, err := r.pick(worker, kind, features); err != nil {
 		return nil, err
 	}
-	return reached{r: r, worker: worker, kind: kind}, nil
+	return reached{r: r, worker: worker, kind: kind, features: slices.Clone(features)}, nil
 }
 
 type reached struct {
-	r      *Registry
-	worker uuid.UUID
-	kind   string
+	r        *Registry
+	worker   uuid.UUID
+	kind     string
+	features []Feature
 }
 
 func (d reached) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
-	driver, err := d.r.pick(d.worker, d.kind, Needs(apply))
+	needs := Needs(apply)
+	if len(d.features) > 0 {
+		merged := slices.Clone(d.features)
+		for _, f := range needs {
+			if !slices.Contains(merged, f) {
+				merged = append(merged, f)
+			}
+		}
+		needs = merged
+	}
+	driver, err := d.r.pick(d.worker, d.kind, needs)
 	if err != nil {
 		return nil, err
 	}

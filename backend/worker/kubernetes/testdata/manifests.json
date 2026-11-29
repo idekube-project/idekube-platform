@@ -179,7 +179,8 @@
                       },
                       "requests": {
                         "cpu": "500m",
-                        "memory": "1639Mi"
+                        "memory": "1639Mi",
+                        "nvidia.com/gpu": "2"
                       }
                     },
                     "securityContext": {
@@ -510,7 +511,8 @@
                       },
                       "requests": {
                         "cpu": "200m",
-                        "memory": "1Gi"
+                        "memory": "1Gi",
+                        "nvidia.com/gpu": "1"
                       }
                     },
                     "securityContext": {
@@ -1413,7 +1415,8 @@
                       },
                       "requests": {
                         "cpu": "500m",
-                        "memory": "1639Mi"
+                        "memory": "1639Mi",
+                        "nvidia.com/gpu": "2"
                       }
                     },
                     "securityContext": {

@@ -21,7 +21,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const { locations, availability, commonWorkers } = useAccelerators()
+const { locations, description, availability, commonWorkers } = useAccelerators()
 const tierLabel = useTierLabel()
 
 const multiCluster = computed(() => (locations.value?.length ?? 0) > 1)
@@ -78,6 +78,8 @@ function rowHint(rowIndex: number) {
   const tier = rows.value[rowIndex]?.class
   if (!tier) return ''
   const parts: string[] = []
+  const desc = description(tier)
+  if (desc) parts.push(desc)
   if (props.running && props.usage) {
     const cap = freeForClass(props.usage, props.held, rows.value, tier, props.count ?? 1)
     parts.push(t('resources.available', { amount: String(cap) }))

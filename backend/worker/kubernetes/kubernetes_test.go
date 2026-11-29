@@ -1241,6 +1241,119 @@ func TestTheInventoryCountsTheNodesWorkspacesMayRunOn(t *testing.T) {
 	}
 }
 
+func TestInventorySharedPhysicalCapacityAndPools(t *testing.T) {
+	makeNode := func(name string, labels map[string]string, alloc corev1.ResourceList) *corev1.Node {
+		alloc[corev1.ResourceCPU] = resource.MustParse("16")
+		alloc[corev1.ResourceMemory] = resource.MustParse("64Gi")
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+			Status: corev1.NodeStatus{
+				Allocatable: alloc,
+				Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			},
+		}
+	}
+
+	ascend18 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-8", Resource: "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 8000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+	}
+	ascend14 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-4", Resource: "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 16000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+	}
+	ascend12 := worker.AcceleratorClass{
+		Name: "ascend-910b3-1-2", Resource: "huawei.com/Ascend910B3",
+		ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 32000},
+		NodeSelector:   map[string]string{"accelerator": "ascend-910b3"},
+	}
+	a100 := worker.AcceleratorClass{
+		Name: "a100-1-4", Resource: "nvidia.com/gpu",
+		ExtraResources: map[string]int64{"nvidia.com/gpumem": 20000, "nvidia.com/gpucores": 25},
+		NodeSelector:   map[string]string{"gpu-model": "a100"},
+	}
+	t4 := worker.AcceleratorClass{
+		Name: "t4-1-2", Resource: "nvidia.com/gpu",
+		ExtraResources: map[string]int64{"nvidia.com/gpumem": 8000, "nvidia.com/gpucores": 50},
+		NodeSelector:   map[string]string{"gpu-model": "t4"},
+	}
+
+	client := fake.NewClientset(
+		makeNode("npu-1", map[string]string{"accelerator": "ascend-910b3"}, corev1.ResourceList{
+			"huawei.com/Ascend910B3":        resource.MustParse("8"),
+			"huawei.com/Ascend910B3-memory": resource.MustParse("64000"),
+		}),
+		makeNode("a100-1", map[string]string{"gpu-model": "a100"}, corev1.ResourceList{
+			"nvidia.com/gpu":      resource.MustParse("4"),
+			"nvidia.com/gpumem":   resource.MustParse("80000"),
+			"nvidia.com/gpucores": resource.MustParse("100"),
+		}),
+		makeNode("t4-1", map[string]string{"gpu-model": "t4"}, corev1.ResourceList{
+			"nvidia.com/gpu":      resource.MustParse("4"),
+			"nvidia.com/gpumem":   resource.MustParse("16000"),
+			"nvidia.com/gpucores": resource.MustParse("100"),
+		}),
+	)
+
+	driver := WithClient(client, "workspaces", "", Agent{})
+	cfg := worker.DefaultConfig()
+	cfg.Accelerators = []worker.AcceleratorClass{ascend18, ascend14, ascend12, a100, t4}
+	driver.Configure(cfg)
+
+	inv, err := driver.Inventory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Per-class max schedulable units.
+	wantAcc := map[string]uint32{
+		"ascend-910b3-1-8": 8,
+		"ascend-910b3-1-4": 4,
+		"ascend-910b3-1-2": 2,
+		"a100-1-4":         4,
+		"t4-1-2":           2,
+	}
+	for cls, want := range wantAcc {
+		if got := inv.Accelerators[cls]; got != want {
+			t.Errorf("Accelerators[%s] = %d, want %d", cls, got, want)
+		}
+	}
+
+	// Global physical extended resources counted once per node (no 3x double-counting across sibling slices).
+	wantExt := map[string]uint64{
+		"huawei.com/Ascend910B3":        8,
+		"huawei.com/Ascend910B3-memory": 64000,
+		"nvidia.com/gpu":                8,
+		"nvidia.com/gpumem":             96000,
+		"nvidia.com/gpucores":           200,
+	}
+	for res, want := range wantExt {
+		if got := inv.ExtendedResources[res]; got != want {
+			t.Errorf("ExtendedResources[%s] = %d, want %d", res, got, want)
+		}
+	}
+
+	// Disjoint pools partitioned by PoolKey so A100 and T4 do not cross-subsidize.
+	pools := map[string]map[string]uint64{}
+	for _, p := range inv.ResourcePools {
+		pools[p.Selector] = p.Resources
+	}
+	if len(pools) != 3 {
+		t.Fatalf("got %d pools, want 3: %+v", len(pools), pools)
+	}
+	if got := pools[ascend14.PoolKey()]["huawei.com/Ascend910B3-memory"]; got != 64000 {
+		t.Errorf("ascend pool memory = %d, want 64000", got)
+	}
+	if got := pools[a100.PoolKey()]["nvidia.com/gpumem"]; got != 80000 {
+		t.Errorf("a100 pool gpumem = %d, want 80000", got)
+	}
+	if got := pools[t4.PoolKey()]["nvidia.com/gpumem"]; got != 16000 {
+		t.Errorf("t4 pool gpumem = %d, want 16000", got)
+	}
+}
+
 func TestApplyVolumeUsesInformerAndSkipsJobLookupWithoutTransfer(t *testing.T) {
 	client := fake.NewClientset()
 	driver := WithClient(client, "default", "", Agent{})

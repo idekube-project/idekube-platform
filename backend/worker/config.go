@@ -2,6 +2,7 @@ package worker
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -95,14 +96,80 @@ const (
 	NetworkUnknown    = "unknown"
 )
 
-// AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model.
+// AcceleratorClass is a kind of device workspaces may request, e.g. one GPU model
+// or an opaque fractional slice tier.
 type AcceleratorClass struct {
-	Name         string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by." patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
-	Title        string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
-	Resource     string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
-	RuntimeClass string            `json:"runtime_class" advanced:"true" doc:"RuntimeClass the devices need, unless the template names a runtime."`
-	NodeSelector map[string]string `json:"node_selector" doc:"Labels of the nodes that have the devices."`
-	Tolerations  []Toleration      `json:"tolerations" advanced:"true" doc:"Taints of those nodes that workspaces tolerate."`
+	Name           string            `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"What templates name the class by." patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
+	Title          string            `json:"title" doc:"Shown to users, e.g. NVIDIA A100 80 GB."`
+	Description    string            `json:"description,omitempty" maxLength:"256" doc:"Optional tier description shown to users (e.g. workload suitability or slice size), never exposing raw Kubernetes resource names."`
+	Resource       string            `json:"resource" minLength:"1" doc:"Extended resource the devices are requested under, e.g. nvidia.com/gpu."`
+	ExtraResources map[string]int64  `json:"extra_resources,omitempty" advanced:"true" doc:"Additional Kubernetes extended resources requested per device unit (e.g. huawei.com/Ascend910B3-memory: 16000 or nvidia.com/gpumem: 16000)."`
+	SchedulerName  string            `json:"scheduler_name,omitempty" advanced:"true" maxLength:"63" doc:"Optional Kubernetes pod schedulerName for this class, e.g. hami-scheduler."`
+	Annotations    map[string]string `json:"annotations,omitempty" advanced:"true" doc:"Optional Pod template annotations for this class, e.g. nvidia.com/use-gputype: A100."`
+	RuntimeClass   string            `json:"runtime_class" advanced:"true" doc:"RuntimeClass the devices need, unless the template names a runtime."`
+	NodeSelector   map[string]string `json:"node_selector" doc:"Labels of the nodes that have the devices."`
+	Tolerations    []Toleration      `json:"tolerations" advanced:"true" doc:"Taints of those nodes that workspaces tolerate."`
+}
+
+// UnitResources returns the Kubernetes extended resources requested per device
+// unit of this class.
+func (a AcceleratorClass) UnitResources() map[string]int64 {
+	out := make(map[string]int64, 1+len(a.ExtraResources))
+	if a.Resource != "" {
+		out[a.Resource] = 1
+	}
+	for k, v := range a.ExtraResources {
+		if v > 0 {
+			// If ExtraResources repeats a.Resource, it explicitly sets the per-unit
+			// quantity (supporting single-resource multi-unit plugins).
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// NeedsSliceFeature reports whether this class relies on accelerator.slices.v1
+// capabilities (extra resources, custom schedulerName, or pod annotations).
+func (a AcceleratorClass) NeedsSliceFeature() bool {
+	return len(a.ExtraResources) > 0 || a.SchedulerName != "" || len(a.Annotations) > 0
+}
+
+// PoolKey encodes this class's NodeSelector and Tolerations into a canonical
+// string so sibling slice classes targeting the same node pool share physical
+// resource capacity accounting. Empty when both are empty.
+func (a AcceleratorClass) PoolKey() string {
+	if len(a.NodeSelector) == 0 && len(a.Tolerations) == 0 {
+		return ""
+	}
+	type poolSpec struct {
+		S [][2]string  `json:"s,omitempty"`
+		T []Toleration `json:"t,omitempty"`
+	}
+	var spec poolSpec
+	if len(a.NodeSelector) > 0 {
+		keys := slices.Sorted(maps.Keys(a.NodeSelector))
+		spec.S = make([][2]string, len(keys))
+		for i, k := range keys {
+			spec.S[i] = [2]string{k, a.NodeSelector[k]}
+		}
+	}
+	if len(a.Tolerations) > 0 {
+		tols := slices.Clone(a.Tolerations)
+		slices.SortFunc(tols, func(x, y Toleration) int {
+			return cmp.Or(
+				strings.Compare(x.Key, y.Key),
+				strings.Compare(x.Operator, y.Operator),
+				strings.Compare(x.Value, y.Value),
+				strings.Compare(x.Effect, y.Effect),
+			)
+		})
+		spec.T = slices.Compact(tols)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
 }
 
 type Toleration struct {
@@ -176,6 +243,104 @@ func (c Config) DefaultVolumeClass() string {
 	return c.VolumeClasses[0].Name
 }
 
+const (
+	maxExtraResourcePerUnit = int64(1) << 50
+	maxAnnotationKeyLen     = 317
+	maxAnnotationValueLen   = 4096
+)
+
+var (
+	dnsLabelPattern  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	builtinResources = map[string]bool{
+		"cpu":               true,
+		"memory":            true,
+		"ephemeral-storage": true,
+		"storage":           true,
+	}
+)
+
+// IsReservedPodAnnotation reports whether key belongs to a platform- or
+// cluster-managed annotation namespace that accelerator classes may not set.
+func IsReservedPodAnnotation(key string) bool {
+	lower := strings.ToLower(key)
+	prefix, _, hasSlash := strings.Cut(lower, "/")
+	if !hasSlash {
+		return false
+	}
+	return prefix == "idekube.io" || strings.HasSuffix(prefix, ".idekube.io") ||
+		prefix == "kubernetes.io" || strings.HasSuffix(prefix, ".kubernetes.io") ||
+		prefix == "k8s.io" || strings.HasSuffix(prefix, ".k8s.io") ||
+		prefix == "k8s.v1.cni.cncf.io"
+}
+
+func validateExtendedResourceName(name string) error {
+	if name == "" {
+		return fmt.Errorf("resource name must not be empty")
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("resource name %q contains invalid characters", name)
+		}
+	}
+	lower := strings.ToLower(name)
+	if builtinResources[lower] || strings.HasPrefix(lower, "requests.") || strings.HasPrefix(lower, "limits.") {
+		return fmt.Errorf("resource %q cannot be a built-in Kubernetes resource", name)
+	}
+	return nil
+}
+
+// Validate enforces invariants on worker configuration that JSON Schema cannot
+// express, including accelerator uniqueness, positive extended resource units,
+// valid scheduler names, and reserved pod annotation guards.
+func (c Config) Validate() error {
+	seen := make(map[string]bool, len(c.Accelerators))
+	for i, a := range c.Accelerators {
+		if seen[a.Name] {
+			return fmt.Errorf("accelerators[%d]: duplicate accelerator class %q", i, a.Name)
+		}
+		seen[a.Name] = true
+		if err := validateExtendedResourceName(a.Resource); err != nil {
+			return fmt.Errorf("accelerators[%q].resource: %w", a.Name, err)
+		}
+		for _, k := range slices.Sorted(maps.Keys(a.ExtraResources)) {
+			v := a.ExtraResources[k]
+			if err := validateExtendedResourceName(k); err != nil {
+				return fmt.Errorf("accelerators[%q].extra_resources: %w", a.Name, err)
+			}
+			if v < 1 || v > maxExtraResourcePerUnit {
+				return fmt.Errorf("accelerators[%q].extra_resources[%q]: quantity %d must be between 1 and %d",
+					a.Name, k, v, maxExtraResourcePerUnit)
+			}
+		}
+		if a.SchedulerName != "" && (len(a.SchedulerName) > 63 || !dnsLabelPattern.MatchString(a.SchedulerName)) {
+			return fmt.Errorf("accelerators[%q].scheduler_name: %q must be a valid DNS label", a.Name, a.SchedulerName)
+		}
+		for _, k := range slices.Sorted(maps.Keys(a.Annotations)) {
+			v := a.Annotations[k]
+			if k == "" || len(k) > maxAnnotationKeyLen {
+				return fmt.Errorf("accelerators[%q].annotations: invalid annotation key %q", a.Name, k)
+			}
+			for _, r := range k {
+				if r <= 0x20 || r == 0x7f {
+					return fmt.Errorf("accelerators[%q].annotations: key %q contains invalid characters", a.Name, k)
+				}
+			}
+			if IsReservedPodAnnotation(k) {
+				return fmt.Errorf("accelerators[%q].annotations: key %q uses a reserved prefix", a.Name, k)
+			}
+			if len(v) > maxAnnotationValueLen {
+				return fmt.Errorf("accelerators[%q].annotations[%q]: value exceeds %d bytes", a.Name, k, maxAnnotationValueLen)
+			}
+			for _, r := range v {
+				if r < 0x20 || r == 0x7f {
+					return fmt.Errorf("accelerators[%q].annotations[%q]: value contains control characters", a.Name, k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // Accelerator finds an offered device class by name.
 func (c Config) Accelerator(name string) (AcceleratorClass, bool) {
 	i := slices.IndexFunc(c.Accelerators, func(a AcceleratorClass) bool { return a.Name == name })
@@ -185,12 +350,25 @@ func (c Config) Accelerator(name string) (AcceleratorClass, bool) {
 	return c.Accelerators[i], true
 }
 
+// NeedsSliceFeature reports whether any named accelerator class uses
+// accelerator.slices.v1 fields (extra_resources, scheduler_name, annotations).
+func (c Config) NeedsSliceFeature(classes []string) bool {
+	for _, name := range classes {
+		if class, ok := c.Accelerator(name); ok && class.NeedsSliceFeature() {
+			return true
+		}
+	}
+	return false
+}
+
 // AcceleratorPlan is the combined scheduling requirements of one or more
 // accelerator classes on a worker.
 type AcceleratorPlan struct {
-	RuntimeClass string
-	NodeSelector map[string]string
-	Tolerations  []Toleration
+	RuntimeClass  string
+	SchedulerName string
+	Annotations   map[string]string
+	NodeSelector  map[string]string
+	Tolerations   []Toleration
 }
 
 // AcceleratorConflict is reported when two requested accelerator classes cannot
@@ -198,11 +376,13 @@ type AcceleratorPlan struct {
 const AcceleratorConflict = "selected accelerator classes cannot be combined on one workspace"
 
 // ResolveAccelerators checks that every named class is offered and that their
-// node selectors and runtime classes do not conflict. It returns an empty
-// problem string when the combination is valid.
+// node selectors, runtime classes, scheduler names, and annotations do not
+// conflict. It returns an empty problem string when the combination is valid.
 func (c Config) ResolveAccelerators(runtime string, classes []string) (AcceleratorPlan, string) {
 	classSelector := map[string]string{}
 	var chosenRuntime string
+	var chosenScheduler string
+	var annotations map[string]string
 	var tolerations []Toleration
 	for _, name := range classes {
 		class, ok := c.Accelerator(name)
@@ -214,6 +394,22 @@ func (c Config) ResolveAccelerators(runtime string, classes []string) (Accelerat
 				return AcceleratorPlan{}, AcceleratorConflict
 			}
 			chosenRuntime = class.RuntimeClass
+		}
+		if class.SchedulerName != "" {
+			if chosenScheduler != "" && chosenScheduler != class.SchedulerName {
+				return AcceleratorPlan{}, AcceleratorConflict
+			}
+			chosenScheduler = class.SchedulerName
+		}
+		for _, k := range slices.Sorted(maps.Keys(class.Annotations)) {
+			v := class.Annotations[k]
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
+			if prev, exists := annotations[k]; exists && prev != v {
+				return AcceleratorPlan{}, AcceleratorConflict
+			}
+			annotations[k] = v
 		}
 		for _, k := range slices.Sorted(maps.Keys(class.NodeSelector)) {
 			v := class.NodeSelector[k]
@@ -234,9 +430,11 @@ func (c Config) ResolveAccelerators(runtime string, classes []string) (Accelerat
 	}
 	maps.Copy(selector, classSelector)
 	return AcceleratorPlan{
-		RuntimeClass: cmp.Or(runtime, chosenRuntime),
-		NodeSelector: selector,
-		Tolerations:  tolerations,
+		RuntimeClass:  cmp.Or(runtime, chosenRuntime),
+		SchedulerName: chosenScheduler,
+		Annotations:   annotations,
+		NodeSelector:  selector,
+		Tolerations:   tolerations,
 	}, ""
 }
 
@@ -260,6 +458,7 @@ func DefaultConfig() Config {
 		NodeSelector: map[string]string{},
 		Accelerators: []AcceleratorClass{{
 			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",
+			ExtraResources: map[string]int64{}, Annotations: map[string]string{},
 			NodeSelector: map[string]string{}, Tolerations: []Toleration{},
 		}},
 		Runtimes:      []string{},

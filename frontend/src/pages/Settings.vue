@@ -77,7 +77,10 @@ const save = useAction(
         body: pending.value as never,
       }),
     ),
-  { invalidate: ['settings', 'meta', 'users'], success: () => t('settings.saved') },
+  {
+    invalidate: ['settings', 'meta', 'users', 'workers', 'template-language'],
+    success: () => t('settings.saved'),
+  },
 )
 // Sections whose settings can be tried against what they configure.
 const checks: Record<string, { run: () => Promise<unknown>; done: string }> = {
@@ -98,7 +101,10 @@ const resetField = useAction(
         body: { [key]: null } as never,
       }),
     ),
-  { invalidate: ['settings', 'meta', 'users'], success: () => t('settings.resetDone') },
+  {
+    invalidate: ['settings', 'meta', 'users', 'workers', 'template-language'],
+    success: () => t('settings.resetDone'),
+  },
 )
 </script>
 

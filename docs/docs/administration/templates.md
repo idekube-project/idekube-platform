@@ -32,22 +32,43 @@ worker:
       title: NVIDIA GPU       # shown to users
       resource: nvidia.com/gpu
       runtime_class: nvidia   # optional, for clusters where GPUs need a RuntimeClass
-    - name: ascend-910b
-      title: Ascend 910B
-      resource: huawei.com/Ascend910
-      node_selector: {accelerator: ascend-910b}
+    - name: ascend-910b3-1-4
+      title: Ascend 910B3 · 1/4
+      description: 16 GB HBM · course labs
+      resource: huawei.com/Ascend910B3
+      extra_resources:
+        huawei.com/Ascend910B3-memory: 16000
+      node_selector: {accelerator: ascend-910b3}
       tolerations:
-        - {key: huawei.com/Ascend910, operator: Exists, effect: NoSchedule}
+        - {key: huawei.com/Ascend910B3, operator: Exists, effect: NoSchedule}
+    - name: a100-1-4
+      title: NVIDIA A100 · 1/4
+      description: 20 GB VRAM · 25% compute
+      resource: nvidia.com/gpu
+      extra_resources:
+        nvidia.com/gpumem: 20480
+        nvidia.com/gpucores: 25
+      scheduler_name: hami-scheduler
+      annotations:
+        nvidia.com/use-gputype: A100
+      node_selector: {gpu-model: a100}
   runtimes: [kata]
 ```
 
 | Field | Meaning |
 |---|---|
 | `accelerators[].name` | Lower-case DNS label templates refer to. |
+| `accelerators[].title` | Display name shown to users. |
+| `accelerators[].description` | Optional tier description shown to users; raw Kubernetes resource keys, scheduler names and pod annotations are never exposed to non-administrators. |
 | `accelerators[].resource` | Extended resource the device plugin advertises. |
+| `accelerators[].extra_resources` | Additional Kubernetes extended resources requested per device unit (emitted in both `requests` and `limits`, requires `accelerator.slices.v1`). |
+| `accelerators[].scheduler_name` | Optional Kubernetes `schedulerName` for pods using the class (requires `accelerator.slices.v1`). |
+| `accelerators[].annotations` | Optional pod template annotations for the class; platform-managed prefixes (`idekube.io/`, `kubernetes.io/`, `k8s.io/`, `k8s.v1.cni.cncf.io/`) are rejected (requires `accelerator.slices.v1`). |
 | `accelerators[].runtime_class` | RuntimeClass the devices need. A template's own `runtime` takes precedence. |
 | `accelerators[].node_selector`, `tolerations` | Merged into the pod, to land on the nodes that have the devices. |
 | `runtimes` | RuntimeClasses templates may name in `runtime`. |
+
+When several slice classes share the same physical nodes and Kubernetes extended resources (for example `1/2`, `1/4` and `1/8` slices of one NPU or vGPU pool), the agent reports each node's physical extended resources once (globally and per node-selector/toleration pool), and admission checks per-class, per-pool and global bounds so sibling slices cannot oversell the same physical cards.
 
 The default offers one class, `nvidia`, on `nvidia.com/gpu`, and no runtime. A template naming a class or runtime that is not offered cannot be saved or approved. Removing one later stops workspaces that use it from starting, with the code `template_unoffered`; running ones keep running.
 

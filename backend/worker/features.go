@@ -102,6 +102,9 @@ var (
 	TaskRoot = Feature{"task.root", 1}
 	// ExternalVolumes adopts pre-existing cluster PVCs without mutating or deleting them.
 	ExternalVolumes = Feature{"volume.external", 1}
+	// AcceleratorSlices supports AcceleratorClass extra_resources, scheduler_name,
+	// pod annotations, and shared physical extended-resource inventory accounting.
+	AcceleratorSlices = Feature{"accelerator.slices", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -143,6 +146,30 @@ func Needs(apply *workerv1.Apply) []Feature {
 		if ask.asked(apply) {
 			needs = append(needs, ask.feature)
 		}
+	}
+	return needs
+}
+
+// NeedsFor returns Needs(apply) plus any config-dependent features such as
+// AcceleratorSlices when a running workspace requests a sliced accelerator class.
+func NeedsFor(apply *workerv1.Apply, cfg Config) []Feature {
+	needs := Needs(apply)
+	ws := apply.GetWorkspace()
+	if ws == nil || !ws.GetRunning() {
+		return needs
+	}
+	var classNames []string
+	if len(ws.GetAccelerators()) > 0 {
+		for _, a := range ws.GetAccelerators() {
+			if a != nil && a.GetCount() > 0 {
+				classNames = append(classNames, a.GetClass())
+			}
+		}
+	} else if a := ws.GetAccelerator(); a != nil && a.GetCount() > 0 {
+		classNames = append(classNames, a.GetClass())
+	}
+	if cfg.NeedsSliceFeature(classNames) && !slices.Contains(needs, AcceleratorSlices) {
+		needs = append(needs, AcceleratorSlices)
 	}
 	return needs
 }

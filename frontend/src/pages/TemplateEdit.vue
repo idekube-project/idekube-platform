@@ -259,6 +259,7 @@ const save = useAction(
             <span v-for="a in language.accelerators" :key="a.name" class="block">
               <code class="font-mono">{{ a.name }}</code>
               <span v-if="a.title" class="text-muted-foreground"> · {{ a.title }}</span>
+              <span v-if="a.description" class="text-muted-foreground"> — {{ a.description }}</span>
             </span>
           </dd>
           <dt class="text-muted-foreground">{{ t('template.runtimes') }}</dt>

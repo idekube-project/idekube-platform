@@ -191,6 +191,24 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
+	if spec.Running {
+		if devices := DecodeAccelerators(ws.Workspace.Accelerators, ws.Workspace.Accelerator, ws.Workspace.GPU); len(devices) > 0 {
+			cfg, err := s.workers.Config(ctx, s.d.Pool, ws.Workspace.WorkerID)
+			if err != nil {
+				return reconcile.Outcome{}, err
+			}
+			classNames := make([]string, len(devices))
+			for i, d := range devices {
+				classNames[i] = d.Class
+			}
+			if cfg.NeedsSliceFeature(classNames) {
+				driver, err = s.workers.Registry.GetRequiring(ws.Workspace.WorkerID, worker.Workspace, worker.AcceleratorSlices)
+				if err != nil {
+					return reconcile.Outcome{}, err
+				}
+			}
+		}
+	}
 	seen, err := driver.Apply(ctx, &workerv1.Apply{
 		Spec: &workerv1.Apply_Workspace{Workspace: spec}, Generation: uint64(claimed.Generation),
 	})

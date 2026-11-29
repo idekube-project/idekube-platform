@@ -159,8 +159,9 @@ type CheckOut struct {
 }
 
 type AcceleratorOut struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
 }
 
 type Example struct {
@@ -647,7 +648,7 @@ func (s *Templates) routes(a *api.API) {
 				out.Extensions = append(out.Extensions, ExtensionOut{Key: e.Key, Plugin: e.Plugin, Schema: e.Schema})
 			}
 			for _, a := range cfg.Accelerators {
-				out.Accelerators = append(out.Accelerators, AcceleratorOut{Name: a.Name, Title: a.Title})
+				out.Accelerators = append(out.Accelerators, AcceleratorOut{Name: a.Name, Title: a.Title, Description: a.Description})
 			}
 			return api.Reply(out), nil
 		})

@@ -182,6 +182,62 @@ func TestFeaturesAreNamedWithTheirVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if f, err := ParseFeature(AcceleratorSlices.String()); err != nil || f != AcceleratorSlices {
+		t.Fatalf("AcceleratorSlices failed ParseFeature: %v, %v", f, err)
+	}
+}
+
+func TestAcceleratorSlicesFeatureNeedsAndRouting(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Accelerators = []AcceleratorClass{
+		{Name: "nvidia", Resource: "nvidia.com/gpu"},
+		{
+			Name:           "ascend-910b3-1-4",
+			Resource:       "huawei.com/Ascend910B3",
+			ExtraResources: map[string]int64{"huawei.com/Ascend910B3-memory": 16000},
+		},
+	}
+
+	plainRun := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Running: true, Accelerator: &workerv1.Accelerator{Class: "nvidia", Count: 1},
+	}}}
+	if got := NeedsFor(plainRun, cfg); len(got) != 0 {
+		t.Fatalf("plain accelerator NeedsFor = %v, want empty", got)
+	}
+
+	slicedStopped := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Running: false, Accelerator: &workerv1.Accelerator{Class: "ascend-910b3-1-4", Count: 1},
+	}}}
+	if got := NeedsFor(slicedStopped, cfg); len(got) != 0 {
+		t.Fatalf("stopped sliced workspace NeedsFor = %v, want empty", got)
+	}
+
+	slicedRun := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Running: true, Accelerator: &workerv1.Accelerator{Class: "ascend-910b3-1-4", Count: 1},
+	}}}
+	if got := NeedsFor(slicedRun, cfg); len(got) != 1 || got[0] != AcceleratorSlices {
+		t.Fatalf("running sliced workspace NeedsFor = %v, want [%s]", got, AcceleratorSlices)
+	}
+
+	r := NewRegistry()
+	wID := uuid.New()
+	r.Attach(wID, "old-agent", driver{"old-agent"}, []string{Workspace}, Baseline)
+	if _, err := r.GetRequiring(wID, Workspace, AcceleratorSlices); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("old agent without AcceleratorSlices: got %v, want ErrOutdated", err)
+	}
+
+	// During a rolling upgrade with both old and new agents connected, commands
+	// requiring AcceleratorSlices must route exclusively to the upgraded agent.
+	r.Attach(wID, "new-agent", driver{"new-agent"}, []string{Workspace}, append(Baseline, AcceleratorSlices))
+	d, err := r.GetRequiring(wID, Workspace, AcceleratorSlices)
+	if err != nil {
+		t.Fatalf("GetRequiring with upgraded agent failed: %v", err)
+	}
+	for range 6 {
+		if got := by(t, d, nil, slicedRun); got != "new-agent" {
+			t.Fatalf("sliced apply routed to %q, want new-agent", got)
+		}
+	}
 }
 
 func TestValidateClaimName(t *testing.T) {

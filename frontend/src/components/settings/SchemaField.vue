@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { useAccelerators } from '@/composables/accelerators'
 import { clone, type Field as SchemaFieldType, type JsonSchema } from '@/lib/schemaForm'
 import ObjectList from './ObjectList.vue'
 import SchemaForm from './SchemaForm.vue'
@@ -79,6 +80,18 @@ const enumOptions = computed(() => [
     : []),
   ...props.field.options.map((option) => ({ value: option, label: optionLabel(option) })),
 ])
+const isAcceleratorMap = computed(
+  () => (props.def === 'Prices' || props.def === 'Quota') && props.field.key === 'accelerators',
+)
+const { classes: acceleratorClasses } = useAccelerators(isAcceleratorMap)
+const keyOptions = computed(() =>
+  isAcceleratorMap.value
+    ? acceleratorClasses.value.map((c) => ({
+        value: c.name,
+        label: c.title ? `${c.title} (${c.name})` : c.name,
+      }))
+    : undefined,
+)
 </script>
 
 <template>
@@ -239,6 +252,7 @@ const enumOptions = computed(() => [
       :label="words.label"
       :pairs="field.kind === 'map'"
       :numeric="field.numeric"
+      :key-options
       :disabled="disabled || inheriting"
       @update:model-value="update"
     />

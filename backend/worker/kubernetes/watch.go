@@ -3,6 +3,8 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"maps"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -461,7 +463,11 @@ func generationOf(o metav1.Object) uint64 {
 // workspaces tolerate, or a device class's do. Without permission to read
 // nodes or classes, that part is left empty.
 func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
-	out := &workerv1.Inventory{Accelerators: map[string]uint32{}}
+	out := &workerv1.Inventory{
+		Accelerators:      map[string]uint32{},
+		ExtendedResources: map[string]uint64{},
+	}
+	poolTotals := map[string]map[string]uint64{}
 	cfg := d.settings()
 	nodes, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err := allowed(err); err != nil {
@@ -475,13 +481,51 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 			}
 			allocatable := node.Status.Allocatable
 			eligible := tolerated(node.Spec.Taints, nil)
+			nodeGlobalSeen := map[string]bool{}
+			nodePoolSeen := map[string]map[string]bool{}
 			for _, class := range cfg.Accelerators {
 				if !matches(node.Labels, class.NodeSelector) || !tolerated(node.Spec.Taints, class.Tolerations) {
 					continue
 				}
-				if devices, ok := allocatable[corev1.ResourceName(class.Resource)]; ok {
+				units := class.UnitResources()
+				capUnits := int64(math.MaxInt64)
+				if len(units) == 0 {
+					capUnits = 0
+				}
+				for res, perUnit := range units {
+					q, ok := allocatable[corev1.ResourceName(res)]
+					if !ok || perUnit <= 0 || q.Value() < perUnit {
+						capUnits = 0
+						break
+					}
+					capUnits = min(capUnits, q.Value()/perUnit)
+				}
+				if capUnits > 0 {
 					eligible = true
-					out.Accelerators[class.Name] += uint32(devices.Value())
+					out.Accelerators[class.Name] = uint32(min(uint64(out.Accelerators[class.Name])+uint64(capUnits), math.MaxUint32))
+				}
+				// Record the node's physical extended resources once per node
+				// (global and per pool) so sibling slice classes never double-count.
+				pk := class.PoolKey()
+				if nodePoolSeen[pk] == nil {
+					nodePoolSeen[pk] = map[string]bool{}
+				}
+				for res := range units {
+					q, ok := allocatable[corev1.ResourceName(res)]
+					if !ok || q.Value() <= 0 {
+						continue
+					}
+					if !nodeGlobalSeen[res] {
+						nodeGlobalSeen[res] = true
+						out.ExtendedResources[res] += uint64(q.Value())
+					}
+					if !nodePoolSeen[pk][res] {
+						nodePoolSeen[pk][res] = true
+						if poolTotals[pk] == nil {
+							poolTotals[pk] = map[string]uint64{}
+						}
+						poolTotals[pk][res] += uint64(q.Value())
+					}
 				}
 			}
 			if !eligible {
@@ -492,6 +536,11 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 			out.MemoryMb += memory
 			out.LargestCpuM, out.LargestMemoryMb = max(out.LargestCpuM, cpu), max(out.LargestMemoryMb, memory)
 		}
+	}
+	for _, pk := range slices.Sorted(maps.Keys(poolTotals)) {
+		out.ResourcePools = append(out.ResourcePools, &workerv1.ResourcePool{
+			Selector: pk, Resources: poolTotals[pk],
+		})
 	}
 	storage, err := d.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
 	if err := allowed(err); err != nil {
