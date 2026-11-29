@@ -4383,11 +4383,14 @@ export interface components {
             mount_path: string;
             /** @description Mounted read-only, e.g. a dataset several workspaces share. */
             read_only?: boolean;
+            /** @description Optional relative directory inside the volume to mount. */
+            sub_path?: string;
             volume_id: string;
         };
         MountOut: {
             mount_path: string;
             read_only: boolean;
+            sub_path?: string;
             workspace_id: string;
             workspace_name: string;
         };

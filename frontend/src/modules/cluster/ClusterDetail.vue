@@ -109,9 +109,16 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
 
       <section v-if="mounts.length" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('modules.cluster.shared') }}</h3>
-        <p v-for="mount in mounts" :key="mount.volume_id" class="flex items-center gap-2">
+        <p
+          v-for="mount in mounts"
+          :key="mount.mount_path"
+          class="flex flex-wrap items-center gap-2"
+        >
           <span class="font-medium">{{ mount.name ?? mount.volume_id }}</span>
           <span class="text-muted-foreground font-mono text-xs">{{ mount.mount_path }}</span>
+          <span v-if="mount.sub_path" class="text-muted-foreground font-mono text-xs">{{
+            t('volume.subPathValue', { path: mount.sub_path })
+          }}</span>
           <Badge v-if="mount.read_only" variant="soft">{{ t('volume.readOnly') }}</Badge>
         </p>
       </section>

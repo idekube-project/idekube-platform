@@ -87,6 +87,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 			Path:      m.MountPath,
 			ReadOnly:  m.ReadOnly,
 			ClaimName: m.ClaimName,
+			SubPath:   m.SubPath,
 		})
 	}
 	if out.Running && s.workers.Registry.HasFeature(w.WorkerID, worker.Workspace, worker.SidecarMTLS) {

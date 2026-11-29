@@ -582,7 +582,13 @@ func (s *Workspaces) Fits(ctx context.Context, tx *db.Tx, id string, count int64
 	if err != nil {
 		return err
 	}
-	_, err = s.workers.Offers(ctx, tx, w.WorkerID, together(need(spec, w, ""), count))
+	needs := together(need(spec, w, ""), count)
+	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
+	if err != nil {
+		return err
+	}
+	needs.Features = appendFeatures(needs.Features, extraFeatures...)
+	_, err = s.workers.Offers(ctx, tx, w.WorkerID, needs)
 	return err
 }
 

@@ -210,7 +210,7 @@ func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
 		worker.VolumeTransfers, worker.Bandwidth, worker.StrictIdle, worker.MultiAccelerator, worker.SidecarMTLS,
-		worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices,
+		worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices, worker.MountSubPath,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)

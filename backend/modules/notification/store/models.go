@@ -454,6 +454,7 @@ type VolumeMount struct {
 	MountPath   string
 	ReadOnly    bool
 	CreatedAt   time.Time
+	SubPath     string
 }
 
 type VolumeRelease struct {

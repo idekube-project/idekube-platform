@@ -156,7 +156,7 @@ func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) 
 		mounts[id] = []storage.Mount{}
 	}
 	for _, m := range mounted {
-		mounts[m.ClusterID] = append(mounts[m.ClusterID], storage.Mount{VolumeID: m.VolumeID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
+		mounts[m.ClusterID] = append(mounts[m.ClusterID], storage.Mount{VolumeID: m.VolumeID, MountPath: m.MountPath, SubPath: m.SubPath, ReadOnly: m.ReadOnly})
 	}
 	teams := make([]uuid.UUID, len(clusters))
 	for i, c := range clusters {

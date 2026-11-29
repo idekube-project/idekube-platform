@@ -4032,6 +4032,11 @@
             "description": "Mounted read-only, e.g. a dataset several workspaces share.",
             "type": "boolean"
           },
+          "sub_path": {
+            "description": "Optional relative directory inside the volume to mount.",
+            "maxLength": 512,
+            "type": "string"
+          },
           "volume_id": {
             "maxLength": 16,
             "type": "string"
@@ -4051,6 +4056,9 @@
           },
           "read_only": {
             "type": "boolean"
+          },
+          "sub_path": {
+            "type": "string"
           },
           "workspace_id": {
             "type": "string"

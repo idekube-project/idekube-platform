@@ -105,6 +105,8 @@ var (
 	// AcceleratorSlices supports AcceleratorClass extra_resources, scheduler_name,
 	// pod annotations, and shared physical extended-resource inventory accounting.
 	AcceleratorSlices = Feature{"accelerator.slices", 1}
+	// MountSubPath mounts a relative subdirectory of a volume in both workspace and sidecar containers.
+	MountSubPath = Feature{"mount.sub_path", 1}
 )
 
 // Baseline is what the agents of the release before features were listed
@@ -135,6 +137,11 @@ var asks = []struct {
 		}
 		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), func(m *workerv1.Mount) bool {
 			return m.GetClaimName() != ""
+		})
+	}},
+	{MountSubPath, func(a *workerv1.Apply) bool {
+		return slices.ContainsFunc(a.GetWorkspace().GetMounts(), func(m *workerv1.Mount) bool {
+			return m.GetSubPath() != ""
 		})
 	}},
 }

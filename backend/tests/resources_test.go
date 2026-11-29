@@ -734,3 +734,186 @@ func TestWorkspaces_ExternalVolumeAdoption(t *testing.T) {
 		t.Fatalf("driver.DeleteVolume was called on external volume %s during team release!", tmpExtID)
 	}
 }
+
+// Per-workspace Mount.SubPath allows mounting multiple subdirectories of a
+// shared RWX volume into one workspace while enforcing strict privilege checks
+// so callers cannot alter sub_path to bypass authorization.
+func TestWorkspaces_MountSubPathAndPrivilegeFence(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+
+	alice, bob, template := e.alice(), e.user("bob"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member"})
+
+	// Create a shared RWX volume, a non-shared RWO volume, and a clone-shared volume.
+	sharedVol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "course-rwx", "size_mb": 1024, "class": "nfs", "team_id": lab,
+	})
+	expect(t, sharedVol.status, http.StatusCreated, sharedVol.body)
+	sharedID := sharedVol.get("id").(string)
+
+	rwoVol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "scratch-rwo", "size_mb": 512, "team_id": lab,
+	})
+	expect(t, rwoVol.status, http.StatusCreated, rwoVol.body)
+	rwoID := rwoVol.get("id").(string)
+
+	cloneSrc := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "starter-clone", "size_mb": 512, "class": "nfs", "team_id": lab, "worker_id": e.local.String(),
+	})
+	expect(t, cloneSrc.status, http.StatusCreated, cloneSrc.body)
+	cloneSrcID := cloneSrc.get("id").(string)
+	e.reconcile()
+	expect(t, e.PUT("/v1/volumes/"+cloneSrcID+"/shares/"+lab, alice, map[string]any{"access": "clone"}).status, http.StatusOK)
+
+	// 1. Same workspace mounts the same shared RWX volume at two distinct mount_paths
+	// with different sub_paths on creation (even while the volume is initially unbound).
+	teacherWS := e.workspace(alice, template, map[string]any{
+		"name":    "teacher-review",
+		"team_id": lab,
+		"volumes": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work/lab1", "sub_path": "cs101/lab1"},
+			map[string]any{"volume_id": sharedID, "mount_path": "/work/shared", "sub_path": "cs101/shared", "read_only": true},
+		},
+	})
+	teacherWSID := teacherWS["id"].(string)
+	e.reconcile()
+
+	// Volume detail lists both mounts with their sub_paths.
+	volOut := e.GET("/v1/volumes/"+sharedID, alice)
+	expect(t, volOut.status, http.StatusOK, volOut.body)
+	volMounts := volOut.get("mounts").([]any)
+	if len(volMounts) != 2 {
+		t.Fatalf("expected 2 mounts on shared volume, got %d (%v)", len(volMounts), volOut.body)
+	}
+	subPathsByPath := map[string]string{}
+	for _, raw := range volMounts {
+		m := raw.(map[string]any)
+		sp, _ := m["sub_path"].(string)
+		subPathsByPath[m["mount_path"].(string)] = sp
+	}
+	if subPathsByPath["/work/lab1"] != "cs101/lab1" || subPathsByPath["/work/shared"] != "cs101/shared" {
+		t.Fatalf("GET /v1/volumes mounts sub_paths = %v", subPathsByPath)
+	}
+
+	// Reconciled WorkspaceSpec carries both Mount.SubPath entries.
+	spec := e.driver.workspace(teacherWSID)
+	specSubPaths := map[string]string{}
+	for _, m := range spec.GetMounts() {
+		if m.GetVolumeId() == sharedID {
+			specSubPaths[m.GetPath()] = m.GetSubPath()
+		}
+	}
+	if specSubPaths["/work/lab1"] != "cs101/lab1" || specSubPaths["/work/shared"] != "cs101/shared" {
+		t.Fatalf("driver WorkspaceSpec mounts = %v", specSubPaths)
+	}
+
+	// 2. Malicious sub_path, duplicate mount_path, duplicate RWO volume, and clone + sub_path are rejected.
+	for _, bad := range []string{"/etc", "../sibling", "a/../b", `a\b`, "a,ro", "a b"} {
+		resp := e.POST("/v1/workspaces", alice, map[string]any{
+			"name": "bad-subpath", "template_id": template, "team_id": lab, "start": false,
+			"volumes": []any{map[string]any{"volume_id": sharedID, "mount_path": "/data", "sub_path": bad}},
+		})
+		expect(t, resp.status, http.StatusUnprocessableEntity, resp.body)
+	}
+	dupPath := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "dup-path", "template_id": template, "team_id": lab, "start": false,
+		"volumes": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/data", "sub_path": "a"},
+			map[string]any{"volume_id": sharedID, "mount_path": "/data", "sub_path": "b"},
+		},
+	})
+	expect(t, dupPath.status, http.StatusConflict, dupPath.body)
+	expect(t, dupPath.get("code"), any("mount_path_taken"), dupPath.body)
+
+	dupRWO := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "dup-rwo", "template_id": template, "team_id": lab, "start": false,
+		"volumes": []any{
+			map[string]any{"volume_id": rwoID, "mount_path": "/rwo1", "sub_path": "a"},
+			map[string]any{"volume_id": rwoID, "mount_path": "/rwo2", "sub_path": "b"},
+		},
+	})
+	expect(t, dupRWO.status, http.StatusUnprocessableEntity, dupRWO.body)
+
+	cloneWithSub := e.POST("/v1/workspaces", bob, map[string]any{
+		"name": "clone-sub", "template_id": template, "team_id": lab, "start": false,
+		"volumes": []any{map[string]any{"volume_id": cloneSrcID, "mount_path": "/starter", "sub_path": "sub"}},
+	})
+	expect(t, cloneWithSub.status, http.StatusUnprocessableEntity, cloneWithSub.body)
+
+	// 3. P0 Security Fence: admin mounts private shared volume with student-scoped sub_path
+	// into student Bob's workspace (NOT shared with Bob). Bob MUST NOT be able to widen
+	// sub_path to "" or another student's directory, nor escalate a sibling RO sub_path to RW.
+	bobWS := e.workspace(bob, template, map[string]any{"name": "student-42", "team_id": lab, "start": false})
+	bobWSID := bobWS["id"].(string)
+	adminMount := e.PUT("/v1/workspaces/"+bobWSID+"/mounts", alice, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work", "sub_path": "cs101/lab1/stu42", "read_only": false},
+			map[string]any{"volume_id": sharedID, "mount_path": "/ref", "sub_path": "cs101/shared", "read_only": true},
+		},
+	})
+	expect(t, adminMount.status, http.StatusOK, adminMount.body)
+
+	// Attempting to widen sub_path to "" (PVC root) or sibling "stu99" must fail with 403.
+	escapeRoot := e.PUT("/v1/workspaces/"+bobWSID+"/mounts", bob, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work", "sub_path": "", "read_only": false},
+		},
+	})
+	expect(t, escapeRoot.status, http.StatusForbidden, escapeRoot.body)
+
+	escapeSibling := e.PUT("/v1/workspaces/"+bobWSID+"/mounts", bob, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work", "sub_path": "cs101/lab1/stu99", "read_only": false},
+		},
+	})
+	expect(t, escapeSibling.status, http.StatusForbidden, escapeSibling.body)
+
+	// Attempting to flip /ref (cs101/shared, read_only=true) to read_only=false while
+	// holding /work (cs101/lab1/stu42, read_only=false) on the SAME volume must fail with 403.
+	escalateRO := e.PUT("/v1/workspaces/"+bobWSID+"/mounts", bob, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work", "sub_path": "cs101/lab1/stu42", "read_only": false},
+			map[string]any{"volume_id": sharedID, "mount_path": "/ref", "sub_path": "cs101/shared", "read_only": false},
+		},
+	})
+	expect(t, escalateRO.status, http.StatusForbidden, escalateRO.body)
+
+	// Keeping the exact same sub_path (or narrowing RW -> RO) while relocating mount_path is allowed.
+	relocate := e.PUT("/v1/workspaces/"+bobWSID+"/mounts", bob, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/lab", "sub_path": "cs101/lab1/stu42", "read_only": true},
+			map[string]any{"volume_id": sharedID, "mount_path": "/ref", "sub_path": "cs101/shared", "read_only": true},
+		},
+	})
+	expect(t, relocate.status, http.StatusOK, relocate.body)
+
+	// 4. Editing sub_path and detaching ONE of two mounts on a running workspace both trigger restart.
+	editSub := e.PUT("/v1/workspaces/"+teacherWSID+"/mounts", alice, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work/lab1", "sub_path": "cs101/lab2"},
+			map[string]any{"volume_id": sharedID, "mount_path": "/work/shared", "sub_path": "cs101/shared", "read_only": true},
+		},
+	})
+	expect(t, editSub.status, http.StatusOK, editSub.body)
+	expect(t, e.GET("/v1/workspaces/"+teacherWSID, alice).get("phase"), any("starting"))
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+teacherWSID, alice).get("phase"), any("running"))
+
+	dropOne := e.PUT("/v1/workspaces/"+teacherWSID+"/mounts", alice, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work/lab1", "sub_path": "cs101/lab2"},
+		},
+	})
+	expect(t, dropOne.status, http.StatusOK, dropOne.body)
+	expect(t, e.GET("/v1/workspaces/"+teacherWSID, alice).get("phase"), any("starting"))
+	e.reconcile()
+
+	// 5. Deleting a workspace (Leave) cleans up all multi-row mounts for that workspace.
+	expect(t, e.DELETE("/v1/workspaces/"+bobWSID, bob).status, http.StatusNoContent)
+	expect(t, e.DELETE("/v1/workspaces/"+teacherWSID, alice).status, http.StatusNoContent)
+	e.reconcile()
+	expect(t, len(e.GET("/v1/volumes/"+sharedID, alice).get("mounts").([]any)), 0)
+}

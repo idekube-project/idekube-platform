@@ -7,12 +7,14 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -639,4 +641,114 @@ func TestSlicedAcceleratorsAscendAndHAMiManifests(t *testing.T) {
 			t.Errorf("platform annotation %s overwritten: %q", multusNetworks, tpl.Annotations[multusNetworks])
 		}
 	})
+}
+
+func TestBuildWorkspaceMountSubPathAndDedup(t *testing.T) {
+	if !slices.Contains((&Driver{}).Features(), worker.MountSubPath) {
+		t.Fatalf("Driver.Features() = %v, missing %s", (&Driver{}).Features(), worker.MountSubPath)
+	}
+	cfg := worker.DefaultConfig()
+	spec := &workerv1.WorkspaceSpec{
+		Id: "ws-sub", Running: true, Image: "coder", Port: 8080, CpuM: 1000, MemoryMb: 1024,
+		SidecarImage: "sidecar:latest",
+		Mounts: []*workerv1.Mount{
+			{VolumeId: "home000001", Path: "/home/idekube"},
+			{VolumeId: "shared0001", Path: "/home/idekube/lab", ClaimName: "pvc-course", SubPath: "cs101/lab1/stu42"},
+			{VolumeId: "shared0001", Path: "/home/idekube/shared", ClaimName: "pvc-course", SubPath: "cs101/shared", ReadOnly: true},
+		},
+	}
+	objects, err := BuildWorkspace(spec, cfg, "workspaces", "http://agent:8081", Agent{}.Owned())
+	if err != nil {
+		t.Fatalf("BuildWorkspace failed: %v", err)
+	}
+	podSpec := objects.StatefulSet.Spec.Template.Spec
+
+	// Pod.Spec.Volumes must deduplicate vol-shared0001 to a single volume entry.
+	volCounts := map[string]int{}
+	claimsByVol := map[string]string{}
+	for _, v := range podSpec.Volumes {
+		if v.Name != nil {
+			volCounts[*v.Name]++
+			if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName != nil {
+				claimsByVol[*v.Name] = *v.PersistentVolumeClaim.ClaimName
+			}
+		}
+	}
+	if volCounts["vol-shared0001"] != 1 {
+		t.Fatalf("vol-shared0001 appeared %d times in pod.Spec.Volumes, want 1", volCounts["vol-shared0001"])
+	}
+	if claimsByVol["vol-shared0001"] != "pvc-course" {
+		t.Fatalf("vol-shared0001 claim = %q, want pvc-course", claimsByVol["vol-shared0001"])
+	}
+	if volCounts["vol-home000001"] != 1 {
+		t.Fatalf("vol-home000001 appeared %d times in pod.Spec.Volumes, want 1", volCounts["vol-home000001"])
+	}
+
+	type mountCheck struct {
+		name     string
+		subPath  string
+		readOnly bool
+	}
+	collectMounts := func(vms []corev1ac.VolumeMountApplyConfiguration) map[string]mountCheck {
+		out := make(map[string]mountCheck, len(vms))
+		for _, vm := range vms {
+			if vm.MountPath == nil || vm.Name == nil {
+				continue
+			}
+			var sp string
+			if vm.SubPath != nil {
+				sp = *vm.SubPath
+			}
+			var ro bool
+			if vm.ReadOnly != nil {
+				ro = *vm.ReadOnly
+			}
+			out[*vm.MountPath] = mountCheck{name: *vm.Name, subPath: sp, readOnly: ro}
+		}
+		return out
+	}
+
+	// Workspace container receives both VolumeMounts with exact SubPath and ReadOnly flags.
+	wsMounts := collectMounts(podSpec.Containers[0].VolumeMounts)
+	wantWS := map[string]mountCheck{
+		"/home/idekube":        {name: "vol-home000001", subPath: "", readOnly: false},
+		"/home/idekube/lab":    {name: "vol-shared0001", subPath: "cs101/lab1/stu42", readOnly: false},
+		"/home/idekube/shared": {name: "vol-shared0001", subPath: "cs101/shared", readOnly: true},
+	}
+	for p, want := range wantWS {
+		if got, ok := wsMounts[p]; !ok || got != want {
+			t.Fatalf("workspace mount %s = %+v (ok=%v), want %+v", p, got, ok, want)
+		}
+	}
+
+	// Security fence: sidecar container MUST apply identical SubPath isolation on /volumes/<i>.
+	scMounts := collectMounts(podSpec.InitContainers[0].VolumeMounts)
+	wantSC := map[string]mountCheck{
+		"/volumes/0": {name: "vol-home000001", subPath: "", readOnly: false},
+		"/volumes/1": {name: "vol-shared0001", subPath: "cs101/lab1/stu42", readOnly: false},
+		"/volumes/2": {name: "vol-shared0001", subPath: "cs101/shared", readOnly: true},
+	}
+	for p, want := range wantSC {
+		if got, ok := scMounts[p]; !ok || got != want {
+			t.Fatalf("sidecar mount %s = %+v (ok=%v), want %+v", p, got, ok, want)
+		}
+	}
+
+	// Changing SubPath changes SpecDigest so StatefulSet safely recycles 1 -> 0 -> 1.
+	edited := proto.CloneOf(spec)
+	edited.Mounts[1].SubPath = "cs101/lab1/stu99"
+	if SpecDigest(spec) == SpecDigest(edited) {
+		t.Fatal("SpecDigest did not change when Mount.SubPath changed")
+	}
+
+	// Defense in depth: invalid SubPath is rejected with Unoffered.
+	for _, bad := range []string{"/etc", "../sibling", "a/../b", "a/./b", `a\b`, "a,ro", "a b", "a/", strings.Repeat("a", 513)} {
+		badSpec := proto.CloneOf(spec)
+		badSpec.Mounts[1].SubPath = bad
+		if _, err := BuildWorkspace(badSpec, cfg, "workspaces", "http://agent:8081", Agent{}.Owned()); err == nil {
+			t.Fatalf("BuildWorkspace accepted invalid SubPath %q", bad)
+		} else if _, ok := errors.AsType[Unoffered](err); !ok {
+			t.Fatalf("BuildWorkspace(%q) err = %v, want Unoffered", bad, err)
+		}
+	}
 }

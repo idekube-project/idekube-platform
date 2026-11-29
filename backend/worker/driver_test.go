@@ -140,14 +140,32 @@ func TestWhatNeedsAFeatureGoesToAnAgentThatHasIt(t *testing.T) {
 	if got := Needs(extMount); len(got) != 1 || got[0] != ExternalVolumes {
 		t.Fatalf("external workspace mount needs %v, want [%s]", got, ExternalVolumes)
 	}
+	subPathMount := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Mounts: []*workerv1.Mount{{VolumeId: "v1", Path: "/data", SubPath: "cs101/lab1/stu42"}},
+	}}}
+	if got := Needs(subPathMount); len(got) != 1 || got[0] != MountSubPath {
+		t.Fatalf("sub_path workspace mount needs %v, want [%s]", got, MountSubPath)
+	}
+	if _, err := d.Apply(context.Background(), subPathMount); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("older agent accepted mount sub_path: %v, want ErrOutdated", err)
+	}
+	plainMount := &workerv1.Apply{Spec: &workerv1.Apply_Workspace{Workspace: &workerv1.WorkspaceSpec{
+		Mounts: []*workerv1.Mount{{VolumeId: "v1", Path: "/data"}},
+	}}}
+	if got := Needs(plainMount); len(got) != 0 {
+		t.Fatalf("plain workspace mount needs %v, want none", got)
+	}
 	if r.HasFeature(one, Workspace, SidecarMTLS) {
 		t.Fatal("HasFeature reported true when no agent lists SidecarMTLS")
 	}
 
 	next := Feature{Gang.Name, Gang.Version + 1}
-	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next, SidecarMTLS, TaskRoot})
+	r.Attach(one, "newer", driver{"newer"}, []string{Workspace}, []Feature{Gang, next, SidecarMTLS, TaskRoot, MountSubPath})
 	if by(t, d, nil, rootTasks) != "newer" {
 		t.Fatal("root tasks did not route to agent advertising TaskRoot")
+	}
+	if by(t, d, nil, subPathMount) != "newer" {
+		t.Fatal("sub_path mount did not route to agent advertising MountSubPath")
 	}
 	if !r.HasFeature(one, Workspace, SidecarMTLS) {
 		t.Fatal("HasFeature reported false when active agent lists SidecarMTLS")

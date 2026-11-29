@@ -32,10 +32,10 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	}
 	for _, m := range want {
 		// What the workspace mounts already, as much as before, was allowed
-		// to whoever mounted it; more, e.g. read-write what was read-only,
-		// is asked of the actor.
+		// to whoever mounted it; more, e.g. read-write what was read-only or
+		// a different sub_path, is asked of the actor.
 		known := slices.ContainsFunc(current, func(c storage.Mount) bool {
-			return c.VolumeID == m.VolumeID && (m.ReadOnly || !c.ReadOnly)
+			return c.VolumeID == m.VolumeID && c.SubPath == m.SubPath && (m.ReadOnly || !c.ReadOnly)
 		})
 		if actor != nil && !known {
 			if err := s.volumes.MayMount(ctx, tx, actor, m.VolumeID, w.TeamID); err != nil {
@@ -61,12 +61,19 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	}
 	for _, m := range mounted {
 		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath, "read_only": m.ReadOnly}
+		if m.SubPath != "" {
+			detail["sub_path"] = m.SubPath
+		}
 		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, detail); err != nil {
 			return ws, err
 		}
 	}
 	for _, m := range unmounted {
-		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, audit.Detail{"volume": m.VolumeID}); err != nil {
+		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath}
+		if m.SubPath != "" {
+			detail["sub_path"] = m.SubPath
+		}
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, detail); err != nil {
 			return ws, err
 		}
 	}

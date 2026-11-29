@@ -15,6 +15,9 @@ message Mount {
   // Actual PVC claimName to mount; empty defaults to "vol-" + volume_id.
   // Populated by control plane from volumes.external_claim. Feature volume.external.v1.
   string claim_name = 4;
+  // Relative directory inside the volume to mount. Applied identically to
+  // both the workspace container and the sidecar container. Feature mount.sub_path.v1.
+  string sub_path = 5;
 }
 
 // Devices of one class the worker offers, e.g. GPUs or NPUs of a model.

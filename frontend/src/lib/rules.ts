@@ -34,6 +34,25 @@ export const forms: Record<string, string> = {
   '^([A-Za-z0-9-]+)?$': 'httpHeader',
 }
 
+function isValidSubPath(value: string): boolean {
+  if (new TextEncoder().encode(value).length > 512) return false
+  if (value.startsWith('/') || value.endsWith('/')) return false
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!
+    if (
+      code <= 0x20 ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f) ||
+      ch === ',' ||
+      ch === '\\' ||
+      /\s/u.test(ch)
+    ) {
+      return false
+    }
+  }
+  return value.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+}
+
 /** The rules of the strings that forms name by hand. */
 export const rules = {
   // A DNS label: what Kubernetes names objects by.
@@ -50,6 +69,11 @@ export const rules = {
   username: { pattern: '^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$' },
   variable: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$', maxLength: 128 },
   absolutePath: { pattern: '^/[^\\s]*$', maxLength: 256 },
+  subPath: {
+    maxLength: 512,
+    check: (value: string) =>
+      isValidSubPath(value) ? undefined : i18n.global.t('form.rules.subPath'),
+  },
 } satisfies Record<string, Rule>
 
 const length = (value: string) => [...value].length

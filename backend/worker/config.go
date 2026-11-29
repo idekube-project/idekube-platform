@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -65,6 +66,35 @@ func ValidateMountPath(p string) error {
 	for _, prefix := range reservedMountPrefixes {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return fmt.Errorf("mount path %q is under reserved path %s", p, prefix)
+		}
+	}
+	return nil
+}
+
+// ValidateSubPath ensures a volume mount sub_path is empty or a clean relative
+// path free of leading/trailing slashes, traversal ('..', '.'), backslashes,
+// whitespace, commas, or control characters.
+func ValidateSubPath(p string) error {
+	if p == "" {
+		return nil
+	}
+	if len(p) > 512 {
+		return fmt.Errorf("sub_path exceeds 512 bytes")
+	}
+	if p[0] == '/' || p[len(p)-1] == '/' {
+		return fmt.Errorf("sub_path %q must be a relative path without leading or trailing '/'", p)
+	}
+	for _, r := range p {
+		if r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) || r == ',' || r == '\\' {
+			return fmt.Errorf("sub_path %q contains invalid characters", p)
+		}
+	}
+	if path.Clean(p) != p {
+		return fmt.Errorf("sub_path %q must be canonical", p)
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("sub_path %q must not contain '.' or '..' segments", p)
 		}
 	}
 	return nil

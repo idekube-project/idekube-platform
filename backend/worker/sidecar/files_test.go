@@ -935,3 +935,81 @@ func TestRootTaskStateAndLogIsolatedFromUserTasksDir(t *testing.T) {
 		t.Fatalf("GET /api/tasks leaked outside data via symlinked root/: %d %s", code, raw)
 	}
 }
+
+func TestSubPathRootIsolationBlocksSiblingEscape(t *testing.T) {
+	// Simulate a shared RWX PVC where student 42's sub_path directory is mounted
+	// at /volumes/0 in the sidecar and sibling student 99 holds secret files next door.
+	pvcRoot := t.TempDir()
+	stu42 := filepath.Join(pvcRoot, "cs101", "lab1", "stu42")
+	stu99 := filepath.Join(pvcRoot, "cs101", "lab1", "stu99")
+	for _, dir := range []string{stu42, stu99} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stu42, "mine.txt"), []byte("student-42-work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stu99, "secret.txt"), []byte("student-99-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Plant symlinks inside stu42 pointing to sibling student 99 and parent directory.
+	if err := os.Symlink(filepath.Join("..", "stu99", "secret.txt"), filepath.Join(stu42, "escape-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "stu99"), filepath.Join(stu42, "escape-dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	files := &Files{
+		Token: "t0ken",
+		VolumeMounts: []Mount{
+			{Path: "/home/idekube/workspace", Disk: stu42},
+		},
+	}
+	mux := http.NewServeMux()
+	files.Routes(API(mux, "test"), mux)
+	srv := httptest.NewServer(files.Guard(mux))
+	defer srv.Close()
+
+	do := func(method, route string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), method, srv.URL+Prefix+route, nil)
+		req.Header.Set(AccessHeader, "t0ken")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	// Own file inside sub_path is readable.
+	code, body := do(http.MethodGet, "/api/files/content?path=/home/idekube/workspace/mine.txt")
+	if code != http.StatusOK || body != "student-42-work" {
+		t.Fatalf("own file read = %d %q, want 200 student-42-work", code, body)
+	}
+
+	// Path traversal above mount root and symlink escapes to sibling student must all be blocked.
+	for _, route := range []string{
+		"/api/files/content?path=/home/idekube/workspace/../stu99/secret.txt",
+		"/api/files/content?path=/home/idekube/workspace/escape-file",
+		"/api/files/content?path=/home/idekube/workspace/escape-dir/secret.txt",
+		"/api/files?path=/home/idekube/workspace/escape-dir",
+	} {
+		code, body := do(http.MethodGet, route)
+		if code == http.StatusOK || strings.Contains(body, "student-99-secret") {
+			t.Fatalf("escape request %s succeeded or leaked sibling data: %d %q", route, code, body)
+		}
+	}
+
+	// Deleting through an escaping symlink must not remove sibling student's file.
+	code, _ = do(http.MethodDelete, "/api/files?path=/home/idekube/workspace/escape-dir/secret.txt")
+	if code == http.StatusNoContent || code == http.StatusOK {
+		t.Fatalf("delete through escaping symlink succeeded with %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(stu99, "secret.txt")); err != nil {
+		t.Fatalf("sibling file was damaged through symlink escape: %v", err)
+	}
+}

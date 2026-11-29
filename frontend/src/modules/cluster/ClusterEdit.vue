@@ -34,7 +34,7 @@ import { duration } from '@/lib/format'
 import { useTeamVolumes, useVolumesById } from '@/composables/volumes'
 import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
 import { useUsableTemplates } from '@/composables/templates'
-import { boundWorker, mountable } from '@/lib/volumes'
+import { boundWorker, mountable, normalizeMounts } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
 // many nodes, and the volumes they all mount.
@@ -102,7 +102,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
         storage_mb: null,
         volume_class: '',
         worker_id: c.worker_id,
-        mounts: c.mounts.map((mount) => ({ ...mount })),
+        mounts: c.mounts.map((mount) => ({ ...mount, sub_path: mount.sub_path ?? '' })),
         idle_minutes: c.idle_timeout_s / 60,
         start: false,
         auto_upgrade: c.auto_upgrade,
@@ -280,7 +280,7 @@ const { data: firstHome } = useQuery({
 const homeSize = computed(() => firstHome.value?.size_mb ?? 0)
 
 const sameMounts = (a: Schemas['Mount'][], b: Schemas['Mount'][]) =>
-  JSON.stringify(a) === JSON.stringify(b)
+  JSON.stringify(normalizeMounts(a)) === JSON.stringify(normalizeMounts(b))
 // What of a cluster that runs restarts its nodes, together.
 const restarts = computed(() => {
   const c = cluster.value
@@ -314,9 +314,7 @@ async function change(c: Schemas['ClusterOut'], form: Draft) {
         accelerator: devices ? form.accelerator : '',
         idle_timeout_s: Math.round((form.idle_minutes ?? 0) * 60),
         auto_upgrade: form.auto_upgrade,
-        mounts: sameMounts(form.mounts, c.mounts)
-          ? undefined
-          : form.mounts.filter(({ volume_id }) => volume_id),
+        mounts: sameMounts(form.mounts, c.mounts) ? undefined : normalizeMounts(form.mounts),
       },
     }),
   )
@@ -343,7 +341,7 @@ const save = useAction(
           storage_mb: template.value?.published?.spec.home ? form.storage_mb : undefined,
           volume_class: form.volume_class,
           worker_id: volumeWorker.value || !form.worker_id ? undefined : form.worker_id,
-          mounts: form.mounts.filter(({ volume_id }) => volume_id),
+          mounts: normalizeMounts(form.mounts),
           extensions: form.extensions,
           idle_timeout_s:
             form.idle_minutes === null ? undefined : Math.round(form.idle_minutes * 60),

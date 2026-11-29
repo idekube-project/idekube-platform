@@ -106,17 +106,17 @@ SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
 
 -- name: ListMounts :many
 -- What a workspace mounts, by path; a volume being deleted is no longer.
-SELECT m.volume_id, m.mount_path, m.read_only, v.external_claim
+SELECT m.volume_id, m.mount_path, m.sub_path, m.read_only, v.external_claim
 FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
 WHERE m.workspace_id = $1 AND v.deleted_at IS NULL
 ORDER BY m.mount_path;
 
 -- name: MountsOf :many
 -- Where volumes are mounted, as they are shown.
-SELECT m.volume_id, m.workspace_id, w.name AS workspace_name, m.mount_path, m.read_only
+SELECT m.volume_id, m.workspace_id, w.name AS workspace_name, m.mount_path, m.sub_path, m.read_only
 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.volume_id = ANY(@volume_ids::text[])
-ORDER BY m.created_at, m.workspace_id;
+ORDER BY m.created_at, m.workspace_id, m.mount_path;
 
 -- name: LockVolumes :many
 -- The volumes a workspace mounts or is to mount, locked in one order so that
@@ -126,12 +126,15 @@ WHERE id = ANY(@ids::text[]) OR id IN (SELECT m.volume_id FROM volume_mounts m W
 ORDER BY id
 FOR UPDATE;
 
--- name: DeleteMount :exec
+-- name: DeleteMountByPath :exec
+DELETE FROM volume_mounts WHERE workspace_id = $1 AND mount_path = $2;
+
+-- name: DeleteVolumeWorkspaceMounts :exec
 DELETE FROM volume_mounts WHERE volume_id = $1 AND workspace_id = $2;
 
 -- name: CreateMount :exec
-INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, read_only)
-VALUES ($1, $2, $3, $4, $5);
+INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, sub_path, read_only)
+VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: Release :exec
 -- A volume that is not shared stays the workspace's until it settles.
@@ -188,13 +191,13 @@ RETURNING *;
 
 -- name: LostMounts :many
 -- The volumes a workspace mounts that are lost.
-SELECT v.id, v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+SELECT DISTINCT v.id, v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.phase = 'lost' AND v.deleted_at IS NULL
 ORDER BY v.name;
 
 -- name: MountedBy :many
 -- The workspaces that mount a volume.
-SELECT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id;
+SELECT DISTINCT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id;
 
 
 -- name: SetCapacity :exec
@@ -215,7 +218,7 @@ FROM volumes WHERE worker_id = @worker_id::uuid AND external_claim = '';
 
 -- name: HomesOf :many
 -- The workspaces that volumes were made with and only they mount.
-SELECT m.volume_id, m.workspace_id
+SELECT DISTINCT m.volume_id, m.workspace_id
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE v.id = ANY(@volume_ids::text[]) AND v.auto_delete AND v.clone_of IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id);
@@ -267,7 +270,7 @@ WITH affected AS (
       AND NOT m.read_only
     RETURNING m.workspace_id
 )
-SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited;
+SELECT DISTINCT workspace_id FROM (SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited) u;
 
 -- name: DetachAllMounts :execrows
 -- Detaches a volume from every workspace, e.g. when restored to another worker.
@@ -278,7 +281,7 @@ DELETE FROM volume_releases WHERE volume_id = $1;
 
 -- name: CloningMounts :many
 -- The volumes a workspace mounts that are still being cloned from another.
-SELECT v.id, v.name, v.phase, v.status_message
+SELECT DISTINCT v.id, v.name, v.phase, v.status_message
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.clone_of IS NOT NULL AND v.bound_at IS NULL AND v.deleted_at IS NULL
 ORDER BY v.name;
@@ -335,7 +338,7 @@ SELECT (EXISTS (
 
 -- name: ArchivedMounts :many
 -- The volumes a workspace mounts that are archived, or on their way.
-SELECT v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+SELECT DISTINCT v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.archive IS NOT NULL AND v.deleted_at IS NULL
 ORDER BY v.name;
 

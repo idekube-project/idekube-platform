@@ -388,6 +388,9 @@ async function confirmRemove(volume: Volume) {
           +{{ row.mounts.length - 1 }}</span
         >
         <p class="text-muted-foreground font-mono text-xs">{{ row.mounts[0]!.mount_path }}</p>
+        <p v-if="row.mounts[0]!.sub_path" class="text-muted-foreground font-mono text-xs">
+          {{ t('volume.subPathValue', { path: row.mounts[0]!.sub_path }) }}
+        </p>
       </template>
       <span v-else class="text-muted-foreground">{{ t('volume.detachedState') }}</span>
     </template>

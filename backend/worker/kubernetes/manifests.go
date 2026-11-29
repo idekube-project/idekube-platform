@@ -230,6 +230,9 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		if err := worker.ValidateMountPath(mount.Path); err != nil {
 			return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
 		}
+		if err := worker.ValidateSubPath(mount.SubPath); err != nil {
+			return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
+		}
 		if mount.ClaimName != "" {
 			if err := worker.ValidateClaimName(mount.ClaimName); err != nil {
 				return WorkspaceObjects{}, Unoffered{Reason: err.Error()}
@@ -334,12 +337,16 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 		}
 		pod.WithTolerations(toleration)
 	}
+	addedVolumes := make(map[string]bool, len(spec.Mounts))
 	for _, mount := range spec.Mounts {
 		volName := VolumeName(mount.VolumeId)
 		claimName := cmp.Or(mount.ClaimName, volName)
 		container.WithVolumeMounts(volumeMount(mount))
-		pod.WithVolumes(corev1ac.Volume().WithName(volName).
-			WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(claimName)))
+		if !addedVolumes[volName] {
+			addedVolumes[volName] = true
+			pod.WithVolumes(corev1ac.Volume().WithName(volName).
+				WithPersistentVolumeClaim(corev1ac.PersistentVolumeClaimVolumeSource().WithClaimName(claimName)))
+		}
 	}
 	if spec.ShmMb > 0 {
 		container.WithVolumeMounts(corev1ac.VolumeMount().WithName("shm").WithMountPath("/dev/shm"))
@@ -447,6 +454,9 @@ func BuildWorkspace(spec *workerv1.WorkspaceSpec, cfg worker.Config, namespace, 
 // volumeMount mounts a volume where the workspace expects it.
 func volumeMount(mount *workerv1.Mount) *corev1ac.VolumeMountApplyConfiguration {
 	m := corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(mount.Path)
+	if mount.SubPath != "" {
+		m.WithSubPath(mount.SubPath)
+	}
 	if mount.ReadOnly {
 		m.WithReadOnly(true)
 	}
@@ -454,9 +464,12 @@ func volumeMount(mount *workerv1.Mount) *corev1ac.VolumeMountApplyConfiguration 
 }
 
 // sidecarVolumeMount mounts a volume at an isolated fixed path in the sidecar,
-// preserving read-only semantics.
+// preserving subPath isolation and read-only semantics.
 func sidecarVolumeMount(mount *workerv1.Mount, diskPath string) *corev1ac.VolumeMountApplyConfiguration {
 	m := corev1ac.VolumeMount().WithName(VolumeName(mount.VolumeId)).WithMountPath(diskPath)
+	if mount.SubPath != "" {
+		m.WithSubPath(mount.SubPath)
+	}
 	if mount.ReadOnly {
 		m.WithReadOnly(true)
 	}

@@ -143,6 +143,7 @@ type MountOut struct {
 	WorkspaceID   string `json:"workspace_id"`
 	WorkspaceName string `json:"workspace_name"`
 	MountPath     string `json:"mount_path"`
+	SubPath       string `json:"sub_path,omitempty"`
 	ReadOnly      bool   `json:"read_only"`
 }
 
@@ -162,7 +163,7 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, actor *authz.Principal, vo
 	}
 	for _, m := range rows {
 		mounts[m.VolumeID] = append(mounts[m.VolumeID], MountOut{
-			WorkspaceID: m.WorkspaceID, WorkspaceName: m.WorkspaceName, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
+			WorkspaceID: m.WorkspaceID, WorkspaceName: m.WorkspaceName, MountPath: m.MountPath, SubPath: m.SubPath, ReadOnly: m.ReadOnly,
 		})
 	}
 	managed, err := v.managed(ctx, q, ids)
@@ -646,6 +647,7 @@ type VolumeBatch struct {
 type Mount struct {
 	VolumeID  string `json:"volume_id" maxLength:"16"`
 	MountPath string `json:"mount_path" pattern:"^/[^\\s]*$" maxLength:"256" patternDescription:"an absolute path without spaces"`
+	SubPath   string `json:"sub_path,omitempty" required:"false" maxLength:"512" doc:"Optional relative directory inside the volume to mount."`
 	ReadOnly  bool   `json:"read_only,omitempty" required:"false" doc:"Mounted read-only, e.g. a dataset several workspaces share."`
 }
 
@@ -677,7 +679,7 @@ func Mounts(ctx context.Context, q db.DBTX, workspace string) ([]Mount, error) {
 	rows, err := store.New(q).ListMounts(ctx, workspace)
 	mounts := make([]Mount, len(rows))
 	for i, r := range rows {
-		mounts[i] = Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, ReadOnly: r.ReadOnly}
+		mounts[i] = Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, SubPath: r.SubPath, ReadOnly: r.ReadOnly}
 	}
 	return mounts, err
 }
@@ -689,7 +691,7 @@ func ResolvedMounts(ctx context.Context, q db.DBTX, workspace string) ([]Resolve
 	mounts := make([]ResolvedMount, len(rows))
 	for i, r := range rows {
 		mounts[i] = ResolvedMount{
-			Mount:     Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, ReadOnly: r.ReadOnly},
+			Mount:     Mount{VolumeID: r.VolumeID, MountPath: r.MountPath, SubPath: r.SubPath, ReadOnly: r.ReadOnly},
 			ClaimName: r.ExternalClaim,
 		}
 	}
@@ -705,19 +707,24 @@ func ResolvedMounts(ctx context.Context, q db.DBTX, workspace string) ([]Resolve
 // the team's lock and has checked that the actor may use the volumes it adds;
 // the workspace converges once it is requested again.
 func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mount) (mounted, unmounted []Mount, err error) {
-	ids := make([]string, len(want))
+	ids := make([]string, 0, len(want))
 	paths := map[string]bool{}
-	for i, m := range want {
+	counts := make(map[string]int, len(want))
+	for _, m := range want {
 		if err := worker.ValidateMountPath(m.MountPath); err != nil {
 			return nil, nil, apierr.Invalid("mount_path: %v", err)
 		}
-		if slices.ContainsFunc(want[:i], func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
-			return nil, nil, apierr.Invalid("volume %s is listed twice", m.VolumeID)
+		if err := worker.ValidateSubPath(m.SubPath); err != nil {
+			return nil, nil, apierr.Invalid("sub_path: %v", err)
 		}
 		if paths[m.MountPath] {
 			return nil, nil, apierr.Conflict("mount_path_taken", "'%s' is used by two volumes", m.MountPath)
 		}
-		ids[i], paths[m.MountPath] = m.VolumeID, true
+		paths[m.MountPath] = true
+		if counts[m.VolumeID] == 0 {
+			ids = append(ids, m.VolumeID)
+		}
+		counts[m.VolumeID]++
 	}
 	q := store.New(tx)
 	locked, err := q.LockVolumes(ctx, store.LockVolumesParams{Ids: ids, WorkspaceID: to.Workspace})
@@ -728,27 +735,37 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 	for _, volume := range locked {
 		volumes[volume.ID] = volume
 	}
+	for _, id := range ids {
+		if counts[id] > 1 {
+			if volume, ok := volumes[id]; ok && volume.DeletedAt == nil && !volume.Shared {
+				return nil, nil, apierr.Invalid("non-shared volume %s cannot be mounted more than once", id)
+			}
+		}
+	}
 	current, err := Mounts(ctx, tx, to.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	prevByID := make(map[string]Mount, len(current))
-	for _, c := range current {
-		prevByID[c.VolumeID] = c
-	}
 	// What changes goes first, so that a path may pass from one volume to another.
+	var fullyUnmounted []string
 	for _, m := range current {
 		if !slices.Contains(want, m) {
-			if err := q.DeleteMount(ctx, store.DeleteMountParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+			if err := q.DeleteMountByPath(ctx, store.DeleteMountByPathParams{WorkspaceID: to.Workspace, MountPath: m.MountPath}); err != nil {
 				return nil, nil, err
 			}
-			if !slices.ContainsFunc(want, func(o Mount) bool { return o.VolumeID == m.VolumeID }) {
+			stillMounted := slices.ContainsFunc(want, func(o Mount) bool { return o.VolumeID == m.VolumeID })
+			replaced := slices.ContainsFunc(want, func(o Mount) bool {
+				return o.VolumeID == m.VolumeID && !slices.Contains(current, o)
+			})
+			if !stillMounted || !replaced {
 				unmounted = append(unmounted, m)
-				if volumes[m.VolumeID].Shared {
-					continue
-				}
-				if err := q.Release(ctx, store.ReleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
-					return nil, nil, err
+			}
+			if !stillMounted && !slices.Contains(fullyUnmounted, m.VolumeID) {
+				fullyUnmounted = append(fullyUnmounted, m.VolumeID)
+				if !volumes[m.VolumeID].Shared {
+					if err := q.Release(ctx, store.ReleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 		}
@@ -761,10 +778,11 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 		if !ok || volume.DeletedAt != nil {
 			return nil, nil, apierr.NotFound("not_found", "volume %s not found", m.VolumeID)
 		}
-		// Keep an existing mount whose path changed without widening access
-		// (e.g. a read-only mount added by a team admin).
-		prev, hadPrev := prevByID[m.VolumeID]
-		keptPrivilege := hadPrev && (m.ReadOnly || !prev.ReadOnly)
+		// Keep an existing mount whose mount_path changed without widening access
+		// or altering its sub_path (e.g. a sub_path or read-only mount added by a team admin).
+		keptPrivilege := slices.ContainsFunc(current, func(prev Mount) bool {
+			return prev.VolumeID == m.VolumeID && prev.SubPath == m.SubPath && (m.ReadOnly || !prev.ReadOnly)
+		})
 		access := accessOwner
 		if !keptPrivilege {
 			access, err = v.mountAccess(ctx, tx, to.Actor, volume, to.Team)
@@ -773,6 +791,9 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			}
 		}
 		if access == accessClone {
+			if m.SubPath != "" {
+				return nil, nil, apierr.Invalid("sub_path cannot be used when mounting a clone-shared volume")
+			}
 			cloned, err := v.cloneForMount(ctx, tx, to, volume)
 			if err != nil {
 				return nil, nil, err
@@ -793,6 +814,9 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			if err := v.bind(ctx, tx, volume, to.Worker); err != nil {
 				return nil, nil, err
 			}
+			workerID := to.Worker
+			volume.WorkerID = &workerID
+			volumes[m.VolumeID] = volume
 		case *volume.WorkerID != to.Worker:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
 				"volume %s is on another worker than the workspace", m.VolumeID)
@@ -811,15 +835,15 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			}
 		}
 		if err := q.CreateMount(ctx, store.CreateMountParams{
-			VolumeID: m.VolumeID, Shared: volume.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, ReadOnly: m.ReadOnly,
+			VolumeID: m.VolumeID, Shared: volume.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, SubPath: m.SubPath, ReadOnly: m.ReadOnly,
 		}); err != nil {
 			return nil, nil, err
 		}
 		mounted = append(mounted, m)
 	}
-	for _, m := range unmounted {
+	for _, id := range fullyUnmounted {
 		// A volume made with a workspace outlives it once it is taken away from it.
-		if volume := volumes[m.VolumeID]; volume.AutoDelete {
+		if volume := volumes[id]; volume.AutoDelete {
 			volume.AutoDelete = false
 			if _, err := save(ctx, tx, volume); err != nil {
 				return nil, nil, err
@@ -911,7 +935,7 @@ func (v *Volumes) Leave(ctx context.Context, tx *db.Tx, workspace string) error 
 		return err
 	}
 	for _, volume := range attached {
-		if err := q.DeleteMount(ctx, store.DeleteMountParams{VolumeID: volume.ID, WorkspaceID: workspace}); err != nil {
+		if err := q.DeleteVolumeWorkspaceMounts(ctx, store.DeleteVolumeWorkspaceMountsParams{VolumeID: volume.ID, WorkspaceID: workspace}); err != nil {
 			return err
 		}
 		mounted, err := q.VolumeMounted(ctx, volume.ID)
@@ -1508,7 +1532,7 @@ func (v *Volumes) Module() *module.Module {
 		Constraints: map[string]*apierr.Error{
 			"uq_volume_mounts_once": apierr.Conflict("volume_attached",
 				"the volume is mounted by another workspace, and only shared volumes are mounted by several"),
-			"uq_volume_mounts_workspace_id_mount_path": apierr.Conflict("mount_path_taken",
+			"pk_volume_mounts": apierr.Conflict("mount_path_taken",
 				"another volume of the workspace is mounted at that path"),
 			"uq_volumes_worker_external_claim": apierr.Conflict("volume_external_claim_taken",
 				"that external claim is already adopted on this worker"),

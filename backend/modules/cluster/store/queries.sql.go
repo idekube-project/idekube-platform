@@ -355,7 +355,7 @@ func (q *Queries) MembershipOf(ctx context.Context, workspaceIds []string) ([]Me
 }
 
 const mounts = `-- name: Mounts :many
-SELECT m.cluster_id, v.volume_id, v.mount_path, v.read_only
+SELECT m.cluster_id, v.volume_id, v.mount_path, v.sub_path, v.read_only
 FROM cluster_members m
 JOIN volume_mounts v ON v.workspace_id = m.workspace_id
 JOIN volumes o ON o.id = v.volume_id
@@ -367,6 +367,7 @@ type MountsRow struct {
 	ClusterID string
 	VolumeID  string
 	MountPath string
+	SubPath   string
 	ReadOnly  bool
 }
 
@@ -385,6 +386,7 @@ func (q *Queries) Mounts(ctx context.Context, clusterIds []string) ([]MountsRow,
 			&i.ClusterID,
 			&i.VolumeID,
 			&i.MountPath,
+			&i.SubPath,
 			&i.ReadOnly,
 		); err != nil {
 			return nil, err

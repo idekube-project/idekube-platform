@@ -86,7 +86,7 @@ UPDATE cluster_clusters SET size = $2 WHERE id = $1;
 -- name: Mounts :many
 -- The volumes the clusters' nodes mount besides their homes, as their first
 -- one does.
-SELECT m.cluster_id, v.volume_id, v.mount_path, v.read_only
+SELECT m.cluster_id, v.volume_id, v.mount_path, v.sub_path, v.read_only
 FROM cluster_members m
 JOIN volume_mounts v ON v.workspace_id = m.workspace_id
 JOIN volumes o ON o.id = v.volume_id

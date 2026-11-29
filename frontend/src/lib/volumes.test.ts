@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { describe, expect, test } from 'vitest'
+import { beforeAll, describe, expect, test } from 'vitest'
 import type { Schemas } from '@/api/client'
 import { isVolumeOwner, sharedAccess } from '@/composables/volumes'
-import { boundWorker, mountable } from './volumes'
+import { loadLocale } from '@/i18n'
+import { boundWorker, mountable, normalizeMounts } from './volumes'
+import { rules, violation } from './rules'
 
 type Volume = Schemas['VolumeOut']
 
@@ -125,5 +127,49 @@ describe('isVolumeOwner and sharedAccess', () => {
     })
     expect(sharedAccess(vol, 'team-b', { userId: 'user-alice', teamRole: 'owner' })).toBe('ro')
     expect(sharedAccess(vol, 'team-c', { userId: 'user-bob', teamRole: 'member' })).toBeUndefined()
+  })
+})
+
+describe('normalizeMounts and subPath rule', () => {
+  beforeAll(async () => {
+    await loadLocale('en')
+  })
+
+  test('normalizeMounts omits empty sub_path and filters blank volume rows', () => {
+    expect(
+      normalizeMounts([
+        { volume_id: '', mount_path: '/empty', sub_path: 'ignored', read_only: false },
+        { volume_id: 'v1', mount_path: '/data', sub_path: '', read_only: false },
+        { volume_id: 'v1', mount_path: '/lab', sub_path: 'cs101/lab1/stu42', read_only: true },
+      ]),
+    ).toEqual([
+      { volume_id: 'v1', mount_path: '/data', read_only: false },
+      { volume_id: 'v1', mount_path: '/lab', sub_path: 'cs101/lab1/stu42', read_only: true },
+    ])
+  })
+
+  test('rules.subPath accepts clean relative paths and rejects traversal and invalid characters', () => {
+    for (const valid of ['', 'a', 'cs101/lab-1/stu_42', 'dir.v2/sub', 'a..b/c']) {
+      expect(violation(valid, rules.subPath)).toBeUndefined()
+    }
+    for (const invalid of [
+      '/',
+      '/etc',
+      'a/',
+      '.',
+      '..',
+      '../sibling',
+      'a/../b',
+      'a/./b',
+      'a//b',
+      'a\\b',
+      'a,ro',
+      'a b',
+      'a\tb',
+      'a\x00b',
+      'a'.repeat(513),
+    ]) {
+      expect(violation(invalid, rules.subPath)).toBeTruthy()
+    }
   })
 })

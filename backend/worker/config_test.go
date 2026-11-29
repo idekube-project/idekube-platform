@@ -241,3 +241,63 @@ func TestResolveAcceleratorsSchedulerAndAnnotationsConflicts(t *testing.T) {
 		t.Fatalf("annotation conflict: got %q, want %q", problem, AcceleratorConflict)
 	}
 }
+
+func TestValidateSubPath(t *testing.T) {
+	valid := []string{
+		"",
+		"a",
+		"course/lab/student",
+		"cs101/lab-1/stu_42",
+		"dir.v2/sub.dir",
+		"a..b/c",
+		".hidden/file",
+		"..hidden",
+		strings.Repeat("a", 512),
+		"课程/实验1",
+	}
+	for _, p := range valid {
+		if err := ValidateSubPath(p); err != nil {
+			t.Errorf("ValidateSubPath(%q) unexpected error: %v", p, err)
+		}
+	}
+
+	invalid := []string{
+		"/",
+		"/etc",
+		"/a/b",
+		"a/",
+		"a/b/",
+		".",
+		"..",
+		"./a",
+		"a/.",
+		"a/./b",
+		"../sibling",
+		"a/../b",
+		"a/..",
+		"a//b",
+		"a///b",
+		`a\b`,
+		`..\sibling`,
+		"a,b",
+		"a,ro",
+		" a",
+		"a ",
+		"a b",
+		"a\tb",
+		"a\nb",
+		"a\rb",
+		"a\u00a0b",
+		"a\x00b",
+		"a\x1fb",
+		"a\x7fb",
+		"a\u0085b",
+		strings.Repeat("a", 513),
+		strings.Repeat("中", 171), // 513 UTF-8 bytes
+	}
+	for _, p := range invalid {
+		if err := ValidateSubPath(p); err == nil {
+			t.Errorf("ValidateSubPath(%q) accepted invalid sub_path", p)
+		}
+	}
+}

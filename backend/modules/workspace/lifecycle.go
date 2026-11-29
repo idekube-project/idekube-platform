@@ -259,7 +259,14 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	var bound *uuid.UUID
 	var pending []string
 	var hasExternal bool
+	var hasSubPath bool
 	for _, m := range in.Volumes {
+		if err := worker.ValidateSubPath(m.SubPath); err != nil {
+			return Workspace{}, apierr.Invalid("sub_path: %v", err)
+		}
+		if m.SubPath != "" {
+			hasSubPath = true
+		}
 		volume, err := s.volumes.CheckMount(ctx, tx, actor, m.VolumeID, teamID)
 		if err != nil {
 			return Workspace{}, err
@@ -269,7 +276,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		}
 		switch {
 		case volume.WorkerID == nil:
-			pending = append(pending, volume.Class)
+			if !slices.Contains(pending, volume.Class) {
+				pending = append(pending, volume.Class)
+			}
 		case bound != nil && *bound != *volume.WorkerID:
 			return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
@@ -280,6 +289,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	needs := together(need(spec, w, in.VolumeClass), in.Group)
 	if hasExternal {
 		needs.Features = appendFeatures(needs.Features, worker.ExternalVolumes)
+	}
+	if hasSubPath {
+		needs.Features = appendFeatures(needs.Features, worker.MountSubPath)
 	}
 	if start && needs.Count == 0 {
 		needs.Count = 1

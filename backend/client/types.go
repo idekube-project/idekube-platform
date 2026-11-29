@@ -199,6 +199,7 @@ type Endpoint struct {
 type Mount struct {
 	VolumeID  string `json:"volume_id"`
 	MountPath string `json:"mount_path"`
+	SubPath   string `json:"sub_path,omitempty"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
 }
 
@@ -322,6 +323,7 @@ type MountOut struct {
 	WorkspaceID   string `json:"workspace_id"`
 	WorkspaceName string `json:"workspace_name"`
 	MountPath     string `json:"mount_path"`
+	SubPath       string `json:"sub_path,omitempty"`
 	ReadOnly      bool   `json:"read_only"`
 }
 

@@ -25,8 +25,13 @@ A workspace mounts volumes of its team at mount paths:
 - the path is absolute and contains no whitespace, for example `/data`;
 - a path holds one volume of a workspace;
 - a volume of an ordinary class is mounted by one workspace at a time;
-- a volume of a **shared** class, marked so in the lists, is mounted by any number of workspaces on its worker at once, for example a dataset or a folder a team works on together;
+- a volume of a **shared** class, marked so in the lists, is mounted by any number of workspaces on its worker at once, for example a dataset or a folder a team works on together; a single workspace may also mount the same shared volume at several distinct mount paths with different **sub-paths**;
+- any non-clone mount may set an optional relative **sub-path** (`sub_path`, without a leading or trailing `/`, `.`, `..`, spaces, commas or backslashes) to expose only a directory inside the volume — both the workspace container and its file-browser sidecar are confined to that subdirectory;
 - any mount may be **read-only**: the workspace, and the files panel, can read the volume but not change it.
+
+:::note Sub-path directory creation
+For a **read-write** mount, Kubernetes creates missing `sub_path` directories automatically when the workspace starts, and the startup hook hands ownership of the mount point to the workspace user. For a **read-only** mount, Kubernetes cannot create a missing `sub_path` directory and the workspace will fail to start unless that directory already exists on the volume.
+:::
 
 Choose volumes when you create a workspace, or later in the **Volumes** section of its edit page, which shows everything the workspace mounts, its home volume included. Saving changes the whole set at once, which restarts a running workspace once: Kubernetes cannot add a disk to a running container. The workspace's panel lists what it mounts.
 

@@ -63,7 +63,10 @@ const readOnly = (id: string) => accessOf(id) === 'ro'
 const cloneOnMount = (id: string) => accessOf(id) === 'clone'
 
 watchEffect(() => {
-  for (const row of rows.value) if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
+  for (const row of rows.value) {
+    if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
+    if (cloneOnMount(row.volume_id) && row.sub_path) row.sub_path = ''
+  }
 })
 
 const labelOf = (volume?: Volume) => {
@@ -81,29 +84,41 @@ const labelOf = (volume?: Volume) => {
 const options = (row: number) =>
   props.volumes
     .filter(
-      ({ id }) => !rows.value.some(({ volume_id }, other) => other !== row && volume_id === id),
+      (volume) =>
+        volume.shared ||
+        !rows.value.some(({ volume_id }, other) => other !== row && volume_id === volume.id),
     )
     .map((volume) => ({
       value: volume.id,
       label: labelOf(volume),
     }))
 
+const hasShared = computed(
+  () => props.volumes.some((v) => v.shared) || [...known.values()].some((v) => v.shared),
+)
+
 const canAdd = computed(
-  () => !!props.hasMore || Math.max(props.volumes.length, known.size) > rows.value.length,
+  () =>
+    rows.value.length < 16 &&
+    (!!props.hasMore ||
+      hasShared.value ||
+      Math.max(props.volumes.length, known.size) > rows.value.length),
 )
 
 function add() {
   const taken = new Set(rows.value.map(({ mount_path }) => mount_path))
   let n = 0
   while (taken.has(`/data${n || ''}`)) n++
-  rows.value.push({ volume_id: '', mount_path: `/data${n || ''}`, read_only: false })
+  rows.value.push({ volume_id: '', mount_path: `/data${n || ''}`, sub_path: '', read_only: false })
 }
 </script>
 
 <template>
   <div class="space-y-2">
     <div v-for="(mount, row) in rows" :key="row" class="space-y-1">
-      <div class="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
+      <div
+        class="grid grid-cols-[1fr_auto] items-start gap-2 sm:grid-cols-[1.2fr_1fr_1fr_auto_auto]"
+      >
         <SearchSelect
           v-model="mount.volume_id"
           :aria-label="t('volume.volume')"
@@ -126,19 +141,31 @@ function add() {
             :aria-label="t('volume.mountPath')"
           />
         </div>
-        <label class="order-4 flex items-center gap-2 text-[13px] sm:order-none">
+        <div class="order-4 space-y-1 sm:order-none">
+          <CheckedInput
+            v-model="mount.sub_path"
+            :rule="rules.subPath"
+            :disabled="cloneOnMount(mount.volume_id)"
+            :placeholder="t('volume.subPathPlaceholder')"
+            class="font-mono"
+            :aria-label="t('volume.subPath')"
+          />
+        </div>
+        <label class="order-5 flex h-9 items-center gap-2 text-[13px] sm:order-none">
           <Switch v-model="mount.read_only" :disabled="readOnly(mount.volume_id)" />{{
             t('volume.readOnly')
           }}
         </label>
-        <IconButton :label="t('form.remove')" @click="rows.splice(row, 1)"><X /></IconButton>
+        <IconButton class="h-9" :label="t('form.remove')" @click="rows.splice(row, 1)"
+          ><X
+        /></IconButton>
       </div>
       <div
         v-if="cloneOnMount(mount.volume_id)"
         class="text-muted-foreground flex flex-wrap items-center gap-2 text-xs"
       >
         <Badge variant="muted">{{ t('volume.share.cloneBadge') }}</Badge>
-        <span>{{ t('volume.share.cloneHint') }}</span>
+        <span>{{ t('volume.share.cloneHint') }} {{ t('volume.subPathCloneDisabled') }}</span>
       </div>
     </div>
     <Button v-if="canAdd" variant="outline" size="sm" @click="add">

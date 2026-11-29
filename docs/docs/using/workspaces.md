@@ -15,7 +15,7 @@ Choose **Create workspace**, a template and a name. Optionally override the temp
 - CPU (millicores), memory (MiB), and one or more accelerator classes (GPUs or NPUs) with their quantities: the classes the template names, or any the worker offers when it names none, showing per-worker availability;
 - the size of `/dev/shm`, which is memory and counts against the memory limit;
 - the size and the [class](volumes.md) of the home volume;
-- volumes of the team to mount from the start;
+- volumes of the team to mount from the start (each with an optional relative `sub_path` and read-only flag; shared volumes can be mounted multiple times at different mount paths);
 - the worker to run it on, when there are several: it stays there, and only mounts volumes of that worker, so choosing a volume to mount also decides the worker;
 - the idle timeout;
 - whether to start it immediately (the default).

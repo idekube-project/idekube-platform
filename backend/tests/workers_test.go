@@ -184,7 +184,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices, worker.MountSubPath)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -1237,4 +1237,81 @@ func TestWorkers_MixedSliceAcceleratorsOpaqueGatedAndSharedCapacity(t *testing.T
 	if !found {
 		t.Fatal("sliced worker not found in /v1/workers/locations")
 	}
+}
+
+// Mount.SubPath requires worker feature mount.sub_path.v1; outdated agents that do
+// not advertise it are rejected across create, start, update, restart, and remount.
+func TestWorkers_MountSubPathOutdatedAgent(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, template := e.alice(), e.template()
+
+	modern := e.enroll("modern-subpath", "ws.modsub.example.org")
+	vol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "course-shared", "size_mb": 1024, "class": "nfs", "worker_id": modern.id,
+	})
+	expect(t, vol.status, http.StatusCreated, vol.body)
+	volID := vol.get("id").(string)
+	e.reconcile()
+
+	wsStopped := e.workspace(alice, template, map[string]any{
+		"name": "stopped-sub", "start": false,
+		"volumes": []any{map[string]any{"volume_id": volID, "mount_path": "/data", "sub_path": "c1/s1"}},
+	})
+	wsStoppedID := wsStopped["id"].(string)
+
+	wsRunning := e.workspace(alice, template, map[string]any{
+		"name": "running-sub", "start": true,
+		"volumes": []any{map[string]any{"volume_id": volID, "mount_path": "/data", "sub_path": "c1/s2"}},
+	})
+	wsRunningID := wsRunning["id"].(string)
+
+	wsPlain := e.workspace(alice, template, map[string]any{
+		"name": "plain", "start": false, "worker_id": modern.id,
+	})
+	wsPlainID := wsPlain["id"].(string)
+
+	wsLocal := e.workspace(alice, template, map[string]any{
+		"name": "local-running", "start": true, "worker_id": e.local.String(),
+	})
+	wsLocalID := wsLocal["id"].(string)
+
+	// Downgrade the worker's agent to one that lacks mount.sub_path.v1.
+	modern.stop()
+	downgraded := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
+	_, stopDown := e.runAgent(modern.token, "modern-subpath", "ws.modsub.example.org", downgraded)
+	defer stopDown()
+	e.eventually("downgraded agent drops mount.sub_path.v1", func() bool {
+		return !e.fleet.Registry.HasFeature(mustUUID(t, modern.id), worker.Workspace, worker.MountSubPath)
+	})
+
+	createFail := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "blocked", "template_id": template,
+		"volumes": []any{map[string]any{"volume_id": volID, "mount_path": "/data", "sub_path": "c1/s3"}},
+	})
+	expect(t, createFail.status, http.StatusUnprocessableEntity, createFail.body)
+	expect(t, createFail.get("code"), any("worker_outdated"), createFail.body)
+
+	startFail := e.POST("/v1/workspaces/"+wsStoppedID+"/start", alice, nil)
+	expect(t, startFail.status, http.StatusUnprocessableEntity, startFail.body)
+	expect(t, startFail.get("code"), any("worker_outdated"), startFail.body)
+
+	patchFail := e.PATCH("/v1/workspaces/"+wsStoppedID, alice, map[string]any{"name": "renamed"})
+	expect(t, patchFail.status, http.StatusUnprocessableEntity, patchFail.body)
+	expect(t, patchFail.get("code"), any("worker_outdated"), patchFail.body)
+
+	restartBatch := e.POST("/v1/workspaces/batch", alice, map[string]any{
+		"ids": []string{wsLocalID, wsRunningID}, "action": "restart",
+	})
+	expect(t, restartBatch.status, http.StatusOK, restartBatch.body)
+	expect(t, restartBatch.get("succeeded", 0), any(wsLocalID), restartBatch.body)
+	expect(t, restartBatch.get("failed", wsRunningID, "code"), any("worker_outdated"), restartBatch.body)
+
+	remountFail := e.PUT("/v1/workspaces/"+wsPlainID+"/mounts", alice, map[string]any{
+		"mounts": []any{map[string]any{"volume_id": volID, "mount_path": "/data", "sub_path": "c1/s4"}},
+	})
+	expect(t, remountFail.status, http.StatusUnprocessableEntity, remountFail.body)
+	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
 }

@@ -107,7 +107,7 @@ func (q *Queries) Archived(ctx context.Context, arg ArchivedParams) error {
 }
 
 const archivedMounts = `-- name: ArchivedMounts :many
-SELECT v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+SELECT DISTINCT v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.archive IS NOT NULL AND v.deleted_at IS NULL
 ORDER BY v.name
 `
@@ -277,7 +277,7 @@ func (q *Queries) ClearReleases(ctx context.Context, volumeID string) error {
 }
 
 const cloningMounts = `-- name: CloningMounts :many
-SELECT v.id, v.name, v.phase, v.status_message
+SELECT DISTINCT v.id, v.name, v.phase, v.status_message
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.clone_of IS NOT NULL AND v.bound_at IS NULL AND v.deleted_at IS NULL
 ORDER BY v.name
@@ -367,8 +367,8 @@ func (q *Queries) CountVolumes(ctx context.Context, arg CountVolumesParams) (int
 }
 
 const createMount = `-- name: CreateMount :exec
-INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, read_only)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, sub_path, read_only)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateMountParams struct {
@@ -376,6 +376,7 @@ type CreateMountParams struct {
 	Shared      bool
 	WorkspaceID string
 	MountPath   string
+	SubPath     string
 	ReadOnly    bool
 }
 
@@ -385,6 +386,7 @@ func (q *Queries) CreateMount(ctx context.Context, arg CreateMountParams) error 
 		arg.Shared,
 		arg.WorkspaceID,
 		arg.MountPath,
+		arg.SubPath,
 		arg.ReadOnly,
 	)
 	return err
@@ -463,17 +465,17 @@ func (q *Queries) CreateVolume(ctx context.Context, arg CreateVolumeParams) (Vol
 	return i, err
 }
 
-const deleteMount = `-- name: DeleteMount :exec
-DELETE FROM volume_mounts WHERE volume_id = $1 AND workspace_id = $2
+const deleteMountByPath = `-- name: DeleteMountByPath :exec
+DELETE FROM volume_mounts WHERE workspace_id = $1 AND mount_path = $2
 `
 
-type DeleteMountParams struct {
-	VolumeID    string
+type DeleteMountByPathParams struct {
 	WorkspaceID string
+	MountPath   string
 }
 
-func (q *Queries) DeleteMount(ctx context.Context, arg DeleteMountParams) error {
-	_, err := q.db.Exec(ctx, deleteMount, arg.VolumeID, arg.WorkspaceID)
+func (q *Queries) DeleteMountByPath(ctx context.Context, arg DeleteMountByPathParams) error {
+	_, err := q.db.Exec(ctx, deleteMountByPath, arg.WorkspaceID, arg.MountPath)
 	return err
 }
 
@@ -509,6 +511,20 @@ DELETE FROM volumes WHERE id = $1
 
 func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteVolume, id)
+	return err
+}
+
+const deleteVolumeWorkspaceMounts = `-- name: DeleteVolumeWorkspaceMounts :exec
+DELETE FROM volume_mounts WHERE volume_id = $1 AND workspace_id = $2
+`
+
+type DeleteVolumeWorkspaceMountsParams struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+func (q *Queries) DeleteVolumeWorkspaceMounts(ctx context.Context, arg DeleteVolumeWorkspaceMountsParams) error {
+	_, err := q.db.Exec(ctx, deleteVolumeWorkspaceMounts, arg.VolumeID, arg.WorkspaceID)
 	return err
 }
 
@@ -705,7 +721,7 @@ func (q *Queries) HomeOf(ctx context.Context, workspaceID string) (Volume, error
 }
 
 const homesOf = `-- name: HomesOf :many
-SELECT m.volume_id, m.workspace_id
+SELECT DISTINCT m.volume_id, m.workspace_id
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE v.id = ANY($1::text[]) AND v.auto_delete AND v.clone_of IS NULL
   AND NOT EXISTS (SELECT 1 FROM volume_mounts o WHERE o.volume_id = v.id AND o.workspace_id <> m.workspace_id)
@@ -803,7 +819,7 @@ func (q *Queries) InUse(ctx context.Context, volumeID string) (bool, error) {
 }
 
 const listMounts = `-- name: ListMounts :many
-SELECT m.volume_id, m.mount_path, m.read_only, v.external_claim
+SELECT m.volume_id, m.mount_path, m.sub_path, m.read_only, v.external_claim
 FROM volume_mounts m JOIN volumes v ON v.id = m.volume_id
 WHERE m.workspace_id = $1 AND v.deleted_at IS NULL
 ORDER BY m.mount_path
@@ -812,6 +828,7 @@ ORDER BY m.mount_path
 type ListMountsRow struct {
 	VolumeID      string
 	MountPath     string
+	SubPath       string
 	ReadOnly      bool
 	ExternalClaim string
 }
@@ -829,6 +846,7 @@ func (q *Queries) ListMounts(ctx context.Context, workspaceID string) ([]ListMou
 		if err := rows.Scan(
 			&i.VolumeID,
 			&i.MountPath,
+			&i.SubPath,
 			&i.ReadOnly,
 			&i.ExternalClaim,
 		); err != nil {
@@ -1080,7 +1098,7 @@ func (q *Queries) LockVolumes(ctx context.Context, arg LockVolumesParams) ([]Vol
 }
 
 const lostMounts = `-- name: LostMounts :many
-SELECT v.id, v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
+SELECT DISTINCT v.id, v.name FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
 WHERE m.workspace_id = $1 AND v.phase = 'lost' AND v.deleted_at IS NULL
 ORDER BY v.name
 `
@@ -1159,7 +1177,7 @@ func (q *Queries) MarkVolumeDeleted(ctx context.Context, id string) ([]*uuid.UUI
 }
 
 const mountedBy = `-- name: MountedBy :many
-SELECT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id
+SELECT DISTINCT workspace_id FROM volume_mounts WHERE volume_id = $1 ORDER BY workspace_id
 `
 
 // The workspaces that mount a volume.
@@ -1184,10 +1202,10 @@ func (q *Queries) MountedBy(ctx context.Context, volumeID string) ([]string, err
 }
 
 const mountsOf = `-- name: MountsOf :many
-SELECT m.volume_id, m.workspace_id, w.name AS workspace_name, m.mount_path, m.read_only
+SELECT m.volume_id, m.workspace_id, w.name AS workspace_name, m.mount_path, m.sub_path, m.read_only
 FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
 WHERE m.volume_id = ANY($1::text[])
-ORDER BY m.created_at, m.workspace_id
+ORDER BY m.created_at, m.workspace_id, m.mount_path
 `
 
 type MountsOfRow struct {
@@ -1195,6 +1213,7 @@ type MountsOfRow struct {
 	WorkspaceID   string
 	WorkspaceName string
 	MountPath     string
+	SubPath       string
 	ReadOnly      bool
 }
 
@@ -1213,6 +1232,7 @@ func (q *Queries) MountsOf(ctx context.Context, volumeIds []string) ([]MountsOfR
 			&i.WorkspaceID,
 			&i.WorkspaceName,
 			&i.MountPath,
+			&i.SubPath,
 			&i.ReadOnly,
 		); err != nil {
 			return nil, err
@@ -1678,7 +1698,7 @@ WITH affected AS (
       AND NOT m.read_only
     RETURNING m.workspace_id
 )
-SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited
+SELECT DISTINCT workspace_id FROM (SELECT workspace_id FROM gone UNION ALL SELECT workspace_id FROM limited) u
 `
 
 type UnmountFromParams struct {

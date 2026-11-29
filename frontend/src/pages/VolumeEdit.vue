@@ -346,7 +346,7 @@ const save = useAction(
         <ul class="border-border divide-border divide-y rounded-lg border">
           <li
             v-for="mount in volume.mounts"
-            :key="mount.workspace_id"
+            :key="`${mount.workspace_id}:${mount.mount_path}`"
             class="flex items-center gap-3 px-3 py-2"
           >
             <RouterLink
@@ -355,7 +355,12 @@ const save = useAction(
               >{{ mount.workspace_name }}</RouterLink
             >
             <Badge v-if="mount.read_only" variant="muted">{{ t('volume.readOnly') }}</Badge>
-            <span class="text-muted-foreground font-mono text-xs">{{ mount.mount_path }}</span>
+            <div class="text-muted-foreground text-right font-mono text-xs">
+              <span>{{ mount.mount_path }}</span>
+              <span v-if="mount.sub_path" class="block">
+                {{ t('volume.subPathValue', { path: mount.sub_path }) }}
+              </span>
+            </div>
           </li>
         </ul>
       </FormSection>

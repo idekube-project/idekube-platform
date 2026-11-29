@@ -22,3 +22,14 @@ export const mountable = (volume: Volume, workspace?: string, worker?: string | 
 /** The worker the bound volumes among those picked fix, if any. */
 export const boundWorker = (volumes: Volume[], picked: string[]) =>
   volumes.find(({ id, worker_id }) => worker_id && picked.includes(id))?.worker_id ?? undefined
+
+/** Keeps selected mounts and omits empty sub_path for clean API payloads and comparisons. */
+export const normalizeMounts = (mounts: Schemas['Mount'][]): Schemas['Mount'][] =>
+  mounts
+    .filter(({ volume_id }) => volume_id)
+    .map(({ volume_id, mount_path, sub_path, read_only }) => ({
+      volume_id,
+      mount_path,
+      ...(sub_path ? { sub_path } : {}),
+      read_only: !!read_only,
+    }))

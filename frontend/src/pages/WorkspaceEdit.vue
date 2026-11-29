@@ -33,7 +33,7 @@ import {
 import { duration } from '@/lib/format'
 import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
 import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
-import { boundWorker, mountable } from '@/lib/volumes'
+import { boundWorker, mountable, normalizeMounts } from '@/lib/volumes'
 import { useTeamVolumes } from '@/composables/volumes'
 
 const { t, locale } = useI18n()
@@ -167,7 +167,12 @@ const mounted = computed(() =>
     .flatMap(({ id: volume_id, mounts }) =>
       mounts
         .filter(({ workspace_id }) => workspace_id === id)
-        .map(({ mount_path, read_only }) => ({ volume_id, mount_path, read_only })),
+        .map(({ mount_path, sub_path, read_only }) => ({
+          volume_id,
+          mount_path,
+          sub_path: sub_path ?? '',
+          read_only,
+        })),
     )
     .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
 )
@@ -264,7 +269,7 @@ watch(
   (initial) => {
     if (!id || !initial || savedSettingsJson.value !== undefined) return
     savedSettingsJson.value = JSON.stringify(buildPatchBody(initial))
-    savedMountsJson.value = JSON.stringify(initial.volumes.filter(({ volume_id }) => volume_id))
+    savedMountsJson.value = JSON.stringify(normalizeMounts(initial.volumes))
   },
   { immediate: true },
 )
@@ -370,7 +375,7 @@ const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }
 const save = useAction(
   async () => {
     const form = draft.value!
-    const wanted = form.volumes.filter(({ volume_id }) => volume_id)
+    const wanted = normalizeMounts(form.volumes)
     if (!id) {
       const wantedDevices = form.devices.filter((d) => d.class && d.count > 0)
       return unwrap(
@@ -402,7 +407,8 @@ const save = useAction(
     const patchJson = JSON.stringify(patchBody)
     const mountsJson = JSON.stringify(wanted)
     const needsSettings = patchJson !== savedSettingsJson.value
-    const needsMounts = mountsJson !== (savedMountsJson.value ?? JSON.stringify(mounted.value))
+    const needsMounts =
+      mountsJson !== (savedMountsJson.value ?? JSON.stringify(normalizeMounts(mounted.value)))
 
     let saved: unknown
     if (needsSettings || !needsMounts) {

@@ -110,12 +110,16 @@ func (s *Workspaces) mountFeatures(ctx context.Context, q db.DBTX, workspaceID s
 	if err != nil {
 		return nil, err
 	}
+	var features []worker.Feature
 	for _, m := range mounts {
 		if m.ClaimName != "" {
-			return []worker.Feature{worker.ExternalVolumes}, nil
+			features = appendFeatures(features, worker.ExternalVolumes)
+		}
+		if m.SubPath != "" {
+			features = appendFeatures(features, worker.MountSubPath)
 		}
 	}
-	return nil, nil
+	return features, nil
 }
 
 func (s *Workspaces) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, error) {

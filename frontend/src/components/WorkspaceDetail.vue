@@ -424,7 +424,7 @@ async function remove() {
         <ul class="border-border divide-border divide-y rounded-lg border">
           <li
             v-for="mount in attached"
-            :key="mount.volume.id"
+            :key="mount.mount_path"
             class="flex items-center gap-3 px-3 py-2"
           >
             <div class="min-w-0 flex-1">
@@ -436,6 +436,9 @@ async function remove() {
                 <Badge v-if="mount.read_only" variant="muted">{{ t('volume.readOnly') }}</Badge>
               </p>
               <p class="text-muted-foreground truncate font-mono text-xs">{{ mount.mount_path }}</p>
+              <p v-if="mount.sub_path" class="text-muted-foreground truncate font-mono text-xs">
+                {{ t('volume.subPathValue', { path: mount.sub_path }) }}
+              </p>
             </div>
             <span class="text-muted-foreground whitespace-nowrap tabular-nums">{{
               size(mount.volume.size_mb, locale)
