@@ -3,9 +3,14 @@ package access
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +175,115 @@ func TestAccessMetaEncodingAndSessionCookiePreservesBinding(t *testing.T) {
 	sessionHeld, ok := a.holder("ws-1", cookie.Value)
 	if !ok || !sessionHeld.meta.hasVersion || sessionHeld.meta.credVersion != 7 || sessionHeld.meta.sessionID != "sess-abc" || sessionHeld.meta.ticketID != "" {
 		t.Fatalf("holder(cookie) = (%+v, %v), want credVersion=7 sid=sess-abc jti=''", sessionHeld, ok)
+	}
+}
+
+func TestSessionCookieSameSiteAndPartitioned(t *testing.T) {
+	t.Parallel()
+	signer := security.NewSigner("test-secret")
+	account := uuid.New()
+	httpsWS := workspace.Workspace{
+		Workspace: wsstore.Workspace{ID: "ws-1"},
+		Worker:    wsstore.Worker{Name: "w-https", Scheme: "https", Domain: "ws.example.org"},
+	}
+	httpWS := workspace.Workspace{
+		Workspace: wsstore.Workspace{ID: "ws-1"},
+		Worker:    wsstore.Worker{Name: "w-http", Scheme: "http", Domain: "ws.example.local"},
+	}
+
+	newAccess := func(sameSite string) *Access {
+		st := settings.NewStore(nil, "")
+		sec := settings.New("access", "Workspace access", func() Settings {
+			return Settings{SessionTTLS: 3600, ActivityBytes: 8192, CookieSameSite: sameSite}
+		})
+		if err := st.Register(sec); err != nil {
+			t.Fatal(err)
+		}
+		return &Access{
+			d:   &module.Deps{Signer: signer, Settings: st},
+			log: slog.New(slog.DiscardHandler),
+		}
+	}
+
+	// Default "lax" emits SameSite=Lax without Partitioned.
+	laxAccess := newAccess("lax")
+	laxHTTPS := laxAccess.session(httpsWS, account, accessMeta{})
+	if laxHTTPS.SameSite != http.SameSiteLaxMode || !laxHTTPS.Secure || !laxHTTPS.HttpOnly || laxHTTPS.Partitioned {
+		t.Fatalf("lax HTTPS cookie = %+v, want Lax+Secure+HttpOnly+!Partitioned", laxHTTPS)
+	}
+	if strings.Contains(laxHTTPS.String(), "Partitioned") {
+		t.Fatalf("lax HTTPS Set-Cookie unexpectedly contains Partitioned: %q", laxHTTPS.String())
+	}
+	laxHTTP := laxAccess.session(httpWS, account, accessMeta{})
+	if laxHTTP.SameSite != http.SameSiteLaxMode || laxHTTP.Secure || !laxHTTP.HttpOnly || laxHTTP.Partitioned {
+		t.Fatalf("lax HTTP cookie = %+v, want Lax+!Secure+HttpOnly+!Partitioned", laxHTTP)
+	}
+
+	// "none" on HTTPS emits SameSite=None; Secure; Partitioned.
+	noneAccess := newAccess("none")
+	noneHTTPS := noneAccess.session(httpsWS, account, accessMeta{})
+	if noneHTTPS.SameSite != http.SameSiteNoneMode || !noneHTTPS.Secure || !noneHTTPS.HttpOnly || !noneHTTPS.Partitioned {
+		t.Fatalf("none HTTPS cookie = %+v, want None+Secure+HttpOnly+Partitioned", noneHTTPS)
+	}
+	header := noneHTTPS.String()
+	parsed, err := http.ParseSetCookie(header)
+	if err != nil {
+		t.Fatalf("ParseSetCookie(%q): %v", header, err)
+	}
+	if parsed.SameSite != http.SameSiteNoneMode || !parsed.Secure || !parsed.HttpOnly || !parsed.Partitioned {
+		t.Fatalf("parsed none HTTPS Set-Cookie = %+v (raw=%q)", parsed, header)
+	}
+
+	// "none" on plain HTTP safely falls back to Lax without Partitioned.
+	noneHTTP := noneAccess.session(httpWS, account, accessMeta{})
+	if noneHTTP.SameSite != http.SameSiteLaxMode || noneHTTP.Secure || !noneHTTP.HttpOnly || noneHTTP.Partitioned {
+		t.Fatalf("none HTTP cookie = %+v, want Lax+!Secure+HttpOnly+!Partitioned", noneHTTP)
+	}
+	if strings.Contains(noneHTTP.String(), "Partitioned") || strings.Contains(noneHTTP.String(), "SameSite=None") {
+		t.Fatalf("none HTTP Set-Cookie must fall back to Lax: %q", noneHTTP.String())
+	}
+
+	// Settings enum rejects unsupported cookie_same_site values.
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Section.Overlay(st, settings.Doc{"cookie_same_site": "strict"}); err == nil {
+		t.Fatal("expected invalid cookie_same_site enum value to fail validation")
+	}
+}
+
+func TestSettingsGoldenMatchesSection(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "testdata", "settings", "access.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		Name   string         `json:"name"`
+		Title  string         `json:"title"`
+		Schema map[string]any `json:"schema"`
+		Value  map[string]any `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &golden); err != nil {
+		t.Fatal(err)
+	}
+	if golden.Name != Section.Name() || golden.Title != Section.Title() {
+		t.Fatalf("golden header = (%q, %q), want (%q, %q)", golden.Name, golden.Title, Section.Name(), Section.Title())
+	}
+	wantSchemaBytes, _ := json.Marshal(Section.Schema())
+	var wantSchema map[string]any
+	_ = json.Unmarshal(wantSchemaBytes, &wantSchema)
+	if !reflect.DeepEqual(golden.Schema, wantSchema) {
+		gotJ, _ := json.MarshalIndent(golden.Schema, "", "  ")
+		wantJ, _ := json.MarshalIndent(wantSchema, "", "  ")
+		t.Fatalf("golden schema mismatch:\ngot:\n%s\nwant:\n%s", gotJ, wantJ)
+	}
+	wantValBytes, _ := json.Marshal(Section.Defaults())
+	var wantVal map[string]any
+	_ = json.Unmarshal(wantValBytes, &wantVal)
+	if !reflect.DeepEqual(golden.Value, wantVal) {
+		t.Fatalf("golden value = %v, want %v", golden.Value, wantVal)
 	}
 }
 
@@ -516,7 +630,8 @@ func TestDecideReadsPrimaryPoolAndImpersonationLifecycle(t *testing.T) {
 			required_revision integer,
 			bandwidth_mbps integer NOT NULL DEFAULT 0,
 			accelerators jsonb NOT NULL DEFAULT '{}',
-			disconnected_at timestamptz
+			disconnected_at timestamptz,
+			ssh_keys jsonb NOT NULL DEFAULT '[]'::jsonb
 		);
 	`
 	for _, p := range []*pgxpool.Pool{primaryPool, replicaPool} {

@@ -8640,6 +8640,14 @@
               "null"
             ]
           },
+          "ssh_keys": {
+            "description": "OpenSSH public keys authorized for SSH access to this workspace in addition to the creator's account keys.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
           "start": {
             "description": "Start it right away; the default.",
             "type": [
@@ -9042,6 +9050,13 @@
             "description": "Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one.",
             "type": "boolean"
           },
+          "ssh_keys": {
+            "description": "Workspace-level OpenSSH public keys.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -9134,6 +9149,7 @@
           "accelerator",
           "accelerators",
           "devices",
+          "ssh_keys",
           "worker",
           "extensions"
         ],
@@ -9254,6 +9270,17 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "ssh_keys": {
+            "description": "Replaces workspace-level OpenSSH public keys; live-pushed to running sidecars without restarting the pod.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "type": [
+              "array",
               "null"
             ]
           },

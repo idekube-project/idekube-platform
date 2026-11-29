@@ -244,6 +244,7 @@ type Workspace struct {
 	BandwidthMbps         int64          `json:"bandwidth_mbps"`
 	Accelerator           string         `json:"accelerator"`
 	Accelerators          []string       `json:"accelerators"`
+	SSHKeys               []string       `json:"ssh_keys"`
 	Worker                WorkerRef      `json:"worker"`
 	Extensions            map[string]any `json:"extensions"`
 }
@@ -267,6 +268,7 @@ type WorkspaceCreate struct {
 	AutoUpgrade   *bool          `json:"auto_upgrade,omitempty"`
 	TeamID        *uuid.UUID     `json:"team_id,omitempty"`
 	WorkerID      *uuid.UUID     `json:"worker_id,omitempty"`
+	SSHKeys       []string       `json:"ssh_keys,omitempty"`
 	Extensions    map[string]any `json:"extensions,omitempty"`
 }
 
@@ -283,6 +285,7 @@ type WorkspaceUpdate struct {
 	IdleTimeoutS  *int64     `json:"idle_timeout_s,omitempty"`
 	BandwidthMbps *int64     `json:"bandwidth_mbps,omitempty"`
 	AutoUpgrade   *bool      `json:"auto_upgrade,omitempty"`
+	SSHKeys       *[]string  `json:"ssh_keys,omitempty"`
 }
 
 // WorkspaceToken grants short-lived access to a workspace's gateway and sidecar.

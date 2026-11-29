@@ -171,9 +171,9 @@ func AuthorizedKeys(ctx context.Context, tx db.DBTX, userID uuid.UUID) (string, 
 	return file.String(), err
 }
 
-// parseKey accepts one authorized_keys line without options, of a key type
-// and size that is still considered safe.
-func parseKey(line string) (key, fingerprint, comment string, err error) {
+// ParseSSHKey validates and canonicalizes a single OpenSSH authorized_keys line
+// without options or trailing data, enforcing modern key types and RSA >= 2048 bits.
+func ParseSSHKey(line string) (key, fingerprint, comment string, err error) {
 	parsed, comment, options, rest, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(line)))
 	if err != nil || len(options) > 0 || len(bytes.TrimSpace(rest)) > 0 {
 		return "", "", "", apierr.Invalid("not a single OpenSSH public key without options")
@@ -371,7 +371,7 @@ func (u *Users) accountRoutes(a *api.API) {
 			if err := u.Confirmed(ctx, r.Actor); err != nil {
 				return nil, err
 			}
-			key, fingerprint, comment, err := parseKey(in.Body.PublicKey)
+			key, fingerprint, comment, err := ParseSSHKey(in.Body.PublicKey)
 			if err != nil {
 				return nil, err
 			}

@@ -1270,6 +1270,7 @@ export default {
         external_url: 'External URL',
         cdn_url: 'CDN origin URL',
         announcement: 'Announcement',
+        cors_allowed_origins: 'Allowed CORS origins',
       },
       logging: {
         level: 'Log level',
@@ -1332,6 +1333,7 @@ export default {
       access: {
         session_ttl_s: 'Workspace session lifetime',
         activity_bytes: 'Traffic that counts as use',
+        cookie_same_site: 'Workspace cookie SameSite',
       },
       mcp: {
         enabled: 'Enable /v1/mcp endpoint',
@@ -1462,6 +1464,8 @@ export default {
         cdn_url:
           'Optional http:// or https:// origin URL for public static assets such as branding images and user avatars (e.g. https://cdn.example.com). Empty serves from the platform origin.',
         announcement: 'Shown on the sign-in page and above every page.',
+        cors_allowed_origins:
+          'Optional exact http:// or https:// origins allowed to call /v1/* from a browser with Bearer tokens (no wildcards, paths, queries, or fragments). Empty disables API CORS.',
       },
       logging: {
         slow_request_ms: '0 logs none as slow.',
@@ -1500,6 +1504,8 @@ export default {
       access: {
         session_ttl_s: 'How long an opened workspace stays open before asking to sign in again.',
         activity_bytes: 'Within half a minute; a tab nobody looks at stays below it.',
+        cookie_same_site:
+          'Lax protects against cross-site embedding. Choose None (emits SameSite=None; Secure; Partitioned on HTTPS) only when workspaces are embedded in cross-origin iframes.',
       },
       teams: {
         personal_quota: 'For a personal team without a quota of its own.',
@@ -1610,6 +1616,12 @@ export default {
             failures: 'After failed attempts',
             always: 'Always',
           },
+        },
+      },
+      access: {
+        cookie_same_site: {
+          lax: 'Lax (default)',
+          none: 'None (cross-origin iframes, HTTPS + Partitioned)',
         },
       },
       billing: {

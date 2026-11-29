@@ -5795,6 +5795,8 @@ export interface components {
              * @description Size of /dev/shm; unset takes the template's, within the memory limit.
              */
             shm_mb?: number | null;
+            /** @description OpenSSH public keys authorized for SSH access to this workspace in addition to the creator's account keys. */
+            ssh_keys?: string[];
             /** @description Start it right away; the default. */
             start?: boolean | null;
             /** Format: int64 */
@@ -5951,6 +5953,8 @@ export interface components {
             shm_mb: number;
             /** @description Whether it runs a sidecar other than its worker gives workspaces now; a restart takes that one. */
             sidecar_outdated: boolean;
+            /** @description Workspace-level OpenSSH public keys. */
+            ssh_keys: string[];
             /** Format: date-time */
             started_at: string | null;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
@@ -6001,6 +6005,8 @@ export interface components {
             name?: string | null;
             /** Format: int64 */
             shm_mb?: number | null;
+            /** @description Replaces workspace-level OpenSSH public keys; live-pushed to running sidecars without restarting the pod. */
+            ssh_keys?: string[] | null;
             template_id?: string | null;
         };
         WorkspaceUsageOut: {

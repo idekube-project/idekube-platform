@@ -55,12 +55,13 @@ const (
 )
 
 type Settings struct {
-	SessionTTLS   int   `json:"session_ttl_s" unit:"seconds" minimum:"60" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
-	ActivityBytes int64 `json:"activity_bytes" unit:"bytes" advanced:"true" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
+	SessionTTLS    int    `json:"session_ttl_s" unit:"seconds" minimum:"60" doc:"How long an opened workspace stays open before it asks to sign in again, in seconds."`
+	ActivityBytes  int64  `json:"activity_bytes" unit:"bytes" advanced:"true" minimum:"0" doc:"Bytes a workspace must exchange through its gateway within half a minute to count as in use. Keep-alives of a browser tab nobody looks at stay below it."`
+	CookieSameSite string `json:"cookie_same_site" enum:"lax,none" advanced:"true" doc:"SameSite attribute of the idekube_ws cookie. Default 'lax' protects against cross-site embedding; set 'none' (emits SameSite=None; Secure; Partitioned on HTTPS) when workspaces are embedded in cross-origin iframes."`
 }
 
 var Section = settings.New("access", "Workspace access", func() Settings {
-	return Settings{SessionTTLS: 12 * 3600, ActivityBytes: 8192}
+	return Settings{SessionTTLS: 12 * 3600, ActivityBytes: 8192, CookieSameSite: "lax"}
 })
 
 // Audience is what a workspace's tickets, session cookies and tokens are
@@ -525,7 +526,8 @@ func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bo
 // session is the cookie a ticket is traded for, preserving the ticket's
 // credentials_version, sign-in session, and impersonator binding.
 func (a *Access) session(ws workspace.Workspace, account uuid.UUID, meta accessMeta) *http.Cookie {
-	ttl := time.Duration(Section.Of(a.d.Settings).SessionTTLS) * time.Second
+	cfg := Section.Of(a.d.Settings)
+	ttl := time.Duration(cfg.SessionTTLS) * time.Second
 	if meta.impersonator != nil {
 		ttl = max(time.Second, min(ttl, time.Until(time.Unix(meta.impersonator.Until, 0))))
 	}
@@ -543,14 +545,29 @@ func (a *Access) session(ws workspace.Workspace, account uuid.UUID, meta accessM
 	} else {
 		value = a.d.Signer.Encode(Audience(ws.Workspace.ID), account.String(), ttl)
 	}
+	sameSite := http.SameSiteLaxMode
+	secure := ws.Worker.Scheme == "https"
+	partitioned := false
+	if cfg.CookieSameSite == "none" {
+		if ws.Worker.Scheme == "https" {
+			sameSite = http.SameSiteNoneMode
+			secure = true
+			partitioned = true
+		} else if a.log != nil {
+			// Browsers reject SameSite=None without Secure on plain HTTP; fall back safely to Lax.
+			a.log.Warn("cookie_same_site=none ignored on non-HTTPS worker; falling back to Lax",
+				"worker", ws.Worker.Name)
+		}
+	}
 	return &http.Cookie{
-		Name:     worker.SessionCookie,
-		Value:    value,
-		MaxAge:   int(ttl.Seconds()),
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   ws.Worker.Scheme == "https",
+		Name:        worker.SessionCookie,
+		Value:       value,
+		MaxAge:      int(ttl.Seconds()),
+		Path:        "/",
+		HttpOnly:    true,
+		SameSite:    sameSite,
+		Secure:      secure,
+		Partitioned: partitioned,
 	}
 }
 

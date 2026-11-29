@@ -63,6 +63,7 @@ type WorkspaceOut struct {
 	Accelerator           string               `json:"accelerator" doc:"Class of the workspace's devices; empty when it has none."`
 	Accelerators          []string             `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
 	Devices               []AcceleratorRequest `json:"devices" doc:"Accelerator devices requested by class."`
+	SSHKeys               []string             `json:"ssh_keys" doc:"Workspace-level OpenSSH public keys."`
 	Worker                WorkerRef            `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
 	Extensions            Told                 `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
@@ -98,6 +99,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), BandwidthMbps: int64(w.BandwidthMbps), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
 		Devices:    DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU),
+		SSHKeys:    decodeSSHKeys(w.SshKeys),
 		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
 		Extensions: Told{},
 	}
@@ -148,6 +150,7 @@ type WorkspaceCreate struct {
 	TeamID      api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	// Volumes it mounts decide instead.
 	WorkerID   api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"The worker to run it on; unset places it where its volumes are, or anywhere."`
+	SSHKeys    []string                `json:"ssh_keys,omitempty" required:"false" maxItems:"50" doc:"OpenSSH public keys authorized for SSH access to this workspace in addition to the creator's account keys."`
 	Extensions Asked                   `json:"extensions,omitempty" required:"false" doc:"What to ask of plugins that are on, by their keys."`
 	// How many such workspaces a plugin creates to go at once, e.g. the
 	// nodes of a cluster: they are placed where all of them fit.
@@ -190,8 +193,9 @@ type WorkspaceUpdate struct {
 	ShmMB        *int64                `json:"shm_mb,omitempty" nullable:"true" minimum:"0" maximum:"16777216"`
 	IdleTimeoutS *int64                `json:"idle_timeout_s,omitempty" nullable:"true" minimum:"0" maximum:"2147483647"`
 	// A running workspace restarts to take it.
-	BandwidthMbps *int64 `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"In Mbit/s; a running workspace restarts to take it."`
-	AutoUpgrade   *bool  `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
+	BandwidthMbps *int64    `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"In Mbit/s; a running workspace restarts to take it."`
+	AutoUpgrade   *bool     `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
+	SSHKeys       *[]string `json:"ssh_keys,omitempty" nullable:"true" maxItems:"50" doc:"Replaces workspace-level OpenSSH public keys; live-pushed to running sidecars without restarting the pod."`
 }
 
 // fields lists what the update sets, for the audit record.
@@ -202,6 +206,7 @@ func (in WorkspaceUpdate) fields() []string {
 		"accelerator": in.Accelerator != nil, "devices": in.Devices != nil, "shm_mb": in.ShmMB != nil, "idle_timeout_s": in.IdleTimeoutS != nil,
 		"bandwidth_mbps": in.BandwidthMbps != nil,
 		"auto_upgrade":   in.AutoUpgrade != nil,
+		"ssh_keys":       in.SSHKeys != nil,
 	}
 	fields := []string{}
 	for name, ok := range set {

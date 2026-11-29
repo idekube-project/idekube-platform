@@ -23,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -254,6 +255,120 @@ func TestEveryResponseIsGuarded(t *testing.T) {
 	notFound := doReq(t, h, http.MethodGet, "/v1/nowhere", "")
 	if got := notFound.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("404 X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
+func TestHandlerCORSAllowedOrigins(t *testing.T) {
+	newCORSHandler := func(origins []string) http.Handler {
+		store := settings.NewStore(nil, "")
+		if err := store.Register(Logging); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Register(guard.Section); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Register(settings.New("platform", "Platform", func() platform.Settings {
+			return platform.Settings{SiteName: "IDEKube", CORSAllowedOrigins: origins}
+		})); err != nil {
+			t.Fatal(err)
+		}
+		protect, err := guard.New(nil, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := New(nil, store, apierr.NewErrors(), "test")
+		Register(a, Operation(http.MethodGet, "/v1/ping", "ping", "test"), Public,
+			func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+				return Reply(map[string]bool{"ok": true}), nil
+			})
+		a.Mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		return a.Handler(func(string, string, int, time.Duration) {}, protect)
+	}
+
+	doOriginReq := func(h http.Handler, method, path, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Default empty whitelist: CORS disabled, OPTIONS remains unmatched (405).
+	disabled := newCORSHandler([]string{})
+	rec := doOriginReq(disabled, http.MethodGet, "/v1/ping", "https://app.example.com")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disabled GET status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("disabled CORS emitted ACAO = %q", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q, want DENY", got)
+	}
+	preDisabled := doOriginReq(disabled, http.MethodOptions, "/v1/ping", "https://app.example.com")
+	if preDisabled.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("disabled OPTIONS status = %d, want 405", preDisabled.Code)
+	}
+
+	// Enabled whitelist: exact match allowed, no credentials header, X-Frame-Options preserved.
+	enabled := newCORSHandler([]string{"https://app.example.com"})
+	allowedGet := doOriginReq(enabled, http.MethodGet, "/v1/ping", "https://app.example.com")
+	if allowedGet.Code != http.StatusOK {
+		t.Fatalf("allowed GET status = %d, want 200", allowedGet.Code)
+	}
+	for hdr, want := range map[string]string{
+		"Access-Control-Allow-Origin":      "https://app.example.com",
+		"Vary":                             "Origin",
+		"Access-Control-Allow-Headers":     "Authorization, Content-Type",
+		"Access-Control-Allow-Methods":     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+		"Access-Control-Max-Age":           "600",
+		"Access-Control-Allow-Credentials": "",
+		"X-Frame-Options":                  "DENY",
+	} {
+		if got := allowedGet.Header().Get(hdr); got != want {
+			t.Errorf("allowed GET %s = %q, want %q", hdr, got, want)
+		}
+	}
+
+	// Preflight OPTIONS from allowed origin returns 204 No Content with CORS headers.
+	preflight := doOriginReq(enabled, http.MethodOptions, "/v1/workspaces/ws1", "https://app.example.com")
+	if preflight.Code != http.StatusNoContent {
+		t.Fatalf("allowed OPTIONS status = %d, want 204", preflight.Code)
+	}
+	if got := preflight.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
+		t.Fatalf("preflight ACAO = %q", got)
+	}
+	if got := preflight.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+		t.Fatalf("preflight must not emit Access-Control-Allow-Credentials, got %q", got)
+	}
+	if got := preflight.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("preflight X-Frame-Options = %q, want DENY", got)
+	}
+
+	// 404 responses on /v1/* still carry ACAO for allowed origins so browsers see the API error.
+	notFoundAllowed := doOriginReq(enabled, http.MethodGet, "/v1/nope", "https://app.example.com")
+	if notFoundAllowed.Code != http.StatusNotFound || notFoundAllowed.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" {
+		t.Fatalf("allowed 404 = (%d, ACAO=%q)", notFoundAllowed.Code, notFoundAllowed.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// Unlisted origin gets no CORS headers and OPTIONS stays 405.
+	evilGet := doOriginReq(enabled, http.MethodGet, "/v1/ping", "https://evil.example.com")
+	if evilGet.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unlisted origin got ACAO = %q", evilGet.Header().Get("Access-Control-Allow-Origin"))
+	}
+	evilOpt := doOriginReq(enabled, http.MethodOptions, "/v1/ping", "https://evil.example.com")
+	if evilOpt.Code != http.StatusMethodNotAllowed || evilOpt.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unlisted OPTIONS = (%d, ACAO=%q)", evilOpt.Code, evilOpt.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// Non-/v1/ endpoints (e.g. /metrics) do not emit API CORS headers.
+	metricsResp := doOriginReq(enabled, http.MethodGet, "/metrics", "https://app.example.com")
+	if metricsResp.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("/metrics unexpectedly emitted ACAO = %q", metricsResp.Header().Get("Access-Control-Allow-Origin"))
 	}
 }
 

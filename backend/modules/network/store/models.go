@@ -519,6 +519,7 @@ type Workspace struct {
 	BandwidthMbps      int32
 	Accelerators       json.RawMessage
 	DisconnectedAt     *time.Time
+	SshKeys            json.RawMessage
 }
 
 type WorkspaceIdleLimit struct {

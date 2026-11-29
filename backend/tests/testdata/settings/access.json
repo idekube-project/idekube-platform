@@ -10,6 +10,16 @@
         "x-advanced": true,
         "x-unit": "bytes"
       },
+      "cookie_same_site": {
+        "description": "SameSite attribute of the idekube_ws cookie. Default 'lax' protects against cross-site embedding; set 'none' (emits SameSite=None; Secure; Partitioned on HTTPS) when workspaces are embedded in cross-origin iframes.",
+        "enum": [
+          "lax",
+          "none"
+        ],
+        "title": "Cookie Same Site",
+        "type": "string",
+        "x-advanced": true
+      },
       "session_ttl_s": {
         "description": "How long an opened workspace stays open before it asks to sign in again, in seconds.",
         "minimum": 60,
@@ -22,12 +32,14 @@
     "type": "object",
     "x-order": [
       "session_ttl_s",
-      "activity_bytes"
+      "activity_bytes",
+      "cookie_same_site"
     ]
   },
   "title": "Workspace access",
   "value": {
     "activity_bytes": 8192,
+    "cookie_same_site": "lax",
     "session_ttl_s": 43200
   }
 }

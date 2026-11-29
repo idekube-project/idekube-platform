@@ -68,6 +68,7 @@ Unknown fields in the deployment file or in a patch are ignored.
 | `cdn_url` | `""` | Optional `http://` or `https://` CDN origin URL (without a trailing slash, e.g. `https://cdn.example.com`) used to prefix public static asset URLs such as branding images (`/v1/branding/images/*`) and user avatars (`/v1/users/*/avatar`). Empty serves them directly from the platform origin. |
 | `site_name` | `IDEKube` | Name shown by the UI. |
 | `announcement` | `""` | Text shown on the sign-in page. |
+| `cors_allowed_origins` | `[]` | Exact `http://` or `https://` origins allowed to call `/v1/*` from a browser with `Bearer` tokens (no wildcards, paths, queries, or fragments). Empty disables API CORS; `Access-Control-Allow-Credentials` is never sent. |
 
 When `cdn_url` is set, point your CDN distribution's origin at the IDEKube API server (forwarding `/v1/branding/images/*` and `/v1/users/*/avatar` with the `v` query parameter included in the cache key) and serve the CDN over `https://` so it satisfies the frontend's `Content-Security-Policy` (`img-src 'self' data: blob: https:`). Both public asset endpoints emit strong `ETag` / `304 Not Modified`, immutable `Cache-Control: public, max-age=31536000, immutable` on matching `?v=` requests (and `public, max-age=60, must-revalidate` for unversioned or stale requests), plus `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, `Vary: Origin` and `X-Content-Type-Options: nosniff`. Authenticated endpoints remain private and are never prefixed with `cdn_url`.
 
@@ -126,6 +127,7 @@ How people reach running workspaces. See [Workspace access](../architecture/work
 |---|---|---|
 | `session_ttl_s` | `43200` | Lifetime of the session cookie on a workspace host (12 hours). |
 | `activity_bytes` | `8192` | Bytes a workspace must exchange through its gateway within half a minute to count as in use. See [Activity](../architecture/workspace-access.md#activity). |
+| `cookie_same_site` | `lax` | `SameSite` attribute of the `idekube_ws` cookie (`lax` or `none`). Default `lax` blocks cross-site embedding; `none` emits `SameSite=None; Secure; Partitioned` on HTTPS workers for cross-origin iframe embedding (and falls back to `Lax` on plain HTTP). |
 
 ### `mcp`
 

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,19 +70,51 @@ func (s *Workspaces) blob(ctx context.Context, worker uuid.UUID, in *workerv1.Bl
 	return &workerv1.BlobURL{Url: url}, err
 }
 
-// authorizedKeys are the SSH keys of the workspace's creator, as long as the
-// template serves SSH, the creator's account is active and they may still
-// open the workspace.
+// authorizedKeys returns the authorized_keys file for a workspace's SSH server:
+// the creator's account keys (when active and still a team member) merged and
+// deduplicated with workspace-level ssh_keys. Only served when the template
+// declares an SSH endpoint; disabling the owner of a personal workspace revokes
+// all SSH access immediately.
 func (s *Workspaces) authorizedKeys(ctx context.Context, ws store.GetWorkspaceRow, spec template.Spec) (string, error) {
 	w := ws.Workspace
-	if w.CreatedBy == nil || !ws.CreatorActive || !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
+	if !slices.ContainsFunc(spec.Endpoints, func(e template.Endpoint) bool { return e.Protocol == "ssh" }) {
 		return "", nil
 	}
-	level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)
-	if err != nil || level < team.Member {
-		return "", err
+	if ws.Personal && !ws.CreatorActive {
+		return "", nil
 	}
-	return user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy)
+	var lines []string
+	seen := map[string]bool{}
+	appendLine := func(line string) {
+		line = strings.TrimSpace(line)
+		if line == "" || seen[line] {
+			return
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	if w.CreatedBy != nil && ws.CreatorActive {
+		level, err := team.LevelIn(ctx, s.d.Pool, w.TeamID, *w.CreatedBy)
+		if err != nil {
+			return "", err
+		}
+		if level >= team.Member {
+			accountKeys, err := user.AuthorizedKeys(ctx, s.d.Pool, *w.CreatedBy)
+			if err != nil {
+				return "", err
+			}
+			for line := range strings.SplitSeq(accountKeys, "\n") {
+				appendLine(line)
+			}
+		}
+	}
+	for _, key := range decodeSSHKeys(w.SshKeys) {
+		appendLine(key)
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return strings.Join(lines, "\n") + "\n", nil
 }
 
 // revisions are those of what the sidecars of a worker's running workspaces

@@ -17,6 +17,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/metrics"
+	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 )
@@ -113,6 +114,16 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 		r = r.WithContext(logging.WithRequest(ctx, id))
 		secure(w.Header())
 		w.Header().Set("X-Request-ID", id)
+		origin := r.Header.Get("Origin")
+		corsAllowed := strings.HasPrefix(r.URL.Path, "/v1/") && platform.AllowsCORSOrigin(a.settings, origin)
+		if corsAllowed {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Vary", "Origin")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			h.Set("Access-Control-Max-Age", "600")
+		}
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 		// Known before the request is refused or served, for its log and metrics.
 		handler, pattern := a.Mux.Handler(r)
@@ -142,6 +153,10 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 		}()
 		if refused := protect.Limit(r, client); refused != nil {
 			writeError(rec, refused)
+			return
+		}
+		if corsAllowed && r.Method == http.MethodOptions {
+			rec.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if pattern == "" {

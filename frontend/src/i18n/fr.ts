@@ -1294,6 +1294,7 @@ export default {
         external_url: 'URL publique',
         cdn_url: 'URL d’origine CDN',
         announcement: 'Annonce',
+        cors_allowed_origins: 'Origines CORS autorisées',
       },
       logging: {
         level: 'Niveau de journal',
@@ -1356,6 +1357,7 @@ export default {
       access: {
         session_ttl_s: 'Durée d’une session',
         activity_bytes: 'Trafic qui compte comme utilisation',
+        cookie_same_site: 'SameSite du cookie d’espace',
       },
       mcp: {
         enabled: 'Activer le point d’accès /v1/mcp',
@@ -1486,6 +1488,8 @@ export default {
         cdn_url:
           'URL de base http:// ou https:// facultative pour les ressources statiques publiques telles que les images de marque et les avatars (ex. https://cdn.example.com) ; vide sert depuis la plateforme.',
         announcement: 'Affichée sur la page de connexion et en haut de chaque page.',
+        cors_allowed_origins:
+          'Origines http:// ou https:// exactes autorisées à appeler /v1/* depuis un navigateur avec des jetons Bearer (sans joker, chemin, requête ni fragment). Vide désactive le CORS de l’API.',
       },
       logging: {
         slow_request_ms: '0 n’en signale aucune.',
@@ -1526,6 +1530,8 @@ export default {
         session_ttl_s:
           'Durée pendant laquelle un espace ouvert le reste avant de redemander la connexion.',
         activity_bytes: 'Par demi-minute ; un onglet que personne ne regarde reste en dessous.',
+        cookie_same_site:
+          'Lax protège contre l’intégration inter-sites. Choisissez None (émet SameSite=None; Secure; Partitioned en HTTPS) uniquement lorsque les espaces sont intégrés dans des iframes inter-origines.',
       },
       teams: {
         personal_quota: 'Pour une équipe personnelle sans quota propre.',
@@ -1638,6 +1644,12 @@ export default {
             failures: 'Après des échecs',
             always: 'Toujours',
           },
+        },
+      },
+      access: {
+        cookie_same_site: {
+          lax: 'Lax (par défaut)',
+          none: 'None (iframes inter-origines, HTTPS + Partitioned)',
         },
       },
       billing: {

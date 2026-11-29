@@ -38,7 +38,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,
 		Phase: w.Phase, StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
-		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt,
+		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys,
 	})
 }
 
@@ -170,6 +170,7 @@ func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Pri
 	in.TemplateID, in.CPUm, in.MemoryMB, in.GPU, in.ShmMB, in.IdleTimeoutS = published.Template, &cpu, &memory, &gpu, &shm, &idle
 	in.Accelerator, in.Devices, in.Volumes, in.Start, in.AutoUpgrade = o.Accelerator, &devices, mounts, &stopped, &o.AutoUpgrade
 	in.WorkerID = api.Nullable[uuid.UUID]{Value: o.WorkerID, Valid: true}
+	in.SSHKeys = decodeSSHKeys(o.SshKeys)
 	creator := o.CreatedBy
 	if creator == nil {
 		// Its maker's account is gone: the workspace is the actor's.
@@ -185,6 +186,10 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 ) (Workspace, error) {
 	creatorsOwn := personal != nil && *personal == *creator
 	start := in.Start == nil || *in.Start
+	_, sshKeys, err := normalizeSSHKeys(in.SSHKeys)
+	if err != nil {
+		return Workspace{}, err
+	}
 	spec := published.Spec
 	defaults := spec.Resources
 	w := store.Workspace{
@@ -192,6 +197,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		TemplateID: templateOf(published), TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
 		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped", Phase: "pending",
+		SshKeys: sshKeys,
 	}
 	idle, err := s.idle(ctx, tx, teamID)
 	if err != nil {
@@ -298,6 +304,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
 		StartedAt: w.StartedAt, WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade, BandwidthMbps: w.BandwidthMbps,
+		SshKeys: w.SshKeys,
 	}); err != nil {
 		return Workspace{}, err
 	}
@@ -353,6 +360,18 @@ func cmpOr(value *int64, fallback int64) int64 {
 func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
 	w := &ws.Workspace
 	before, shm, held := holdings(*w), w.ShmMB, load(*w)
+	beforeSSHKeys := decodeSSHKeys(w.SshKeys)
+	afterSSHKeys := beforeSSHKeys
+	if in.SSHKeys != nil {
+		normalized, encoded, err := normalizeSSHKeys(*in.SSHKeys)
+		if err != nil {
+			return ws, err
+		}
+		afterSSHKeys, w.SshKeys = normalized, encoded
+	}
+	// Compare decoded slices rather than raw JSON bytes: PostgreSQL jsonb adds
+	// spaces after commas whereas Go json.Marshal omits them.
+	sshKeysChanged := !slices.Equal(beforeSSHKeys, afterSSHKeys)
 	// Before the revision it takes is looked at, which it decides.
 	if in.AutoUpgrade != nil {
 		w.AutoUpgrade = *in.AutoUpgrade
@@ -441,6 +460,9 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		err = s.converge(ctx, tx, w)
 	} else {
 		err = save(ctx, tx, *w)
+	}
+	if err == nil && sshKeysChanged {
+		err = s.Reconfigure(ctx, tx, []string{w.ID})
 	}
 	if err != nil {
 		return ws, err

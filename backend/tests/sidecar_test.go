@@ -2,6 +2,9 @@ package tests
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -223,4 +227,143 @@ func TestWorkspaces_OwnersVariablesBoundedInAll(t *testing.T) {
 	expect(t, refused.get("code").(string), "variables_too_large")
 	expect(t, e.PUT("/v1/users/me/variables/LARGE_0", alice, map[string]any{"value": "short"}).status, http.StatusOK)
 	expect(t, e.PUT("/v1/users/me/variables/ONE_MORE", alice, map[string]any{"value": "small"}).status, http.StatusOK)
+}
+
+func genTestSSHKey(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
+func TestWorkspaces_SSHKeysLivePushAndRevocation(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	sshTmpl := e.template()
+
+	k1, k2, k3 := genTestSSHKey(t), genTestSSHKey(t), genTestSSHKey(t)
+	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshRSA1024, err := ssh.NewPublicKey(&rsa1024.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakRSA := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshRSA1024)))
+
+	// Adversarial SSH key inputs are rejected with 422 invalid.
+	tooMany := make([]string, 51)
+	for i := range tooMany {
+		tooMany[i] = k1
+	}
+	for name, bad := range map[string][]string{
+		"options":    {`command="/bin/sh" ` + k1},
+		"multi-line": {k1 + "\n" + k2},
+		"rsa-1024":   {weakRSA},
+		"too-many":   tooMany,
+		"oversized":  {k1 + " " + strings.Repeat("x", 16385)},
+	} {
+		r := e.POST("/v1/workspaces", alice, map[string]any{
+			"name": "bad-" + name, "template_id": sshTmpl, "ssh_keys": bad,
+		})
+		expect(t, r.status, http.StatusUnprocessableEntity, name)
+		expect(t, r.get("code").(string), "invalid", name)
+	}
+
+	// Create workspace with workspace-level ssh_keys (comments stripped, deduplicated).
+	created := e.workspace(alice, sshTmpl, map[string]any{
+		"ssh_keys": []string{k1 + " alice@laptop", k1 + " duplicate"},
+	})
+	id := created["id"].(string)
+	expect(t, len(created["ssh_keys"].([]any)), 1)
+	expect(t, created["ssh_keys"].([]any)[0].(string), k1)
+	e.reconcile()
+
+	// Add creator's personal SSH keys (including duplicate k1 and distinct k2): merged & deduplicated.
+	e.confirm(alice, "alice-password")
+	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": k1}).status, http.StatusCreated)
+	expect(t, e.POST("/v1/users/me/ssh-keys", alice, map[string]any{"public_key": k2}).status, http.StatusCreated)
+	cfg := e.sidecar(e.local, id)
+	expect(t, strings.Count(cfg.AuthorizedKeys, k1), 1)
+	expect(t, strings.Count(cfg.AuthorizedKeys, k2), 1)
+
+	// Live-push PATCH ssh_keys bumps config_revision WITHOUT bumping generation or restarting pod.
+	var genBefore int32
+	var revBefore int64
+	e.scan(&genBefore, "SELECT generation FROM workspaces WHERE id = $1", id)
+	e.scan(&revBefore, "SELECT config_revision FROM workspaces WHERE id = $1", id)
+	commandsBefore := e.driver.commands
+
+	patched := e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"ssh_keys": []string{k3 + " deploy"}})
+	expect(t, patched.status, http.StatusOK, patched.body)
+	expect(t, len(patched.get("ssh_keys").([]any)), 1)
+	expect(t, patched.get("ssh_keys", 0).(string), k3)
+
+	var genAfter int32
+	var revAfter int64
+	e.scan(&genAfter, "SELECT generation FROM workspaces WHERE id = $1", id)
+	e.scan(&revAfter, "SELECT config_revision FROM workspaces WHERE id = $1", id)
+	expect(t, genAfter, genBefore)
+	if revAfter <= revBefore {
+		t.Fatalf("config_revision %d did not advance past %d", revAfter, revBefore)
+	}
+	e.reconcile()
+	expect(t, e.driver.commands, commandsBefore)
+	afterCfg := e.sidecar(e.local, id)
+	expect(t, strings.Contains(afterCfg.AuthorizedKeys, k3), true)
+	expect(t, strings.Contains(afterCfg.AuthorizedKeys, k1), true)
+	expect(t, strings.Contains(afterCfg.AuthorizedKeys, k2), true)
+
+	// Repeating the same ssh_keys or omitting ssh_keys does not bump config_revision.
+	expect(t, e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"ssh_keys": []string{k3}}).status, http.StatusOK)
+	var revSame int64
+	e.scan(&revSame, "SELECT config_revision FROM workspaces WHERE id = $1", id)
+	expect(t, revSame, revAfter)
+
+	expect(t, e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"name": "renamed"}).status, http.StatusOK)
+	e.scan(&revSame, "SELECT config_revision FROM workspaces WHERE id = $1", id)
+	expect(t, revSame, revAfter)
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("ssh_keys", 0).(string), k3)
+
+	// Disabling personal workspace owner revokes ALL SSH keys (account + workspace).
+	aliceID := e.GET("/v1/users/me", alice).get("id").(string)
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"status": "disabled"}).status, http.StatusOK)
+	expect(t, e.sidecar(e.local, id).AuthorizedKeys, "")
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"status": "active"}).status, http.StatusOK)
+	alice = e.login("alice", "alice-password")
+	expect(t, strings.Contains(e.sidecar(e.local, id).AuthorizedKeys, k3), true)
+
+	// Clearing ssh_keys with [] removes workspace key immediately without restart.
+	cleared := e.PATCH("/v1/workspaces/"+id, alice, map[string]any{"ssh_keys": []string{}})
+	expect(t, cleared.status, http.StatusOK, cleared.body)
+	expect(t, len(cleared.get("ssh_keys").([]any)), 0)
+	expect(t, strings.Contains(e.sidecar(e.local, id).AuthorizedKeys, k3), false)
+
+	// Shared team workspace keeps workspace ssh_keys even if creator is disabled, and admin can clear them.
+	course := e.POST("/v1/teams", alice, map[string]any{"name": "course"}).get("id").(string)
+	sharedID := e.workspace(alice, sshTmpl, map[string]any{
+		"name": "shared", "team_id": course, "ssh_keys": []string{k3},
+	})["id"].(string)
+	e.reconcile()
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"status": "disabled"}).status, http.StatusOK)
+	expect(t, e.sidecar(e.local, sharedID).AuthorizedKeys, k3+"\n")
+	expect(t, e.PATCH("/v1/workspaces/"+sharedID, root, map[string]any{"ssh_keys": []string{}}).status, http.StatusOK)
+	expect(t, e.sidecar(e.local, sharedID).AuthorizedKeys, "")
+	expect(t, e.PATCH("/v1/users/"+aliceID, root, map[string]any{"status": "active"}).status, http.StatusOK)
+	alice = e.login("alice", "alice-password")
+
+	// Non-SSH template never serves SSH keys even when workspace ssh_keys are set.
+	noSSHTmpl := e.publish(root, "name: web\nimage: nginx\nendpoints:\n  - {name: Web, path: /}\n", "public")
+	noSSHID := e.workspace(alice, noSSHTmpl, map[string]any{
+		"name": "web", "ssh_keys": []string{k1},
+	})["id"].(string)
+	e.reconcile()
+	expect(t, e.sidecar(e.local, noSSHID).AuthorizedKeys, "")
 }

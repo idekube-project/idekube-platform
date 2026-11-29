@@ -69,7 +69,7 @@ The workspace page lists the template's **endpoints**, such as VS Code at `/code
 
 ## Connect over SSH
 
-When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md); one you add or remove counts within seconds, without a restart. The platform's sign-in does not apply here: your key is what lets you in.
+When the template has an SSH endpoint, the workspace runs an SSH server reached through a WebSocket at `<id>.<workspace domain>/ssh`. It accepts the [SSH keys on your profile](account.md) merged with any workspace-level `ssh_keys` set through `POST /v1/workspaces` or `PATCH /v1/workspaces/{id}` (up to 50 standard OpenSSH keys without options); adding, replacing or clearing keys counts within seconds, without a restart. Disabling the owner of a personal workspace immediately revokes all SSH keys for that workspace. The platform's sign-in does not apply here: your key is what lets you in.
 
 Install the [`idkctl` command line](cli.md#install) and add to `~/.ssh/config` (the workspace page shows this block with your workspace's address):
 

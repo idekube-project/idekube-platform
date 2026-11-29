@@ -1207,6 +1207,7 @@ export default {
         external_url: '外部访问地址',
         cdn_url: 'CDN 加速域名',
         announcement: '公告',
+        cors_allowed_origins: '允许的 CORS 来源',
       },
       logging: {
         level: '日志级别',
@@ -1269,6 +1270,7 @@ export default {
       access: {
         session_ttl_s: '工作空间会话有效期',
         activity_bytes: '视为使用中的流量',
+        cookie_same_site: '工作空间 Cookie SameSite 策略',
       },
       mcp: {
         enabled: '启用 /v1/mcp 端点',
@@ -1397,6 +1399,8 @@ export default {
         cdn_url:
           '可选的 http:// 或 https:// 基础地址，用于分发品牌图片、用户头像等公开静态资源（如 https://cdn.example.com）；留空则由平台源站直接提供。',
         announcement: '显示在登录页和每个页面顶部。',
+        cors_allowed_origins:
+          '可选的精确 http:// 或 https:// 来源列表，允许浏览器携带 Bearer 令牌跨域调用 /v1/*（不允许通配符、路径、查询参数或片段）；留空则关闭 API CORS。',
       },
       logging: {
         slow_request_ms: '0 表示不记录慢请求。',
@@ -1434,6 +1438,8 @@ export default {
       access: {
         session_ttl_s: '打开的工作空间在要求重新登录前保持可用的时长。',
         activity_bytes: '每半分钟的流量；无人查看的标签页低于此值。',
+        cookie_same_site:
+          '默认为 Lax 以防止跨站嵌入；仅当需要将工作空间嵌入跨源 iframe 时选择 None（在 HTTPS 下发送 SameSite=None; Secure; Partitioned）。',
       },
       teams: {
         personal_quota: '用于没有单独配额的个人团队。',
@@ -1541,6 +1547,12 @@ export default {
             failures: '失败之后',
             always: '始终',
           },
+        },
+      },
+      access: {
+        cookie_same_site: {
+          lax: 'Lax（默认）',
+          none: 'None（跨源 iframe，HTTPS + Partitioned）',
         },
       },
       billing: {

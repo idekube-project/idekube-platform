@@ -337,6 +337,15 @@ func (s *Store) Register(section Entry) error {
 	return nil
 }
 
+// Has reports whether a section with the given name is registered.
+func (s *Store) Has(name string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.byName[name]
+	return ok
+}
+
 func (s *Store) current(name string) any {
 	value, ok := s.values[name]
 	if !ok {
