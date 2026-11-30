@@ -147,6 +147,8 @@ tasks:
 
 Non-root task output is kept in `/run/idekube-tasks/<name>.log` (and `<name>.exit`), while root task output is isolated in `/run/idekube-tasks/root/<name>.log` (and `<name>.exit`); the workspace's **Tasks** panel shows both. The template editor also provides a structured **Tasks** section synced bidirectionally with the YAML document. Tasks need an image of the `idekube-container` family, whose startup runs the platform's hook.
 
+The task controls read YAML aliases and merged defaults. Changing an inherited script or turning off **Run as root** writes an explicit override for that task; other tasks keep their values. You can also add tasks to an empty document, then fill in the required template fields in YAML.
+
 ### Fields of plugins
 
 Plugins that are on may add top-level fields, checked like the others while the plugin is on and kept but ignored while it is off; the editor lists them. For example, the [Git](../plugins/git.md) plugin reads `git:`, the repositories every workspace clones. A field whose name starts with `x-` is left alone by the platform and its plugins alike.

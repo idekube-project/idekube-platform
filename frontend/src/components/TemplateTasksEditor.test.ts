@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { parse } from 'yaml'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Schemas } from '@/api/client'
 import en from '@/i18n/en'
@@ -42,6 +43,43 @@ function mountEditor(initialSource: string, problems: Schemas['Problem'][] = [])
 }
 
 describe('TemplateTasksEditor', () => {
+  test('shows inherited root identity and writes a false override when switched off', async () => {
+    const { host, source, cleanup } = mountEditor(`name: Lab
+image: nginx
+x-defaults: &defaults
+  root: true
+tasks:
+  - <<: *defaults
+    name: setup
+    command: echo hello
+`)
+    try {
+      const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      toggle.click()
+      await nextTick()
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      expect(parse(source.value, { merge: true }).tasks[0].root).toBe(false)
+    } finally {
+      cleanup()
+    }
+  })
+
+  test('inserts a snippet into an empty document without a phantom task card', async () => {
+    const { host, source, cleanup } = mountEditor('')
+    try {
+      const button = [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes(en.template.tasks.snippets.devServer),
+      )!
+      button.click()
+      await nextTick()
+      expect(parse(source.value).tasks[0].command).toBe('python3 -m http.server 8000')
+      expect(host.querySelectorAll('[data-task-index]')).toHaveLength(1)
+    } finally {
+      cleanup()
+    }
+  })
+
   test('inserts snippets, toggles root warning, and syncs cleanly to YAML', async () => {
     const base = '# keep\nname: Lab\nimage: nginx\nx-extra: 1\n'
     const { host, source, cleanup } = mountEditor(base)
