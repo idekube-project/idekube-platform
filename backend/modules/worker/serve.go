@@ -10,9 +10,15 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 type handler func(ctx context.Context, worker uuid.UUID, body proto.Message) (proto.Message, error)
+
+type teller struct {
+	feature *worker.Feature
+	fn      func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)
+}
 
 // Serve has the requests and notices of agents whose body is a B served by
 // f, for the module that answers them, e.g. whether a request to a
@@ -29,7 +35,12 @@ func Serve[B, R proto.Message](w *Workers, f func(ctx context.Context, worker uu
 // revisions of what sidecars serve; called at assembly only. A session asks
 // every few seconds and sends what changed since it last did.
 func (w *Workers) Tell(f func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)) {
-	w.tellers = append(w.tellers, f)
+	w.tellers = append(w.tellers, teller{fn: f})
+}
+
+// TellFor is like Tell, but delivers only to agents advertising feature.
+func (w *Workers) TellFor(feature worker.Feature, f func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)) {
+	w.tellers = append(w.tellers, teller{feature: &feature, fn: f})
 }
 
 // body is what a frame holds.

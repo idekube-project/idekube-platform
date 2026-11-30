@@ -102,6 +102,9 @@ var (
 	TaskRoot = Feature{"task.root", 1}
 	// ExternalVolumes adopts pre-existing cluster PVCs without mutating or deleting them.
 	ExternalVolumes = Feature{"volume.external", 1}
+	// ExternalVolumeWatch observes registered external PVCs read-only via watch
+	// events and snapshots without mutating, labeling, or deleting them.
+	ExternalVolumeWatch = Feature{"volume.external_watch", 1}
 	// AcceleratorSlices supports AcceleratorClass extra_resources, scheduler_name,
 	// pod annotations, and shared physical extended-resource inventory accounting.
 	AcceleratorSlices = Feature{"accelerator.slices", 1}

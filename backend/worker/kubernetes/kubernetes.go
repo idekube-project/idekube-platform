@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -81,6 +82,10 @@ type Driver struct {
 	// Whether it reads what workspaces use, which its chart may not let it.
 	usage  bool
 	sample sampler
+	// Registered adopted external PVCs (claim name -> volume metadata) observed
+	// strictly read-only by Watch and Statuses.
+	extMu      sync.RWMutex
+	extByClaim map[string]worker.ExternalVolume
 }
 
 // SampleUsage has the driver tell what workspaces use: feature usage.
@@ -210,7 +215,7 @@ func (d *Driver) Features() []worker.Feature {
 	features := []worker.Feature{
 		worker.Gang, worker.ReadOnlyMounts, worker.SharedVolumes, worker.ExistingVolumes, worker.VolumeClones,
 		worker.VolumeTransfers, worker.Bandwidth, worker.StrictIdle, worker.MultiAccelerator, worker.SidecarMTLS,
-		worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices, worker.MountSubPath,
+		worker.TaskRoot, worker.ExternalVolumes, worker.ExternalVolumeWatch, worker.AcceleratorSlices, worker.MountSubPath,
 	}
 	if d.usage {
 		features = append(features, worker.Usage)
@@ -830,20 +835,26 @@ func (d *Driver) verifyExternalVolume(ctx context.Context, spec *workerv1.Volume
 	if err != nil {
 		return nil, err
 	}
+	return observeExternalClaim(claim, spec.ExternalClaim, spec.Shared), nil
+}
+
+// observeExternalClaim evaluates a pre-existing PVC strictly read-only, shared
+// between live ApplyVolume verification, watch filtering, and snapshot Statuses.
+func observeExternalClaim(claim *corev1.PersistentVolumeClaim, claimName string, shared bool) *workerv1.Observation {
 	if claim.Labels[VolumeLabel] != "" || claim.Labels["app.kubernetes.io/managed-by"] == "idekube" {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED,
-			fmt.Sprintf("PVC %q is already managed by IDEKube and cannot be adopted as external", spec.ExternalClaim)), nil
+			fmt.Sprintf("PVC %q is already managed by IDEKube and cannot be adopted as external", claimName))
 	}
-	if spec.Shared && !slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteMany) {
+	if shared && !slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteMany) {
 		return worker.Seen(workerv1.Phase_PHASE_FAILED,
-			fmt.Sprintf("external PVC %q does not have ReadWriteMany access mode", spec.ExternalClaim)), nil
+			fmt.Sprintf("external PVC %q does not have ReadWriteMany access mode", claimName))
 	}
 	// Pass size=0 so an adopted PVC is never marked "growing"; report actual capacity.
 	seen := claimState(claim, 0)
 	if seen.CapacityMb == 0 {
 		seen.CapacityMb = requestedOf(claim)
 	}
-	return seen, nil
+	return seen
 }
 
 // liveClaim returns a volume's claim from the synced informer cache when

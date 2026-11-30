@@ -253,6 +253,7 @@ type Frame struct {
 	//	*Frame_Usage
 	//	*Frame_TransferTarget
 	//	*Frame_Digest
+	//	*Frame_ListExternalVolumes
 	//	*Frame_Configure
 	//	*Frame_Command
 	//	*Frame_Observation
@@ -263,6 +264,8 @@ type Frame struct {
 	//	*Frame_Orphans
 	//	*Frame_Digested
 	//	*Frame_Resume
+	//	*Frame_ExternalVolumesPage
+	//	*Frame_ExternalVolumesNotice
 	Body          isFrame_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -473,6 +476,15 @@ func (x *Frame) GetDigest() *Digest {
 	return nil
 }
 
+func (x *Frame) GetListExternalVolumes() *ListExternalVolumes {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_ListExternalVolumes); ok {
+			return x.ListExternalVolumes
+		}
+	}
+	return nil
+}
+
 func (x *Frame) GetConfigure() *Configure {
 	if x != nil {
 		if x, ok := x.Body.(*Frame_Configure); ok {
@@ -563,6 +575,24 @@ func (x *Frame) GetResume() *Resume {
 	return nil
 }
 
+func (x *Frame) GetExternalVolumesPage() *ExternalVolumesPage {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_ExternalVolumesPage); ok {
+			return x.ExternalVolumesPage
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetExternalVolumesNotice() *ExternalVolumesNotice {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_ExternalVolumesNotice); ok {
+			return x.ExternalVolumesNotice
+		}
+	}
+	return nil
+}
+
 type isFrame_Body interface {
 	isFrame_Body()
 }
@@ -636,6 +666,12 @@ type Frame_Digest struct {
 	Digest *Digest `protobuf:"bytes,34,opt,name=digest,proto3,oneof"`
 }
 
+type Frame_ListExternalVolumes struct {
+	// A request for a page of the worker's registered external volumes,
+	// answered with ExternalVolumesPage (feature volume.external_watch.v1).
+	ListExternalVolumes *ListExternalVolumes `protobuf:"bytes,35,opt,name=list_external_volumes,json=listExternalVolumes,proto3,oneof"`
+}
+
 type Frame_Configure struct {
 	// From the control plane: the answer to Hello, then whenever it changes.
 	Configure *Configure `protobuf:"bytes,20,opt,name=configure,proto3,oneof"`
@@ -680,6 +716,16 @@ type Frame_Resume struct {
 	Resume *Resume `protobuf:"bytes,28,opt,name=resume,proto3,oneof"`
 }
 
+type Frame_ExternalVolumesPage struct {
+	ExternalVolumesPage *ExternalVolumesPage `protobuf:"bytes,36,opt,name=external_volumes_page,json=externalVolumesPage,proto3,oneof"`
+}
+
+type Frame_ExternalVolumesNotice struct {
+	// Notice that the worker's registered external-volume set changed,
+	// prompting the agent to fetch pages via ListExternalVolumes.
+	ExternalVolumesNotice *ExternalVolumesNotice `protobuf:"bytes,37,opt,name=external_volumes_notice,json=externalVolumesNotice,proto3,oneof"`
+}
+
 func (*Frame_Hello) isFrame_Body() {}
 
 func (*Frame_Inventory) isFrame_Body() {}
@@ -708,6 +754,8 @@ func (*Frame_TransferTarget) isFrame_Body() {}
 
 func (*Frame_Digest) isFrame_Body() {}
 
+func (*Frame_ListExternalVolumes) isFrame_Body() {}
+
 func (*Frame_Configure) isFrame_Body() {}
 
 func (*Frame_Command) isFrame_Body() {}
@@ -727,6 +775,10 @@ func (*Frame_Orphans) isFrame_Body() {}
 func (*Frame_Digested) isFrame_Body() {}
 
 func (*Frame_Resume) isFrame_Body() {}
+
+func (*Frame_ExternalVolumesPage) isFrame_Body() {}
+
+func (*Frame_ExternalVolumesNotice) isFrame_Body() {}
 
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1909,10 +1961,15 @@ func (x *Changed) GetObjects() []*Object {
 // What the cluster holds of a resource: the generation its objects were
 // applied from, 0 when unknown, and how they fare.
 type ObjectStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Object        *Object                `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
-	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
-	Phase         Phase                  `protobuf:"varint,3,opt,name=phase,proto3,enum=idekube.worker.v1.Phase" json:"phase,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Object     *Object                `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
+	Generation uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	Phase      Phase                  `protobuf:"varint,3,opt,name=phase,proto3,enum=idekube.worker.v1.Phase" json:"phase,omitempty"`
+	// Of a volume: what its claim holds now, in MiB; 0 when unknown.
+	CapacityMb uint64 `protobuf:"varint,4,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
+	// True for an adopted external PVC observed read-only: never compared by
+	// generation and never treated as an orphan.
+	External      bool `protobuf:"varint,5,opt,name=external,proto3" json:"external,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1966,6 +2023,20 @@ func (x *ObjectStatus) GetPhase() Phase {
 		return x.Phase
 	}
 	return Phase_PHASE_UNSPECIFIED
+}
+
+func (x *ObjectStatus) GetCapacityMb() uint64 {
+	if x != nil {
+		return x.CapacityMb
+	}
+	return 0
+}
+
+func (x *ObjectStatus) GetExternal() bool {
+	if x != nil {
+		return x.External
+	}
+	return false
 }
 
 // What the cluster holds, sent in pages on every link and every few minutes.
@@ -2402,6 +2473,220 @@ func (x *Activity) GetActiveConnections() map[string]uint32 {
 	return nil
 }
 
+// An adopted external PVC the agent observes read-only for its worker.
+type ExternalVolume struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Claim         string                 `protobuf:"bytes,2,opt,name=claim,proto3" json:"claim,omitempty"`
+	Shared        bool                   `protobuf:"varint,3,opt,name=shared,proto3" json:"shared,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalVolume) Reset() {
+	*x = ExternalVolume{}
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalVolume) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalVolume) ProtoMessage() {}
+
+func (x *ExternalVolume) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalVolume.ProtoReflect.Descriptor instead.
+func (*ExternalVolume) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *ExternalVolume) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ExternalVolume) GetClaim() string {
+	if x != nil {
+		return x.Claim
+	}
+	return ""
+}
+
+func (x *ExternalVolume) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+// A request for one page of the worker's registered external volumes, ordered
+// by id; pass the previous page's next_cursor (empty for the first page).
+type ListExternalVolumes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cursor        string                 `protobuf:"bytes,1,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListExternalVolumes) Reset() {
+	*x = ListExternalVolumes{}
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListExternalVolumes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListExternalVolumes) ProtoMessage() {}
+
+func (x *ListExternalVolumes) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListExternalVolumes.ProtoReflect.Descriptor instead.
+func (*ListExternalVolumes) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *ListExternalVolumes) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+type ExternalVolumesPage struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Volumes []*ExternalVolume      `protobuf:"bytes,1,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	// Empty on the last page.
+	NextCursor string `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	// Opaque digest of the worker's registered external-volume set.
+	Version       string `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalVolumesPage) Reset() {
+	*x = ExternalVolumesPage{}
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalVolumesPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalVolumesPage) ProtoMessage() {}
+
+func (x *ExternalVolumesPage) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalVolumesPage.ProtoReflect.Descriptor instead.
+func (*ExternalVolumesPage) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *ExternalVolumesPage) GetVolumes() []*ExternalVolume {
+	if x != nil {
+		return x.Volumes
+	}
+	return nil
+}
+
+func (x *ExternalVolumesPage) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
+func (x *ExternalVolumesPage) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+// Notice that the worker's registered external-volume set changed.
+type ExternalVolumesNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExternalVolumesNotice) Reset() {
+	*x = ExternalVolumesNotice{}
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExternalVolumesNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExternalVolumesNotice) ProtoMessage() {}
+
+func (x *ExternalVolumesNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_link_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExternalVolumesNotice.ProtoReflect.Descriptor instead.
+func (*ExternalVolumesNotice) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_link_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *ExternalVolumesNotice) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
 var File_idekube_worker_v1_link_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_link_proto_rawDesc = "" +
@@ -2411,7 +2696,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1f\n" +
 	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
-	"capacityMb\"\xd6\f\n" +
+	"capacityMb\"\xf6\x0e\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
@@ -2435,7 +2720,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x06health\x18\x1f \x01(\v2\x19.idekube.worker.v1.HealthH\x00R\x06health\x120\n" +
 	"\x05usage\x18  \x01(\v2\x18.idekube.worker.v1.UsageH\x00R\x05usage\x12L\n" +
 	"\x0ftransfer_target\x18! \x01(\v2!.idekube.worker.v1.TransferTargetH\x00R\x0etransferTarget\x123\n" +
-	"\x06digest\x18\" \x01(\v2\x19.idekube.worker.v1.DigestH\x00R\x06digest\x12<\n" +
+	"\x06digest\x18\" \x01(\v2\x19.idekube.worker.v1.DigestH\x00R\x06digest\x12\\\n" +
+	"\x15list_external_volumes\x18# \x01(\v2&.idekube.worker.v1.ListExternalVolumesH\x00R\x13listExternalVolumes\x12<\n" +
 	"\tconfigure\x18\x14 \x01(\v2\x1c.idekube.worker.v1.ConfigureH\x00R\tconfigure\x126\n" +
 	"\acommand\x18\x15 \x01(\v2\x1a.idekube.worker.v1.CommandH\x00R\acommand\x12B\n" +
 	"\vobservation\x18\x16 \x01(\v2\x1e.idekube.worker.v1.ObservationH\x00R\vobservation\x12?\n" +
@@ -2447,7 +2733,9 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bblob_url\x18\x1a \x01(\v2\x1a.idekube.worker.v1.BlobURLH\x00R\ablobUrl\x126\n" +
 	"\aorphans\x18\x1b \x01(\v2\x1a.idekube.worker.v1.OrphansH\x00R\aorphans\x129\n" +
 	"\bdigested\x18\x1d \x01(\v2\x1b.idekube.worker.v1.DigestedH\x00R\bdigested\x123\n" +
-	"\x06resume\x18\x1c \x01(\v2\x19.idekube.worker.v1.ResumeH\x00R\x06resumeB\x06\n" +
+	"\x06resume\x18\x1c \x01(\v2\x19.idekube.worker.v1.ResumeH\x00R\x06resume\x12\\\n" +
+	"\x15external_volumes_page\x18$ \x01(\v2&.idekube.worker.v1.ExternalVolumesPageH\x00R\x13externalVolumesPage\x12b\n" +
+	"\x17external_volumes_notice\x18% \x01(\v2(.idekube.worker.v1.ExternalVolumesNoticeH\x00R\x15externalVolumesNoticeB\x06\n" +
 	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xe5\x01\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
@@ -2549,13 +2837,16 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"checked_at\x18\x03 \x01(\x03R\tcheckedAt\"_\n" +
 	"\aChanged\x123\n" +
 	"\aobjects\x18\x03 \x03(\v2\x19.idekube.worker.v1.ObjectR\aobjectsJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\n" +
-	"workspacesR\avolumes\"\x91\x01\n" +
+	"workspacesR\avolumes\"\xce\x01\n" +
 	"\fObjectStatus\x121\n" +
 	"\x06object\x18\x01 \x01(\v2\x19.idekube.worker.v1.ObjectR\x06object\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12.\n" +
-	"\x05phase\x18\x03 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\"\xf5\x01\n" +
+	"\x05phase\x18\x03 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x1f\n" +
+	"\vcapacity_mb\x18\x04 \x01(\x04R\n" +
+	"capacityMb\x12\x1a\n" +
+	"\bexternal\x18\x05 \x01(\bR\bexternal\"\xf5\x01\n" +
 	"\bStatuses\x129\n" +
 	"\aobjects\x18\x01 \x03(\v2\x1f.idekube.worker.v1.ObjectStatusR\aobjects\x12\x12\n" +
 	"\x04page\x18\x02 \x01(\rR\x04page\x12\x12\n" +
@@ -2597,7 +2888,20 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\x1aD\n" +
 	"\x16ActiveConnectionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01*y\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"N\n" +
+	"\x0eExternalVolume\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05claim\x18\x02 \x01(\tR\x05claim\x12\x16\n" +
+	"\x06shared\x18\x03 \x01(\bR\x06shared\"-\n" +
+	"\x13ListExternalVolumes\x12\x16\n" +
+	"\x06cursor\x18\x01 \x01(\tR\x06cursor\"\x8d\x01\n" +
+	"\x13ExternalVolumesPage\x12;\n" +
+	"\avolumes\x18\x01 \x03(\v2!.idekube.worker.v1.ExternalVolumeR\avolumes\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"1\n" +
+	"\x15ExternalVolumesNotice\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\tR\aversion*y\n" +
 	"\x05Phase\x12\x15\n" +
 	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rPHASE_PENDING\x10\x01\x12\x0f\n" +
@@ -2627,51 +2931,55 @@ func file_idekube_worker_v1_link_proto_rawDescGZIP() []byte {
 }
 
 var file_idekube_worker_v1_link_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_idekube_worker_v1_link_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_idekube_worker_v1_link_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_idekube_worker_v1_link_proto_goTypes = []any{
-	(Phase)(0),                 // 0: idekube.worker.v1.Phase
-	(ErrorCode)(0),             // 1: idekube.worker.v1.ErrorCode
-	(*Observation)(nil),        // 2: idekube.worker.v1.Observation
-	(*Frame)(nil),              // 3: idekube.worker.v1.Frame
-	(*Hello)(nil),              // 4: idekube.worker.v1.Hello
-	(*Object)(nil),             // 5: idekube.worker.v1.Object
-	(*Apply)(nil),              // 6: idekube.worker.v1.Apply
-	(*Configure)(nil),          // 7: idekube.worker.v1.Configure
-	(*SidecarAgentTLS)(nil),    // 8: idekube.worker.v1.SidecarAgentTLS
-	(*Maintenance)(nil),        // 9: idekube.worker.v1.Maintenance
-	(*Logs)(nil),               // 10: idekube.worker.v1.Logs
-	(*LogLine)(nil),            // 11: idekube.worker.v1.LogLine
-	(*Health)(nil),             // 12: idekube.worker.v1.Health
-	(*Resume)(nil),             // 13: idekube.worker.v1.Resume
-	(*Command)(nil),            // 14: idekube.worker.v1.Command
-	(*Inventory)(nil),          // 15: idekube.worker.v1.Inventory
-	(*ResourcePool)(nil),       // 16: idekube.worker.v1.ResourcePool
-	(*NetworkPolicyCheck)(nil), // 17: idekube.worker.v1.NetworkPolicyCheck
-	(*Changed)(nil),            // 18: idekube.worker.v1.Changed
-	(*ObjectStatus)(nil),       // 19: idekube.worker.v1.ObjectStatus
-	(*Statuses)(nil),           // 20: idekube.worker.v1.Statuses
-	(*Digest)(nil),             // 21: idekube.worker.v1.Digest
-	(*Digested)(nil),           // 22: idekube.worker.v1.Digested
-	(*Orphans)(nil),            // 23: idekube.worker.v1.Orphans
-	(*Authorize)(nil),          // 24: idekube.worker.v1.Authorize
-	(*Authorized)(nil),         // 25: idekube.worker.v1.Authorized
-	(*Activity)(nil),           // 26: idekube.worker.v1.Activity
-	nil,                        // 27: idekube.worker.v1.Inventory.AcceleratorsEntry
-	nil,                        // 28: idekube.worker.v1.Inventory.ExtendedResourcesEntry
-	nil,                        // 29: idekube.worker.v1.ResourcePool.ResourcesEntry
-	nil,                        // 30: idekube.worker.v1.Statuses.StrangersEntry
-	nil,                        // 31: idekube.worker.v1.Activity.BytesEntry
-	nil,                        // 32: idekube.worker.v1.Activity.WsBytesEntry
-	nil,                        // 33: idekube.worker.v1.Activity.ActiveConnectionsEntry
-	(*Sidecar)(nil),            // 34: idekube.worker.v1.Sidecar
-	(*Blob)(nil),               // 35: idekube.worker.v1.Blob
-	(*Usage)(nil),              // 36: idekube.worker.v1.Usage
-	(*TransferTarget)(nil),     // 37: idekube.worker.v1.TransferTarget
-	(*SidecarConfig)(nil),      // 38: idekube.worker.v1.SidecarConfig
-	(*Revisions)(nil),          // 39: idekube.worker.v1.Revisions
-	(*BlobURL)(nil),            // 40: idekube.worker.v1.BlobURL
-	(*WorkspaceSpec)(nil),      // 41: idekube.worker.v1.WorkspaceSpec
-	(*VolumeSpec)(nil),         // 42: idekube.worker.v1.VolumeSpec
+	(Phase)(0),                    // 0: idekube.worker.v1.Phase
+	(ErrorCode)(0),                // 1: idekube.worker.v1.ErrorCode
+	(*Observation)(nil),           // 2: idekube.worker.v1.Observation
+	(*Frame)(nil),                 // 3: idekube.worker.v1.Frame
+	(*Hello)(nil),                 // 4: idekube.worker.v1.Hello
+	(*Object)(nil),                // 5: idekube.worker.v1.Object
+	(*Apply)(nil),                 // 6: idekube.worker.v1.Apply
+	(*Configure)(nil),             // 7: idekube.worker.v1.Configure
+	(*SidecarAgentTLS)(nil),       // 8: idekube.worker.v1.SidecarAgentTLS
+	(*Maintenance)(nil),           // 9: idekube.worker.v1.Maintenance
+	(*Logs)(nil),                  // 10: idekube.worker.v1.Logs
+	(*LogLine)(nil),               // 11: idekube.worker.v1.LogLine
+	(*Health)(nil),                // 12: idekube.worker.v1.Health
+	(*Resume)(nil),                // 13: idekube.worker.v1.Resume
+	(*Command)(nil),               // 14: idekube.worker.v1.Command
+	(*Inventory)(nil),             // 15: idekube.worker.v1.Inventory
+	(*ResourcePool)(nil),          // 16: idekube.worker.v1.ResourcePool
+	(*NetworkPolicyCheck)(nil),    // 17: idekube.worker.v1.NetworkPolicyCheck
+	(*Changed)(nil),               // 18: idekube.worker.v1.Changed
+	(*ObjectStatus)(nil),          // 19: idekube.worker.v1.ObjectStatus
+	(*Statuses)(nil),              // 20: idekube.worker.v1.Statuses
+	(*Digest)(nil),                // 21: idekube.worker.v1.Digest
+	(*Digested)(nil),              // 22: idekube.worker.v1.Digested
+	(*Orphans)(nil),               // 23: idekube.worker.v1.Orphans
+	(*Authorize)(nil),             // 24: idekube.worker.v1.Authorize
+	(*Authorized)(nil),            // 25: idekube.worker.v1.Authorized
+	(*Activity)(nil),              // 26: idekube.worker.v1.Activity
+	(*ExternalVolume)(nil),        // 27: idekube.worker.v1.ExternalVolume
+	(*ListExternalVolumes)(nil),   // 28: idekube.worker.v1.ListExternalVolumes
+	(*ExternalVolumesPage)(nil),   // 29: idekube.worker.v1.ExternalVolumesPage
+	(*ExternalVolumesNotice)(nil), // 30: idekube.worker.v1.ExternalVolumesNotice
+	nil,                           // 31: idekube.worker.v1.Inventory.AcceleratorsEntry
+	nil,                           // 32: idekube.worker.v1.Inventory.ExtendedResourcesEntry
+	nil,                           // 33: idekube.worker.v1.ResourcePool.ResourcesEntry
+	nil,                           // 34: idekube.worker.v1.Statuses.StrangersEntry
+	nil,                           // 35: idekube.worker.v1.Activity.BytesEntry
+	nil,                           // 36: idekube.worker.v1.Activity.WsBytesEntry
+	nil,                           // 37: idekube.worker.v1.Activity.ActiveConnectionsEntry
+	(*Sidecar)(nil),               // 38: idekube.worker.v1.Sidecar
+	(*Blob)(nil),                  // 39: idekube.worker.v1.Blob
+	(*Usage)(nil),                 // 40: idekube.worker.v1.Usage
+	(*TransferTarget)(nil),        // 41: idekube.worker.v1.TransferTarget
+	(*SidecarConfig)(nil),         // 42: idekube.worker.v1.SidecarConfig
+	(*Revisions)(nil),             // 43: idekube.worker.v1.Revisions
+	(*BlobURL)(nil),               // 44: idekube.worker.v1.BlobURL
+	(*WorkspaceSpec)(nil),         // 45: idekube.worker.v1.WorkspaceSpec
+	(*VolumeSpec)(nil),            // 46: idekube.worker.v1.VolumeSpec
 }
 var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	0,  // 0: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
@@ -2681,51 +2989,55 @@ var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	18, // 4: idekube.worker.v1.Frame.changed:type_name -> idekube.worker.v1.Changed
 	24, // 5: idekube.worker.v1.Frame.authorize:type_name -> idekube.worker.v1.Authorize
 	26, // 6: idekube.worker.v1.Frame.activity:type_name -> idekube.worker.v1.Activity
-	34, // 7: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
-	35, // 8: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
+	38, // 7: idekube.worker.v1.Frame.sidecar:type_name -> idekube.worker.v1.Sidecar
+	39, // 8: idekube.worker.v1.Frame.blob:type_name -> idekube.worker.v1.Blob
 	20, // 9: idekube.worker.v1.Frame.statuses:type_name -> idekube.worker.v1.Statuses
 	9,  // 10: idekube.worker.v1.Frame.maintenance:type_name -> idekube.worker.v1.Maintenance
 	10, // 11: idekube.worker.v1.Frame.logs:type_name -> idekube.worker.v1.Logs
 	12, // 12: idekube.worker.v1.Frame.health:type_name -> idekube.worker.v1.Health
-	36, // 13: idekube.worker.v1.Frame.usage:type_name -> idekube.worker.v1.Usage
-	37, // 14: idekube.worker.v1.Frame.transfer_target:type_name -> idekube.worker.v1.TransferTarget
+	40, // 13: idekube.worker.v1.Frame.usage:type_name -> idekube.worker.v1.Usage
+	41, // 14: idekube.worker.v1.Frame.transfer_target:type_name -> idekube.worker.v1.TransferTarget
 	21, // 15: idekube.worker.v1.Frame.digest:type_name -> idekube.worker.v1.Digest
-	7,  // 16: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
-	14, // 17: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
-	2,  // 18: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
-	25, // 19: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
-	38, // 20: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
-	39, // 21: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
-	40, // 22: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
-	23, // 23: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
-	22, // 24: idekube.worker.v1.Frame.digested:type_name -> idekube.worker.v1.Digested
-	13, // 25: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
-	41, // 26: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	42, // 27: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
-	8,  // 28: idekube.worker.v1.Configure.sidecar_tls:type_name -> idekube.worker.v1.SidecarAgentTLS
-	11, // 29: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
-	6,  // 30: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
-	5,  // 31: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
-	27, // 32: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	17, // 33: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
-	28, // 34: idekube.worker.v1.Inventory.extended_resources:type_name -> idekube.worker.v1.Inventory.ExtendedResourcesEntry
-	16, // 35: idekube.worker.v1.Inventory.resource_pools:type_name -> idekube.worker.v1.ResourcePool
-	29, // 36: idekube.worker.v1.ResourcePool.resources:type_name -> idekube.worker.v1.ResourcePool.ResourcesEntry
-	5,  // 37: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
-	5,  // 38: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
-	0,  // 39: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
-	19, // 40: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
-	30, // 41: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
-	5,  // 42: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
-	5,  // 43: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
-	31, // 44: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
-	32, // 45: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
-	33, // 46: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
-	47, // [47:47] is the sub-list for method output_type
-	47, // [47:47] is the sub-list for method input_type
-	47, // [47:47] is the sub-list for extension type_name
-	47, // [47:47] is the sub-list for extension extendee
-	0,  // [0:47] is the sub-list for field type_name
+	28, // 16: idekube.worker.v1.Frame.list_external_volumes:type_name -> idekube.worker.v1.ListExternalVolumes
+	7,  // 17: idekube.worker.v1.Frame.configure:type_name -> idekube.worker.v1.Configure
+	14, // 18: idekube.worker.v1.Frame.command:type_name -> idekube.worker.v1.Command
+	2,  // 19: idekube.worker.v1.Frame.observation:type_name -> idekube.worker.v1.Observation
+	25, // 20: idekube.worker.v1.Frame.authorized:type_name -> idekube.worker.v1.Authorized
+	42, // 21: idekube.worker.v1.Frame.sidecar_config:type_name -> idekube.worker.v1.SidecarConfig
+	43, // 22: idekube.worker.v1.Frame.revisions:type_name -> idekube.worker.v1.Revisions
+	44, // 23: idekube.worker.v1.Frame.blob_url:type_name -> idekube.worker.v1.BlobURL
+	23, // 24: idekube.worker.v1.Frame.orphans:type_name -> idekube.worker.v1.Orphans
+	22, // 25: idekube.worker.v1.Frame.digested:type_name -> idekube.worker.v1.Digested
+	13, // 26: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
+	29, // 27: idekube.worker.v1.Frame.external_volumes_page:type_name -> idekube.worker.v1.ExternalVolumesPage
+	30, // 28: idekube.worker.v1.Frame.external_volumes_notice:type_name -> idekube.worker.v1.ExternalVolumesNotice
+	45, // 29: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	46, // 30: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
+	8,  // 31: idekube.worker.v1.Configure.sidecar_tls:type_name -> idekube.worker.v1.SidecarAgentTLS
+	11, // 32: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
+	6,  // 33: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
+	5,  // 34: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
+	31, // 35: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	17, // 36: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
+	32, // 37: idekube.worker.v1.Inventory.extended_resources:type_name -> idekube.worker.v1.Inventory.ExtendedResourcesEntry
+	16, // 38: idekube.worker.v1.Inventory.resource_pools:type_name -> idekube.worker.v1.ResourcePool
+	33, // 39: idekube.worker.v1.ResourcePool.resources:type_name -> idekube.worker.v1.ResourcePool.ResourcesEntry
+	5,  // 40: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
+	5,  // 41: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
+	0,  // 42: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
+	19, // 43: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
+	34, // 44: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
+	5,  // 45: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
+	5,  // 46: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
+	35, // 47: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	36, // 48: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
+	37, // 49: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
+	27, // 50: idekube.worker.v1.ExternalVolumesPage.volumes:type_name -> idekube.worker.v1.ExternalVolume
+	51, // [51:51] is the sub-list for method output_type
+	51, // [51:51] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_link_proto_init() }
@@ -2752,6 +3064,7 @@ func file_idekube_worker_v1_link_proto_init() {
 		(*Frame_Usage)(nil),
 		(*Frame_TransferTarget)(nil),
 		(*Frame_Digest)(nil),
+		(*Frame_ListExternalVolumes)(nil),
 		(*Frame_Configure)(nil),
 		(*Frame_Command)(nil),
 		(*Frame_Observation)(nil),
@@ -2762,6 +3075,8 @@ func file_idekube_worker_v1_link_proto_init() {
 		(*Frame_Orphans)(nil),
 		(*Frame_Digested)(nil),
 		(*Frame_Resume)(nil),
+		(*Frame_ExternalVolumesPage)(nil),
+		(*Frame_ExternalVolumesNotice)(nil),
 	}
 	file_idekube_worker_v1_link_proto_msgTypes[4].OneofWrappers = []any{
 		(*Apply_Workspace)(nil),
@@ -2777,7 +3092,7 @@ func file_idekube_worker_v1_link_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_link_proto_rawDesc), len(file_idekube_worker_v1_link_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   32,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

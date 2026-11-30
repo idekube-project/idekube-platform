@@ -66,6 +66,7 @@ type session struct {
 	// Whether this agent advertised sidecar.mtls.v1, and the cached client cert
 	// delivered in Configure until it nears expiry or the worker CA rotates.
 	mtls             bool
+	features         []worker.Feature
 	agentTLS         *workerv1.SidecarAgentTLS
 	agentTLSExpires  time.Time
 	agentTLSCABundle string
@@ -103,6 +104,16 @@ func (s *session) hasGreeted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.greeted
+}
+
+func (s *session) sessionFeatures() []worker.Feature {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.features
+}
+
+func (s *session) hasFeature(f worker.Feature) bool {
+	return slices.Contains(s.sessionFeatures(), f)
 }
 
 // connect upgrades an agent's request to the link. The token names the worker.
@@ -213,8 +224,11 @@ func (s *session) whenGreeted(f func(context.Context) error) error {
 // was last sent. All of it is read every time, which needs no ordering
 // between the transactions that change it.
 func (s *session) tell(ctx context.Context) error {
-	for i, f := range s.workers.tellers {
-		told, err := f(ctx, s.workers.d.Pool, s.worker)
+	for i, t := range s.workers.tellers {
+		if t.feature != nil && !s.hasFeature(*t.feature) {
+			continue
+		}
+		told, err := t.fn(ctx, s.workers.d.Pool, s.worker)
 		if err != nil {
 			return err
 		}
@@ -600,7 +614,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	if err := q.PruneAgents(ctx, s.worker); err != nil {
 		return nil, err
 	}
-	s.greeted, s.mtls, s.sent, s.instance, s.since, s.fresh = true, mtls, configure, hello.Instance, *since, hello.Fresh
+	s.greeted, s.mtls, s.features, s.sent, s.instance, s.since, s.fresh = true, mtls, slices.Clone(features), configure, hello.Instance, *since, hello.Fresh
 	s.conn.HandshakeDone()
 	s.workerHeld = row.State == "maintenance"
 	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
@@ -848,9 +862,10 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 	fresh := s.fresh
 	s.fresh = false
 	s.mu.Unlock()
+	features := s.sessionFeatures()
 	var orphans []*workerv1.Object
 	for _, r := range s.workers.resources {
-		compared, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind])
+		compared, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind], features)
 		if err != nil {
 			return nil, err
 		}
@@ -890,9 +905,10 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 // version is a hash of every kind's rows of the worker as a snapshot is
 // compared with them.
 func (s *session) version(ctx context.Context) (string, error) {
+	features := s.sessionFeatures()
 	parts := make([]string, len(s.workers.resources))
 	for i, r := range s.workers.resources {
-		v, err := r.Version(ctx, s.workers.d.Pool, s.worker)
+		v, err := r.Version(ctx, s.workers.d.Pool, s.worker, features)
 		if err != nil {
 			return "", err
 		}
@@ -949,6 +965,23 @@ func (w *Workers) NudgeRevisions() {
 		default:
 		}
 	}
+}
+
+// NudgeTell wakes every session across replicas once q commits (or immediately
+// if q is not a transaction) so Tell / TellFor hooks run now.
+func (w *Workers) NudgeTell(q db.DBTX) {
+	if w == nil {
+		return
+	}
+	publish := func(context.Context) { w.NudgeRevisions() }
+	if w.d != nil && w.d.Bus != nil {
+		publish = w.d.Bus.PublishAfter(RevisionsTopic)
+	}
+	if tx, ok := q.(*db.Tx); ok {
+		tx.OnCommit(publish)
+		return
+	}
+	publish(context.Background())
 }
 
 func (w *Workers) nudgeRevisions(context.Context) error {

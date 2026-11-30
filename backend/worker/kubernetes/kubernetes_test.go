@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2258,4 +2259,232 @@ func TestCloneFromExternalVolumeUsesCloneOfClaim(t *testing.T) {
 	if pod.Volumes[1].PersistentVolumeClaim.ClaimName != "vol-vclone" {
 		t.Fatalf("clone job target volume = %+v, want vol-vclone", pod.Volumes[1].PersistentVolumeClaim)
 	}
+}
+
+func TestExternalVolumeReadOnlyWatchAndStatuses(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	driver.Identify("worker-1")
+	if !slices.Contains(driver.Features(), worker.ExternalVolumeWatch) {
+		t.Fatalf("driver.Features() = %v, missing %s", driver.Features(), worker.ExternalVolumeWatch)
+	}
+
+	var mu sync.Mutex
+	var events []*workerv1.Object
+	changedCh := make(chan string, 32)
+	go func() {
+		_ = driver.Watch(ctx, func(objs ...*workerv1.Object) {
+			mu.Lock()
+			events = append(events, objs...)
+			mu.Unlock()
+			for _, o := range objs {
+				select {
+				case changedCh <- o.Kind + "/" + o.Id:
+				default:
+				}
+			}
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !driver.Watched() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !driver.Watched() {
+		t.Fatal("driver watch did not sync")
+	}
+
+	waitChanged := func(want string) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case got := <-changedCh:
+				if got == want {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for Changed(%s)", want)
+			}
+		}
+	}
+	assertNoChanged := func(wait time.Duration) {
+		t.Helper()
+		select {
+		case got := <-changedCh:
+			t.Fatalf("unexpected Changed event %q", got)
+		case <-time.After(wait):
+		}
+	}
+
+	claims := client.CoreV1().PersistentVolumeClaims("workspaces")
+	// Register an external volume whose PVC is currently missing.
+	driver.WatchExternalVolumes([]worker.ExternalVolume{
+		{ID: "ext0000001", Claim: "pvc-ext-watch", Shared: true},
+	})
+	statuses, err := driver.Statuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 0 {
+		t.Fatalf("Statuses() while external PVC is missing = %+v, want empty", statuses)
+	}
+
+	// Unrelated unmanaged PVCs must NEVER trigger Changed, Statuses, or Strangers.
+	unrelated := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-unrelated", Namespace: "workspaces", UID: "uid-unrel"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	if _, err := claims.Create(ctx, unrelated, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unrelated.Annotations = map[string]string{"noise": "1"}
+	if _, err := claims.Update(ctx, unrelated, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := claims.Delete(ctx, unrelated.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoChanged(150 * time.Millisecond)
+
+	// 1. Add missing registered external PVC (initially Pending) -> emits Changed.
+	extPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pvc-ext-watch",
+			Namespace: "workspaces",
+			UID:       "uid-ext-1",
+			Labels:    map[string]string{"ops.example.org/tier": "shared"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(10<<30, resource.BinarySI)},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	}
+	if _, err := claims.Create(ctx, extPVC, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitChanged("volume/ext0000001")
+
+	// 2. Transition Pending -> Bound (10 GiB) -> emits Changed and accurate Statuses.
+	extPVC.Status.Phase = corev1.ClaimBound
+	extPVC.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(10<<30, resource.BinarySI)}
+	if _, err := claims.Update(ctx, extPVC, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitChanged("volume/ext0000001")
+
+	findStatus := func(id string) *workerv1.ObjectStatus {
+		t.Helper()
+		list, err := driver.Statuses()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range list {
+			if s.GetObject().GetKind() == worker.Volume && s.GetObject().GetId() == id {
+				return s
+			}
+		}
+		return nil
+	}
+	got := findStatus("ext0000001")
+	if got == nil || got.Phase != workerv1.Phase_PHASE_READY || got.CapacityMb != 10240 || !got.External || got.Generation != 0 {
+		t.Fatalf("external Statuses() = %+v, want READY 10240MiB External=true Generation=0", got)
+	}
+
+	// 3. Metadata-only update with unchanged phase/capacity must NOT emit spurious Changed.
+	extPVC.Annotations = map[string]string{"backup.example.org/last-run": "2026-11-30"}
+	if _, err := claims.Update(ctx, extPVC, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoChanged(150 * time.Millisecond)
+
+	// 4. Resize PVC capacity from 10 GiB -> 20 GiB -> emits Changed and updated CapacityMb.
+	extPVC.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(20<<30, resource.BinarySI)}
+	if _, err := claims.Update(ctx, extPVC, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitChanged("volume/ext0000001")
+	got = findStatus("ext0000001")
+	if got == nil || got.Phase != workerv1.Phase_PHASE_READY || got.CapacityMb != 20480 || !got.External {
+		t.Fatalf("resized external Statuses() = %+v, want READY 20480MiB External=true", got)
+	}
+
+	// Verify the driver never labeled or mutated the external PVC and Strangers ignores it.
+	stored, err := claims.Get(ctx, "pvc-ext-watch", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := range stored.Labels {
+		if k == "app.kubernetes.io/managed-by" || strings.HasPrefix(k, "idekube.io/") {
+			t.Fatalf("external PVC unexpectedly carries IDEKube label %q: %v", k, stored.Labels)
+		}
+	}
+	strangers, err := driver.Strangers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strangers) != 0 {
+		t.Fatalf("Strangers() leaked unmanaged/external PVCs: %v", strangers)
+	}
+
+	// 5. Delete external PVC -> emits Changed and disappears from Statuses.
+	if err := claims.Delete(ctx, "pvc-ext-watch", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitChanged("volume/ext0000001")
+	if got := findStatus("ext0000001"); got != nil {
+		t.Fatalf("deleted external PVC still in Statuses(): %+v", got)
+	}
+
+	// 6. Pre-existing PVC added to WatchExternalVolumes notifies immediately to close registration race.
+	preexisting := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-preexisting", Namespace: "workspaces", UID: "uid-pre"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(4<<30, resource.BinarySI)},
+			},
+		},
+		Status: corev1.PersistentVolumeClaimStatus{
+			Phase:    corev1.ClaimBound,
+			Capacity: corev1.ResourceList{corev1.ResourceStorage: *resource.NewQuantity(4<<30, resource.BinarySI)},
+		},
+	}
+	if _, err := claims.Create(ctx, preexisting, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until informer caches pvc-preexisting before registering it.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if v := driver.views.Load(); v != nil {
+			if _, err := v.extClaims.PersistentVolumeClaims("workspaces").Get("pvc-preexisting"); err == nil {
+				break
+			}
+		}
+	}
+	// Registering pvc-preexisting as shared=true reports PHASE_FAILED because PVC is RWO.
+	driver.WatchExternalVolumes([]worker.ExternalVolume{
+		{ID: "ext0000002", Claim: "pvc-preexisting", Shared: true},
+	})
+	waitChanged("volume/ext0000002")
+	got = findStatus("ext0000002")
+	if got == nil || got.Phase != workerv1.Phase_PHASE_FAILED || !got.External {
+		t.Fatalf("RWO external PVC with shared=true Statuses() = %+v, want PHASE_FAILED External=true", got)
+	}
+
+	// 7. Unregistering removes it from Statuses and stops subsequent watch events.
+	driver.WatchExternalVolumes(nil)
+	if got := findStatus("ext0000002"); got != nil {
+		t.Fatalf("unregistered external PVC still in Statuses(): %+v", got)
+	}
+	if err := claims.Delete(ctx, "pvc-preexisting", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoChanged(150 * time.Millisecond)
 }

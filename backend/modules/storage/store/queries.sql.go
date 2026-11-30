@@ -481,23 +481,28 @@ func (q *Queries) DeleteMountByPath(ctx context.Context, arg DeleteMountByPathPa
 
 const deleteUnbound = `-- name: DeleteUnbound :many
 DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
-RETURNING transfer_id
+RETURNING transfer_id, external_claim
 `
 
+type DeleteUnboundRow struct {
+	TransferID    *uuid.UUID
+	ExternalClaim string
+}
+
 // A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
-func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]*uuid.UUID, error) {
+func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]DeleteUnboundRow, error) {
 	rows, err := q.db.Query(ctx, deleteUnbound, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*uuid.UUID
+	var items []DeleteUnboundRow
 	for rows.Next() {
-		var transfer_id *uuid.UUID
-		if err := rows.Scan(&transfer_id); err != nil {
+		var i DeleteUnboundRow
+		if err := rows.Scan(&i.TransferID, &i.ExternalClaim); err != nil {
 			return nil, err
 		}
-		items = append(items, transfer_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -505,13 +510,29 @@ func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]*uuid.UUID, e
 	return items, nil
 }
 
-const deleteVolume = `-- name: DeleteVolume :exec
+const deleteVolume = `-- name: DeleteVolume :many
 DELETE FROM volumes WHERE id = $1
+RETURNING external_claim
 `
 
-func (q *Queries) DeleteVolume(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, deleteVolume, id)
-	return err
+func (q *Queries) DeleteVolume(ctx context.Context, id string) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteVolume, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var external_claim string
+		if err := rows.Scan(&external_claim); err != nil {
+			return nil, err
+		}
+		items = append(items, external_claim)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteVolumeWorkspaceMounts = `-- name: DeleteVolumeWorkspaceMounts :exec
@@ -573,6 +594,20 @@ func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerPa
 	return items, nil
 }
 
+const externalVolumesVersionOn = `-- name: ExternalVolumesVersionOn :one
+SELECT coalesce(md5(string_agg(id || ':' || external_claim || ':' || shared, ',' ORDER BY id)), '')::text
+FROM volumes
+WHERE worker_id = $1::uuid AND external_claim <> '' AND deleted_at IS NULL
+`
+
+// Opaque digest of a worker's registered external volumes, empty when none exist.
+func (q *Queries) ExternalVolumesVersionOn(ctx context.Context, workerID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, externalVolumesVersionOn, workerID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const failedArchiveOnWorker = `-- name: FailedArchiveOnWorker :one
 SELECT count(*)::bigint FROM volumes
 WHERE worker_id = $1 AND deleted_at IS NULL AND archive = 'out' AND phase = 'failed'
@@ -630,9 +665,17 @@ func (q *Queries) GetVolume(ctx context.Context, id string) (Volume, error) {
 }
 
 const heldBy = `-- name: HeldBy :many
-SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept, archive
-FROM volumes WHERE worker_id = $1::uuid AND external_claim = ''
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted,
+    (bound_at IS NOT NULL)::boolean AS kept, archive,
+    (external_claim <> '')::boolean AS external, capacity_mb
+FROM volumes
+WHERE worker_id = $1::uuid AND ($2::boolean OR external_claim = '')
 `
+
+type HeldByParams struct {
+	WorkerID        uuid.UUID
+	IncludeExternal bool
+}
 
 type HeldByRow struct {
 	ID         string
@@ -641,12 +684,15 @@ type HeldByRow struct {
 	Deleted    bool
 	Kept       bool
 	Archive    *string
+	External   bool
+	CapacityMb *int64
 }
 
 // The rows of a worker, as a snapshot of its cluster is compared with them.
-// Adopted external volumes are not managed by IDEKube and excluded from cluster snapshots.
-func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, error) {
-	rows, err := q.db.Query(ctx, heldBy, workerID)
+// Adopted external volumes are included only when the reporting agent
+// advertises volume.external_watch.v1.
+func (q *Queries) HeldBy(ctx context.Context, arg HeldByParams) ([]HeldByRow, error) {
+	rows, err := q.db.Query(ctx, heldBy, arg.WorkerID, arg.IncludeExternal)
 	if err != nil {
 		return nil, err
 	}
@@ -661,6 +707,8 @@ func (q *Queries) HeldBy(ctx context.Context, workerID uuid.UUID) ([]HeldByRow, 
 			&i.Deleted,
 			&i.Kept,
 			&i.Archive,
+			&i.External,
+			&i.CapacityMb,
 		); err != nil {
 			return nil, err
 		}
@@ -816,6 +864,48 @@ func (q *Queries) InUse(ctx context.Context, volumeID string) (bool, error) {
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const listExternalVolumesPage = `-- name: ListExternalVolumesPage :many
+SELECT id, external_claim, shared
+FROM volumes
+WHERE worker_id = $1::uuid AND external_claim <> '' AND deleted_at IS NULL
+  AND ($2::text = '' OR id > $2::text)
+ORDER BY id
+LIMIT $3
+`
+
+type ListExternalVolumesPageParams struct {
+	WorkerID uuid.UUID
+	Cursor   string
+	Lim      int32
+}
+
+type ListExternalVolumesPageRow struct {
+	ID            string
+	ExternalClaim string
+	Shared        bool
+}
+
+// A keyset page of a worker's registered external volumes, ordered by id.
+func (q *Queries) ListExternalVolumesPage(ctx context.Context, arg ListExternalVolumesPageParams) ([]ListExternalVolumesPageRow, error) {
+	rows, err := q.db.Query(ctx, listExternalVolumesPage, arg.WorkerID, arg.Cursor, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExternalVolumesPageRow
+	for rows.Next() {
+		var i ListExternalVolumesPageRow
+		if err := rows.Scan(&i.ID, &i.ExternalClaim, &i.Shared); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listMounts = `-- name: ListMounts :many
@@ -1829,14 +1919,22 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 }
 
 const versionOn = `-- name: VersionOn :one
-SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
-                               ',' ORDER BY id)), '')::text
-FROM volumes WHERE worker_id = $1::uuid AND external_claim = ''
+SELECT coalesce(md5(string_agg(
+    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+       || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END,
+    ',' ORDER BY id)), '')::text
+FROM volumes
+WHERE worker_id = $1::uuid AND ($2::boolean OR external_claim = '')
 `
 
+type VersionOnParams struct {
+	WorkerID        uuid.UUID
+	IncludeExternal bool
+}
+
 // What of a worker's rows a snapshot of its cluster is compared with, in brief.
-func (q *Queries) VersionOn(ctx context.Context, workerID uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, versionOn, workerID)
+func (q *Queries) VersionOn(ctx context.Context, arg VersionOnParams) (string, error) {
+	row := q.db.QueryRow(ctx, versionOn, arg.WorkerID, arg.IncludeExternal)
 	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err

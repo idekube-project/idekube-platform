@@ -109,6 +109,9 @@ type Cluster interface {
 	// TransferDigest is the transfer a volume is moved by and the digest of
 	// its job's token: feature volume.transfer.
 	TransferDigest(volume string) (transfer, digest string)
+	// WatchExternalVolumes sets the worker's registered external PVCs observed
+	// strictly read-only: feature volume.external_watch.
+	WatchExternalVolumes(volumes []worker.ExternalVolume)
 }
 
 type Options struct {
@@ -151,6 +154,7 @@ type Agent struct {
 	residecar    chan struct{}
 	recheckTLS   chan struct{}
 	reconfigured chan struct{}
+	syncExt      chan struct{}
 	routines     []routine
 	// What each workspace's sidecar was configured with; under mu.
 	pushed          map[string]configured
@@ -176,6 +180,12 @@ type Agent struct {
 	fresh bool
 	// What it last told the control plane of itself; under mu.
 	told reported
+	// Registered external-volume sync state for the active link; under mu.
+	extVersion     string
+	extWantVersion string
+	extHasSynced   bool
+	extNoticed     bool
+	extUnsupported bool
 	// The worker's settings and the control plane's release, as last said;
 	// under mu.
 	settings   worker.Config
@@ -206,6 +216,7 @@ func New(o Options) *Agent {
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
 		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
+		syncExt:     make(chan struct{}, 1),
 		pushed:      map[string]configured{},
 		sidecarHTTP: newSidecarHTTPClient(), sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
 	for _, r := range o.Cluster.Routines() {
@@ -497,6 +508,17 @@ func (a *Agent) session(ctx context.Context) error {
 		return err
 	}
 
+	// Sync registered external PVCs before the initial snapshot so read-only
+	// external statuses are accurate from the very first Diff.
+	a.mu.Lock()
+	a.extHasSynced, a.extNoticed, a.extUnsupported = false, false, false
+	a.mu.Unlock()
+	if slices.Contains(a.Cluster.Features(), worker.ExternalVolumeWatch) {
+		if err := a.syncExternalVolumes(ctx, conn); err != nil {
+			return fmt.Errorf("external volumes: %w", err)
+		}
+	}
+
 	// What changed while the link was down is in the snapshot, which the
 	// control plane compares with its rows.
 	a.drain()
@@ -516,6 +538,23 @@ func (a *Agent) session(ctx context.Context) error {
 	defer flush.Stop()
 	defer inventory.Stop()
 	defer snapshot.Stop()
+	extRetry := time.NewTimer(0)
+	extRetry.Stop()
+	defer extRetry.Stop()
+	extBackoff := minBackoff
+	runExtSync := func() {
+		if !slices.Contains(a.Cluster.Features(), worker.ExternalVolumeWatch) {
+			return
+		}
+		if err := a.syncExternalVolumes(ctx, conn); err != nil {
+			a.Log.Warn("syncing registered external volumes failed", "error", err, "retry_in", extBackoff)
+			extRetry.Reset(extBackoff)
+			extBackoff = min(2*extBackoff, maxBackoff)
+			return
+		}
+		extRetry.Stop()
+		extBackoff = minBackoff
+	}
 	for {
 		select {
 		case err := <-ended:
@@ -542,6 +581,10 @@ func (a *Agent) session(ctx context.Context) error {
 			a.report(ctx, conn)
 		case <-a.health:
 			a.report(ctx, conn)
+		case <-a.syncExt:
+			runExtSync()
+		case <-extRetry.C:
+			runExtSync()
 		case <-a.reconfigured:
 			if !a.leading.Load() {
 				continue
@@ -727,6 +770,90 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 		case <-time.After(next):
 		}
 	}
+}
+
+const maxExternalVolumePages = 1024
+
+// syncExternalVolumes fetches the worker's registered external PVCs in bounded
+// pages and updates the cluster's read-only watch mapping. An older control
+// plane that does not serve ListExternalVolumes is ignored gracefully.
+func (a *Agent) syncExternalVolumes(ctx context.Context, conn *link.Conn) error {
+	a.mu.Lock()
+	if a.extUnsupported || (a.extHasSynced && a.extWantVersion == a.extVersion) {
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+
+	for range 3 {
+		var (
+			cursor  string
+			version string
+			all     []worker.ExternalVolume
+			changed bool
+			done    bool
+		)
+		for page := range maxExternalVolumePages {
+			call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+			reply, err := conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_ListExternalVolumes{
+				ListExternalVolumes: &workerv1.ListExternalVolumes{Cursor: cursor},
+			}})
+			cancel()
+			if remote, ok := errors.AsType[link.RemoteError](err); ok && remote.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
+				a.mu.Lock()
+				a.extUnsupported = true
+				a.mu.Unlock()
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			res := reply.GetExternalVolumesPage()
+			if res == nil {
+				return errors.New("list external volumes was not answered with a page")
+			}
+			if page == 0 {
+				version = res.Version
+			} else if res.Version != version {
+				changed = true
+				break
+			}
+			for _, v := range res.Volumes {
+				all = append(all, worker.ExternalVolume{ID: v.Id, Claim: v.Claim, Shared: v.Shared})
+			}
+			if res.NextCursor == "" {
+				done = true
+				break
+			}
+			if res.NextCursor <= cursor {
+				return errors.New("external volume list cursor did not advance")
+			}
+			cursor = res.NextCursor
+		}
+		if changed {
+			continue
+		}
+		if !done {
+			return errors.New("external volume list exceeded page limit")
+		}
+		a.Cluster.WatchExternalVolumes(all)
+		a.mu.Lock()
+		a.extVersion = version
+		if !a.extNoticed {
+			a.extWantVersion = version
+		}
+		a.extHasSynced = true
+		stale := a.extWantVersion != a.extVersion
+		a.mu.Unlock()
+		if !stale {
+			return nil
+		}
+	}
+	select {
+	case a.syncExt <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // snapshot tells the control plane, page by page, all the cluster holds;
@@ -1061,6 +1188,19 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 	case *workerv1.Frame_Revisions:
 		a.revisions.update(body.Revisions.Workspaces)
 		a.signal()
+		return nil, nil
+	case *workerv1.Frame_ExternalVolumesNotice:
+		a.mu.Lock()
+		a.extNoticed = true
+		a.extWantVersion = body.ExternalVolumesNotice.GetVersion()
+		need := !a.extHasSynced || a.extWantVersion != a.extVersion
+		a.mu.Unlock()
+		if need {
+			select {
+			case a.syncExt <- struct{}{}:
+			default:
+			}
+		}
 		return nil, nil
 	case *workerv1.Frame_Command:
 		select {

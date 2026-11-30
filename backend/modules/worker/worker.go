@@ -75,7 +75,7 @@ type Workers struct {
 	// What modules answer agents, by the body they are asked with, and what
 	// they tell them.
 	handlers map[protoreflect.FullName]handler
-	tellers  []func(ctx context.Context, q db.DBTX, worker uuid.UUID) (proto.Message, error)
+	tellers  []teller
 	// What agents ask of this replica at once, split into a high-priority
 	// lane for gateway Authorize calls (never starved by background traffic)
 	// and a bounded lane for Usage/Activity/Sidecar/Blob/TransferTarget.

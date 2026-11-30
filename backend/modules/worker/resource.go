@@ -10,6 +10,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 // Resource is a kind of resource workers hold objects for, as the module
@@ -23,11 +24,11 @@ type Resource struct {
 	// e.g. to stagger CA rollovers. Optional; callers fall back to Nudge.
 	NudgeAt func(ctx context.Context, q db.DBTX, worker uuid.UUID, ids []string, at time.Time) error
 	// Diff compares what worker's cluster holds, by id, with the rows of
-	// worker.
-	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus) (Compared, error)
+	// worker; features are the capabilities the reporting agent advertised.
+	Diff func(ctx context.Context, q db.DBTX, worker uuid.UUID, seen map[string]*workerv1.ObjectStatus, features []worker.Feature) (Compared, error)
 	// Version is a hash of what of the rows of a worker a snapshot is
 	// compared with, which changes whenever that does.
-	Version func(ctx context.Context, q db.DBTX, worker uuid.UUID) (string, error)
+	Version func(ctx context.Context, q db.DBTX, worker uuid.UUID, features []worker.Feature) (string, error)
 	// Rows lists the rows of a worker.
 	Rows func(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Held, error)
 	// Forget removes a row of a worker without its cluster removing what it
@@ -81,7 +82,7 @@ func Compare(seen map[string]*workerv1.ObjectStatus, rows []Row, current func(Ro
 	for _, row := range rows {
 		known[row.ID] = true
 		status := seen[row.ID]
-		if status != nil && status.Generation > uint64(row.Generation) {
+		if status != nil && !status.GetExternal() && status.Generation > uint64(row.Generation) {
 			out.Ahead = append(out.Ahead, row.ID)
 		}
 		if !current(row, status) {
@@ -91,8 +92,8 @@ func Compare(seen map[string]*workerv1.ObjectStatus, rows []Row, current func(Ro
 			}
 		}
 	}
-	for id := range seen {
-		if !known[id] {
+	for id, status := range seen {
+		if !known[id] && !status.GetExternal() {
 			out.Orphans = append(out.Orphans, id)
 		}
 	}

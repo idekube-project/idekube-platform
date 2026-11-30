@@ -103,6 +103,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 // diff compares what a worker's cluster holds with its workspaces. One
 // being deleted is looked at again until it is gone.
 func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus,
+	_ []worker.Feature,
 ) (workers.Compared, error) {
 	held, err := store.New(q).HeldBy(ctx, on)
 	if err != nil {

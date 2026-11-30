@@ -99,6 +99,9 @@ message Frame {
     // A snapshot in brief, asked instead of the whole every few minutes:
     // answered with Digested.
     Digest digest = 34;
+    // A request for a page of the worker's registered external volumes,
+    // answered with ExternalVolumesPage (feature volume.external_watch.v1).
+    ListExternalVolumes list_external_volumes = 35;
     // From the control plane: the answer to Hello, then whenever it changes.
     Configure configure = 20;
     // A request, answered with an Observation.
@@ -113,6 +116,10 @@ message Frame {
     Digested digested = 29;
     // A request: an administrator resumed the worker; answered empty.
     Resume resume = 28;
+    ExternalVolumesPage external_volumes_page = 36;
+    // Notice that the worker's registered external-volume set changed,
+    // prompting the agent to fetch pages via ListExternalVolumes.
+    ExternalVolumesNotice external_volumes_notice = 37;
   }
 }
 
@@ -319,6 +326,11 @@ message ObjectStatus {
   Object object = 1;
   uint64 generation = 2;
   Phase phase = 3;
+  // Of a volume: what its claim holds now, in MiB; 0 when unknown.
+  uint64 capacity_mb = 4;
+  // True for an adopted external PVC observed read-only: never compared by
+  // generation and never treated as an orphan.
+  bool external = 5;
 }
 
 // What the cluster holds, sent in pages on every link and every few minutes.
@@ -389,4 +401,30 @@ message Activity {
   // Currently open upstream connections to each workspace's own upstream (ws-<id>);
   // 0 means no client is connected.
   map<string, uint32> active_connections = 3;
+}
+
+// An adopted external PVC the agent observes read-only for its worker.
+message ExternalVolume {
+  string id = 1;
+  string claim = 2;
+  bool shared = 3;
+}
+
+// A request for one page of the worker's registered external volumes, ordered
+// by id; pass the previous page's next_cursor (empty for the first page).
+message ListExternalVolumes {
+  string cursor = 1;
+}
+
+message ExternalVolumesPage {
+  repeated ExternalVolume volumes = 1;
+  // Empty on the last page.
+  string next_cursor = 2;
+  // Opaque digest of the worker's registered external-volume set.
+  string version = 3;
+}
+
+// Notice that the worker's registered external-volume set changed.
+message ExternalVolumesNotice {
+  string version = 1;
 }

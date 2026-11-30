@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -333,7 +334,7 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 	v := &Volumes{d: d, teams: teams, workers: fleet}
 	v.Reconciler = &reconcile.Reconciler{
-		Table: table, Kind: "volume", Handle: v.handle, Finalize: finalize, Held: fleet.Registry.Held, Changed: v.changed,
+		Table: table, Kind: "volume", Handle: v.handle, Finalize: v.finalize, Held: fleet.Registry.Held, Changed: v.changed,
 	}
 	fleet.Registry.OnAttach(func() { _ = v.Reconciler.Wake(context.Background()) })
 	fleet.OnDelete(func(id uuid.UUID) {
@@ -342,6 +343,8 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 		v.loadMu.Unlock()
 	})
 	workers.Serve(fleet, v.target)
+	workers.Serve(fleet, v.listExternalVolumes)
+	fleet.TellFor(worker.ExternalVolumeWatch, v.externalVolumesNotice)
 	// A volume may reference a workspace of the same worker; this module is
 	// built before the workspace module, so its rows are forgotten first.
 	fleet.Resource(workers.Resource{
@@ -353,8 +356,11 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			return v.Reconciler.Wake(ctx)
 		},
 		Diff: diff,
-		Version: func(ctx context.Context, q db.DBTX, on uuid.UUID) (string, error) {
-			return store.New(q).VersionOn(ctx, on)
+		Version: func(ctx context.Context, q db.DBTX, on uuid.UUID, features []worker.Feature) (string, error) {
+			return store.New(q).VersionOn(ctx, store.VersionOnParams{
+				WorkerID:        on,
+				IncludeExternal: slices.Contains(features, worker.ExternalVolumeWatch),
+			})
 		},
 		Rows: func(ctx context.Context, q db.DBTX, on uuid.UUID) ([]workers.Held, error) {
 			rows, err := store.New(q).RowsOn(ctx, on)
@@ -373,6 +379,12 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 
 func (v *Volumes) requested(tx *db.Tx) {
 	tx.OnCommit(v.d.Bus.PublishAfter(reconcile.Topic))
+}
+
+func (v *Volumes) nudgeExternal(tx *db.Tx) {
+	if v.workers != nil {
+		v.workers.NudgeTell(tx)
+	}
 }
 
 // Get returns a volume the actor may see; to change it, pass write, which
@@ -558,6 +570,9 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 	}
 	if err == nil && place != nil {
 		v.requested(tx)
+		if in.ExternalClaim != "" {
+			v.nudgeExternal(tx)
+		}
 	}
 	return volume, err
 }
@@ -1033,8 +1048,11 @@ func (v *Volumes) MarkDeleted(ctx context.Context, tx *db.Tx, id string) error {
 		return err
 	}
 	if len(unbound) > 0 {
-		if unbound[0] != nil {
-			return v.drop(ctx, tx, id, *unbound[0])
+		if unbound[0].ExternalClaim != "" {
+			v.nudgeExternal(tx)
+		}
+		if unbound[0].TransferID != nil {
+			return v.drop(ctx, tx, id, *unbound[0].TransferID)
 		}
 		return nil
 	}
@@ -1226,7 +1244,7 @@ func (v *Volumes) changed(ctx context.Context, tx *db.Tx, id, _, to string) erro
 			detail["creator"] = *volume.CreatedBy
 		}
 		return v.d.Events.Publish(ctx, tx, events.Event{
-			ID: fmt.Sprintf("volume.lost:%s:%d", id, volume.Generation), Type: "volume.lost", Target: id, Detail: detail,
+			ID: fmt.Sprintf("volume.lost:%s:%d:%d", id, volume.Generation, volume.Claims), Type: "volume.lost", Target: id, Detail: detail,
 		})
 	}
 	return nil
@@ -1289,8 +1307,11 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err != nil {
 		return err
 	}
-	if err := store.New(tx).DeleteVolume(ctx, id); err != nil {
+	if _, err := store.New(tx).DeleteVolume(ctx, id); err != nil {
 		return err
+	}
+	if volume.ExternalClaim != "" {
+		v.nudgeExternal(tx)
 	}
 	if volume.TransferID != nil {
 		if err := v.drop(ctx, tx, volume.ID, *volume.TransferID); err != nil {
@@ -1327,20 +1348,97 @@ var applied = map[workerv1.Phase]reconcile.Outcome{
 	workerv1.Phase_PHASE_FAILED:  {Phase: "failed"},
 }
 
+const externalVolumesPage = 1000
+
+func (v *Volumes) externalVolumesNotice(ctx context.Context, q db.DBTX, on uuid.UUID) (proto.Message, error) {
+	version, err := store.New(q).ExternalVolumesVersionOn(ctx, on)
+	if err != nil {
+		return nil, err
+	}
+	return &workerv1.ExternalVolumesNotice{Version: version}, nil
+}
+
+func (v *Volumes) listExternalVolumes(ctx context.Context, on uuid.UUID, req *workerv1.ListExternalVolumes) (*workerv1.ExternalVolumesPage, error) {
+	q := store.New(v.d.Pool)
+	version, err := q.ExternalVolumesVersionOn(ctx, on)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.ListExternalVolumesPage(ctx, store.ListExternalVolumesPageParams{
+		WorkerID: on,
+		Cursor:   req.GetCursor(),
+		Lim:      externalVolumesPage + 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var nextCursor string
+	if len(rows) > externalVolumesPage {
+		rows = rows[:externalVolumesPage]
+		nextCursor = rows[len(rows)-1].ID
+	}
+	volumes := make([]*workerv1.ExternalVolume, len(rows))
+	for i, r := range rows {
+		volumes[i] = &workerv1.ExternalVolume{
+			Id:     r.ID,
+			Claim:  r.ExternalClaim,
+			Shared: r.Shared,
+		}
+	}
+	return &workerv1.ExternalVolumesPage{
+		Volumes:    volumes,
+		NextCursor: nextCursor,
+		Version:    version,
+	}, nil
+}
+
 // diff compares what a worker's cluster holds with its volumes. One being
-// deleted is looked at again until it is gone.
-func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus) (workers.Compared, error) {
-	held, err := store.New(q).HeldBy(ctx, on)
+// deleted is looked at again until it is gone. Adopted external volumes are
+// included only when the reporting agent advertises volume.external_watch.v1;
+// they keep Kept=false so missing external PVCs never trip the cluster-wiped
+// maintenance guard, and compare by phase and capacity rather than generation.
+func diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map[string]*workerv1.ObjectStatus, features []worker.Feature) (workers.Compared, error) {
+	watchExternal := slices.Contains(features, worker.ExternalVolumeWatch)
+	held, err := store.New(q).HeldBy(ctx, store.HeldByParams{
+		WorkerID:        on,
+		IncludeExternal: watchExternal,
+	})
 	if err != nil {
 		return workers.Compared{}, err
 	}
+	type extMeta struct {
+		wasBound   bool
+		capacityMB *int64
+	}
+	external := map[string]extMeta{}
 	rows := make([]workers.Row, len(held))
 	for i, r := range held {
-		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Kept: r.Kept}
+		kept := r.Kept
+		if r.External {
+			kept = false
+			external[r.ID] = extMeta{wasBound: r.Kept, capacityMB: r.CapacityMb}
+		}
+		rows[i] = workers.Row{ID: r.ID, Generation: int64(r.Generation), Phase: r.Phase, Deleted: r.Deleted, Kept: kept}
 	}
 	return workers.Compare(seen, rows, func(row workers.Row, status *workerv1.ObjectStatus) bool {
 		if row.Deleted {
 			return false
+		}
+		if ext, ok := external[row.ID]; ok {
+			if status == nil {
+				if ext.wasBound {
+					return row.Phase == lost
+				}
+				return row.Phase == "failed"
+			}
+			outcome, ok := applied[status.GetPhase()]
+			if !ok || outcome.Phase != row.Phase {
+				return false
+			}
+			if status.GetCapacityMb() > 0 && (ext.capacityMB == nil || uint64(*ext.capacityMB) != status.GetCapacityMb()) {
+				return false
+			}
+			return true
 		}
 		if status == nil && (row.Phase == lost || row.Phase == archived) {
 			return true
@@ -1355,8 +1453,15 @@ func MarkUsed(ctx context.Context, tx *db.Tx, workspaces []string) error {
 	return store.New(tx).MarkUsed(ctx, workspaces)
 }
 
-func finalize(ctx context.Context, tx *db.Tx, id string) error {
-	return store.New(tx).DeleteVolume(ctx, id)
+func (v *Volumes) finalize(ctx context.Context, tx *db.Tx, id string) error {
+	claims, err := store.New(tx).DeleteVolume(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(claims) > 0 && claims[0] != "" {
+		v.nudgeExternal(tx)
+	}
+	return nil
 }
 
 // Public tells the UI whether volumes may be archived.

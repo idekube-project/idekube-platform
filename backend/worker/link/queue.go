@@ -165,7 +165,7 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 		return true
 	}
 	switch body := next.Body.(type) {
-	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions, *workerv1.Frame_Health:
+	case *workerv1.Frame_Inventory, *workerv1.Frame_Configure, *workerv1.Frame_Revisions, *workerv1.Frame_Health, *workerv1.Frame_ExternalVolumesNotice:
 		if kind(e.frame) == kind(next) {
 			if max > 0 && nextSize > e.size && l.bytes+(nextSize-e.size) > max {
 				return false

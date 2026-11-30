@@ -609,3 +609,39 @@ func TestCanReconnectRecoverRespectsRestoreFence(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareExternalVolumesNeverOrphanOrAhead(t *testing.T) {
+	seen := map[string]*workerv1.ObjectStatus{
+		// External volume deleted from DB right before snapshot arrived.
+		"ext-deleted": {
+			Object: worker.Ref(worker.Volume, "ext-deleted"), Phase: workerv1.Phase_PHASE_READY, CapacityMb: 1024, External: true,
+		},
+		// External volume still known in DB, even with a bogus generation.
+		"ext-known": {
+			Object: worker.Ref(worker.Volume, "ext-known"), Generation: 99, Phase: workerv1.Phase_PHASE_READY, CapacityMb: 2048, External: true,
+		},
+		// Managed orphan volume must still be detected.
+		"managed-orphan": {
+			Object: worker.Ref(worker.Volume, "managed-orphan"), Generation: 1, Phase: workerv1.Phase_PHASE_READY,
+		},
+	}
+	rows := []Row{
+		{ID: "ext-known", Generation: 1, Phase: "ready", Kept: false},
+		{ID: "ext-missing", Generation: 1, Phase: "ready", Kept: false},
+	}
+	compared := Compare(seen, rows, func(row Row, status *workerv1.ObjectStatus) bool {
+		return status != nil && status.Phase == workerv1.Phase_PHASE_READY
+	})
+	if len(compared.Ahead) != 0 {
+		t.Fatalf("external volume triggered Ahead: %v", compared.Ahead)
+	}
+	if len(compared.Lost) != 0 {
+		t.Fatalf("external volume with Kept=false triggered Lost: %v", compared.Lost)
+	}
+	if len(compared.Stale) != 1 || compared.Stale[0] != "ext-missing" {
+		t.Fatalf("Stale = %v, want [ext-missing]", compared.Stale)
+	}
+	if len(compared.Orphans) != 1 || compared.Orphans[0] != "managed-orphan" {
+		t.Fatalf("Orphans = %v, want [managed-orphan] (external volume must never be orphaned)", compared.Orphans)
+	}
+}

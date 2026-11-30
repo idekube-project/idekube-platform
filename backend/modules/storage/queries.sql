@@ -68,7 +68,7 @@ RETURNING *;
 -- name: DeleteUnbound :many
 -- A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
 DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
-RETURNING transfer_id;
+RETURNING transfer_id, external_claim;
 
 -- name: UpdateVolume :one
 UPDATE volumes SET name = $2, size_mb = $3, auto_delete = $4
@@ -79,8 +79,9 @@ RETURNING *;
 UPDATE volumes SET deleted_at = now(), phase = 'deleting' WHERE id = $1
 RETURNING transfer_id;
 
--- name: DeleteVolume :exec
-DELETE FROM volumes WHERE id = $1;
+-- name: DeleteVolume :many
+DELETE FROM volumes WHERE id = $1
+RETURNING external_claim;
 
 -- name: StorageUsage :one
 -- What a team's volumes hold: an archived one holds what its archive does,
@@ -175,9 +176,13 @@ GROUP BY worker_id;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
--- Adopted external volumes are not managed by IDEKube and excluded from cluster snapshots.
-SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted, (bound_at IS NOT NULL)::boolean AS kept, archive
-FROM volumes WHERE worker_id = @worker_id::uuid AND external_claim = '';
+-- Adopted external volumes are included only when the reporting agent
+-- advertises volume.external_watch.v1.
+SELECT id, generation, phase, (deleted_at IS NOT NULL)::boolean AS deleted,
+    (bound_at IS NOT NULL)::boolean AS kept, archive,
+    (external_claim <> '')::boolean AS external, capacity_mb
+FROM volumes
+WHERE worker_id = @worker_id::uuid AND (@include_external::boolean OR external_claim = '');
 
 -- name: MarkBound :exec
 -- The first time a volume is ready, it may hold data from then on.
@@ -212,9 +217,27 @@ RETURNING *;
 
 -- name: VersionOn :one
 -- What of a worker's rows a snapshot of its cluster is compared with, in brief.
-SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL),
-                               ',' ORDER BY id)), '')::text
-FROM volumes WHERE worker_id = @worker_id::uuid AND external_claim = '';
+SELECT coalesce(md5(string_agg(
+    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+       || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END,
+    ',' ORDER BY id)), '')::text
+FROM volumes
+WHERE worker_id = @worker_id::uuid AND (@include_external::boolean OR external_claim = '');
+
+-- name: ExternalVolumesVersionOn :one
+-- Opaque digest of a worker's registered external volumes, empty when none exist.
+SELECT coalesce(md5(string_agg(id || ':' || external_claim || ':' || shared, ',' ORDER BY id)), '')::text
+FROM volumes
+WHERE worker_id = @worker_id::uuid AND external_claim <> '' AND deleted_at IS NULL;
+
+-- name: ListExternalVolumesPage :many
+-- A keyset page of a worker's registered external volumes, ordered by id.
+SELECT id, external_claim, shared
+FROM volumes
+WHERE worker_id = @worker_id::uuid AND external_claim <> '' AND deleted_at IS NULL
+  AND (@cursor::text = '' OR id > @cursor::text)
+ORDER BY id
+LIMIT @lim;
 
 -- name: HomesOf :many
 -- The workspaces that volumes were made with and only they mount.

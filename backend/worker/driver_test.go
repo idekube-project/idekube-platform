@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -353,5 +355,36 @@ func TestAnAgentThatLeavesIsSentWhatNoOtherCanTake(t *testing.T) {
 	d, err := r.Get(one, Workspace)
 	if got := by(t, d, err, plain); got == "" {
 		t.Fatal("sent to none")
+	}
+}
+
+func TestDigestBackwardCompatibilityAndExternalFields(t *testing.T) {
+	// Legacy statuses (CapacityMb=0, External=false) must keep the exact
+	// pre-upgrade SHA-256 format so brief digests from older agents match.
+	legacy := []*workerv1.ObjectStatus{
+		{Object: Ref(Volume, "v1"), Generation: 2, Phase: workerv1.Phase_PHASE_READY},
+		{Object: Ref(Workspace, "w1"), Generation: 1, Phase: workerv1.Phase_PHASE_READY},
+	}
+	wantLegacy := sha256.Sum256([]byte("volume/v1/2/2\nworkspace/w1/1/2"))
+	if got := Digest(legacy); !bytes.Equal(got, wantLegacy[:]) {
+		t.Fatalf("legacy digest changed: got %x, want %x", got, wantLegacy)
+	}
+
+	// External statuses include CapacityMb and External so offline resizes and
+	// external status transitions invalidate brief digests.
+	ext10 := []*workerv1.ObjectStatus{
+		{Object: Ref(Volume, "ext1"), Generation: 0, Phase: workerv1.Phase_PHASE_READY, CapacityMb: 10240, External: true},
+	}
+	ext20 := []*workerv1.ObjectStatus{
+		{Object: Ref(Volume, "ext1"), Generation: 0, Phase: workerv1.Phase_PHASE_READY, CapacityMb: 20480, External: true},
+	}
+	if bytes.Equal(Digest(ext10), Digest(ext20)) {
+		t.Fatal("Digest did not change when external volume capacity_mb changed")
+	}
+	extNonExternal := []*workerv1.ObjectStatus{
+		{Object: Ref(Volume, "ext1"), Generation: 0, Phase: workerv1.Phase_PHASE_READY, CapacityMb: 10240, External: false},
+	}
+	if bytes.Equal(Digest(ext10), Digest(extNonExternal)) {
+		t.Fatal("Digest did not distinguish External=true from External=false")
 	}
 }

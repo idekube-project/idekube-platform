@@ -24,6 +24,14 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
+// fakeExternalPVC simulates a pre-existing unmanaged PVC in a fakeCluster.
+type fakeExternalPVC struct {
+	phase      workerv1.Phase
+	capacityMB uint64
+	shared     bool
+	managed    bool
+}
+
 // fakeCluster is a worker's cluster behind a real agent and a real link.
 type fakeCluster struct {
 	// What it lists besides its kinds; nil lists what this release does.
@@ -41,6 +49,11 @@ type fakeCluster struct {
 	inventory *workerv1.Inventory
 	// What its workspaces use, sampled.
 	usage *workerv1.Usage
+	// Registered external volumes synced from the control plane (claim -> entry).
+	watchedExt map[string]worker.ExternalVolume
+	// Simulated unmanaged external PVCs; when non-nil, external Apply/Statuses
+	// evaluate strictly read-only against this map.
+	extPVCs map[string]fakeExternalPVC
 }
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
@@ -90,11 +103,109 @@ func (f *fakeCluster) config() *worker.Config {
 	return f.settings
 }
 
+func (f *fakeCluster) WatchExternalVolumes(volumes []worker.ExternalVolume) {
+	f.mu.Lock()
+	prev := f.watchedExt
+	next := make(map[string]worker.ExternalVolume, len(volumes))
+	for _, v := range volumes {
+		next[v.Claim] = v
+	}
+	f.watchedExt = next
+	notify := f.notify
+	var present []*workerv1.Object
+	if f.extPVCs != nil && notify != nil {
+		for claim, entry := range next {
+			if old, ok := prev[claim]; ok && old == entry {
+				continue
+			}
+			if _, exists := f.extPVCs[claim]; exists {
+				present = append(present, worker.Ref(worker.Volume, entry.ID))
+			}
+		}
+	}
+	f.mu.Unlock()
+	if len(present) > 0 {
+		notify(present...)
+	}
+}
+
+func (f *fakeCluster) observeExternalLocked(claim string, shared, existing bool) *workerv1.Observation {
+	pvc, ok := f.extPVCs[claim]
+	if !ok {
+		if existing {
+			return worker.Seen(workerv1.Phase_PHASE_ABSENT, fmt.Sprintf("external PVC %q is missing from underlying storage", claim))
+		}
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, fmt.Sprintf("external PVC %q was not found in workspace namespace", claim))
+	}
+	if pvc.managed {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, fmt.Sprintf("PVC %q is already managed by IDEKube and cannot be adopted as external", claim))
+	}
+	if shared && !pvc.shared {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, fmt.Sprintf("external PVC %q does not have ReadWriteMany access mode", claim))
+	}
+	return &workerv1.Observation{Phase: pvc.phase, CapacityMb: pvc.capacityMB}
+}
+
+func (f *fakeCluster) Apply(ctx context.Context, apply *workerv1.Apply) (*workerv1.Observation, error) {
+	if vol := apply.GetVolume(); vol != nil && vol.GetExternalClaim() != "" {
+		f.mu.Lock()
+		simulated := f.extPVCs != nil
+		var seen *workerv1.Observation
+		if simulated {
+			seen = f.observeExternalLocked(vol.ExternalClaim, vol.Shared, vol.Existing)
+		}
+		f.mu.Unlock()
+		if simulated {
+			return seen, nil
+		}
+	}
+	return f.FakeDriver.Apply(ctx, apply)
+}
+
+func (f *fakeCluster) setExternalPVC(claim string, pvc fakeExternalPVC) {
+	f.mu.Lock()
+	if f.extPVCs == nil {
+		f.extPVCs = map[string]fakeExternalPVC{}
+	}
+	f.extPVCs[claim] = pvc
+	entry, watched := f.watchedExt[claim]
+	notify := f.notify
+	f.mu.Unlock()
+	if watched && notify != nil {
+		notify(worker.Ref(worker.Volume, entry.ID))
+	}
+}
+
+func (f *fakeCluster) deleteExternalPVC(claim string) {
+	f.mu.Lock()
+	delete(f.extPVCs, claim)
+	entry, watched := f.watchedExt[claim]
+	notify := f.notify
+	f.mu.Unlock()
+	if watched && notify != nil {
+		notify(worker.Ref(worker.Volume, entry.ID))
+	}
+}
+
+func (f *fakeCluster) watchedExternalClaims() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.watchedExt))
+	for claim := range f.watchedExt {
+		out = append(out, claim)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (f *fakeCluster) Watch(ctx context.Context, changed func(...*workerv1.Object)) error {
 	f.mu.Lock()
 	f.notify = changed
 	f.mu.Unlock()
 	<-ctx.Done()
+	f.mu.Lock()
+	f.notify = nil
+	f.mu.Unlock()
 	return nil
 }
 
@@ -159,6 +270,22 @@ func (f *fakeCluster) Statuses() ([]*workerv1.ObjectStatus, error) {
 			Object: worker.Ref(worker.Volume, id), Generation: f.generations[id], Phase: workerv1.Phase_PHASE_READY,
 		})
 	}
+	f.mu.Lock()
+	if f.extPVCs != nil {
+		for claim, ext := range f.watchedExt {
+			if _, ok := f.extPVCs[claim]; !ok {
+				continue
+			}
+			seen := f.observeExternalLocked(claim, ext.Shared, false)
+			out = append(out, &workerv1.ObjectStatus{
+				Object:     worker.Ref(worker.Volume, ext.ID),
+				Phase:      seen.Phase,
+				CapacityMb: seen.CapacityMb,
+				External:   true,
+			})
+		}
+	}
+	f.mu.Unlock()
 	return out, nil
 }
 
@@ -184,7 +311,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.AcceleratorSlices, worker.MountSubPath)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.ExternalVolumeWatch, worker.AcceleratorSlices, worker.MountSubPath)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -1033,8 +1160,29 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 	modern.stop()
 	_, stopModern2 := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", modern.fakeCluster)
 	defer stopModern2()
+	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
 	expect(t, e.worker(modern.id).get("state"), any("active"))
+
+	// A v1-only agent (advertising volume.external.v1 without volume.external_watch.v1)
+	// must interoperate cleanly without nudging, losing external volumes, or triggering maintenance.
+	stopModern2()
+	v1Features := slices.DeleteFunc(slices.Clone(features), func(f worker.Feature) bool {
+		return f == worker.ExternalVolumeWatch
+	})
+	v1Only := &fakeCluster{FakeDriver: fakeDriver(), features: v1Features}
+	_, stopV1 := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", v1Only)
+	defer stopV1()
+	var due bool
+	e.scan(&due, "SELECT reconcile_at IS NOT NULL FROM volumes WHERE id = $1", extID)
+	if due {
+		t.Fatal("v1-only agent snapshot unexpectedly nudged external volume")
+	}
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
+	expect(t, e.worker(modern.id).get("state"), any("active"))
+	if len(v1Only.watchedExternalClaims()) != 0 {
+		t.Fatalf("v1-only agent unexpectedly received external watch list: %v", v1Only.watchedExternalClaims())
+	}
 
 	// Create two stopped workspaces on modern: one mounting extID, one without it,
 	// then replace the worker's agent with one lacking volume.external.v1.
@@ -1050,7 +1198,7 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 	})
 	wsPlainID := wsPlain["id"].(string)
 
-	stopModern2()
+	stopV1()
 	downgraded := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
 	_, stopDown := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", downgraded)
 	defer stopDown()
@@ -1080,6 +1228,210 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 	})
 	expect(t, remountFail.status, http.StatusUnprocessableEntity, remountFail.body)
 	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
+}
+
+// End-to-end verification of read-only external PVC watch and snapshot recovery:
+// missing-to-ready convergence, live capacity resize, repeated ready->lost->ready->lost
+// event emission without dedup loss or wiped maintenance alarms, offline reconnect
+// catch-up, and unregister cleanup without touching underlying cluster PVCs.
+func TestWorkspaces_ExternalVolumeRecoveryAndObservation(t *testing.T) {
+	e := setup(t)
+	root, alice, template := e.admin(), e.alice(), e.template()
+	personal := e.personal(alice)
+
+	// Enroll a worker with simulated external PVC state behind a real agent and link.
+	created := e.POST("/v1/workers", root, map[string]any{"name": "ext-watch"})
+	expect(t, created.status, http.StatusCreated, created.body)
+	workerID := created.get("worker", "id").(string)
+	token := created.get("token").(string)
+	cluster := &fakeCluster{
+		FakeDriver: fakeDriver(),
+		extPVCs:    map[string]fakeExternalPVC{},
+	}
+	_, stopAgent := e.runAgent(token, "ext-watch", "ws.extwatch.example.org", cluster)
+	defer stopAgent()
+
+	// 1. Register external PVC while missing -> converges to failed without creating or mutating any PVC.
+	adopted := e.POST("/v1/volumes", root, map[string]any{
+		"name":           "dataset",
+		"team_id":        personal,
+		"worker_id":      workerID,
+		"external_claim": "pvc-recovery",
+		"shared":         true,
+	})
+	expect(t, adopted.status, http.StatusCreated, adopted.body)
+	extID := adopted.get("id").(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("failed"))
+	if cluster.volume(extID) != nil {
+		t.Fatal("external volume unexpectedly created a managed PVC")
+	}
+	e.eventually("agent syncs newly registered external claim", func() bool {
+		return slices.Equal(cluster.watchedExternalClaims(), []string{"pvc-recovery"})
+	})
+
+	// 2. Create and bind the underlying PVC -> WITHOUT recreate/rename/API nudge,
+	// watch Changed notification automatically converges failed -> ready with capacity_mb.
+	cluster.setExternalPVC("pvc-recovery", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 10240, shared: true,
+	})
+	e.eventually("missing external PVC recovers failed -> ready", func() bool {
+		e.reconcile()
+		r := e.GET("/v1/volumes/"+extID, root)
+		return r.get("phase") == "ready" && r.get("capacity_mb") != nil && num(r.get("capacity_mb")) == 10240
+	})
+	expect(t, e.GET("/v1/volumes/"+extID, root).get("status_message"), any(""))
+
+	// 3. Resize PVC capacity -> capacity_mb updates automatically via watch event.
+	cluster.setExternalPVC("pvc-recovery", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 20480, shared: true,
+	})
+	e.eventually("resized external PVC updates capacity_mb", func() bool {
+		e.reconcile()
+		r := e.GET("/v1/volumes/"+extID, root)
+		return r.get("phase") == "ready" && num(r.get("capacity_mb")) == 20480
+	})
+
+	// Mount the external volume in a running workspace so we also verify volume.lost stops it.
+	ws := e.workspace(alice, template, map[string]any{
+		"name":    "ext-consumer",
+		"start":   true,
+		"volumes": []any{map[string]any{"volume_id": extID, "mount_path": "/data"}},
+	})
+	wsID := ws["id"].(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase"), any("running"))
+
+	// 4. Delete underlying PVC -> transitions ready -> lost, emits volume.lost,
+	// stops mounting workspace, and does NOT put the worker into maintenance.
+	cluster.deleteExternalPVC("pvc-recovery")
+	e.eventually("deleted external PVC transitions ready -> lost", func() bool {
+		e.reconcile()
+		return e.GET("/v1/volumes/"+extID, root).get("phase") == "lost"
+	})
+	expect(t, e.worker(workerID).get("state"), any("active"))
+	e.work()
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("desired"), any("stopped"))
+	var lostEvents int
+	e.scan(&lostEvents, "SELECT count(*) FROM events WHERE type = 'volume.lost' AND id LIKE $1", "volume.lost:"+extID+":%")
+	expect(t, lostEvents, 1)
+
+	// 5. Recreate underlying PVC -> recovers lost -> ready with updated capacity_mb.
+	cluster.setExternalPVC("pvc-recovery", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 25600, shared: true,
+	})
+	e.eventually("recreated external PVC recovers lost -> ready", func() bool {
+		e.reconcile()
+		r := e.GET("/v1/volumes/"+extID, root)
+		return r.get("phase") == "ready" && num(r.get("capacity_mb")) == 25600
+	})
+	// Restart workspace now that volume is ready again.
+	expect(t, e.POST("/v1/workspaces/"+wsID+"/start", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase"), any("running"))
+
+	// 6. Delete underlying PVC a SECOND time -> transitions ready -> lost again and emits
+	// a second volume.lost event (not silently dropped by 7-day event ID dedup).
+	cluster.deleteExternalPVC("pvc-recovery")
+	e.eventually("second deletion transitions ready -> lost", func() bool {
+		e.reconcile()
+		return e.GET("/v1/volumes/"+extID, root).get("phase") == "lost"
+	})
+	e.work()
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("desired"), any("stopped"))
+	e.scan(&lostEvents, "SELECT count(*) FROM events WHERE type = 'volume.lost' AND id LIKE $1", "volume.lost:"+extID+":%")
+	expect(t, lostEvents, 2)
+
+	// Clean up workspace so extID can be deleted in step 8 (and won't interfere with offline wipe).
+	expect(t, e.DELETE("/v1/workspaces/"+wsID, alice).status, http.StatusNoContent)
+	e.reconcile()
+	expect(t, e.DELETE("/v1/volumes/"+extID, root).status, http.StatusNoContent)
+	e.eventually("deleting external volume drops it from watch set", func() bool {
+		return len(cluster.watchedExternalClaims()) == 0
+	})
+
+	// 7. Offline reconnect scenario: create/resize/delete external PVCs while agent is
+	// disconnected, wipe agent memory (fresh=true) to also prove missing external PVCs
+	// NEVER trip the cluster-wiped maintenance guard, then reconnect.
+	cluster.setExternalPVC("pvc-off-resize", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 4096, shared: true,
+	})
+	cluster.setExternalPVC("pvc-off-delete", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 6144, shared: true,
+	})
+	offAppear := e.POST("/v1/volumes", root, map[string]any{
+		"name": "off-appear", "team_id": personal, "worker_id": workerID, "external_claim": "pvc-off-appear", "shared": true,
+	})
+	expect(t, offAppear.status, http.StatusCreated, offAppear.body)
+	offAppearID := offAppear.get("id").(string)
+
+	offResize := e.POST("/v1/volumes", root, map[string]any{
+		"name": "off-resize", "team_id": personal, "worker_id": workerID, "external_claim": "pvc-off-resize", "shared": true,
+	})
+	expect(t, offResize.status, http.StatusCreated, offResize.body)
+	offResizeID := offResize.get("id").(string)
+
+	offDelete := e.POST("/v1/volumes", root, map[string]any{
+		"name": "off-delete", "team_id": personal, "worker_id": workerID, "external_claim": "pvc-off-delete", "shared": true,
+	})
+	expect(t, offDelete.status, http.StatusCreated, offDelete.body)
+	offDeleteID := offDelete.get("id").(string)
+
+	e.reconcile()
+	expect(t, e.GET("/v1/volumes/"+offAppearID, root).get("phase"), any("failed"))
+	expect(t, e.GET("/v1/volumes/"+offResizeID, root).get("phase"), any("ready"))
+	expect(t, num(e.GET("/v1/volumes/"+offResizeID, root).get("capacity_mb")), int64(4096))
+	expect(t, e.GET("/v1/volumes/"+offDeleteID, root).get("phase"), any("ready"))
+
+	// Disconnect agent and mutate underlying PVCs while disconnected (no live Changed sent).
+	stopAgent()
+	cluster.mu.Lock()
+	cluster.memory = worker.Memory{} // simulate fresh=true reconnect
+	cluster.mu.Unlock()
+	cluster.setExternalPVC("pvc-off-appear", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 8192, shared: true,
+	})
+	cluster.setExternalPVC("pvc-off-resize", fakeExternalPVC{
+		phase: workerv1.Phase_PHASE_READY, capacityMB: 12288, shared: true,
+	})
+	cluster.deleteExternalPVC("pvc-off-delete")
+
+	// Reconnect agent: initial syncExternalVolumes + snapshot catch-up converges all three
+	// without tripping cluster-wiped maintenance.
+	_, stopAgent2 := e.runAgent(token, "ext-watch", "ws.extwatch.example.org", cluster)
+	defer stopAgent2()
+	e.eventually("offline reconnect snapshot converges all three external volumes", func() bool {
+		e.reconcile()
+		a := e.GET("/v1/volumes/"+offAppearID, root)
+		r := e.GET("/v1/volumes/"+offResizeID, root)
+		d := e.GET("/v1/volumes/"+offDeleteID, root)
+		return a.get("phase") == "ready" && a.get("capacity_mb") != nil && num(a.get("capacity_mb")) == 8192 &&
+			r.get("phase") == "ready" && num(r.get("capacity_mb")) == 12288 &&
+			d.get("phase") == "lost"
+	})
+	expect(t, e.worker(workerID).get("state"), any("active"))
+
+	// 8. Delete external volume -> removes from agent watch set without deleting underlying PVC.
+	expect(t, e.DELETE("/v1/volumes/"+offAppearID, root).status, http.StatusNoContent)
+	e.eventually("deleted external volume is removed from agent watch set", func() bool {
+		return slices.Equal(cluster.watchedExternalClaims(), []string{"pvc-off-delete", "pvc-off-resize"})
+	})
+	cluster.mu.Lock()
+	_, pvcStillExists := cluster.extPVCs["pvc-off-appear"]
+	cluster.mu.Unlock()
+	if !pvcStillExists {
+		t.Fatal("deleting external volume unexpectedly deleted underlying PVC")
+	}
+	cluster.FakeDriver.mu.Lock()
+	deletedExt := slices.Contains(cluster.deletedVolumes, extID) ||
+		slices.Contains(cluster.deletedVolumes, offAppearID)
+	deletedList := slices.Clone(cluster.deletedVolumes)
+	cluster.FakeDriver.mu.Unlock()
+	if deletedExt {
+		t.Fatalf("FakeDriver.DeleteVolume was unexpectedly called for an external volume: %v", deletedList)
+	}
 }
 
 func TestWorkers_MixedSliceAcceleratorsOpaqueGatedAndSharedCapacity(t *testing.T) {

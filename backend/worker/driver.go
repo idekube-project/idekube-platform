@@ -353,17 +353,31 @@ type Memory struct {
 	Version string `json:"-"`
 }
 
+// ExternalVolume is an adopted external PVC an agent observes read-only for
+// its worker.
+type ExternalVolume struct {
+	ID     string
+	Claim  string
+	Shared bool
+}
+
 // Seen is an observation; the message is capped to what a row can hold.
 func Seen(phase workerv1.Phase, message string) *workerv1.Observation {
 	return &workerv1.Observation{Phase: phase, Message: text.Clip(message, 500)}
 }
 
 // Digest is a snapshot in brief: a hash of each resource's kind, id,
-// generation and phase, whatever order they are in.
+// generation and phase (plus capacity and external flag when set, preserving
+// compatibility with pre-upgrade agents), whatever order they are in.
 func Digest(statuses []*workerv1.ObjectStatus) []byte {
 	lines := make([]string, len(statuses))
 	for i, s := range statuses {
-		lines[i] = fmt.Sprintf("%s/%s/%d/%d", s.GetObject().GetKind(), s.GetObject().GetId(), s.GetGeneration(), s.GetPhase())
+		if s.GetCapacityMb() != 0 || s.GetExternal() {
+			lines[i] = fmt.Sprintf("%s/%s/%d/%d/%d/%t",
+				s.GetObject().GetKind(), s.GetObject().GetId(), s.GetGeneration(), s.GetPhase(), s.GetCapacityMb(), s.GetExternal())
+		} else {
+			lines[i] = fmt.Sprintf("%s/%s/%d/%d", s.GetObject().GetKind(), s.GetObject().GetId(), s.GetGeneration(), s.GetPhase())
+		}
 	}
 	slices.Sort(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))

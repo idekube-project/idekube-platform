@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,7 +36,52 @@ type views struct {
 	pods        corelisters.PodLister
 	policies    networkinglisters.NetworkPolicyLister
 	claims      corelisters.PersistentVolumeClaimLister
+	extClaims   corelisters.PersistentVolumeClaimLister
 	secrets     corelisters.SecretLister
+	changed     func(...*workerv1.Object)
+}
+
+// WatchExternalVolumes sets the worker's registered adopted external PVCs
+// observed read-only by the namespace PVC informer and snapshot Statuses().
+func (d *Driver) WatchExternalVolumes(volumes []worker.ExternalVolume) {
+	next := make(map[string]worker.ExternalVolume, len(volumes))
+	for _, vol := range volumes {
+		if vol.ID == "" || worker.ValidateClaimName(vol.Claim) != nil {
+			continue
+		}
+		next[vol.Claim] = vol
+	}
+	d.extMu.Lock()
+	prev := d.extByClaim
+	d.extByClaim = next
+	d.extMu.Unlock()
+
+	v := d.views.Load()
+	if v == nil || v.extClaims == nil || v.changed == nil {
+		return
+	}
+	// If a newly registered external PVC already exists in cache (e.g. created
+	// between an initial verify failure and this sync), notify immediately so
+	// recovery does not wait for the next periodic snapshot.
+	var present []*workerv1.Object
+	for claim, entry := range next {
+		if old, ok := prev[claim]; ok && old == entry {
+			continue
+		}
+		if _, err := v.extClaims.PersistentVolumeClaims(d.namespace).Get(claim); err == nil {
+			present = append(present, worker.Ref(worker.Volume, entry.ID))
+		}
+	}
+	if len(present) > 0 {
+		v.changed(present...)
+	}
+}
+
+func (d *Driver) externalLookup(claimName string) (worker.ExternalVolume, bool) {
+	d.extMu.RLock()
+	entry, ok := d.extByClaim[claimName]
+	d.extMu.RUnlock()
+	return entry, ok
 }
 
 // owned selects the objects this agent made: an agent not installed as a
@@ -114,17 +160,73 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 			return err
 		}
 	}
+	// Separate read-only namespace PVC informer solely for registered external
+	// PVCs so unmanaged claims never leak into managed listers (Strangers,
+	// liveClaim, usage, or orphan detection).
+	extFactory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
+		informers.WithNamespace(d.namespace),
+		informers.WithTransform(stripManagedFields))
+	extClaims := extFactory.Core().V1().PersistentVolumeClaims()
+	unwrapClaim := func(obj any) *corev1.PersistentVolumeClaim {
+		if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+			obj = gone.Obj
+		}
+		claim, _ := obj.(*corev1.PersistentVolumeClaim)
+		return claim
+	}
+	extHandler := cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			claim := unwrapClaim(obj)
+			if claim == nil {
+				return
+			}
+			if entry, ok := d.externalLookup(claim.Name); ok {
+				changed(worker.Ref(worker.Volume, entry.ID))
+			}
+		},
+		UpdateFunc: func(oldObj, newObj any) {
+			newClaim := unwrapClaim(newObj)
+			if newClaim == nil {
+				return
+			}
+			entry, ok := d.externalLookup(newClaim.Name)
+			if !ok {
+				return
+			}
+			if oldClaim := unwrapClaim(oldObj); oldClaim != nil && oldClaim.UID == newClaim.UID &&
+				proto.Equal(observeExternalClaim(oldClaim, newClaim.Name, entry.Shared), observeExternalClaim(newClaim, newClaim.Name, entry.Shared)) {
+				return
+			}
+			changed(worker.Ref(worker.Volume, entry.ID))
+		},
+		DeleteFunc: func(obj any) {
+			claim := unwrapClaim(obj)
+			if claim == nil {
+				return
+			}
+			if entry, ok := d.externalLookup(claim.Name); ok {
+				changed(worker.Ref(worker.Volume, entry.ID))
+			}
+		},
+	}
+	if _, err := extClaims.Informer().AddEventHandler(extHandler); err != nil {
+		return err
+	}
 	factory.Start(ctx.Done())
+	extFactory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
+	extFactory.WaitForCacheSync(ctx.Done())
 	d.views.Store(&views{
 		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(),
-		policies: policies.Lister(), claims: claims.Lister(), secrets: secrets.Lister(),
+		policies: policies.Lister(), claims: claims.Lister(), extClaims: extClaims.Lister(),
+		secrets: secrets.Lister(), changed: changed,
 	})
 	// Whatever is cached by now is routable.
 	changed()
 	<-ctx.Done()
 	d.views.Store(nil)
 	factory.Shutdown()
+	extFactory.Shutdown()
 	return nil
 }
 
@@ -447,6 +549,27 @@ func (d *Driver) Statuses() ([]*workerv1.ObjectStatus, error) {
 		if id := claim.Labels[VolumeLabel]; id != "" {
 			out = append(out, &workerv1.ObjectStatus{
 				Object: worker.Ref(worker.Volume, id), Generation: generationOf(claim), Phase: claimState(claim, requestedOf(claim)).Phase,
+			})
+		}
+	}
+	if v.extClaims != nil {
+		d.extMu.RLock()
+		externals := slices.Collect(maps.Values(d.extByClaim))
+		d.extMu.RUnlock()
+		for _, ext := range externals {
+			claim, err := v.extClaims.PersistentVolumeClaims(d.namespace).Get(ext.Claim)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			seen := observeExternalClaim(claim, ext.Claim, ext.Shared)
+			out = append(out, &workerv1.ObjectStatus{
+				Object:     worker.Ref(worker.Volume, ext.ID),
+				Phase:      seen.Phase,
+				CapacityMb: seen.CapacityMb,
+				External:   true,
 			})
 		}
 	}

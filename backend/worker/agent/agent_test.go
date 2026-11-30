@@ -4,16 +4,22 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 // A command holding a field this release does not know, however deep, is
@@ -652,6 +658,186 @@ func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *test
 		}
 		if cluster.rollout.Image != "ghcr.io/x/agent:v1" || cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
 			t.Fatalf("after retry rollback: rollout=%+v kept=%+v", cluster.rollout, cluster.kept)
+		}
+	})
+}
+
+type extSyncCluster struct {
+	remembering
+	mu      sync.Mutex
+	watched [][]worker.ExternalVolume
+}
+
+func (c *extSyncCluster) Features() []worker.Feature {
+	return []worker.Feature{worker.ExternalVolumes, worker.ExternalVolumeWatch}
+}
+
+func (c *extSyncCluster) WatchExternalVolumes(volumes []worker.ExternalVolume) {
+	c.mu.Lock()
+	c.watched = append(c.watched, slices.Clone(volumes))
+	c.mu.Unlock()
+}
+
+func (c *extSyncCluster) latest() []worker.ExternalVolume {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.watched) == 0 {
+		return nil
+	}
+	return c.watched[len(c.watched)-1]
+}
+
+func linkPair(t *testing.T, serve, client link.Handler) (*link.Conn, *link.Conn) {
+	t.Helper()
+	accepted := make(chan *link.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c := link.New(context.Background(), ws, serve, nil, slog.New(slog.DiscardHandler))
+		go func() { _ = c.Run() }()
+		accepted <- c
+	}))
+	t.Cleanup(server.Close)
+	ws, upgraded, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Body != nil {
+		_ = upgraded.Body.Close()
+	}
+	dialed := link.New(context.Background(), ws, client, nil, slog.New(slog.DiscardHandler))
+	go func() { _ = dialed.Run() }()
+	far := <-accepted
+	t.Cleanup(func() {
+		dialed.Close(websocket.StatusNormalClosure, "")
+		far.Close(websocket.StatusNormalClosure, "")
+	})
+	return far, dialed
+}
+
+func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
+	t.Run("paginated fetch, version change retry, and notice dedup", func(t *testing.T) {
+		cluster := &extSyncCluster{}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		ready := make(chan struct{})
+		close(ready)
+
+		var mu sync.Mutex
+		calls := 0
+		version := "v1"
+		flipOnSecondPage := true
+		pages := map[string]map[string]*workerv1.ExternalVolumesPage{
+			"v1": {
+				"": {
+					Volumes:    []*workerv1.ExternalVolume{{Id: "ext1", Claim: "pvc-a", Shared: true}},
+					NextCursor: "ext1",
+					Version:    "v1",
+				},
+			},
+			"v2": {
+				"": {
+					Volumes:    []*workerv1.ExternalVolume{{Id: "ext1", Claim: "pvc-a", Shared: true}},
+					NextCursor: "ext1",
+					Version:    "v2",
+				},
+				"ext1": {
+					Volumes:    []*workerv1.ExternalVolume{{Id: "ext2", Claim: "pvc-b", Shared: false}},
+					NextCursor: "",
+					Version:    "v2",
+				},
+			},
+			"": {
+				"": {Volumes: nil, NextCursor: "", Version: ""},
+			},
+		}
+
+		_, clientConn := linkPair(t, func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+			req := in.GetListExternalVolumes()
+			if req == nil {
+				return nil, link.Unsupported(in)
+			}
+			mu.Lock()
+			calls++
+			// Simulate concurrent change between page 0 (v1) and page 1 -> forces retry on v2.
+			if flipOnSecondPage && req.Cursor == "ext1" && version == "v1" {
+				flipOnSecondPage = false
+				version = "v2"
+			}
+			page := pages[version][req.Cursor]
+			mu.Unlock()
+			return &workerv1.Frame{Body: &workerv1.Frame_ExternalVolumesPage{ExternalVolumesPage: page}}, nil
+		}, a.handle(ready))
+
+		if err := a.syncExternalVolumes(t.Context(), clientConn); err != nil {
+			t.Fatal(err)
+		}
+		want := []worker.ExternalVolume{
+			{ID: "ext1", Claim: "pvc-a", Shared: true},
+			{ID: "ext2", Claim: "pvc-b", Shared: false},
+		}
+		if got := cluster.latest(); !slices.Equal(got, want) {
+			t.Fatalf("watched = %+v, want %+v", got, want)
+		}
+
+		// Notice with the same version ("v2") must not trigger any additional RPCs.
+		mu.Lock()
+		beforeCalls := calls
+		mu.Unlock()
+		if _, err := a.answer(t.Context(), ready, &workerv1.Frame{
+			Body: &workerv1.Frame_ExternalVolumesNotice{ExternalVolumesNotice: &workerv1.ExternalVolumesNotice{Version: "v2"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.syncExternalVolumes(t.Context(), clientConn); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		afterDedupCalls := calls
+		mu.Unlock()
+		if afterDedupCalls != beforeCalls {
+			t.Fatalf("same-version notice triggered %d extra RPCs", afterDedupCalls-beforeCalls)
+		}
+
+		// Notice with empty version drops all watched external volumes.
+		mu.Lock()
+		version = ""
+		mu.Unlock()
+		if _, err := a.answer(t.Context(), ready, &workerv1.Frame{
+			Body: &workerv1.Frame_ExternalVolumesNotice{ExternalVolumesNotice: &workerv1.ExternalVolumesNotice{Version: ""}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.syncExternalVolumes(t.Context(), clientConn); err != nil {
+			t.Fatal(err)
+		}
+		if got := cluster.latest(); len(got) != 0 {
+			t.Fatalf("watched after clear = %+v, want empty", got)
+		}
+	})
+
+	t.Run("older control plane returning UNSUPPORTED degrades gracefully", func(t *testing.T) {
+		cluster := &extSyncCluster{}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		ready := make(chan struct{})
+		close(ready)
+
+		var calls int
+		_, clientConn := linkPair(t, func(_ context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+			calls++
+			return nil, link.Unsupported(in)
+		}, a.handle(ready))
+
+		if err := a.syncExternalVolumes(t.Context(), clientConn); err != nil {
+			t.Fatalf("expected nil on UNSUPPORTED control plane, got %v", err)
+		}
+		if err := a.syncExternalVolumes(t.Context(), clientConn); err != nil {
+			t.Fatalf("second call after UNSUPPORTED failed: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1 (should memoize unsupported for the session)", calls)
 		}
 	})
 }
