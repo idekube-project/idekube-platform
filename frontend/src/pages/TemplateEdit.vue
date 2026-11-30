@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { refDebounced } from '@vueuse/core'
 import { CircleAlert, CircleCheck, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
-import { apiQuery, queriesOf, templateCheck } from '@/api/query'
+import { apiQuery, templateCheck } from '@/api/query'
 import CodeEditor from '@/components/code/CodeEditor.vue'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -25,18 +25,8 @@ const { t } = useI18n()
 const { can } = useMe()
 const route = useRoute()
 const router = useRouter()
-const queryClient = useQueryClient()
 const { current: currentTeam } = useTeam()
 const id = route.params.id as string | undefined
-
-// Tracks a newly created template and saved draft revision so a failed submit
-// retry updates/submits the existing template instead of creating a duplicate.
-const createdId = ref<string>()
-const createdName = ref<string>()
-const effectiveId = computed(() => id ?? createdId.value)
-const templateName = computed(() => template.value?.name ?? createdName.value ?? '')
-const savedDraft = ref<{ id: string; number: number; source: string }>()
-const submitPartialError = ref(false)
 
 const { data: template, error } = useQuery({
   ...apiQuery('/v1/templates/{template_id}', () => ({
@@ -91,55 +81,22 @@ const editor = useTemplateRef('editor')
 const save = useAction(
   async () => {
     const { team_id, global, source } = draft.value!
-    let targetId = effectiveId.value
-    let openNumber =
-      targetId && savedDraft.value?.id === targetId && savedDraft.value.source === source
-        ? savedDraft.value.number
-        : undefined
-    let saved: { id: string; open?: { number: number } | null } | undefined
-
-    if (!targetId) {
-      const created = await unwrap(
-        api.POST('/v1/templates', { body: global ? { global, source } : { team_id, source } }),
-      )
-      createdId.value = created.id
-      createdName.value = created.name
-      targetId = created.id
-      openNumber = created.open?.number
-      if (openNumber !== undefined) savedDraft.value = { id: targetId, number: openNumber, source }
-      saved = created
-      settle()
-    } else if (openNumber === undefined) {
-      const updated = await unwrap(
-        api.PUT('/v1/templates/{template_id}/draft', {
-          params: { path: { template_id: targetId } },
-          body: { source },
-        }),
-      )
-      createdName.value = updated.name
-      openNumber = updated.open?.number
-      if (openNumber !== undefined) savedDraft.value = { id: targetId, number: openNumber, source }
-      saved = updated
-      settle()
-    }
-
-    if (submit.value && openNumber !== undefined) {
-      try {
-        await unwrap(
-          api.POST('/v1/templates/{template_id}/revisions/{number}/submit', {
-            params: { path: { template_id: targetId, number: openNumber } },
+    const saved = id
+      ? await unwrap(
+          api.PUT('/v1/templates/{template_id}/draft', {
+            params: { path: { template_id: id } },
+            body: { source, submit: submit.value },
           }),
         )
-        submitPartialError.value = false
-      } catch (err) {
-        submitPartialError.value = true
-        void queryClient.invalidateQueries(queriesOf('templates'))
-        throw err
-      }
-    }
-    submitPartialError.value = false
+      : await unwrap(
+          api.POST('/v1/templates', {
+            body: global
+              ? { global, source, submit: submit.value }
+              : { team_id, source, submit: submit.value },
+          }),
+        )
     settle()
-    await router.push({ name: 'template', params: { id: targetId } })
+    await router.push({ name: 'template', params: { id: saved.id } })
     return saved
   },
   {
@@ -151,9 +108,9 @@ const save = useAction(
 
 <template>
   <FormPage
-    :title="effectiveId ? t('template.editTitle', { name: templateName }) : t('template.create')"
-    :back="effectiveId ? { name: 'template', params: { id: effectiveId } } : { name: 'templates' }"
-    :back-label="effectiveId ? templateName || t('nav.templates') : t('nav.templates')"
+    :title="id ? t('template.editTitle', { name: template?.name ?? '' }) : t('template.create')"
+    :back="id ? { name: 'template', params: { id } } : { name: 'templates' }"
+    :back-label="id ? template?.name || t('nav.templates') : t('nav.templates')"
     :action="submit ? t('template.saveSubmit') : t('template.saveDraft')"
     :ready="!!draft"
     :dirty
@@ -163,21 +120,6 @@ const save = useAction(
   >
     <template v-if="draft">
       <p
-        v-if="submitPartialError && effectiveId"
-        role="alert"
-        class="bg-destructive/10 text-destructive flex items-start gap-2.5 rounded-lg p-3"
-      >
-        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span>
-          {{ t('template.submitPartialError') }}
-          <RouterLink
-            :to="{ name: 'template', params: { id: effectiveId } }"
-            class="ml-1 font-medium underline"
-            >{{ t('template.openSavedDraft') }}</RouterLink
-          >
-        </span>
-      </p>
-      <p
         v-if="underReview"
         class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
       >
@@ -185,7 +127,7 @@ const save = useAction(
         {{ t('template.underReviewNote', { number: template?.open?.number }) }}
       </p>
 
-      <FormSection v-if="!effectiveId" :title="t('form.basics')">
+      <FormSection v-if="!id" :title="t('form.basics')">
         <label v-if="can('template:manage')" class="flex items-center justify-between gap-4">
           <span>
             <span class="block text-[13px] font-medium">{{ t('template.globalLabel') }}</span>

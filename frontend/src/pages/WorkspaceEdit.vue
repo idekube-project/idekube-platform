@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQuery } from '@tanstack/vue-query'
 import { TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type Schemas, unwrap } from '@/api/client'
-import { locationsQuery, metaQuery, apiQuery, queriesOf } from '@/api/query'
+import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import AcceleratorsEditor from '@/components/AcceleratorsEditor.vue'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -39,7 +39,6 @@ import { useTeamVolumes } from '@/composables/volumes'
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const queryClient = useQueryClient()
 const { current: currentTeam } = useTeam()
 const { canAccess } = useWorkspaceAccess()
 const id = route.params.id as string | undefined
@@ -259,17 +258,12 @@ function buildPatchBody(form: Draft) {
   }
 }
 
-// Tracks already-committed steps on edit so a failed PUT /mounts retry never
-// re-PATCHes unchanged settings or leaves the user unaware settings succeeded.
-const savedSettingsJson = ref<string>()
-const savedMountsJson = ref<string>()
-const mountsPartialError = ref(false)
+const initialMounts = ref<string>()
 watch(
   draft,
   (initial) => {
-    if (!id || !initial || savedSettingsJson.value !== undefined) return
-    savedSettingsJson.value = JSON.stringify(buildPatchBody(initial))
-    savedMountsJson.value = JSON.stringify(normalizeMounts(initial.volumes))
+    if (!id || !initial || initialMounts.value !== undefined) return
+    initialMounts.value = JSON.stringify(normalizeMounts(initial.volumes))
   },
   { immediate: true },
 )
@@ -403,43 +397,18 @@ const save = useAction(
       )
     }
 
-    const patchBody = buildPatchBody(form)
-    const patchJson = JSON.stringify(patchBody)
-    const mountsJson = JSON.stringify(wanted)
-    const needsSettings = patchJson !== savedSettingsJson.value
-    const needsMounts =
-      mountsJson !== (savedMountsJson.value ?? JSON.stringify(normalizeMounts(mounted.value)))
-
-    let saved: unknown
-    if (needsSettings || !needsMounts) {
-      saved = await unwrap(
-        api.PATCH('/v1/workspaces/{workspace_id}', {
-          params: { path: { workspace_id: id } },
-          body: patchBody,
-        }),
-      )
-      savedSettingsJson.value = patchJson
-    }
-    if (needsMounts) {
-      try {
-        saved = await unwrap(
-          api.PUT('/v1/workspaces/{workspace_id}/mounts', {
-            params: { path: { workspace_id: id } },
-            body: { mounts: wanted },
-          }),
-        )
-        savedMountsJson.value = mountsJson
-        mountsPartialError.value = false
-      } catch (err) {
-        if (needsSettings) {
-          mountsPartialError.value = true
-          void queryClient.invalidateQueries(queriesOf('workspaces', 'teams', 'volumes'))
-        }
-        throw err
-      }
-    }
-    mountsPartialError.value = false
-    return saved
+    const mountsChanged =
+      JSON.stringify(wanted) !==
+      (initialMounts.value ?? JSON.stringify(normalizeMounts(mounted.value)))
+    return unwrap(
+      api.PATCH('/v1/workspaces/{workspace_id}', {
+        params: { path: { workspace_id: id } },
+        body: {
+          ...buildPatchBody(form),
+          mounts: mountsChanged ? wanted : undefined,
+        },
+      }),
+    )
   },
   {
     invalidate: ['workspaces', 'teams', 'volumes'],
@@ -466,14 +435,6 @@ const save = useAction(
     @submit="save.mutate()"
   >
     <template v-if="draft">
-      <p
-        v-if="mountsPartialError"
-        role="alert"
-        class="bg-destructive/10 text-destructive flex items-start gap-2.5 rounded-lg p-3"
-      >
-        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        {{ t('workspace.mountsPartialError') }}
-      </p>
       <p
         v-if="workspace?.desired === 'running'"
         class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"

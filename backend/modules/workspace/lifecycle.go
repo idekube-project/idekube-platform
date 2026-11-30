@@ -460,6 +460,13 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := equip(spec, w, devices); err != nil {
 		return ws, err
 	}
+	var mounted, unmounted []storage.Mount
+	if in.Mounts != nil {
+		mounted, unmounted, err = s.applyMounts(ctx, tx, actor, *w, *in.Mounts)
+		if err != nil {
+			return ws, err
+		}
+	}
 	needs := need(spec, *w, "")
 	extraFeatures, err := s.mountFeatures(ctx, tx, w.ID)
 	if err != nil {
@@ -480,7 +487,8 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 			return ws, err
 		}
 	}
-	if !maps.Equal(before, after) || w.ShmMB != shm || in.TemplateID != nil {
+	mountsChanged := len(mounted)+len(unmounted) > 0
+	if !maps.Equal(before, after) || w.ShmMB != shm || in.TemplateID != nil || mountsChanged {
 		err = s.converge(ctx, tx, w)
 	} else {
 		err = save(ctx, tx, *w)
@@ -491,8 +499,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
-		audit.Detail{"name": w.Name, "fields": in.fields()})
+	if err := s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
+		audit.Detail{"name": w.Name, "fields": in.fields()}); err != nil {
+		return ws, err
+	}
+	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
 }
 
 func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {

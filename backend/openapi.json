@@ -1064,6 +1064,20 @@
         ],
         "type": "object"
       },
+      "CheckIn": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
       "CheckOut": {
         "additionalProperties": false,
         "properties": {
@@ -2114,6 +2128,10 @@
             "maxLength": 65536,
             "minLength": 1,
             "type": "string"
+          },
+          "submit": {
+            "description": "Submit the saved draft for review in the same transaction.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7213,6 +7231,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "submit": {
+            "description": "Submit the created revision for review in the same transaction.",
+            "type": "boolean"
+          },
           "team_id": {
             "description": "Defaults to the caller's personal team.",
             "type": [
@@ -9313,6 +9335,17 @@
             "minimum": 128,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "mounts": {
+            "description": "Every volume the workspace is to mount; those left out are unmounted. A running workspace restarts to take changes.",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -17226,7 +17259,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DraftIn"
+                "$ref": "#/components/schemas/CheckIn"
               }
             }
           },

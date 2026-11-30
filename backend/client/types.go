@@ -287,6 +287,7 @@ type WorkspaceUpdate struct {
 	BandwidthMbps *int64     `json:"bandwidth_mbps,omitempty"`
 	AutoUpgrade   *bool      `json:"auto_upgrade,omitempty"`
 	SSHKeys       *[]string  `json:"ssh_keys,omitempty"`
+	Mounts        *[]Mount   `json:"mounts,omitempty"`
 }
 
 // WorkspaceToken grants short-lived access to a workspace's gateway and sidecar.
@@ -497,6 +498,7 @@ type TemplateCreate struct {
 	TeamID *uuid.UUID `json:"team_id,omitempty"`
 	Global bool       `json:"global,omitempty"`
 	Source string     `json:"source"`
+	Submit bool       `json:"submit,omitempty"`
 }
 
 // TemplateUpdate changes visibility or enabled status of a template.

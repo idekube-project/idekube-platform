@@ -115,3 +115,31 @@ func TestAcceleratorOutIncludesDescriptionAndIsOpaque(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateCreateAndDraftSubmitJSON(t *testing.T) {
+	t.Parallel()
+
+	var createDefault TemplateCreate
+	if err := json.Unmarshal([]byte(`{"source":"name: a\nimage: nginx\n"}`), &createDefault); err != nil {
+		t.Fatal(err)
+	}
+	if createDefault.Submit {
+		t.Fatal("TemplateCreate.Submit should default to false")
+	}
+
+	var createSubmit TemplateCreate
+	if err := json.Unmarshal([]byte(`{"source":"name: a\nimage: nginx\n","submit":true}`), &createSubmit); err != nil {
+		t.Fatal(err)
+	}
+	if !createSubmit.Submit {
+		t.Fatal("TemplateCreate.Submit should decode true")
+	}
+
+	var draftSubmit DraftIn
+	if err := json.Unmarshal([]byte(`{"source":"name: a\nimage: nginx\n","submit":true}`), &draftSubmit); err != nil {
+		t.Fatal(err)
+	}
+	if !draftSubmit.Submit || draftSubmit.Source == "" {
+		t.Fatalf("DraftIn = %+v, want Submit=true and non-empty Source", draftSubmit)
+	}
+}

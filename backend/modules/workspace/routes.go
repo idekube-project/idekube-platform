@@ -196,6 +196,9 @@ type WorkspaceUpdate struct {
 	BandwidthMbps *int64    `json:"bandwidth_mbps,omitempty" nullable:"true" minimum:"0" maximum:"1000000" doc:"In Mbit/s; a running workspace restarts to take it."`
 	AutoUpgrade   *bool     `json:"auto_upgrade,omitempty" nullable:"true" doc:"Whether it takes the revision its template publishes when it starts."`
 	SSHKeys       *[]string `json:"ssh_keys,omitempty" nullable:"true" maxItems:"50" doc:"Replaces workspace-level OpenSSH public keys; live-pushed to running sidecars without restarting the pod."`
+	// A pointer, so that leaving it out keeps the mounts and an empty list
+	// unmounts them.
+	Mounts *[]storage.Mount `json:"mounts,omitempty" nullable:"true" maxItems:"16" doc:"Every volume the workspace is to mount; those left out are unmounted. A running workspace restarts to take changes."`
 }
 
 // fields lists what the update sets, for the audit record.
@@ -207,6 +210,7 @@ func (in WorkspaceUpdate) fields() []string {
 		"bandwidth_mbps": in.BandwidthMbps != nil,
 		"auto_upgrade":   in.AutoUpgrade != nil,
 		"ssh_keys":       in.SSHKeys != nil,
+		"mounts":         in.Mounts != nil,
 	}
 	fields := []string{}
 	for name, ok := range set {

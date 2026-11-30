@@ -471,8 +471,6 @@ export default {
     idleNever: 'Never',
     managed: 'This workspace is part of {name}: start, stop, change or delete it there.',
     restartNote: 'This workspace is running. Changing its resources restarts it.',
-    mountsPartialError:
-      'Workspace settings were saved, but updating volume mounts failed. Adjust the mounts and save again to retry only the mounts.',
     connect: 'Connect',
     noDomain:
       'Workspaces cannot be opened yet: an administrator needs to set the workspace domain in Settings.',
@@ -717,9 +715,6 @@ export default {
     submitWhenSaved: 'Submit for review',
     submitHint:
       'A reviewer reads it before anyone can run it. Until then, nothing changes for users.',
-    submitPartialError:
-      'The template draft was saved, but submitting it for review failed. Save again to retry submitting, or open the saved draft.',
-    openSavedDraft: 'Open saved draft',
     draftSaved: 'Draft saved',
     submitted: 'Submitted for review',
     withdrawn: 'Withdrawn from review',

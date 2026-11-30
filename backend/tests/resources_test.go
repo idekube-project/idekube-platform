@@ -917,3 +917,228 @@ func TestWorkspaces_MountSubPathAndPrivilegeFence(t *testing.T) {
 	e.reconcile()
 	expect(t, len(e.GET("/v1/volumes/"+sharedID, alice).get("mounts").([]any)), 0)
 }
+
+// PATCH /v1/workspaces/{id} with mounts updates settings and volume mounts in a
+// single transaction, triggering one converge/generation bump on success and
+// rolling back all settings, SSH keys, volume bindings, and mounts on failure.
+func TestWorkspaces_AtomicUpdateWithMounts(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+
+	root, alice, bob, tmpl := e.admin(), e.alice(), e.user("bob"), e.template()
+	lab := e.team(alice, "lab", map[string]string{"bob": "member"})
+	expect(t, e.PATCH("/v1/teams/"+lab, root, map[string]any{
+		"quota": map[string]any{"workspaces": 5, "cpu_m": 4000, "memory_mb": 8192, "storage_mb": 102400},
+	}).status, http.StatusOK)
+
+	sharedVol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "lab-shared", "size_mb": 1024, "class": "nfs", "team_id": lab,
+	})
+	expect(t, sharedVol.status, http.StatusCreated, sharedVol.body)
+	sharedID := sharedVol.get("id").(string)
+
+	unboundVol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "lab-unbound", "size_mb": 512, "team_id": lab,
+	})
+	expect(t, unboundVol.status, http.StatusCreated, unboundVol.body)
+	unboundID := unboundVol.get("id").(string)
+
+	ws := e.workspace(alice, tmpl, map[string]any{"name": "dev-orig", "team_id": lab, "cpu_m": 1000})
+	wsID := ws["id"].(string)
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase"), any("running"))
+
+	vols := e.GET("/v1/volumes?workspace_id="+wsID+"&all=true", alice)
+	expect(t, vols.status, http.StatusOK, vols.body)
+	homeVol := vols.get("items", 0).(map[string]any)
+	homeID := homeVol["id"].(string)
+	homePath := homeVol["mounts"].([]any)[0].(map[string]any)["mount_path"].(string)
+
+	// 1. Atomic success: settings + ssh_keys + mounts in one PATCH produce one generation bump and both audits.
+	const sshKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	var genBefore, cfgRevBefore int64
+	e.scan(&genBefore, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	e.scan(&cfgRevBefore, "SELECT config_revision FROM workspaces WHERE id = $1", wsID)
+
+	initialMounts := []any{
+		map[string]any{"volume_id": homeID, "mount_path": homePath},
+		map[string]any{"volume_id": sharedID, "mount_path": "/data", "sub_path": "team/a", "read_only": true},
+	}
+	updated := e.PATCH("/v1/workspaces/"+wsID, alice, map[string]any{
+		"name":     "dev-atomic",
+		"cpu_m":    2000,
+		"ssh_keys": []string{sshKey},
+		"mounts":   initialMounts,
+	})
+	expect(t, updated.status, http.StatusOK, updated.body)
+	expect(t, updated.get("name"), any("dev-atomic"))
+	expect(t, num(updated.get("cpu_m")), 2000)
+	expect(t, updated.get("phase"), any("starting"))
+	expect(t, updated.get("ssh_keys", 0), any(sshKey))
+
+	var genAfter, cfgRevAfter int64
+	e.scan(&genAfter, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	e.scan(&cfgRevAfter, "SELECT config_revision FROM workspaces WHERE id = $1", wsID)
+	expect(t, genAfter, genBefore+1)
+	if cfgRevAfter <= cfgRevBefore {
+		t.Fatalf("expected config_revision > %d after ssh_keys change, got %d", cfgRevBefore, cfgRevAfter)
+	}
+
+	updateAudit := e.GET("/v1/audit?action=workspace.update", root)
+	expect(t, updateAudit.status, http.StatusOK, updateAudit.body)
+	fields := updateAudit.get("items", 0, "detail", "fields").([]any)
+	if !slices.Contains(fields, any("mounts")) {
+		t.Fatalf("workspace.update audit fields = %v, want mounts included", fields)
+	}
+	attachAudit := e.GET("/v1/audit?action=workspace.attach", root)
+	expect(t, attachAudit.status, http.StatusOK, attachAudit.body)
+	expect(t, attachAudit.get("items", 0, "detail", "volume"), any(sharedID))
+	expect(t, attachAudit.get("items", 0, "detail", "sub_path"), any("team/a"))
+	expect(t, attachAudit.get("items", 0, "detail", "read_only"), any(true))
+
+	e.reconcile()
+	expect(t, e.GET("/v1/workspaces/"+wsID, alice).get("phase"), any("running"))
+	spec := e.driver.workspace(wsID)
+	expect(t, int64(spec.GetCpuM()), 2000)
+	foundData := false
+	for _, m := range spec.GetMounts() {
+		if m.GetVolumeId() == sharedID && m.GetPath() == "/data" && m.GetSubPath() == "team/a" && m.GetReadOnly() {
+			foundData = true
+		}
+	}
+	if !foundData {
+		t.Fatalf("driver spec missing reconciled mount /data: %v", spec.GetMounts())
+	}
+
+	// 2. Sending unchanged mounts with a metadata-only PATCH does not restart a running workspace.
+	var genSteady int64
+	e.scan(&genSteady, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	renamed := e.PATCH("/v1/workspaces/"+wsID, alice, map[string]any{
+		"name":   "dev-renamed",
+		"mounts": initialMounts,
+	})
+	expect(t, renamed.status, http.StatusOK, renamed.body)
+	expect(t, renamed.get("phase"), any("running"))
+	e.scan(&genAfter, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	expect(t, genAfter, genSteady)
+
+	// 3. Atomic rollback on mount conflict (409 mount_path_taken): name, cpu_m, ssh_keys, generation, and audit all roll back.
+	e.scan(&genBefore, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	e.scan(&cfgRevBefore, "SELECT config_revision FROM workspaces WHERE id = $1", wsID)
+	auditBefore := e.audited()
+	conflict := e.PATCH("/v1/workspaces/"+wsID, alice, map[string]any{
+		"name":     "should-rollback",
+		"cpu_m":    3000,
+		"ssh_keys": []string{},
+		"mounts": []any{
+			map[string]any{"volume_id": homeID, "mount_path": "/dup"},
+			map[string]any{"volume_id": sharedID, "mount_path": "/dup"},
+		},
+	})
+	expect(t, conflict.status, http.StatusConflict, conflict.body)
+	expect(t, conflict.get("code"), any("mount_path_taken"))
+	afterConflict := e.GET("/v1/workspaces/"+wsID, alice)
+	expect(t, afterConflict.get("name"), any("dev-renamed"))
+	expect(t, num(afterConflict.get("cpu_m")), 2000)
+	expect(t, len(afterConflict.get("ssh_keys").([]any)), 1)
+	expect(t, afterConflict.get("phase"), any("running"))
+	e.scan(&genAfter, "SELECT generation FROM workspaces WHERE id = $1", wsID)
+	e.scan(&cfgRevAfter, "SELECT config_revision FROM workspaces WHERE id = $1", wsID)
+	expect(t, genAfter, genBefore)
+	expect(t, cfgRevAfter, cfgRevBefore)
+	expect(t, e.audited(), auditBefore)
+
+	// 4. Atomic rollback when Remount succeeds (binding an unbound volume) but quota admission fails (422).
+	auditBefore = e.audited()
+	overQuota := e.PATCH("/v1/workspaces/"+wsID, alice, map[string]any{
+		"name":  "over-quota",
+		"cpu_m": 9000,
+		"mounts": append(slices.Clone(initialMounts),
+			map[string]any{"volume_id": unboundID, "mount_path": "/scratch"}),
+	})
+	expect(t, overQuota.status, http.StatusUnprocessableEntity, overQuota.body)
+	expect(t, overQuota.get("code"), any("quota_exceeded.cpu_m"))
+	unboundAfter := e.GET("/v1/volumes/"+unboundID, alice)
+	expect(t, unboundAfter.get("worker_id"), any(nil))
+	expect(t, len(unboundAfter.get("mounts").([]any)), 0)
+	afterQuota := e.GET("/v1/workspaces/"+wsID, alice)
+	expect(t, afterQuota.get("name"), any("dev-renamed"))
+	expect(t, num(afterQuota.get("cpu_m")), 2000)
+	expect(t, e.audited(), auditBefore)
+
+	// 5. Security fence (403): non-owner member cannot widen sub_path or flip RO -> RW via PATCH,
+	// and accompanying name/cpu_m/ssh_keys changes roll back completely.
+	bobWS := e.workspace(bob, tmpl, map[string]any{"name": "bob-orig", "team_id": lab, "cpu_m": 1000, "start": false})
+	bobWSID := bobWS["id"].(string)
+	expect(t, e.PUT("/v1/workspaces/"+bobWSID+"/mounts", alice, map[string]any{
+		"mounts": []any{
+			map[string]any{"volume_id": sharedID, "mount_path": "/work", "sub_path": "stu/bob", "read_only": true},
+		},
+	}).status, http.StatusOK)
+
+	var bobGenBefore int64
+	e.scan(&bobGenBefore, "SELECT generation FROM workspaces WHERE id = $1", bobWSID)
+	auditBefore = e.audited()
+	for _, attempt := range []map[string]any{
+		{"volume_id": sharedID, "mount_path": "/work", "sub_path": "", "read_only": true},
+		{"volume_id": sharedID, "mount_path": "/work", "sub_path": "stu/bob", "read_only": false},
+	} {
+		esc := e.PATCH("/v1/workspaces/"+bobWSID, bob, map[string]any{
+			"name":     "bob-pwned",
+			"cpu_m":    1500,
+			"ssh_keys": []string{sshKey},
+			"mounts":   []any{attempt},
+		})
+		expect(t, esc.status, http.StatusForbidden, esc.body)
+	}
+	bobAfter := e.GET("/v1/workspaces/"+bobWSID, bob)
+	expect(t, bobAfter.get("name"), any("bob-orig"))
+	expect(t, num(bobAfter.get("cpu_m")), 1000)
+	expect(t, len(bobAfter.get("ssh_keys").([]any)), 0)
+	var bobGenAfter int64
+	e.scan(&bobGenAfter, "SELECT generation FROM workspaces WHERE id = $1", bobWSID)
+	expect(t, bobGenAfter, bobGenBefore)
+	expect(t, e.audited(), auditBefore)
+
+	// 6. Atomic rollback when worker lacks mount.sub_path.v1 (422 worker_outdated):
+	// Offers checks the new mount features together with settings and rolls back both.
+	remote := e.enroll("atomic-old", "ws.atomic-old.example.org")
+	remote.stop()
+	downgraded := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
+	_, stopDown := e.runAgent(remote.token, "atomic-old", "ws.atomic-old.example.org", downgraded)
+	defer stopDown()
+	e.eventually("downgraded agent drops mount.sub_path.v1", func() bool {
+		return !e.fleet.Registry.HasFeature(mustUUID(t, remote.id), worker.Workspace, worker.MountSubPath)
+	})
+	oldVol := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "old-shared", "size_mb": 512, "class": "nfs", "team_id": lab, "worker_id": remote.id,
+	})
+	expect(t, oldVol.status, http.StatusCreated, oldVol.body)
+	oldVolID := oldVol.get("id").(string)
+	oldWS := e.workspace(alice, tmpl, map[string]any{
+		"name": "old-orig", "team_id": lab, "cpu_m": 1000, "start": false, "worker_id": remote.id,
+	})
+	oldWSID := oldWS["id"].(string)
+	var oldGenBefore int64
+	e.scan(&oldGenBefore, "SELECT generation FROM workspaces WHERE id = $1", oldWSID)
+	auditBefore = e.audited()
+	outdated := e.PATCH("/v1/workspaces/"+oldWSID, alice, map[string]any{
+		"name":  "old-changed",
+		"cpu_m": 1500,
+		"mounts": []any{
+			map[string]any{"volume_id": oldVolID, "mount_path": "/sub", "sub_path": "course/a"},
+		},
+	})
+	expect(t, outdated.status, http.StatusUnprocessableEntity, outdated.body)
+	expect(t, outdated.get("code"), any("worker_outdated"))
+	oldAfter := e.GET("/v1/workspaces/"+oldWSID, alice)
+	expect(t, oldAfter.get("name"), any("old-orig"))
+	expect(t, num(oldAfter.get("cpu_m")), 1000)
+	expect(t, len(e.GET("/v1/volumes/"+oldVolID, alice).get("mounts").([]any)), 0)
+	var oldGenAfter int64
+	e.scan(&oldGenAfter, "SELECT generation FROM workspaces WHERE id = $1", oldWSID)
+	expect(t, oldGenAfter, oldGenBefore)
+	expect(t, e.audited(), auditBefore)
+}

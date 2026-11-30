@@ -3409,6 +3409,9 @@ export interface components {
             id: string;
             username: string;
         };
+        CheckIn: {
+            source: string;
+        };
         CheckOut: {
             problems: components["schemas"]["Problem"][];
             /** @description The template as it reads, absent when it has errors. */
@@ -3765,6 +3768,8 @@ export interface components {
         };
         DraftIn: {
             source: string;
+            /** @description Submit the saved draft for review in the same transaction. */
+            submit?: boolean;
         };
         DrainStatus: {
             error?: string;
@@ -5389,6 +5394,8 @@ export interface components {
             global?: boolean;
             /** @description The document in the template language. */
             source: string;
+            /** @description Submit the created revision for review in the same transaction. */
+            submit?: boolean;
             /** @description Defaults to the caller's personal team. */
             team_id?: string | null;
         };
@@ -6031,6 +6038,8 @@ export interface components {
             idle_timeout_s?: number | null;
             /** Format: int64 */
             memory_mb?: number | null;
+            /** @description Every volume the workspace is to mount; those left out are unmounted. A running workspace restarts to take changes. */
+            mounts?: components["schemas"]["Mount"][] | null;
             name?: string | null;
             /** Format: int64 */
             shm_mb?: number | null;
@@ -11912,7 +11921,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DraftIn"];
+                "application/json": components["schemas"]["CheckIn"];
             };
         };
         responses: {

@@ -21,14 +21,12 @@ func mounter(w store.Workspace, actor *authz.Principal) storage.Mounter {
 	return storage.Mounter{Workspace: w.ID, Team: w.TeamID, Worker: w.WorkerID, Actor: actor}
 }
 
-// remount has a workspace mount exactly the volumes wanted, of which actor,
-// unless the platform, may change those it did not mount yet. A running
-// workspace restarts to mount them.
-func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, want []storage.Mount) (Workspace, error) {
-	w := &ws.Workspace
+// applyMounts authorizes any mounts actor does not already hold on w and
+// applies want through storage.Remount in the caller's transaction.
+func (s *Workspaces) applyMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, w store.Workspace, want []storage.Mount) (mounted, unmounted []storage.Mount, err error) {
 	current, err := storage.Mounts(ctx, tx, w.ID)
 	if err != nil {
-		return ws, err
+		return nil, nil, err
 	}
 	for _, m := range want {
 		// What the workspace mounts already, as much as before, was allowed
@@ -39,11 +37,41 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		})
 		if actor != nil && !known {
 			if err := s.volumes.MayMount(ctx, tx, actor, m.VolumeID, w.TeamID); err != nil {
-				return ws, err
+				return nil, nil, err
 			}
 		}
 	}
-	mounted, unmounted, err := s.volumes.Remount(ctx, tx, mounter(*w, actor), want)
+	return s.volumes.Remount(ctx, tx, mounter(w, actor), want)
+}
+
+func (s *Workspaces) auditMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, workspaceID string, mounted, unmounted []storage.Mount) error {
+	for _, m := range mounted {
+		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath, "read_only": m.ReadOnly}
+		if m.SubPath != "" {
+			detail["sub_path"] = m.SubPath
+		}
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.attach", workspaceID, detail); err != nil {
+			return err
+		}
+	}
+	for _, m := range unmounted {
+		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath}
+		if m.SubPath != "" {
+			detail["sub_path"] = m.SubPath
+		}
+		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.detach", workspaceID, detail); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remount has a workspace mount exactly the volumes wanted, of which actor,
+// unless the platform, may change those it did not mount yet. A running
+// workspace restarts to mount them.
+func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, want []storage.Mount) (Workspace, error) {
+	w := &ws.Workspace
+	mounted, unmounted, err := s.applyMounts(ctx, tx, actor, *w, want)
 	if err != nil || len(mounted)+len(unmounted) == 0 {
 		return ws, err
 	}
@@ -59,25 +87,7 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	for _, m := range mounted {
-		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath, "read_only": m.ReadOnly}
-		if m.SubPath != "" {
-			detail["sub_path"] = m.SubPath
-		}
-		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.attach", w.ID, detail); err != nil {
-			return ws, err
-		}
-	}
-	for _, m := range unmounted {
-		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath}
-		if m.SubPath != "" {
-			detail["sub_path"] = m.SubPath
-		}
-		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.detach", w.ID, detail); err != nil {
-			return ws, err
-		}
-	}
-	return ws, nil
+	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
 }
 
 // markVolumesUsed records that the volumes of running workspaces are in use.

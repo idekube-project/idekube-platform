@@ -481,8 +481,6 @@ export default {
     managed:
       'Cet espace de travail fait partie de {name} : démarrez-le, arrêtez-le, modifiez-le ou supprimez-le depuis celle-ci.',
     restartNote: 'Cet espace est en marche. Modifier ses ressources le redémarre.',
-    mountsPartialError:
-      'Les réglages de l’espace ont été enregistrés, mais la mise à jour des montages de volumes a échoué. Ajustez les montages et enregistrez à nouveau pour ne réessayer que les montages.',
     connect: 'Connexion',
     noDomain:
       'Les espaces ne peuvent pas encore être ouverts : un administrateur doit définir le domaine des espaces dans les paramètres.',
@@ -732,9 +730,6 @@ export default {
     submitWhenSaved: 'Soumettre à relecture',
     submitHint:
       'Un relecteur le lit avant que quiconque puisse l’exécuter. D’ici là, rien ne change pour les utilisateurs.',
-    submitPartialError:
-      'Le brouillon du modèle a été enregistré, mais sa soumission à relecture a échoué. Enregistrez à nouveau pour réessayer la soumission, ou ouvrez le brouillon enregistré.',
-    openSavedDraft: 'Ouvrir le brouillon enregistré',
     draftSaved: 'Brouillon enregistré',
     submitted: 'Soumis à relecture',
     withdrawn: 'Retiré de la relecture',

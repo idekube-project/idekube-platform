@@ -430,3 +430,48 @@ func TestSidecarClientBoundsJSONResponseDecoding(t *testing.T) {
 		t.Fatalf("GetTaskLog oversized response = %v, want size limit error", err)
 	}
 }
+
+func TestAtomicWorkspaceUpdateAndTemplateCreatePayload(t *testing.T) {
+	t.Parallel()
+	var wsPatch map[string]any
+	var tmplCreate map[string]any
+	tmplID := uuid.New()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /v1/workspaces/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&wsPatch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Workspace{ID: r.PathValue("id"), Name: "updated"})
+	})
+	mux.HandleFunc("POST /v1/templates", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&tmplCreate); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(Template{ID: tmplID, Name: "lab", Open: &Revision{Number: 1, Status: "pending"}})
+	})
+
+	c := NewInProcess(mux, "idk_test", "127.0.0.1", "test")
+	name := "updated"
+	mounts := []Mount{{VolumeID: "vol1", MountPath: "/data", SubPath: "a/b", ReadOnly: true}}
+	if _, err := c.UpdateWorkspace(t.Context(), "ws1", WorkspaceUpdate{Name: &name, Mounts: &mounts}); err != nil {
+		t.Fatalf("UpdateWorkspace: %v", err)
+	}
+	if _, ok := wsPatch["mounts"]; !ok {
+		t.Fatalf("PATCH payload missing mounts: %v", wsPatch)
+	}
+
+	gotTmpl, err := c.CreateTemplate(t.Context(), TemplateCreate{Source: "name: lab\nimage: nginx\n", Submit: true})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	if gotTmpl.Open == nil || gotTmpl.Open.Status != "pending" {
+		t.Fatalf("CreateTemplate returned open=%+v, want pending", gotTmpl.Open)
+	}
+	if sub, _ := tmplCreate["submit"].(bool); !sub {
+		t.Fatalf("POST /v1/templates payload missing submit=true: %v", tmplCreate)
+	}
+}

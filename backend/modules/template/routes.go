@@ -132,6 +132,7 @@ type TemplateCreate struct {
 	TeamID api.Nullable[uuid.UUID] `json:"team_id,omitzero" doc:"Defaults to the caller's personal team."`
 	Global bool                    `json:"global,omitempty" required:"false" doc:"The platform's own, of no team; needs template:manage."`
 	Source string                  `json:"source" minLength:"1" maxLength:"65536" doc:"The document in the template language."`
+	Submit bool                    `json:"submit,omitempty" required:"false" doc:"Submit the created revision for review in the same transaction."`
 }
 
 type TemplateBatch struct {
@@ -145,6 +146,11 @@ type TemplateUpdate struct {
 }
 
 type DraftIn struct {
+	Source string `json:"source" minLength:"1" maxLength:"65536"`
+	Submit bool   `json:"submit,omitempty" required:"false" doc:"Submit the saved draft for review in the same transaction."`
+}
+
+type CheckIn struct {
 	Source string `json:"source" minLength:"1" maxLength:"65536"`
 }
 
@@ -203,32 +209,52 @@ func (s *Templates) parse(ctx context.Context, tx *db.Tx, source string) (Parsed
 }
 
 // saveDraft writes source into the template's draft, starting one when
-// nothing is being written.
-func (s *Templates) saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template, source string) error {
+// nothing is being written, and returns the saved revision's number and name.
+func (s *Templates) saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Principal, t Template, source string) (int32, string, error) {
 	parsed, err := s.parse(ctx, tx, source)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	q := store.New(tx)
 	open, err := q.OpenRevision(ctx, t.ID)
+	var number int32
 	switch {
 	case db.IsNotFound(err):
-		_, err = q.CreateRevision(ctx, store.CreateRevisionParams{
+		created, createErr := q.CreateRevision(ctx, store.CreateRevisionParams{
 			TemplateID: t.ID, Source: source, Spec: parsed.Document, Name: parsed.Spec.Name, AuthorID: &actor.ID,
 		})
+		if createErr != nil {
+			return 0, "", createErr
+		}
+		number = created.Number
 	case err != nil:
+		return 0, "", err
 	case open.Status == "pending":
-		err = apierr.Conflict("under_review", "revision %d is under review; withdraw it to make changes", open.Number)
+		return 0, "", apierr.Conflict("under_review", "revision %d is under review; withdraw it to make changes", open.Number)
 	default:
-		err = q.UpdateDraft(ctx, store.UpdateDraftParams{
+		if err := q.UpdateDraft(ctx, store.UpdateDraftParams{
 			TemplateID: t.ID, Number: open.Number, Source: source, Spec: parsed.Document, Name: parsed.Spec.Name,
 			AuthorID: &actor.ID,
-		})
+		}); err != nil {
+			return 0, "", err
+		}
+		number = open.Number
 	}
-	if err != nil {
+	if err := q.RefreshName(ctx, t.ID); err != nil {
+		return 0, "", err
+	}
+	return number, parsed.Spec.Name, nil
+}
+
+// submitRevision transitions a draft revision to pending and records its audit
+// entry in the caller's transaction.
+func (s *Templates) submitRevision(ctx context.Context, tx *db.Tx, actor *authz.Principal, templateID uuid.UUID, number int32, name, status string) error {
+	rows, err := store.New(tx).SubmitRevision(ctx, store.SubmitRevisionParams{TemplateID: templateID, Number: number})
+	if err := moved(rows, err, Revision{Number: number, Status: status}, "a draft"); err != nil {
 		return err
 	}
-	return q.RefreshName(ctx, t.ID)
+	return s.d.Audit.Record(ctx, tx, actor, "template.submit", templateID.String(),
+		audit.Detail{"name": name, "revision": number})
 }
 
 // revision gets a revision of a template the actor sees inside, locking its
@@ -345,15 +371,21 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := q.CreateRevision(ctx, store.CreateRevisionParams{
+			rev, err := q.CreateRevision(ctx, store.CreateRevisionParams{
 				TemplateID: t.ID, Source: in.Body.Source, Spec: parsed.Document, Name: parsed.Spec.Name,
 				AuthorID: &r.Actor.ID,
-			}); err != nil {
+			})
+			if err != nil {
 				return nil, err
 			}
 			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.create", t.ID.String(),
 				audit.Detail{"name": t.Name, "team": owner}); err != nil {
 				return nil, err
+			}
+			if in.Body.Submit {
+				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, rev.Number, rev.Name, rev.Status); err != nil {
+					return nil, err
+				}
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)
 		})
@@ -503,8 +535,14 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := s.saveDraft(ctx, r.Tx, r.Actor, t, in.Body.Source); err != nil {
+			number, name, err := s.saveDraft(ctx, r.Tx, r.Actor, t, in.Body.Source)
+			if err != nil {
 				return nil, err
+			}
+			if in.Body.Submit {
+				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, number, name, "draft"); err != nil {
+					return nil, err
+				}
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)
 		})
@@ -554,12 +592,7 @@ func (s *Templates) routes(a *api.API) {
 			if _, err := s.parse(ctx, r.Tx, rev.Source); err != nil {
 				return nil, err
 			}
-			rows, err := store.New(r.Tx).SubmitRevision(ctx, store.SubmitRevisionParams{TemplateID: t.ID, Number: rev.Number})
-			if err := moved(rows, err, rev, "a draft"); err != nil {
-				return nil, err
-			}
-			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.submit", t.ID.String(),
-				audit.Detail{"name": rev.Name, "revision": rev.Number}); err != nil {
+			if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, rev.Number, rev.Name, rev.Status); err != nil {
 				return nil, err
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)
@@ -654,7 +687,7 @@ func (s *Templates) routes(a *api.API) {
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/template-language/check", "check_template"), api.Require(Author),
-		func(ctx context.Context, r *api.Request, in *struct{ Body DraftIn }) (*api.Body[CheckOut], error) {
+		func(ctx context.Context, r *api.Request, in *struct{ Body CheckIn }) (*api.Body[CheckOut], error) {
 			offers, err := s.workers.Offered(ctx, r.Tx)
 			if err != nil {
 				return nil, err

@@ -256,3 +256,121 @@ tasks:
 	expect(t, approved.status, http.StatusOK, approved.body)
 	expect(t, approved.get("published", "spec", "tasks", 0, "root").(bool), true)
 }
+
+// POST /v1/templates and PUT /v1/templates/{id}/draft with submit=true persist
+// and submit a revision atomically in one transaction, returning open.status ==
+// "pending" and rolling back completely on validation or review-state errors.
+func TestTemplates_AtomicCreateAndDraftSubmit(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+
+	// 1. POST /v1/templates with submit=true creates and submits revision 1 atomically.
+	created := e.POST("/v1/templates", alice, map[string]any{"source": tinyTemplate, "submit": true})
+	expect(t, created.status, http.StatusCreated, created.body)
+	id := created.get("id").(string)
+	expect(t, num(created.get("open", "number")), 1)
+	expect(t, created.get("open", "status"), any("pending"))
+	if created.get("open", "submitted_at") == nil {
+		t.Fatalf("expected submitted_at to be populated on atomic create+submit: %v", created.body)
+	}
+	if created.get("published") != nil {
+		t.Fatalf("expected nothing published before review: %v", created.body)
+	}
+	expect(t, num(e.GET("/v1/templates?scope=review", root).get("total")), 1)
+
+	createAudit := e.GET("/v1/audit?action=template.create", root)
+	expect(t, num(createAudit.get("total")), 1)
+	expect(t, createAudit.get("items", 0, "target"), any(id))
+	submitAudit := e.GET("/v1/audit?action=template.submit", root)
+	expect(t, num(submitAudit.get("total")), 1)
+	expect(t, submitAudit.get("items", 0, "target"), any(id))
+	expect(t, num(submitAudit.get("items", 0, "detail", "revision")), 1)
+	expect(t, submitAudit.get("items", 0, "detail", "name"), any("tiny"))
+
+	// 2. Invalid POST /v1/templates with submit=true creates nothing and writes no audit entry.
+	auditBefore := e.audited()
+	badCreate := e.POST("/v1/templates", alice, map[string]any{"source": "name: broken\n", "submit": true})
+	expect(t, badCreate.status, http.StatusUnprocessableEntity, badCreate.body)
+	expect(t, badCreate.get("code"), any("invalid_template"))
+	expect(t, e.audited(), auditBefore)
+	expect(t, num(e.GET("/v1/templates?scope=all", root).get("total")), 1)
+
+	base := "/v1/templates/" + id
+
+	// 3. PUT /draft with submit=true while revision 1 is pending fails 409 under_review with zero side effects.
+	auditBefore = e.audited()
+	v2 := strings.Replace(strings.Replace(tinyTemplate, "name: tiny", "name: tiny-v2", 1), "nginx", "nginx:1.27", 1)
+	blocked := e.PUT(base+"/draft", alice, map[string]any{"source": v2, "submit": true})
+	expect(t, blocked.status, http.StatusConflict, blocked.body)
+	expect(t, blocked.get("code"), any("under_review"))
+	expect(t, e.audited(), auditBefore)
+	stillPending := e.GET(base, alice)
+	expect(t, num(stillPending.get("open", "number")), 1)
+	expect(t, stillPending.get("open", "status"), any("pending"))
+	expect(t, stillPending.get("open", "source"), any(tinyTemplate))
+	expect(t, len(e.GET(base+"/revisions", alice).body.([]any)), 1)
+
+	// 4. Approve rev 1; invalid PUT /draft with submit=true leaves no partial draft behind.
+	expect(t, e.POST(base+"/revisions/1/approve", root, map[string]any{"note": "ok"}).status, http.StatusOK)
+	auditBefore = e.audited()
+	badDraft := e.PUT(base+"/draft", alice, map[string]any{"source": "name: bad\n", "submit": true})
+	expect(t, badDraft.status, http.StatusUnprocessableEntity, badDraft.body)
+	expect(t, badDraft.get("code"), any("invalid_template"))
+	expect(t, e.audited(), auditBefore)
+	afterBad := e.GET(base, alice)
+	if afterBad.get("open") != nil {
+		t.Fatalf("invalid PUT /draft {submit:true} left behind open draft: %v", afterBad.body)
+	}
+	expect(t, len(e.GET(base+"/revisions", alice).body.([]any)), 1)
+
+	// 5. PUT /draft with submit=true when no open revision exists creates and submits revision 2 atomically.
+	sub2 := e.PUT(base+"/draft", alice, map[string]any{"source": v2, "submit": true})
+	expect(t, sub2.status, http.StatusOK, sub2.body)
+	expect(t, num(sub2.get("open", "number")), 2)
+	expect(t, sub2.get("open", "status"), any("pending"))
+	if sub2.get("open", "submitted_at") == nil {
+		t.Fatalf("expected submitted_at on atomic PUT /draft {submit:true}: %v", sub2.body)
+	}
+	expect(t, sub2.get("open", "spec", "image"), any("nginx:1.27"))
+	submitAudit = e.GET("/v1/audit?action=template.submit", root)
+	expect(t, num(submitAudit.get("total")), 2)
+	expect(t, num(submitAudit.get("items", 0, "detail", "revision")), 2)
+	expect(t, submitAudit.get("items", 0, "detail", "name"), any("tiny-v2"))
+
+	// 6. Updating an existing draft with submit=true transitions it atomically; invalid submit=true leaves the draft untouched.
+	expect(t, e.POST(base+"/revisions/2/withdraw", alice, nil).status, http.StatusOK)
+	draft3 := strings.Replace(v2, "500m", "750m", 1)
+	saved3 := e.PUT(base+"/draft", alice, map[string]any{"source": draft3})
+	expect(t, saved3.status, http.StatusOK, saved3.body)
+	expect(t, num(saved3.get("open", "number")), 3)
+	expect(t, saved3.get("open", "status"), any("draft"))
+
+	auditBefore = e.audited()
+	badUpdate := e.PUT(base+"/draft", alice, map[string]any{"source": "name: broken\n", "submit": true})
+	expect(t, badUpdate.status, http.StatusUnprocessableEntity, badUpdate.body)
+	expect(t, badUpdate.get("code"), any("invalid_template"))
+	expect(t, e.audited(), auditBefore)
+	untouched := e.GET(base, alice)
+	expect(t, num(untouched.get("open", "number")), 3)
+	expect(t, untouched.get("open", "status"), any("draft"))
+	expect(t, untouched.get("open", "source"), any(draft3))
+
+	draft3Final := strings.Replace(draft3, "name: tiny-v2", "name: tiny-v3", 1)
+	sub3 := e.PUT(base+"/draft", alice, map[string]any{"source": draft3Final, "submit": true})
+	expect(t, sub3.status, http.StatusOK, sub3.body)
+	expect(t, num(sub3.get("open", "number")), 3)
+	expect(t, sub3.get("open", "status"), any("pending"))
+	expect(t, sub3.get("open", "source"), any(draft3Final))
+	submitAudit = e.GET("/v1/audit?action=template.submit", root)
+	expect(t, num(submitAudit.get("total")), 3)
+	expect(t, num(submitAudit.get("items", 0, "detail", "revision")), 3)
+	expect(t, submitAudit.get("items", 0, "detail", "name"), any("tiny-v3"))
+
+	// 7. Standalone POST /revisions/{number}/submit remains backward-compatible.
+	expect(t, e.POST(base+"/revisions/3/withdraw", alice, nil).status, http.StatusOK)
+	expect(t, e.PUT(base+"/draft", alice, map[string]any{"source": draft3Final}).get("open", "status"), any("draft"))
+	standalone := e.POST(base+"/revisions/4/submit", alice, nil)
+	expect(t, standalone.status, http.StatusOK, standalone.body)
+	expect(t, num(standalone.get("open", "number")), 4)
+	expect(t, standalone.get("open", "status"), any("pending"))
+}

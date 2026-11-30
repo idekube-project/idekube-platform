@@ -453,8 +453,6 @@ export default {
     idleNever: '从不',
     managed: '该工作空间属于 {name}，请在那里启动、停止、修改或删除。',
     restartNote: '工作空间正在运行，修改资源会使其重启。',
-    mountsPartialError:
-      '工作空间设置已保存，但更新卷挂载失败。请调整挂载后再次保存，系统只会重试挂载更新。',
     connect: '连接',
     noDomain: '暂时无法打开工作空间：需要管理员先在系统设置中配置工作空间域名。',
     shm: '共享内存',
@@ -675,9 +673,6 @@ export default {
     saveSubmit: '保存并提交',
     submitWhenSaved: '提交审核',
     submitHint: '审核人阅读后才会有人能运行它。在此之前，用户那边不会有任何变化。',
-    submitPartialError:
-      '模板草稿已保存，但提交审核失败。再次点击保存可重试提交，或直接打开已保存的草稿。',
-    openSavedDraft: '打开已保存的草稿',
     draftSaved: '草稿已保存',
     submitted: '已提交审核',
     withdrawn: '已撤回审核',
