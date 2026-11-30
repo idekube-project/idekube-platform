@@ -3,8 +3,10 @@ package analysis
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +46,12 @@ func setupAnalysisInfra(t *testing.T) (*pgxpool.Pool, *bus.Bus) {
 		adminPool.Close()
 		t.Skipf("valkey unavailable: %v", err)
 	}
-	t.Cleanup(b.Close)
+	t.Cleanup(func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = b.Client.Do(dctx, b.Client.B().Del().Key(b.StreamKey(eventStream), b.Key("analysis", "flush", "armed")).Build()).Error()
+		dcancel()
+		b.Close()
+	})
 
 	schema := "test_analysis_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := adminPool.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
@@ -98,6 +105,24 @@ func setupAnalysisInfra(t *testing.T) (*pgxpool.Pool, *bus.Bus) {
 	return pool, b
 }
 
+func streamLen(t *testing.T, b *bus.Bus, stream string) int64 {
+	t.Helper()
+	n, err := b.Client.Do(t.Context(), b.Client.B().Xlen().Key(b.StreamKey(stream)).Build()).AsInt64()
+	if err != nil {
+		t.Fatalf("XLEN %s: %v", stream, err)
+	}
+	return n
+}
+
+func TestAnalysisStreamMaxLenDefaultAndOverride(t *testing.T) {
+	if got := (&Analysis{}).maxStreamLen(); got != eventStreamMaxLen {
+		t.Fatalf("default maxStreamLen = %d, want %d", got, eventStreamMaxLen)
+	}
+	if got := (&Analysis{streamMaxLen: 5}).maxStreamLen(); got != 5 {
+		t.Fatalf("override maxStreamLen = %d, want 5", got)
+	}
+}
+
 func TestAnalysisStreamBatchingFallbackQueriesAndPrune(t *testing.T) {
 	pool, b := setupAnalysisInfra(t)
 	st := settings.NewStore(nil, "")
@@ -133,6 +158,9 @@ func TestAnalysisStreamBatchingFallbackQueriesAndPrune(t *testing.T) {
 	if preCount != 0 {
 		t.Fatalf("expected 0 DB rows before stream flush, got %d", preCount)
 	}
+	if got := streamLen(t, b, eventStream); got != 4 {
+		t.Fatalf("XLEN before flush = %d, want 4", got)
+	}
 
 	flushJob := &jobs.Job{Kind: eventFlushJob}
 	if err := a.flush(t.Context(), flushJob); err != nil {
@@ -140,6 +168,9 @@ func TestAnalysisStreamBatchingFallbackQueriesAndPrune(t *testing.T) {
 	}
 	if res, ok := flushJob.Result.(map[string]int); !ok || res["flushed"] != 4 {
 		t.Fatalf("flush result = %#v, want flushed=4", flushJob.Result)
+	}
+	if got := streamLen(t, b, eventStream); got != 0 {
+		t.Fatalf("XLEN after flush = %d, want 0", got)
 	}
 
 	// Fallback when Bus is nil writes directly to PostgreSQL.
@@ -228,6 +259,9 @@ func TestAnalysisFlushReclaimsCrashedConsumerPendingEntries(t *testing.T) {
 	if res, ok := job.Result.(map[string]int); !ok || res["flushed"] != 2 {
 		t.Fatalf("survivor flush result = %#v, want flushed=2", job.Result)
 	}
+	if got := streamLen(t, b, eventStream); got != 0 {
+		t.Fatalf("XLEN after survivor flush = %d, want 0", got)
+	}
 
 	var count int64
 	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM analysis_events").Scan(&count); err != nil {
@@ -244,5 +278,139 @@ func TestAnalysisFlushReclaimsCrashedConsumerPendingEntries(t *testing.T) {
 	}
 	if res, ok := job2.Result.(map[string]int); !ok || res["flushed"] != 0 {
 		t.Fatalf("second flush result = %#v, want flushed=0", job2.Result)
+	}
+}
+
+func TestAnalysisStreamFullFallbackPreservesBacklog(t *testing.T) {
+	pool, b := setupAnalysisInfra(t)
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	userID := uuid.New()
+	if _, err := pool.Exec(t.Context(), "INSERT INTO users (id, username) VALUES ($1, 'carol')", userID); err != nil {
+		t.Fatal(err)
+	}
+
+	listIDs := func() []string {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), "SELECT id FROM analysis_events ORDER BY id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+
+	a := &Analysis{
+		d:            &module.Deps{Pool: pool, Bus: b, Settings: st},
+		streamMaxLen: 3,
+	}
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+
+	// Fill the stream to its exact cap; PostgreSQL stays untouched while buffered.
+	for i := 1; i <= 3; i++ {
+		if err := a.heard("login")(t.Context(), events.Event{
+			ID: fmt.Sprintf("backlog-%d", i), Type: "auth.login", At: now, Actor: &userID,
+		}); err != nil {
+			t.Fatalf("heard backlog-%d: %v", i, err)
+		}
+	}
+	if got := streamLen(t, b, eventStream); got != 3 {
+		t.Fatalf("XLEN at cap = %d, want 3", got)
+	}
+	if ids := listIDs(); len(ids) != 0 {
+		t.Fatalf("DB rows before overflow = %v, want empty", ids)
+	}
+
+	// Overflow events must fall back directly to PostgreSQL without evicting
+	// any unpersisted entries from the full stream.
+	for i := 1; i <= 2; i++ {
+		if err := a.heard("login")(t.Context(), events.Event{
+			ID: fmt.Sprintf("overflow-%d", i), Type: "auth.login", At: now, Actor: &userID,
+		}); err != nil {
+			t.Fatalf("heard overflow-%d: %v", i, err)
+		}
+	}
+	if got := streamLen(t, b, eventStream); got != 3 {
+		t.Fatalf("XLEN after overflow = %d, want 3 (unpersisted backlog preserved)", got)
+	}
+	wantOverflow := []string{"overflow-1", "overflow-2"}
+	if ids := listIDs(); !slices.Equal(ids, wantOverflow) {
+		t.Fatalf("DB rows after overflow = %v, want %v", ids, wantOverflow)
+	}
+
+	// When both the stream is full and PostgreSQL fails, heard must propagate
+	// the DB error so core/jobs retries instead of dropping the event silently.
+	closedPool, err := pgxpool.New(t.Context(), "postgresql://127.0.0.1:1/skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPool.Close()
+	broken := &Analysis{
+		d:            &module.Deps{Pool: closedPool, Bus: b, Settings: st},
+		streamMaxLen: 3,
+	}
+	if err := broken.heard("login")(t.Context(), events.Event{
+		ID: "overflow-pg-err", Type: "auth.login", At: now, Actor: &userID,
+	}); err == nil {
+		t.Fatal("heard on full stream with failed PostgreSQL = nil, want error")
+	}
+	if got := streamLen(t, b, eventStream); got != 3 {
+		t.Fatalf("XLEN after double-fault = %d, want 3", got)
+	}
+
+	// Flushing persists the intact stream backlog and XDELs it so XLEN returns to 0.
+	flushJob := &jobs.Job{Kind: eventFlushJob}
+	if err := a.flush(t.Context(), flushJob); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if res, ok := flushJob.Result.(map[string]int); !ok || res["flushed"] != 3 {
+		t.Fatalf("flush result = %#v, want flushed=3", flushJob.Result)
+	}
+	if got := streamLen(t, b, eventStream); got != 0 {
+		t.Fatalf("XLEN after flush = %d, want 0", got)
+	}
+	wantAll := []string{"backlog-1", "backlog-2", "backlog-3", "overflow-1", "overflow-2"}
+	if ids := listIDs(); !slices.Equal(ids, wantAll) {
+		t.Fatalf("DB rows after flush = %v, want %v", ids, wantAll)
+	}
+
+	// After XDEL drains the stream, new events buffer in Valkey again.
+	if err := a.heard("start")(t.Context(), events.Event{
+		ID: "after-drain-1", Type: "workspace.running", At: now, Detail: map[string]any{"creator": userID.String()},
+	}); err != nil {
+		t.Fatalf("heard after-drain-1: %v", err)
+	}
+	if got := streamLen(t, b, eventStream); got != 1 {
+		t.Fatalf("XLEN after post-drain event = %d, want 1", got)
+	}
+	if ids := listIDs(); !slices.Equal(ids, wantAll) {
+		t.Fatalf("DB rows before second flush = %v, want %v", ids, wantAll)
+	}
+	flushJob2 := &jobs.Job{Kind: eventFlushJob}
+	if err := a.flush(t.Context(), flushJob2); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if res, ok := flushJob2.Result.(map[string]int); !ok || res["flushed"] != 1 {
+		t.Fatalf("second flush result = %#v, want flushed=1", flushJob2.Result)
+	}
+	if got := streamLen(t, b, eventStream); got != 0 {
+		t.Fatalf("XLEN after second flush = %d, want 0", got)
+	}
+	wantFinal := []string{"after-drain-1", "backlog-1", "backlog-2", "backlog-3", "overflow-1", "overflow-2"}
+	if ids := listIDs(); !slices.Equal(ids, wantFinal) {
+		t.Fatalf("DB rows after second flush = %v, want %v", ids, wantFinal)
 	}
 }

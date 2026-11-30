@@ -65,8 +65,9 @@ type Settings struct {
 var Section = settings.New(Name, "Analysis", func() Settings { return Settings{RetentionDays: 730} })
 
 type Analysis struct {
-	d         *module.Deps
-	claimIdle time.Duration
+	d            *module.Deps
+	claimIdle    time.Duration
+	streamMaxLen int64
 }
 
 func (a *Analysis) claimIdleDuration() time.Duration {
@@ -74,6 +75,13 @@ func (a *Analysis) claimIdleDuration() time.Duration {
 		return a.claimIdle
 	}
 	return eventClaimIdle
+}
+
+func (a *Analysis) maxStreamLen() int64 {
+	if a.streamMaxLen > 0 {
+		return a.streamMaxLen
+	}
+	return eventStreamMaxLen
 }
 
 func New(d *module.Deps, _ *modules.Platform) *module.Module {
@@ -120,7 +128,7 @@ func (a *Analysis) flushArmedKey() string {
 
 // heard buffers an analysis event into the bounded Valkey Stream so bursts
 // coalesce into bulk SQL upserts; falls back to direct PostgreSQL writes when
-// Valkey is unavailable.
+// Valkey is unavailable or the stream is full.
 func (a *Analysis) heard(kind string) func(context.Context, events.Event) error {
 	return func(ctx context.Context, e events.Event) error {
 		user := e.Actor
@@ -130,6 +138,9 @@ func (a *Analysis) heard(kind string) func(context.Context, events.Event) error 
 		if err := a.pushStream(ctx, e.ID, date(e.At), user, kind); err == nil {
 			a.armFlush(ctx)
 			return nil
+		} else if errors.Is(err, bus.ErrStreamFull) {
+			slog.WarnContext(ctx, "analysis stream full; writing directly", "logger", Name, "max_len", a.maxStreamLen())
+			a.armFlush(ctx)
 		} else if !errors.Is(err, bus.ErrUnavailable) {
 			slog.WarnContext(ctx, "analysis stream add failed; writing directly", "logger", Name, "error", err)
 		}
@@ -145,7 +156,7 @@ func (a *Analysis) pushStream(ctx context.Context, id string, dayVal pgtype.Date
 	if user != nil {
 		userStr = user.String()
 	}
-	_, err := a.d.Bus.StreamAdd(ctx, eventStream, eventStreamMaxLen, map[string]string{
+	_, err := a.d.Bus.StreamAddBounded(ctx, eventStream, a.maxStreamLen(), map[string]string{
 		"id":      id,
 		"day":     day(dayVal),
 		"user_id": userStr,
@@ -200,6 +211,12 @@ func (a *Analysis) flush(ctx context.Context, job *jobs.Job) error {
 		}
 		if _, err := a.d.Bus.StreamAck(ctx, eventStream, eventGroup, ackIDs...); err != nil {
 			return err
+		}
+		// The batch is already persisted and acknowledged; deleting frees
+		// stream memory for unpersisted backlog, and a failed XDEL cannot
+		// lose committed rows.
+		if err := a.d.Bus.StreamDel(ctx, eventStream, ackIDs...); err != nil {
+			slog.WarnContext(ctx, "analysis stream delete failed after ack", "logger", Name, "count", len(ackIDs), "error", err)
 		}
 		flushed += len(entries)
 		return nil

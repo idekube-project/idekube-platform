@@ -3,6 +3,8 @@ package bus
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,27 @@ import (
 
 // ErrUnavailable is returned when a bus or its Valkey client is not configured.
 var ErrUnavailable = errors.New("valkey bus unavailable")
+
+// ErrStreamFull is returned by StreamAddBounded when the stream is already at
+// or above its capacity and cannot accept another entry without evicting
+// existing data.
+var ErrStreamFull = errors.New("valkey stream full")
+
+// streamAddBounded appends an entry only while XLEN < maxLen so a full stream
+// applies backpressure instead of blindly evicting unpersisted entries.
+//
+// KEYS: stream key.
+// ARGV: maxLen, followed by alternating field and value strings.
+var streamAddBounded = valkey.NewLuaScript(`
+local maxLen = tonumber(ARGV[1])
+if not maxLen or maxLen <= 0 then
+  return redis.error_reply('ERR invalid maxLen')
+end
+if redis.call('XLEN', KEYS[1]) >= maxLen then
+  return false
+end
+return redis.call('XADD', KEYS[1], '*', unpack(ARGV, 2))
+`)
 
 // StreamEntry is one entry read from a Valkey Stream.
 type StreamEntry struct {
@@ -53,6 +76,38 @@ func (b *Bus) StreamAdd(ctx context.Context, stream string, maxLen int64, values
 		fv = fv.FieldValue(k, v)
 	}
 	return b.Client.Do(ctx, fv.Build()).ToString()
+}
+
+func boundedStreamArgs(maxLen int64, fields map[string]string) []string {
+	args := make([]string, 1, 1+2*len(fields))
+	args[0] = strconv.FormatInt(maxLen, 10)
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		args = append(args, k, fields[k])
+	}
+	return args
+}
+
+// StreamAddBounded appends fields to stream and returns the generated entry ID
+// only while XLEN < maxLen. When the stream is already at capacity it returns
+// ErrStreamFull without evicting existing entries.
+func (b *Bus) StreamAddBounded(ctx context.Context, stream string, maxLen int64, fields map[string]string) (string, error) {
+	if b == nil || b.Client == nil {
+		return "", ErrUnavailable
+	}
+	if maxLen <= 0 {
+		return "", errors.New("stream maxLen must be positive")
+	}
+	if len(fields) == 0 {
+		return "", errors.New("stream entry must have at least one field")
+	}
+	id, err := streamAddBounded.Exec(ctx, b.Client, []string{b.StreamKey(stream)}, boundedStreamArgs(maxLen, fields)).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", ErrStreamFull
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // StreamGroupCreate ensures consumer group exists on stream starting at startID
@@ -127,6 +182,19 @@ func (b *Bus) StreamAck(ctx context.Context, stream, group string, ids ...string
 	}
 	cmd := b.Client.B().Xack().Key(b.StreamKey(stream)).Group(group).Id(ids...).Build()
 	return b.Client.Do(ctx, cmd).AsInt64()
+}
+
+// StreamDel removes entry IDs from stream (XDEL). It is a no-op when ids is
+// empty.
+func (b *Bus) StreamDel(ctx context.Context, stream string, ids ...string) error {
+	if b == nil || b.Client == nil {
+		return ErrUnavailable
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	cmd := b.Client.B().Xdel().Key(b.StreamKey(stream)).Id(ids...).Build()
+	return b.Client.Do(ctx, cmd).Error()
 }
 
 // StreamAutoClaim transfers ownership of pending entries in group that have
