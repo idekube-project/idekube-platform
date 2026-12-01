@@ -93,7 +93,7 @@ fi
 if ! kubectl -n ingress-nginx get deploy ingress-nginx-controller >/dev/null 2>&1; then
   kubectl apply -f /tmp/ingress-nginx.yaml
   # Pin controller to hostPort/ServiceLB cleanly and increase connection capacity
-  kubectl -n ingress-nginx patch configmap ingress-nginx-controller --type merge -p '{"data":{"max-worker-connections":"65536","worker-processes":"auto","keep-alive-requests":"10000"}}' || true
+  kubectl -n ingress-nginx patch configmap ingress-nginx-controller --type merge -p '{"data":{"max-worker-connections":"65536","worker-processes":"auto","keep-alive-requests":"10000","use-forwarded-headers":"true"}}' || true
 fi
 kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s
 

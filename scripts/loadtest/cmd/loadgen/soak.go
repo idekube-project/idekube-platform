@@ -195,8 +195,8 @@ func runSoak(ctx context.Context, args []string) error {
 
 	// Inventory running workspaces & pre-mint gateway tokens for up to 2,000 active DAU workspaces
 	type activeWS struct {
-		ws      seededWorkspace
-		wsToken string
+		ws  seededWorkspace
+		tok atomic.Value // stores string
 	}
 	var runningIDs []string
 	rows, err := pool.Query(ctx, "SELECT id FROM workspaces WHERE phase = 'running' AND deleted_at IS NULL AND id LIKE 'lt%' ORDER BY id")
@@ -217,7 +217,7 @@ func runSoak(ctx context.Context, args []string) error {
 		dbRunningStart, k8sReadyStart)
 
 	poolSize := min(2000, len(runningIDs))
-	activePool := make([]activeWS, 0, poolSize)
+	activePool := make([]*activeWS, 0, poolSize)
 	var poolMu sync.Mutex
 	mintSem := make(chan struct{}, 64)
 	var mintWG sync.WaitGroup
@@ -233,8 +233,10 @@ func runSoak(ctx context.Context, args []string) error {
 			defer func() { <-mintSem }()
 			wt, err := api.workspaceToken(ctx, w.Token, w.ID, syntheticIP(idx))
 			if err == nil && wt != "" {
+				aw := &activeWS{ws: w}
+				aw.tok.Store(wt)
 				poolMu.Lock()
-				activePool = append(activePool, activeWS{ws: w, wsToken: wt})
+				activePool = append(activePool, aw)
 				poolMu.Unlock()
 			}
 		}(i, sw)
@@ -260,6 +262,44 @@ func runSoak(ctx context.Context, args []string) error {
 		apiLat, envoyLat              latencyRecorder
 		soakWG                        sync.WaitGroup
 	)
+
+	// Background workspace gateway token refresher (access.tokenTTL is 15m; rotate smoothly every 10m)
+	if len(activePool) > 0 && *duration > 10*time.Minute {
+		soakWG.Add(1)
+		go func() {
+			defer soakWG.Done()
+			tk := time.NewTicker(10 * time.Minute)
+			defer tk.Stop()
+			for {
+				select {
+				case <-soakCtx.Done():
+					return
+				case <-tk.C:
+					rsem := make(chan struct{}, 32)
+					var rwg sync.WaitGroup
+					var okCnt atomic.Int64
+					for i, aw := range activePool {
+						if soakCtx.Err() != nil {
+							break
+						}
+						rsem <- struct{}{}
+						rwg.Add(1)
+						go func(idx int, item *activeWS) {
+							defer rwg.Done()
+							defer func() { <-rsem }()
+							if wt, err := api.workspaceToken(soakCtx, item.ws.Token, item.ws.ID, syntheticIP(30000+idx)); err == nil && wt != "" {
+								item.tok.Store(wt)
+								okCnt.Add(1)
+							}
+						}(i, aw)
+					}
+					rwg.Wait()
+					fmt.Printf("[soak +%3.0fs] rotated %d/%d workspace gateway tokens (15m TTL keep-fresh)\n",
+						time.Since(soakStart).Seconds(), okCnt.Load(), len(activePool))
+				}
+			}
+		}()
+	}
 
 	// Loop A: 2,000 DAU mixed API reads
 	if *apiRPS > 0 && len(state.DAUAccounts) > 0 {
@@ -332,7 +372,8 @@ func runSoak(ctx context.Context, args []string) error {
 						}
 						n += workers
 						t0 := time.Now()
-						code, nBytes, err := api.hitWorkspaceGateway(soakCtx, aw.ws.ID, aw.wsToken, path, syntheticIP(n))
+						curTok, _ := aw.tok.Load().(string)
+						code, nBytes, err := api.hitWorkspaceGateway(soakCtx, aw.ws.ID, curTok, path, syntheticIP(n))
 						if soakCtx.Err() != nil {
 							return
 						}
