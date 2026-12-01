@@ -14,12 +14,20 @@ import (
 	"sync/atomic"
 	"time"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	xdslog "github.com/envoyproxy/go-control-plane/pkg/log"
+	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/server/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 const (
@@ -31,7 +39,8 @@ const (
 	// Adaptive xDS debounce windows: flush quickly after quiet single changes,
 	// and coalesce continuous startup churn up to CoalesceMax.
 	CoalesceQuiet = 250 * time.Millisecond
-	CoalesceMax   = time.Second
+	CoalesceMax   = 2 * time.Second
+	maxInFlight   = 4096
 )
 
 // Coalesce calls flush on resync and after debounced bursts on trigger, waiting
@@ -80,33 +89,219 @@ func Coalesce(ctx context.Context, trigger <-chan struct{}, resync <-chan time.T
 
 var adminClient = &http.Client{Timeout: 5 * time.Second}
 
+type xdsFlightKey struct {
+	streamID int64
+	typeURL  string
+	nonce    string
+}
+
+type xdsMetrics struct {
+	pushes                *prometheus.CounterVec
+	nacks                 *prometheus.CounterVec
+	pushDuration          *prometheus.HistogramVec
+	snapshotBuildDuration prometheus.Histogram
+	version               prometheus.Gauge
+	resources             *prometheus.GaugeVec
+
+	mu       sync.Mutex
+	inFlight map[xdsFlightKey]time.Time
+}
+
+func newXDSMetrics(registry prometheus.Registerer) *xdsMetrics {
+	m := &xdsMetrics{
+		pushes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "idekube_gateway_xds_pushes_total",
+			Help: "xDS responses pushed by the gateway to Envoy, by resource type",
+		}, []string{"type"}),
+		nacks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "idekube_gateway_xds_nacks_total",
+			Help: "xDS NACK responses received from Envoy, by resource type",
+		}, []string{"type"}),
+		pushDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "idekube_gateway_xds_push_duration_seconds",
+			Help:    "Duration from pushing an xDS response to receiving Envoy's ACK or NACK, by resource type",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"type"}),
+		snapshotBuildDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "idekube_gateway_xds_snapshot_build_duration_seconds",
+			Help:    "Duration spent computing and applying incremental xDS cluster and route updates",
+			Buckets: prometheus.DefBuckets,
+		}),
+		version: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "idekube_gateway_xds_version",
+			Help: "Monotonically increasing gateway xDS configuration version applied by Serve",
+		}),
+		resources: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "idekube_gateway_xds_resources",
+			Help: "Active xDS resources held by the gateway, by type (cds clusters, rds virtual hosts)",
+		}, []string{"type"}),
+		inFlight: map[xdsFlightKey]time.Time{},
+	}
+	if registry != nil {
+		registry.MustRegister(
+			m.pushes,
+			m.nacks,
+			m.pushDuration,
+			m.snapshotBuildDuration,
+			m.version,
+			m.resources,
+		)
+	}
+	return m
+}
+
+func xdsTypeLabel(typeURL string) string {
+	switch typeURL {
+	case resource.ClusterType:
+		return "cds"
+	case resource.RouteType:
+		return "rds"
+	default:
+		return "other"
+	}
+}
+
+func (m *xdsMetrics) recordPush(streamID int64, typeURL, nonce string) {
+	typ := xdsTypeLabel(typeURL)
+	m.pushes.WithLabelValues(typ).Inc()
+	if nonce == "" {
+		return
+	}
+	m.mu.Lock()
+	if len(m.inFlight) >= maxInFlight {
+		clear(m.inFlight)
+	}
+	m.inFlight[xdsFlightKey{streamID: streamID, typeURL: typeURL, nonce: nonce}] = time.Now()
+	m.mu.Unlock()
+}
+
+func (m *xdsMetrics) recordAckOrNack(streamID int64, typeURL, nonce string, isNack bool) {
+	typ := xdsTypeLabel(typeURL)
+	if nonce != "" {
+		key := xdsFlightKey{streamID: streamID, typeURL: typeURL, nonce: nonce}
+		m.mu.Lock()
+		sentAt, ok := m.inFlight[key]
+		if ok {
+			delete(m.inFlight, key)
+		}
+		m.mu.Unlock()
+		if ok {
+			m.pushDuration.WithLabelValues(typ).Observe(time.Since(sentAt).Seconds())
+		}
+	}
+	if isNack {
+		m.nacks.WithLabelValues(typ).Inc()
+	}
+}
+
+func (m *xdsMetrics) dropStream(streamID int64) {
+	m.mu.Lock()
+	for k := range m.inFlight {
+		if k.streamID == streamID {
+			delete(m.inFlight, k)
+		}
+	}
+	m.mu.Unlock()
+}
+
 // Gateway serves Envoy its configuration and its authorization decisions.
 type Gateway struct {
 	Authorizer *Authorizer
-	cache      cache.SnapshotCache
+	clusters   *cache.LinearCache
+	routes     *cache.LinearCache
+	cache      *cache.MuxCache
+	metrics    *xdsMetrics
 	log        *slog.Logger
 	// Whether xDS and ext_authz are served, for Envoy to have them.
 	serving atomic.Bool
-	// Last applied route snapshot version, domain and scheme, to skip identical rebuilds.
-	mu          sync.Mutex
-	lastVersion string
-	lastDomain  string
-	lastScheme  string
+	// Last applied incremental xDS state, to skip identical rebuilds and update
+	// only changed clusters in O(delta) instead of re-hashing every cluster.
+	mu              sync.Mutex
+	lastVersion     string
+	lastRDSVersion  string
+	lastDomain      string
+	lastScheme      string
+	lastPlatform    string
+	cachedCORS      *anypb.Any
+	lastRDSCount    int
+	versionSeq      uint64
+	appliedClusters map[string]clusterTarget
+	appliedVHosts   map[string]cachedVHost
 }
 
 // Serving tells whether Envoy is served its configuration and checks.
 func (g *Gateway) Serving() bool { return g.serving.Load() }
 
 func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.Logger) *Gateway {
+	xlog := xdslog.LoggerFuncs{
+		WarnFunc: func(format string, args ...any) {
+			if log != nil {
+				log.Warn(fmt.Sprintf(format, args...))
+			}
+		},
+		ErrorFunc: func(format string, args ...any) {
+			if log != nil {
+				log.Error(fmt.Sprintf(format, args...))
+			}
+		},
+	}
+	clusters := cache.NewLinearCache(resource.ClusterType, cache.WithLogger(xlog))
+	routes := cache.NewLinearCache(resource.RouteType, cache.WithLogger(xlog))
+	mux := &cache.MuxCache{
+		Classify:      func(req *cache.Request) string { return req.GetTypeUrl() },
+		ClassifyDelta: func(req *cache.DeltaRequest) string { return req.GetTypeUrl() },
+		Caches: map[string]cache.Cache{
+			resource.ClusterType: clusters,
+			resource.RouteType:   routes,
+		},
+	}
 	return &Gateway{
-		Authorizer: NewAuthorizer(ask, trustedHops, registry),
-		cache:      cache.NewSnapshotCache(true, cache.IDHash{}, nil),
-		log:        log,
+		Authorizer:      NewAuthorizer(ask, trustedHops, registry),
+		clusters:        clusters,
+		routes:          routes,
+		cache:           mux,
+		metrics:         newXDSMetrics(registry),
+		log:             log,
+		appliedClusters: map[string]clusterTarget{},
+		appliedVHosts:   map[string]cachedVHost{},
+	}
+}
+
+func (g *Gateway) callbacks() server.Callbacks {
+	return server.CallbackFuncs{
+		StreamClosedFunc: func(streamID int64, _ *corev3.Node) {
+			g.metrics.dropStream(streamID)
+		},
+		DeltaStreamClosedFunc: func(streamID int64, _ *corev3.Node) {
+			g.metrics.dropStream(streamID)
+		},
+		StreamRequestFunc: func(streamID int64, req *discoveryv3.DiscoveryRequest) error {
+			isNack := req.GetErrorDetail() != nil
+			g.metrics.recordAckOrNack(streamID, req.GetTypeUrl(), req.GetResponseNonce(), isNack)
+			if isNack && g.log != nil {
+				g.log.Warn("envoy NACKed xDS update", "type", xdsTypeLabel(req.GetTypeUrl()), "error", req.GetErrorDetail().GetMessage())
+			}
+			return nil
+		},
+		StreamResponseFunc: func(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
+			g.metrics.recordPush(streamID, resp.GetTypeUrl(), resp.GetNonce())
+		},
+		StreamDeltaRequestFunc: func(streamID int64, req *discoveryv3.DeltaDiscoveryRequest) error {
+			isNack := req.GetErrorDetail() != nil
+			g.metrics.recordAckOrNack(streamID, req.GetTypeUrl(), req.GetResponseNonce(), isNack)
+			if isNack && g.log != nil {
+				g.log.Warn("envoy NACKed delta xDS update", "type", xdsTypeLabel(req.GetTypeUrl()), "error", req.GetErrorDetail().GetMessage())
+			}
+			return nil
+		},
+		StreamDeltaResponseFunc: func(streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, resp *discoveryv3.DeltaDiscoveryResponse) {
+			g.metrics.recordPush(streamID, resp.GetTypeUrl(), resp.GetNonce())
+		},
 	}
 }
 
 // Serve sets the routes Envoy serves, and the domain, scheme and platform they belong to.
-func (g *Gateway) Serve(ctx context.Context, domain, scheme, externalURL string, routes []Route) error {
+func (g *Gateway) Serve(_ context.Context, domain, scheme, externalURL string, routes []Route) error {
 	sorted := slices.Clone(routes)
 	slices.SortFunc(sorted, func(a, b Route) int { return strings.Compare(a.ID, b.ID) })
 	version := snapshotVersion(sorted, externalURL)
@@ -120,15 +315,90 @@ func (g *Gateway) Serve(ctx context.Context, domain, scheme, externalURL string,
 		}
 		return nil
 	}
+	started := time.Now()
 	g.Authorizer.Serve(domain, scheme, externalURL, sorted)
-	snapshot, err := buildSnapshot(sorted, version, externalURL)
-	if err != nil {
-		return err
+
+	desiredClusters := make(map[string]clusterTarget, len(sorted)*2)
+	toUpdate := map[string]types.Resource{}
+	for _, r := range sorted {
+		if !r.Ready || r.Host == "" {
+			continue
+		}
+		for _, upstream := range []struct {
+			name string
+			port uint32
+		}{{ClusterName(r.ID), r.Port}, {SidecarCluster(r.ID), worker.SidecarPort}} {
+			target := clusterTarget{address: r.Address, port: upstream.port}
+			desiredClusters[upstream.name] = target
+			if prev, ok := g.appliedClusters[upstream.name]; !ok || prev != target {
+				c, err := cluster(upstream.name, r.Address, upstream.port)
+				if err != nil {
+					return err
+				}
+				toUpdate[upstream.name] = c
+			}
+		}
 	}
-	if err := g.cache.SetSnapshot(ctx, Node, snapshot); err != nil {
-		return err
+	var toDelete []string
+	for name := range g.appliedClusters {
+		if _, ok := desiredClusters[name]; !ok {
+			toDelete = append(toDelete, name)
+		}
 	}
+
+	rdsVer := rdsVersion(sorted, externalURL)
+	rdsChanged := g.lastVersion == "" || rdsVer != g.lastRDSVersion
+	var (
+		routeCfg   *routev3.RouteConfiguration
+		nextVHosts map[string]cachedVHost
+	)
+	if rdsChanged {
+		cors := g.cachedCORS
+		if cors == nil || externalURL != g.lastPlatform {
+			var err error
+			cors, err = corsPolicy(externalURL)
+			if err != nil {
+				return err
+			}
+			g.cachedCORS = cors
+			g.lastPlatform = externalURL
+		}
+		var err error
+		routeCfg, nextVHosts, err = buildRouteConfig(sorted, externalURL, cors, g.appliedVHosts)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Add/update clusters before pushing RDS so newly routed workspaces already
+	// have Envoy upstreams, then delete removed clusters after RDS drops them.
+	if len(toUpdate) > 0 {
+		if err := g.clusters.UpdateResources(toUpdate, nil); err != nil {
+			return err
+		}
+	}
+	if rdsChanged {
+		if err := g.routes.UpdateResource(RouteConfig, routeCfg); err != nil {
+			return err
+		}
+		g.appliedVHosts = nextVHosts
+		g.lastRDSVersion = rdsVer
+		g.lastRDSCount = len(routeCfg.VirtualHosts)
+	}
+	if len(toDelete) > 0 {
+		if err := g.clusters.UpdateResources(nil, toDelete); err != nil {
+			return err
+		}
+	}
+
+	g.appliedClusters = desiredClusters
 	g.lastVersion, g.lastDomain, g.lastScheme = version, domain, scheme
+	g.versionSeq++
+
+	g.metrics.snapshotBuildDuration.Observe(time.Since(started).Seconds())
+	g.metrics.version.Set(float64(g.versionSeq))
+	g.metrics.resources.WithLabelValues("cds").Set(float64(g.clusters.NumResources()))
+	g.metrics.resources.WithLabelValues("rds").Set(float64(g.lastRDSCount))
 	return nil
 }
 
@@ -139,7 +409,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 		return err
 	}
 	grpcServer := grpc.NewServer()
-	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, server.NewServer(ctx, g.cache, nil))
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(grpcServer, server.NewServer(ctx, g.cache, g.callbacks()))
 	authv3.RegisterAuthorizationServer(grpcServer, g.Authorizer)
 	g.serving.Store(true)
 	defer g.serving.Store(false)

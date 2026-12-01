@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -17,7 +20,49 @@ const (
 	// How long what the other agents said of their links is believed.
 	peersFor = 2 * time.Second
 	askPeers = time.Second
+	// TTL cache and per-check timeout for /healthz/dependencies so operator
+	// diagnostics never turn into an API-server probe storm.
+	depsCacheTTL = 5 * time.Second
+	depsTimeout  = time.Second
 )
+
+// DependenciesReport is served by GET /healthz/dependencies on the ops plane.
+type DependenciesReport struct {
+	Status       string             `json:"status"`
+	CheckedAt    time.Time          `json:"checked_at"`
+	AgeMs        int64              `json:"age_ms"`
+	Dependencies DependenciesDetail `json:"dependencies"`
+}
+
+type DependenciesDetail struct {
+	Link       LinkDependency       `json:"link"`
+	Kubernetes KubernetesDependency `json:"kubernetes"`
+	Gateway    GatewayDependency    `json:"gateway"`
+}
+
+type LinkDependency struct {
+	Status    string `json:"status"`
+	Connected bool   `json:"connected"`
+	Leading   bool   `json:"leading"`
+	Leaving   bool   `json:"leaving"`
+}
+
+type KubernetesDependency struct {
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+type GatewayDependency struct {
+	Status  string `json:"status"`
+	Serving bool   `json:"serving"`
+}
+
+type depsCache struct {
+	mu      sync.Mutex
+	group   singleflight.Group
+	checked time.Time
+	report  DependenciesReport
+}
 
 // Standing is what an agent tells the worker's other agents of itself.
 type Standing struct {
@@ -100,9 +145,153 @@ func (a *Agent) StandingHandler() http.Handler {
 	})
 }
 
+// clusterWatched reports whether the cluster's informers have completed their
+// initial cache sync.
+func (a *Agent) clusterWatched() bool {
+	if a.Cluster == nil {
+		return false
+	}
+	if w, ok := a.Cluster.(interface{ Watched() bool }); ok {
+		return w.Watched()
+	}
+	_, err := a.Cluster.Routes()
+	return err == nil
+}
+
+// Dependencies probes link, Kubernetes API, and gateway health with a 5s TTL
+// cache and singleflight coalescing so repeated scrapes never turn into an
+// API-server probe storm.
+func (a *Agent) Dependencies(ctx context.Context) DependenciesReport {
+	a.deps.mu.Lock()
+	if !a.deps.checked.IsZero() && time.Since(a.deps.checked) < depsCacheTTL {
+		report := a.deps.report
+		report.AgeMs = time.Since(a.deps.checked).Milliseconds()
+		a.deps.mu.Unlock()
+		return report
+	}
+	a.deps.mu.Unlock()
+
+	ch := a.deps.group.DoChan("deps", func() (any, error) {
+		a.deps.mu.Lock()
+		if !a.deps.checked.IsZero() && time.Since(a.deps.checked) < depsCacheTTL {
+			report := a.deps.report
+			report.AgeMs = time.Since(a.deps.checked).Milliseconds()
+			a.deps.mu.Unlock()
+			return report, nil
+		}
+		a.deps.mu.Unlock()
+
+		probeCtx, cancel := context.WithTimeout(context.Background(), depsTimeout)
+		defer cancel()
+
+		linkConnected := a.Connected()
+		linkDep := LinkDependency{
+			Status:    "ok",
+			Connected: linkConnected,
+			Leading:   a.Leading(),
+			Leaving:   a.standing.left(),
+		}
+		if !linkConnected || linkDep.Leaving {
+			linkDep.Status = "down"
+		}
+
+		kubeDep := KubernetesDependency{Status: "ok"}
+		if h, ok := a.Cluster.(interface{ Healthy(context.Context) error }); ok {
+			if err := h.Healthy(probeCtx); err != nil {
+				kubeDep.Status = "down"
+				kubeDep.Error = err.Error()
+			}
+		} else if !a.clusterWatched() {
+			kubeDep.Status = "down"
+			kubeDep.Error = "cluster informers not synced"
+		}
+
+		gwDep := GatewayDependency{Status: "disabled"}
+		if a.Gateway != nil {
+			gwDep.Serving = a.Gateway.Serving()
+			if gwDep.Serving {
+				gwDep.Status = "ok"
+			} else {
+				gwDep.Status = "down"
+			}
+		}
+
+		overall := "ok"
+		if linkDep.Status != "ok" || kubeDep.Status != "ok" || gwDep.Status == "down" {
+			overall = "degraded"
+		}
+
+		now := time.Now().UTC()
+		report := DependenciesReport{
+			Status:    overall,
+			CheckedAt: now,
+			AgeMs:     0,
+			Dependencies: DependenciesDetail{
+				Link:       linkDep,
+				Kubernetes: kubeDep,
+				Gateway:    gwDep,
+			},
+		}
+		a.deps.mu.Lock()
+		a.deps.checked = now
+		a.deps.report = report
+		a.deps.mu.Unlock()
+		return report, nil
+	})
+	select {
+	case res := <-ch:
+		return res.Val.(DependenciesReport)
+	case <-ctx.Done():
+		return DependenciesReport{
+			Status:    "degraded",
+			CheckedAt: time.Now().UTC(),
+		}
+	}
+}
+
+func (a *Agent) registerOpsEndpoints(mux *http.ServeMux, metrics http.Handler) {
+	mux.Handle("GET /standing", a.StandingHandler())
+	if metrics != nil {
+		mux.Handle("GET /metrics", metrics)
+	}
+	mux.HandleFunc("GET /healthz/liveness", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /healthz/startup", func(w http.ResponseWriter, _ *http.Request) {
+		if !a.clusterWatched() {
+			http.Error(w, "cluster state is still syncing", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /healthz/readiness", func(w http.ResponseWriter, _ *http.Request) {
+		if err := a.Ready(); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /healthz/dependencies", func(w http.ResponseWriter, r *http.Request) {
+		report := a.Dependencies(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		if report.Status != "ok" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(report)
+	})
+	if a.PprofEnabled {
+		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+	}
+}
+
 // HTTPHandlers builds the agent's HTTP handlers. When separateMetrics is true,
-// /metrics and /standing are isolated onto the returned metricsHandler so
-// workspace pods reaching the main listener for transfers/blobs cannot scrape them.
+// /metrics, /standing, ops /healthz/* probes, and opt-in /debug/pprof/* are
+// isolated onto the returned metricsHandler so workspace pods reaching the main
+// listener for transfers/blobs cannot access them.
 func (a *Agent) HTTPHandlers(metrics http.Handler, separateMetrics bool) (mainHandler, metricsHandler http.Handler) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -118,16 +307,10 @@ func (a *Agent) HTTPHandlers(metrics http.Handler, separateMetrics bool) (mainHa
 
 	if separateMetrics {
 		mMux := http.NewServeMux()
-		mMux.Handle("GET /standing", a.StandingHandler())
-		if metrics != nil {
-			mMux.Handle("GET /metrics", metrics)
-		}
+		a.registerOpsEndpoints(mMux, metrics)
 		return mux, mMux
 	}
-	mux.Handle("GET /standing", a.StandingHandler())
-	if metrics != nil {
-		mux.Handle("GET /metrics", metrics)
-	}
+	a.registerOpsEndpoints(mux, metrics)
 	return mux, nil
 }
 

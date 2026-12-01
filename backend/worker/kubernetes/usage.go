@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,7 +63,8 @@ type nodeStats struct {
 }
 
 type cpuStats struct {
-	UsageNanoCores *uint64 `json:"usageNanoCores"`
+	UsageNanoCores       *uint64 `json:"usageNanoCores"`
+	UsageCoreNanoSeconds *uint64 `json:"usageCoreNanoSeconds"`
 }
 
 type memoryStats struct {
@@ -104,7 +107,7 @@ type sampler struct {
 
 const (
 	// How many nodes are asked at once, and how long each has to answer.
-	usageParallel      = 8
+	usageParallel      = 24
 	nodeUsageTimeout   = 10 * time.Second
 	defaultKubeletPort = 10250
 	maxSummaryBytes    = 32 << 20
@@ -191,23 +194,26 @@ func (d *Driver) scrapeKubelet(ctx context.Context, node *corev1.Node) ([]byte, 
 // API using least-privilege nodes/stats RBAC. Partial results are returned when
 // individual nodes time out so one slow node never discards the whole window.
 func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
+	u, _, err := d.UsageAndMeter(ctx)
+	return u, err
+}
+
+// UsageAndMeter scrapes active workspace nodes once and returns both the
+// windowed observability Usage report (with deduplicated storage-class totals)
+// and unsampled monotonic WorkspaceMeter checkpoints (feature meter.v1).
+func (d *Driver) UsageAndMeter(ctx context.Context) (*workerv1.Usage, []*workerv1.WorkspaceMeter, error) {
 	activeNodes, synced := d.workspaceNodes()
 	if !synced || len(activeNodes) == 0 {
-		return d.buildUsage(nil, nil, time.Now()), nil
+		u, meters := d.buildUsageAndMeter(nil, nil, time.Now())
+		return u, meters, nil
 	}
-	nodes, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	targetNodes, err := d.activeNodeObjects(ctx, activeNodes)
 	if err != nil {
-		return nil, err
-	}
-	targetNodes := make([]corev1.Node, 0, len(activeNodes))
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		if activeNodes[node.Name] {
-			targetNodes = append(targetNodes, *node)
-		}
+		return nil, nil, err
 	}
 	if len(targetNodes) == 0 {
-		return d.buildUsage(nil, nil, time.Now()), nil
+		u, meters := d.buildUsageAndMeter(nil, nil, time.Now())
+		return u, meters, nil
 	}
 	scrape := d.scrapeNode
 	if scrape == nil {
@@ -237,10 +243,39 @@ func (d *Driver) Usage(ctx context.Context) (*workerv1.Usage, error) {
 	}
 	_ = g.Wait()
 	if err := ctx.Err(); err != nil && collected.Load() == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return d.buildUsage(targetNodes, summaries, time.Now()), nil
+	u, meters := d.buildUsageAndMeter(targetNodes, summaries, time.Now())
+	return u, meters, nil
+}
+
+// activeNodeObjects resolves active node objects from the synced Node informer
+// cache (zero live API List calls), falling back to a live List only when the
+// Node informer has not synced yet.
+func (d *Driver) activeNodeObjects(ctx context.Context, activeNodes map[string]bool) ([]corev1.Node, error) {
+	if v := d.views.Load(); v != nil && v.nodes != nil && v.nodesSynced != nil && v.nodesSynced() {
+		out := make([]corev1.Node, 0, len(activeNodes))
+		for name := range activeNodes {
+			if node, err := v.nodes.Get(name); err == nil && node != nil {
+				out = append(out, *node)
+			}
+		}
+		slices.SortFunc(out, func(a, b corev1.Node) int { return strings.Compare(a.Name, b.Name) })
+		return out, nil
+	}
+	nodes, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]corev1.Node, 0, len(activeNodes))
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if activeNodes[node.Name] {
+			out = append(out, *node)
+		}
+	}
+	return out, nil
 }
 
 // gpuResources returns the deduplicated set of Kubernetes extended resource
@@ -290,6 +325,30 @@ func (d *Driver) nodeAllocatedGPUs(resources []corev1.ResourceName) map[string]u
 }
 
 func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.Time) *workerv1.Usage {
+	u, _ := d.buildUsageAndMeter(nodes, summaries, now)
+	return u
+}
+
+func classifyPVCStorage(claim *corev1.PersistentVolumeClaim, capBytes uint64) (storageClass string, shared bool) {
+	if claim == nil {
+		return "", false
+	}
+	if claim.Spec.StorageClassName != nil {
+		storageClass = *claim.Spec.StorageClassName
+	}
+	if slices.Contains(claim.Spec.AccessModes, corev1.ReadWriteMany) {
+		return storageClass, true
+	}
+	if q, ok := claim.Spec.Resources.Requests[corev1.ResourceStorage]; ok && q.Value() > 0 {
+		reqBytes := uint64(q.Value())
+		if capBytes > 2*reqBytes {
+			return storageClass, true
+		}
+	}
+	return storageClass, false
+}
+
+func (d *Driver) buildUsageAndMeter(nodes []corev1.Node, summaries []*summary, now time.Time) (*workerv1.Usage, []*workerv1.WorkspaceMeter) {
 	d.sample.mu.Lock()
 	defer d.sample.mu.Unlock()
 	window := now.Sub(d.sample.at)
@@ -297,6 +356,7 @@ func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.
 	traffic := map[types.UID]counted{}
 	out := &workerv1.Usage{At: now.Unix(), WindowS: uint32(max(window.Seconds(), 0))}
 	volumes := map[string]*workerv1.VolumeUsage{}
+	var meters []*workerv1.WorkspaceMeter
 	gpuResources := d.gpuResources()
 	allocatedGPUs := d.nodeAllocatedGPUs(gpuResources)
 
@@ -345,6 +405,23 @@ func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.
 			if found == nil || found.Labels[WorkspaceLabel] == "" {
 				continue
 			}
+			wsID := found.Labels[WorkspaceLabel]
+			// Emit unsampled monotonic meter checkpoint whenever pod UID is known.
+			if pod.PodRef.UID != "" && (pod.Network != nil || (pod.CPU != nil && pod.CPU.UsageCoreNanoSeconds != nil)) {
+				m := &workerv1.WorkspaceMeter{
+					Id:     wsID,
+					PodUid: string(pod.PodRef.UID),
+				}
+				if pod.Network != nil {
+					m.NetworkRxBytesTotal = value(pod.Network.RxBytes)
+					m.NetworkTxBytesTotal = value(pod.Network.TxBytes)
+				}
+				if pod.CPU != nil {
+					// 1 core-second = 1000 millicore-seconds = 1e9 core-nanoseconds -> / 1e6 = millicore-seconds.
+					m.CpuUsageMsTotal = value(pod.CPU.UsageCoreNanoSeconds) / 1e6
+				}
+				meters = append(meters, m)
+			}
 			// A pod that just started has no stats yet, or none of its
 			// containers counted, which reads as no memory at all: it is not
 			// using none.
@@ -352,7 +429,7 @@ func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.
 				continue
 			}
 			w := &workerv1.WorkspaceUsage{
-				Id:           found.Labels[WorkspaceLabel],
+				Id:           wsID,
 				CpuM:         value(pod.CPU.UsageNanoCores) / 1e6,
 				MemoryMb:     value(pod.Memory.WorkingSetBytes) >> 20,
 				Accelerators: podAccs,
@@ -374,7 +451,25 @@ func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.
 					continue
 				}
 				id := claim.Labels[VolumeLabel]
-				volumes[id] = &workerv1.VolumeUsage{Id: id, UsedMb: value(v.UsedBytes) >> 20, CapacityMb: value(v.CapacityBytes) >> 20}
+				capBytes := value(v.CapacityBytes)
+				usedMB, capMB := value(v.UsedBytes)>>20, capBytes>>20
+				sc, shared := classifyPVCStorage(claim, capBytes)
+				if prev, exists := volumes[id]; exists {
+					prev.UsedMb = max(prev.UsedMb, usedMB)
+					prev.CapacityMb = max(prev.CapacityMb, capMB)
+					prev.Shared = prev.Shared || shared
+					if prev.StorageClass == "" {
+						prev.StorageClass = sc
+					}
+				} else {
+					volumes[id] = &workerv1.VolumeUsage{
+						Id:           id,
+						UsedMb:       usedMB,
+						CapacityMb:   capMB,
+						StorageClass: sc,
+						Shared:       shared,
+					}
+				}
 			}
 		}
 
@@ -401,11 +496,51 @@ func (d *Driver) buildUsage(nodes []corev1.Node, summaries []*summary, now time.
 			GpuMemoryTotalMb:    gpuMemTotal >> 20,
 		})
 	}
+	type scKey struct {
+		storageClass string
+		shared       bool
+	}
+	scTotals := map[scKey]*workerv1.StorageClassUsage{}
 	for _, v := range volumes {
 		out.Volumes = append(out.Volumes, v)
+		k := scKey{storageClass: v.StorageClass, shared: v.Shared}
+		agg, ok := scTotals[k]
+		if !ok {
+			agg = &workerv1.StorageClassUsage{
+				StorageClass: v.StorageClass,
+				Shared:       v.Shared,
+			}
+			scTotals[k] = agg
+		}
+		if v.Shared {
+			// Shared filesystems (RWX / NFS / SFS Turbo) report the same backend
+			// pool stats on every mounted PVC: deduplicate by taking max.
+			agg.PhysicalUsedMb = max(agg.PhysicalUsedMb, v.UsedMb)
+			agg.PhysicalCapacityMb = max(agg.PhysicalCapacityMb, v.CapacityMb)
+		} else {
+			agg.PhysicalUsedMb += v.UsedMb
+			agg.PhysicalCapacityMb += v.CapacityMb
+		}
 	}
+	slices.SortFunc(out.Volumes, func(a, b *workerv1.VolumeUsage) int { return strings.Compare(a.Id, b.Id) })
+	for _, agg := range scTotals {
+		out.StorageClasses = append(out.StorageClasses, agg)
+	}
+	slices.SortFunc(out.StorageClasses, func(a, b *workerv1.StorageClassUsage) int {
+		if c := strings.Compare(a.StorageClass, b.StorageClass); c != 0 {
+			return c
+		}
+		if a.Shared != b.Shared {
+			if a.Shared {
+				return 1
+			}
+			return -1
+		}
+		return 0
+	})
+	slices.SortFunc(meters, func(a, b *workerv1.WorkspaceMeter) int { return strings.Compare(a.Id, b.Id) })
 	d.sample.at, d.sample.traffic = now, traffic
-	return out
+	return out, meters
 }
 
 func (n nodeStats) cpu() *uint64 {

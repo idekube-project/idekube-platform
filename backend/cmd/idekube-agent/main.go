@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -21,6 +22,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
@@ -88,8 +96,16 @@ type Config struct {
 	Usage bool `env:"USAGE"`
 	// The agents' own Deployment, when the chart lets them upgrade themselves.
 	Deployment string `env:"DEPLOYMENT"`
-	LogLevel   string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON    bool   `env:"LOG_JSON"`
+	// Enables /debug/pprof/* on the ops HTTP listener (default false).
+	PprofEnabled bool `env:"PPROF_ENABLED"`
+	// OpenTelemetry trace exporter configuration (empty endpoint disables export).
+	OTLPEndpoint    string  `env:"OTLP_ENDPOINT"`
+	OTLPProtocol    string  `env:"OTLP_PROTOCOL" envDefault:"grpc"`
+	OTLPInsecure    bool    `env:"OTLP_INSECURE"`
+	OTLPSampleRatio float64 `env:"OTLP_SAMPLE_RATIO" envDefault:"0.05"`
+	OTLPServiceName string  `env:"OTLP_SERVICE_NAME" envDefault:"idekube-agent"`
+	LogLevel        string  `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON         bool    `env:"LOG_JSON"`
 }
 
 func main() {
@@ -138,13 +154,25 @@ func run() error {
 	a := agent.New(agent.Options{
 		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()), Peers: cfg.Peers, Drain: cfg.Drain,
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
-		Journal: journal,
+		Journal: journal, PprofEnabled: cfg.PprofEnabled,
 	})
 	if !cfg.NoGateway {
 		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, registry, logging.For("gateway"))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	shutdownTracing, err := setupTracing(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("configuring tracing: %w", err)
+	}
+	defer func() {
+		traceCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(traceCtx); err != nil {
+			slog.Warn("shutting down tracer provider failed", "error", err)
+		}
+	}()
 
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -166,7 +194,7 @@ func run() error {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "idekube_agent_orphan_claims", Help: "Claims of volumes the control plane no longer has, which are kept",
 		}, func() float64 { return float64(a.OrphanClaims()) }))
-	mainHandler, metricsHandler := a.HTTPHandlers(promhttp.HandlerFor(registry, promhttp.HandlerOpts{}), cfg.MetricsListen != "")
+	mainHandler, metricsHandler := a.HTTPHandlers(promhttp.HandlerFor(registry, promhttp.HandlerOpts{EnableOpenMetrics: true}), cfg.MetricsListen != "")
 	server := &http.Server{Addr: cfg.Listen, Handler: mainHandler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -215,4 +243,75 @@ func httpClient(caFile string) (*http.Client, error) {
 func hostname() string {
 	name, _ := os.Hostname()
 	return name
+}
+
+func setupTracing(ctx context.Context, cfg Config) (func(context.Context) error, error) {
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
+	endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
+	if endpoint == "" {
+		return func(context.Context) error { return nil }, nil
+	}
+	var (
+		exp sdktrace.SpanExporter
+		err error
+	)
+	switch strings.ToLower(strings.TrimSpace(cfg.OTLPProtocol)) {
+	case "", "grpc":
+		var opts []otlptracegrpc.Option
+		if strings.Contains(endpoint, "://") {
+			opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
+		} else {
+			opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+		}
+		if cfg.OTLPInsecure {
+			opts = append(opts, otlptracegrpc.WithInsecure())
+		}
+		exp, err = otlptracegrpc.New(ctx, opts...)
+	case "http", "http/protobuf":
+		var opts []otlptracehttp.Option
+		if strings.Contains(endpoint, "://") {
+			u, parseErr := url.Parse(endpoint)
+			if parseErr != nil {
+				return nil, fmt.Errorf("IDEKUBE_OTLP_ENDPOINT: %w", parseErr)
+			}
+			if u.Path == "" || u.Path == "/" {
+				opts = append(opts, otlptracehttp.WithEndpoint(u.Host))
+				if u.Scheme == "http" {
+					opts = append(opts, otlptracehttp.WithInsecure())
+				}
+			} else {
+				opts = append(opts, otlptracehttp.WithEndpointURL(endpoint))
+			}
+		} else {
+			opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
+		}
+		if cfg.OTLPInsecure {
+			opts = append(opts, otlptracehttp.WithInsecure())
+		}
+		exp, err = otlptracehttp.New(ctx, opts...)
+	default:
+		return nil, fmt.Errorf("unsupported IDEKUBE_OTLP_PROTOCOL %q (want grpc or http)", cfg.OTLPProtocol)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ratio := min(max(cfg.OTLPSampleRatio, 0), 1)
+	res := resource.NewSchemaless(
+		attribute.String("service.name", cmp.Or(cfg.OTLPServiceName, "idekube-agent")),
+		attribute.String("service.version", config.Version),
+	)
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithResource(res),
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))),
+		sdktrace.WithBatcher(exp,
+			sdktrace.WithMaxQueueSize(2048),
+			sdktrace.WithMaxExportBatchSize(512),
+			sdktrace.WithExportTimeout(5*time.Second),
+		),
+	)
+	otel.SetTracerProvider(tp)
+	return tp.Shutdown, nil
 }

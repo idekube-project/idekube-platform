@@ -394,7 +394,7 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 	if n == 0 {
 		return denied, nil
 	}
-	ws, err := a.workspaces.Get(ctx, a.d.Pool, in.Workspace)
+	ws, err := a.lookupWorkspace(ctx, in.Workspace)
 	if db.IsNotFound(err) || err == nil && (ws.Workspace.WorkerID != worker || ws.Workspace.DeletedAt != nil) {
 		return denied, nil
 	}
@@ -425,6 +425,27 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 		return out, nil
 	}
 	return denied, nil
+}
+
+// lookupWorkspace performs a lightweight 2-table primary PK lookup for gateway
+// authorization, replacing the 5-table GetWorkspace JOIN on the ext_authz hot
+// path while preserving primary-pool read authority.
+func (a *Access) lookupWorkspace(ctx context.Context, id string) (workspace.Workspace, error) {
+	var ws workspace.Workspace
+	err := a.d.Pool.QueryRow(ctx, `
+		SELECT w.id, w.worker_id, w.team_id, w.created_by, w.deleted_at, k.name, k.scheme
+		FROM workspaces w
+		JOIN workers k ON k.id = w.worker_id
+		WHERE w.id = $1`, id).Scan(
+		&ws.Workspace.ID,
+		&ws.Workspace.WorkerID,
+		&ws.Workspace.TeamID,
+		&ws.Workspace.CreatedBy,
+		&ws.Workspace.DeletedAt,
+		&ws.Worker.Name,
+		&ws.Worker.Scheme,
+	)
+	return ws, err
 }
 
 // held is whom a token of a workspace was issued to, its binding metadata, and until when.

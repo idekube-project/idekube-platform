@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -312,27 +313,77 @@ func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
 // per-workspace NetworkPolicy is the shared guard deleted, preventing its
 // non-sidecar allow-all rule from relaxing per-workspace ingress isolation
 // under Kubernetes's additive NetworkPolicy union semantics.
+// Concurrent transition calls coalesce via singleflight while preserving all
+// three live API-server List checks and re-checking if more workspaces became
+// covered while a pass was in flight.
 func (d *Driver) removeSharedSidecarGuardIfCovered(ctx context.Context, coveredWorkspaceID string) error {
 	if v := d.views.Load(); v != nil {
 		if _, err := v.policies.NetworkPolicies(d.namespace).Get(SharedSidecarGuardPolicy); err != nil {
 			d.hasSharedGuard.Store(false)
 			return ignoreNotFound(err)
 		}
+		d.hasSharedGuard.Store(true)
 	} else if !d.hasSharedGuard.Load() {
 		return nil
+	}
+	if coveredWorkspaceID != "" {
+		d.guardMu.Lock()
+		if d.guardPendingCovered == nil {
+			d.guardPendingCovered = map[string]struct{}{}
+		}
+		d.guardPendingCovered[coveredWorkspaceID] = struct{}{}
+		d.guardMu.Unlock()
+	}
+	d.guardEpoch.Add(1)
+
+	ch := d.guardGroup.DoChan("shared-sidecar-guard", func() (any, error) {
+		checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for {
+			epoch := d.guardEpoch.Load()
+			d.guardMu.Lock()
+			covered := d.guardPendingCovered
+			d.guardPendingCovered = nil
+			d.guardMu.Unlock()
+			deleted, err := d.checkAndRemoveSharedSidecarGuard(checkCtx, covered)
+			if err != nil {
+				return nil, err
+			}
+			if deleted || d.guardEpoch.Load() == epoch {
+				return nil, nil
+			}
+		}
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func (d *Driver) checkAndRemoveSharedSidecarGuard(ctx context.Context, covered map[string]struct{}) (bool, error) {
+	if v := d.views.Load(); v != nil {
+		if _, err := v.policies.NetworkPolicies(d.namespace).Get(SharedSidecarGuardPolicy); err != nil {
+			d.hasSharedGuard.Store(false)
+			return false, ignoreNotFound(err)
+		}
+		d.hasSharedGuard.Store(true)
+	} else if !d.hasSharedGuard.Load() {
+		return false, nil
 	}
 	listOpts := metav1.ListOptions{LabelSelector: d.owned().String()}
 	sets, err := d.client.AppsV1().StatefulSets(d.namespace).List(ctx, listOpts)
 	if err != nil {
-		return err
+		return false, err
 	}
 	policies, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).List(ctx, listOpts)
 	if err != nil {
-		return err
+		return false, err
 	}
-	hasPolicy := make(map[string]bool, len(policies.Items)+1)
-	if coveredWorkspaceID != "" {
-		hasPolicy[coveredWorkspaceID] = true
+	hasPolicy := make(map[string]bool, len(policies.Items)+len(covered))
+	for id := range covered {
+		hasPolicy[id] = true
 	}
 	for i := range policies.Items {
 		p := &policies.Items[i]
@@ -344,7 +395,7 @@ func (d *Driver) removeSharedSidecarGuardIfCovered(ctx context.Context, coveredW
 		}
 	}
 	if len(hasPolicy) == 0 {
-		return nil
+		return false, nil
 	}
 	foreignWorkspaces := map[string]bool{}
 	for i := range sets.Items {
@@ -356,12 +407,12 @@ func (d *Driver) removeSharedSidecarGuardIfCovered(ctx context.Context, coveredW
 			continue
 		}
 		if id := s.Labels[WorkspaceLabel]; id != "" && replicas(s) > 0 && !hasPolicy[id] {
-			return nil
+			return false, nil
 		}
 	}
 	pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, listOpts)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
@@ -369,14 +420,14 @@ func (d *Driver) removeSharedSidecarGuardIfCovered(ctx context.Context, coveredW
 			continue
 		}
 		if id := pod.Labels[WorkspaceLabel]; id != "" && !foreignWorkspaces[id] && !hasPolicy[id] {
-			return nil
+			return false, nil
 		}
 	}
 	if err := ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, SharedSidecarGuardPolicy, metav1.DeleteOptions{})); err != nil {
-		return err
+		return false, err
 	}
 	d.hasSharedGuard.Store(false)
-	return nil
+	return true, nil
 }
 
 func activePod(pod *corev1.Pod) bool {
@@ -385,6 +436,9 @@ func activePod(pod *corev1.Pod) bool {
 
 // unrestrict removes the per-workspace network policy of a workspace, if it has one.
 func (d *Driver) unrestrict(ctx context.Context, id string) error {
+	d.guardMu.Lock()
+	delete(d.guardPendingCovered, id)
+	d.guardMu.Unlock()
 	if v := d.views.Load(); v != nil {
 		if _, err := v.policies.NetworkPolicies(d.namespace).Get(WorkspaceName(id)); err != nil {
 			return ignoreNotFound(err)

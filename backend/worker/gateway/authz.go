@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -41,11 +42,14 @@ const (
 	// repeatedly presenting unseen credentials for one workspace is held back.
 	// Bucketed by (clientIP, workspaceID) so many users behind one NAT opening
 	// distinct workspaces do not interfere with one another.
-	missesPerSecond   = 20
-	missBurst         = 60
-	maxMissEntries    = 20000
-	maxDecidedEntries = 50000
-	askTimeout        = 10 * time.Second
+	missesPerSecond        = 20
+	missBurst              = 60
+	maxMissEntries         = 20000
+	maxDecidedEntries      = 50000
+	authzShards            = 64
+	maxDecidedPerShard     = maxDecidedEntries / authzShards
+	maxMissEntriesPerShard = maxMissEntries / authzShards
+	askTimeout             = 10 * time.Second
 )
 
 // decisionKey is a fixed-size SHA-256 digest of (workspace, ticket, session, token)
@@ -76,25 +80,49 @@ type decision struct {
 	stale time.Time
 }
 
-// Authorizer answers Envoy's ext_authz checks for the workspaces of a worker.
-type Authorizer struct {
-	authv3.UnimplementedAuthorizationServer
-	ask Asker
-	// Proxies between the client and Envoy that set X-Forwarded-For.
-	trustedHops    int
-	mu             sync.RWMutex
+type authzState struct {
 	domain         string
 	scheme         string
 	externalURL    string
 	externalScheme string
 	externalHost   string
 	running        map[string]bool
-	decided        map[decisionKey]decision
-	misses         map[string]*rate.Limiter
-	lastMissPrune  time.Time
-	flight         singleflight.Group
-	outcomes       *prometheus.CounterVec
-	now            func() time.Time
+}
+
+type decisionShard struct {
+	mu      sync.RWMutex
+	entries map[decisionKey]decision
+}
+
+type missShard struct {
+	mu        sync.RWMutex
+	entries   map[string]*rate.Limiter
+	lastPrune time.Time
+}
+
+func fnvShard(s string) uint32 {
+	var h uint32 = 2166136261
+	for i := range len(s) {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h & (authzShards - 1)
+}
+
+// Authorizer answers Envoy's ext_authz checks for the workspaces of a worker.
+type Authorizer struct {
+	authv3.UnimplementedAuthorizationServer
+	ask Asker
+	// Proxies between the client and Envoy that set X-Forwarded-For.
+	trustedHops int
+	// Immutable routing/config snapshot swapped atomically by Serve so
+	// concurrent ext_authz checks never block on route updates.
+	state    atomic.Pointer[authzState]
+	decided  [authzShards]decisionShard
+	misses   [authzShards]missShard
+	flight   singleflight.Group
+	outcomes *prometheus.CounterVec
+	now      func() time.Time
 }
 
 func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *Authorizer {
@@ -102,18 +130,25 @@ func NewAuthorizer(ask Asker, trustedHops int, registry prometheus.Registerer) *
 		Name: "idekube_gateway_checks_total",
 		Help: "Requests the gateway asked about, by outcome and whether a remembered decision answered",
 	}, []string{"outcome", "cached"})
-	registry.MustRegister(outcomes)
-	return &Authorizer{
-		ask: ask, trustedHops: trustedHops, running: map[string]bool{},
-		decided: map[decisionKey]decision{}, misses: map[string]*rate.Limiter{}, outcomes: outcomes,
+	if registry != nil {
+		registry.MustRegister(outcomes)
+	}
+	a := &Authorizer{
+		ask: ask, trustedHops: trustedHops, outcomes: outcomes,
 		now: time.Now,
 	}
+	a.state.Store(&authzState{running: map[string]bool{}})
+	for i := range authzShards {
+		a.decided[i].entries = map[decisionKey]decision{}
+		a.misses[i].entries = map[string]*rate.Limiter{}
+	}
+	return a
 }
 
 // Serve sets what the gateway serves: the worker's domain and scheme, where
 // the platform is, and the workspaces that run.
 func (a *Authorizer) Serve(domain, scheme, externalURL string, routes []Route) {
-	running := map[string]bool{}
+	running := make(map[string]bool, len(routes))
 	for _, r := range routes {
 		if r.Ready {
 			running[r.ID] = true
@@ -124,26 +159,68 @@ func (a *Authorizer) Serve(domain, scheme, externalURL string, routes []Route) {
 	if u, err := url.Parse(external); err == nil {
 		externalScheme, externalHost = strings.ToLower(u.Scheme), u.Host
 	}
-	workspaceScheme := firstScheme(scheme)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.domain, a.scheme, a.externalURL, a.externalScheme, a.externalHost, a.running = domain, workspaceScheme, external, externalScheme, externalHost, running
+	a.state.Store(&authzState{
+		domain:         domain,
+		scheme:         firstScheme(scheme),
+		externalURL:    external,
+		externalScheme: externalScheme,
+		externalHost:   externalHost,
+		running:        running,
+	})
 }
 
-// Forget drops expired decisions and idle limiters; call it now and then.
+// Forget drops expired decisions and idle limiters one shard at a time so
+// periodic cleanup never stalls concurrent ext_authz checks globally.
 func (a *Authorizer) Forget(now time.Time) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for key, d := range a.decided {
-		if now.After(d.until) && now.After(d.stale) {
-			delete(a.decided, key)
+	for i := range authzShards {
+		ds := &a.decided[i]
+		ds.mu.Lock()
+		for key, d := range ds.entries {
+			if now.After(d.until) && now.After(d.stale) {
+				delete(ds.entries, key)
+			}
 		}
-	}
-	for address, limiter := range a.misses {
-		if limiter.TokensAt(now) >= missBurst {
-			delete(a.misses, address)
+		ds.mu.Unlock()
+
+		ms := &a.misses[i]
+		ms.mu.Lock()
+		for address, limiter := range ms.entries {
+			if limiter.TokensAt(now) >= missBurst {
+				delete(ms.entries, address)
+			}
 		}
+		ms.mu.Unlock()
 	}
+}
+
+func (a *Authorizer) decidedCount() int {
+	total := 0
+	for i := range authzShards {
+		ds := &a.decided[i]
+		ds.mu.RLock()
+		total += len(ds.entries)
+		ds.mu.RUnlock()
+	}
+	return total
+}
+
+func (a *Authorizer) missCount() int {
+	total := 0
+	for i := range authzShards {
+		ms := &a.misses[i]
+		ms.mu.RLock()
+		total += len(ms.entries)
+		ms.mu.RUnlock()
+	}
+	return total
+}
+
+func (a *Authorizer) decisionShard(key decisionKey) *decisionShard {
+	return &a.decided[key[0]&(authzShards-1)]
+}
+
+func (a *Authorizer) missShard(bucket string) *missShard {
+	return &a.misses[fnvShard(bucket)]
 }
 
 func (a *Authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.CheckResponse, error) {
@@ -159,11 +236,10 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	headers := request.GetHeaders()
 	rawHost := strings.ToLower(request.GetHost())
 	host, _, _ := strings.Cut(rawHost, ":")
-	a.mu.RLock()
-	domain, workspaceScheme, external, externalScheme, externalHost := a.domain, a.scheme, a.externalURL, a.externalScheme, a.externalHost
+	st := a.state.Load()
+	domain, workspaceScheme, external, externalScheme, externalHost := st.domain, st.scheme, st.externalURL, st.externalScheme, st.externalHost
 	id, ok := strings.CutSuffix(host, "."+domain)
-	running := a.running[id]
-	a.mu.RUnlock()
+	running := st.running[id]
 	if !ok || domain == "" || id == "" || strings.Contains(id, ".") {
 		return deny(http.StatusNotFound, nil), "unknown_host", false
 	}
@@ -225,9 +301,10 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 		return ticketRedirect(cleanPath, authorized.SetCookie), "allowed", false
 	}
 	key := decisionHash(in)
-	a.mu.RLock()
-	known, ok := a.decided[key]
-	a.mu.RUnlock()
+	shard := a.decisionShard(key)
+	shard.mu.RLock()
+	known, ok := shard.entries[key]
+	shard.mu.RUnlock()
 	cached := ok && !now.After(known.until)
 	if !cached {
 		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, now) {
@@ -259,35 +336,36 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 }
 
 func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Time) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if _, exists := a.decided[key]; !exists && len(a.decided) >= maxDecidedEntries {
-		for k, d := range a.decided {
+	shard := a.decisionShard(key)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if _, exists := shard.entries[key]; !exists && len(shard.entries) >= maxDecidedPerShard {
+		for k, d := range shard.entries {
 			if now.After(d.until) && now.After(d.stale) {
-				delete(a.decided, k)
+				delete(shard.entries, k)
 			}
 		}
-		target := maxDecidedEntries - maxDecidedEntries/10
-		if len(a.decided) >= maxDecidedEntries {
-			for k, d := range a.decided {
+		target := maxDecidedPerShard - max(1, maxDecidedPerShard/10)
+		if len(shard.entries) >= maxDecidedPerShard {
+			for k, d := range shard.entries {
 				if !d.authorized.GetAllowed() {
-					delete(a.decided, k)
-					if len(a.decided) <= target {
+					delete(shard.entries, k)
+					if len(shard.entries) <= target {
 						break
 					}
 				}
 			}
 		}
-		if len(a.decided) >= maxDecidedEntries {
-			for k := range a.decided {
-				delete(a.decided, k)
-				if len(a.decided) <= target {
+		if len(shard.entries) >= maxDecidedPerShard {
+			for k := range shard.entries {
+				delete(shard.entries, k)
+				if len(shard.entries) <= target {
 					break
 				}
 			}
 		}
 	}
-	a.decided[key] = known
+	shard.entries[key] = known
 }
 
 // scrubResponse lets a request through while stripping IDEKube session cookies
@@ -468,32 +546,33 @@ func missKey(address, workspace string) string {
 
 func (a *Authorizer) allowMiss(address, workspace string, now time.Time) bool {
 	bucket := missKey(address, workspace)
-	a.mu.RLock()
-	limiter, ok := a.misses[bucket]
-	a.mu.RUnlock()
+	shard := a.missShard(bucket)
+	shard.mu.RLock()
+	limiter, ok := shard.entries[bucket]
+	shard.mu.RUnlock()
 	if ok {
 		return limiter.AllowN(now, 1)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if limiter, ok := a.misses[bucket]; ok {
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if limiter, ok := shard.entries[bucket]; ok {
 		return limiter.AllowN(now, 1)
 	}
-	if len(a.misses) >= maxMissEntries {
-		if now.Sub(a.lastMissPrune) >= time.Second {
-			a.lastMissPrune = now
-			for addr, l := range a.misses {
+	if len(shard.entries) >= maxMissEntriesPerShard {
+		if now.Sub(shard.lastPrune) >= time.Second {
+			shard.lastPrune = now
+			for addr, l := range shard.entries {
 				if l.TokensAt(now) >= missBurst {
-					delete(a.misses, addr)
+					delete(shard.entries, addr)
 				}
 			}
 		}
-		if len(a.misses) >= maxMissEntries {
+		if len(shard.entries) >= maxMissEntriesPerShard {
 			return false
 		}
 	}
 	limiter = rate.NewLimiter(missesPerSecond, missBurst)
-	a.misses[bucket] = limiter
+	shard.entries[bucket] = limiter
 	return limiter.AllowN(now, 1)
 }
 

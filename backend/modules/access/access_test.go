@@ -837,3 +837,82 @@ func TestDecideReadsPrimaryPoolAndImpersonationLifecycle(t *testing.T) {
 		t.Fatalf("gateway allowed impersonator after parent session revocation: (%+v, %v)", decided, err)
 	}
 }
+
+func TestLookupWorkspaceTwoTablePrimaryQuery(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
+	pool := openAccessTestSchema(t, baseURL, "access_2table")
+	ctx := t.Context()
+
+	// Intentionally create ONLY workers and workspaces (no teams, templates, or
+	// worker_online function) to prove decide/lookupWorkspace uses the minimal
+	// 2-table primary PK join instead of the 5-table GetWorkspace query.
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE workers (
+			id uuid PRIMARY KEY,
+			name varchar(64) NOT NULL,
+			scheme varchar(8) NOT NULL
+		);
+		CREATE TABLE workspaces (
+			id varchar(32) PRIMARY KEY,
+			worker_id uuid NOT NULL REFERENCES workers(id),
+			team_id uuid NOT NULL,
+			created_by uuid,
+			deleted_at timestamptz
+		);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	workerID := uuid.New()
+	teamID := uuid.New()
+	aliceID := uuid.New()
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO roles (name, builtin, permissions) VALUES ('member', true, '{}')`, nil},
+		{`INSERT INTO users (id, username, status, credentials_version) VALUES ($1, 'alice', 'active', 1)`, []any{aliceID}},
+		{`INSERT INTO user_roles (user_id, role) VALUES ($1, 'member')`, []any{aliceID}},
+		{`INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')`, []any{teamID, aliceID}},
+		{`INSERT INTO workers (id, name, scheme) VALUES ($1, 'w-fast', 'https')`, []any{workerID}},
+		{`INSERT INTO workspaces (id, worker_id, team_id, created_by) VALUES ('ws-fast', $1, $2, $3)`, []any{workerID, teamID, aliceID}},
+	} {
+		if _, err := pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	signer := security.NewSigner("two-table-lookup-secret!")
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	a := &Access{
+		d: &module.Deps{Pool: pool, Signer: signer, Settings: st},
+	}
+
+	ws, err := a.lookupWorkspace(ctx, "ws-fast")
+	if err != nil {
+		t.Fatalf("lookupWorkspace(ws-fast): %v", err)
+	}
+	if ws.Workspace.ID != "ws-fast" || ws.Workspace.WorkerID != workerID || ws.Workspace.TeamID != teamID ||
+		ws.Workspace.CreatedBy == nil || *ws.Workspace.CreatedBy != aliceID || ws.Workspace.DeletedAt != nil ||
+		ws.Worker.Name != "w-fast" || ws.Worker.Scheme != "https" {
+		t.Fatalf("unexpected lookupWorkspace result: %+v", ws)
+	}
+	if _, err := a.lookupWorkspace(ctx, "ws-missing"); !db.IsNotFound(err) {
+		t.Fatalf("lookupWorkspace(ws-missing) err = %v, want db.IsNotFound", err)
+	}
+
+	ticket := signer.EncodeClaims(Audience("ws-fast"), security.Claims{
+		Subject: aliceID.String(),
+		Session: encodeAccessMeta(1, "", "jti-1"),
+	}, ticketTTL)
+	res, err := a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-fast", Ticket: ticket})
+	if err != nil || !res.Allowed || !strings.Contains(res.SetCookie, "Secure") {
+		t.Fatalf("decide with 2-table schema = (%+v, %v), want allowed with Secure cookie", res, err)
+	}
+}

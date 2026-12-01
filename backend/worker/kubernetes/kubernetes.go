@@ -14,6 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/singleflight"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -78,6 +83,10 @@ type Driver struct {
 	// The worker served, once the control plane said.
 	worker              atomic.Pointer[string]
 	hasSharedGuard      atomic.Bool
+	guardGroup          singleflight.Group
+	guardEpoch          atomic.Uint64
+	guardMu             sync.Mutex
+	guardPendingCovered map[string]struct{}
 	kubeletTLSErrLogged atomic.Bool
 	// Whether it reads what workspaces use, which its chart may not let it.
 	usage  bool
@@ -218,9 +227,25 @@ func (d *Driver) Features() []worker.Feature {
 		worker.TaskRoot, worker.ExternalVolumes, worker.ExternalVolumeWatch, worker.AcceleratorSlices, worker.MountSubPath,
 	}
 	if d.usage {
-		features = append(features, worker.Usage)
+		features = append(features, worker.Usage, worker.Meter)
 	}
 	return features
+}
+
+// Healthy checks that cluster informers have synced and the Kubernetes API
+// server answers a lightweight readiness probe.
+func (d *Driver) Healthy(ctx context.Context) error {
+	if !d.Watched() {
+		return errors.New("cluster informers are not synced")
+	}
+	if d.client == nil {
+		return errors.New("kubernetes client is not initialized")
+	}
+	if rc := d.client.Discovery().RESTClient(); rc != nil {
+		return rc.Get().AbsPath("/readyz").Do(ctx).Error()
+	}
+	_, err := d.client.Discovery().ServerVersion()
+	return err
 }
 
 // Routines are what its features have the leading agent do on its own.
@@ -287,7 +312,23 @@ func (d *Driver) foreignAgent(obj metav1.Object) bool {
 
 // ApplyWorkspace runs a workspace, or for a stopped one removes everything
 // but its volumes, so that the cluster only holds objects for what runs.
-func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec, generation uint64) (*workerv1.Observation, error) {
+func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpec, generation uint64) (obs *workerv1.Observation, err error) {
+	ctx, span := otel.Tracer("idekube").Start(ctx, "kubernetes.ApplyWorkspace",
+		trace.WithAttributes(
+			attribute.String("workspace.id", spec.Id),
+			attribute.Bool("workspace.running", spec.Running),
+			attribute.Int64("generation", int64(generation)),
+		),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		} else if obs != nil {
+			span.SetAttributes(attribute.String("observation.phase", obs.Phase.String()))
+		}
+		span.End()
+	}()
 	client, ns := d.client, d.namespace
 	if !spec.Running {
 		gone, err := d.teardown(ctx, spec.Id)
@@ -402,7 +443,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	obs := workspaceState(set, pods)
+	obs = workspaceState(set, pods)
 	if obs.Phase == workerv1.Phase_PHASE_FAILED {
 		for _, pod := range pods {
 			if container, reason, detail, ok := podFailureDetail(pod); ok {
@@ -761,7 +802,23 @@ func (d *Driver) teardown(ctx context.Context, id string) (bool, error) {
 	return true, nil
 }
 
-func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (*workerv1.Observation, error) {
+func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, generation uint64) (obs *workerv1.Observation, err error) {
+	ctx, span := otel.Tracer("idekube").Start(ctx, "kubernetes.ApplyVolume",
+		trace.WithAttributes(
+			attribute.String("volume.id", spec.Id),
+			attribute.Int64("volume.size_mb", int64(spec.SizeMb)),
+			attribute.Int64("generation", int64(generation)),
+		),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		} else if obs != nil {
+			span.SetAttributes(attribute.String("observation.phase", obs.Phase.String()))
+		}
+		span.End()
+	}()
 	if spec.ExternalClaim != "" {
 		return d.verifyExternalVolume(ctx, spec)
 	}
@@ -791,22 +848,25 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 	if found {
 		keepImmutable(desired, live)
 	}
-	claim, err := claims.Apply(ctx, desired, applyOptions)
-	if rejected(err) {
-		logging.For("kubernetes").WarnContext(ctx, "cluster rejected volume", "volume", spec.Id, "error", err)
-		// What it holds stays as it was, e.g. a grow its storage refuses.
-		msg := "volume configuration was rejected; contact an administrator"
-		if isExpansionRejection(found, live, spec.SizeMb, err) {
-			msg = "volume storage does not allow expansion"
+	claim := live
+	if !found || !claimMatchesDesired(live, desired, spec.SizeMb) {
+		claim, err = claims.Apply(ctx, desired, applyOptions)
+		if rejected(err) {
+			logging.For("kubernetes").WarnContext(ctx, "cluster rejected volume", "volume", spec.Id, "error", err)
+			// What it holds stays as it was, e.g. a grow its storage refuses.
+			msg := "volume configuration was rejected; contact an administrator"
+			if isExpansionRejection(found, live, spec.SizeMb, err) {
+				msg = "volume storage does not allow expansion"
+			}
+			failed := worker.Seen(workerv1.Phase_PHASE_FAILED, msg)
+			if found {
+				failed.CapacityMb = capacityOf(live)
+			}
+			return failed, nil
 		}
-		failed := worker.Seen(workerv1.Phase_PHASE_FAILED, msg)
-		if found {
-			failed.CapacityMb = capacityOf(live)
+		if err != nil {
+			return nil, err
 		}
-		return failed, nil
-	}
-	if err != nil {
-		return nil, err
 	}
 	if filling, err := d.fill(ctx, spec, claim); filling != nil || err != nil {
 		return filling, err
@@ -815,6 +875,27 @@ func (d *Driver) ApplyVolume(ctx context.Context, spec *workerv1.VolumeSpec, gen
 		return moving, err
 	}
 	return claimState(claim, spec.SizeMb), nil
+}
+
+// claimMatchesDesired reports whether an existing PVC already satisfies the
+// requested size, generation annotation, and labels so no-op ApplyVolume calls
+// skip redundant Server-Side Apply writes to the API server.
+func claimMatchesDesired(live *corev1.PersistentVolumeClaim, desired *corev1ac.PersistentVolumeClaimApplyConfiguration, wantSizeMB uint64) bool {
+	if live == nil || live.DeletionTimestamp != nil {
+		return false
+	}
+	if requestedOf(live) < wantSizeMB {
+		return false
+	}
+	if live.Annotations[GenerationAnnotation] != desired.Annotations[GenerationAnnotation] {
+		return false
+	}
+	for k, v := range desired.Labels {
+		if live.Labels[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyExternalVolume performs a strictly read-only check on an admin-adopted

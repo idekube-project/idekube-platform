@@ -111,12 +111,109 @@ func snapshotVersion(sorted []Route, platform string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func rdsVersion(sorted []Route, platform string) string {
+	h := sha256.New()
+	write := func(s string) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(s)))
+		h.Write(n[:])
+		h.Write([]byte(s))
+	}
+	write(platform)
+	for _, r := range sorted {
+		if !r.Ready || r.Host == "" {
+			continue
+		}
+		write(r.ID)
+		write(r.Host)
+		write(r.AccessToken)
+		var np [8]byte
+		binary.BigEndian.PutUint64(np[:], uint64(len(r.PublicPaths)))
+		h.Write(np[:])
+		for _, p := range r.PublicPaths {
+			write(p)
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:8])
+}
+
+type clusterTarget struct {
+	address string
+	port    uint32
+}
+
+type vhostKey struct {
+	host        string
+	accessToken string
+	publicPaths string
+	platform    string
+}
+
+type cachedVHost struct {
+	key  vhostKey
+	host *routev3.VirtualHost
+}
+
+var elsewhereVirtualHost = &routev3.VirtualHost{
+	Name: "elsewhere", Domains: []string{"*"},
+	Routes: []*routev3.Route{{
+		Match: &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}},
+		Action: &routev3.Route_DirectResponse{DirectResponse: &routev3.DirectResponseAction{
+			Status: 404,
+		}},
+	}},
+}
+
+func vhostKeyFor(r Route, platform string) vhostKey {
+	return vhostKey{
+		host:        r.Host,
+		accessToken: r.AccessToken,
+		publicPaths: strings.Join(r.PublicPaths, "\x00"),
+		platform:    platform,
+	}
+}
+
+func buildRouteConfig(routes []Route, platform string, cors *anypb.Any, prev map[string]cachedVHost) (*routev3.RouteConfiguration, map[string]cachedVHost, error) {
+	if cors == nil {
+		var err error
+		cors, err = corsPolicy(platform)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	config := &routev3.RouteConfiguration{
+		Name:                     RouteConfig,
+		IgnorePortInHostMatching: true,
+		VirtualHosts:             make([]*routev3.VirtualHost, 0, len(routes)+1),
+	}
+	next := make(map[string]cachedVHost, len(routes))
+	for _, r := range routes {
+		if !r.Ready || r.Host == "" {
+			continue
+		}
+		key := vhostKeyFor(r, platform)
+		var vh *routev3.VirtualHost
+		if cached, ok := prev[r.ID]; ok && cached.key == key {
+			vh = cached.host
+		} else {
+			vh = virtualHost(r, cors)
+		}
+		next[r.ID] = cachedVHost{key: key, host: vh}
+		config.VirtualHosts = append(config.VirtualHosts, vh)
+	}
+	// Anything else, e.g. a workspace that is not running, is answered by
+	// the authorization filter, which redirects to the platform.
+	config.VirtualHosts = append(config.VirtualHosts, elsewhereVirtualHost)
+	return config, next, nil
+}
+
 func buildSnapshot(routes []Route, version, platform string) (*cache.Snapshot, error) {
-	cors, err := corsPolicy(platform)
+	config, _, err := buildRouteConfig(routes, platform, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	config := &routev3.RouteConfiguration{Name: RouteConfig, IgnorePortInHostMatching: true}
 	var clusters []types.Resource
 	for _, r := range routes {
 		if !r.Ready || r.Host == "" {
@@ -132,19 +229,7 @@ func buildSnapshot(routes []Route, version, platform string) (*cache.Snapshot, e
 			}
 			clusters = append(clusters, c)
 		}
-		config.VirtualHosts = append(config.VirtualHosts, virtualHost(r, cors))
 	}
-	// Anything else, e.g. a workspace that is not running, is answered by
-	// the authorization filter, which redirects to the platform.
-	config.VirtualHosts = append(config.VirtualHosts, &routev3.VirtualHost{
-		Name: "elsewhere", Domains: []string{"*"},
-		Routes: []*routev3.Route{{
-			Match: &routev3.RouteMatch{PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"}},
-			Action: &routev3.Route_DirectResponse{DirectResponse: &routev3.DirectResponseAction{
-				Status: 404,
-			}},
-		}},
-	})
 	return cache.NewSnapshot(version, map[resource.Type][]types.Resource{
 		resource.ClusterType: clusters,
 		resource.RouteType:   {config},

@@ -6,13 +6,19 @@ import (
 	"maps"
 	"math"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +28,8 @@ import (
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	networkinglisters "k8s.io/client-go/listers/networking/v1"
+	nodelisters "k8s.io/client-go/listers/node/v1"
+	storagelisters "k8s.io/client-go/listers/storage/v1"
 	"k8s.io/client-go/tools/cache"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -29,16 +37,27 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
+const clusterInformerSyncTimeout = 5 * time.Second
+
 // views are what the informers of a running Watch know.
 type views struct {
-	sets        appslisters.StatefulSetLister
-	deployments appslisters.DeploymentLister
-	pods        corelisters.PodLister
-	policies    networkinglisters.NetworkPolicyLister
-	claims      corelisters.PersistentVolumeClaimLister
-	extClaims   corelisters.PersistentVolumeClaimLister
-	secrets     corelisters.SecretLister
-	changed     func(...*workerv1.Object)
+	sets                    appslisters.StatefulSetLister
+	deployments             appslisters.DeploymentLister
+	pods                    corelisters.PodLister
+	policies                networkinglisters.NetworkPolicyLister
+	claims                  corelisters.PersistentVolumeClaimLister
+	extClaims               corelisters.PersistentVolumeClaimLister
+	secrets                 corelisters.SecretLister
+	nodes                   corelisters.NodeLister
+	nodesSynced             cache.InformerSynced
+	nodesForbidden          *atomic.Bool
+	storageClasses          storagelisters.StorageClassLister
+	storageClassesSynced    cache.InformerSynced
+	storageClassesForbidden *atomic.Bool
+	runtimeClasses          nodelisters.RuntimeClassLister
+	runtimeClassesSynced    cache.InformerSynced
+	runtimeClassesForbidden *atomic.Bool
+	changed                 func(...*workerv1.Object)
 }
 
 // WatchExternalVolumes sets the worker's registered adopted external PVCs
@@ -142,8 +161,13 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		}
 	}
 	handler := cache.ResourceEventHandlerFuncs{
-		AddFunc:    report,
-		UpdateFunc: func(_, obj any) { report(obj) },
+		AddFunc: report,
+		UpdateFunc: func(oldObj, newObj any) {
+			if !relevantUpdate(oldObj, newObj) {
+				return
+			}
+			report(newObj)
+		},
 		DeleteFunc: report,
 	}
 	sets, deployments := factory.Apps().V1().StatefulSets(), factory.Apps().V1().Deployments()
@@ -162,10 +186,12 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	}
 	// Separate read-only namespace PVC informer solely for registered external
 	// PVCs so unmanaged claims never leak into managed listers (Strangers,
-	// liveClaim, usage, or orphan detection).
+	// liveClaim, usage, or orphan detection). Exclude idekube-managed PVCs so
+	// they are never cached twice across the two PVC informers.
 	extFactory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
 		informers.WithNamespace(d.namespace),
-		informers.WithTransform(stripManagedFields))
+		informers.WithTransform(stripManagedFields),
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = "app.kubernetes.io/managed-by!=idekube" }))
 	extClaims := extFactory.Core().V1().PersistentVolumeClaims()
 	unwrapClaim := func(obj any) *corev1.PersistentVolumeClaim {
 		if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
@@ -212,14 +238,59 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	if _, err := extClaims.Informer().AddEventHandler(extHandler); err != nil {
 		return err
 	}
+
+	// Cluster-scoped read-only informers eliminate periodic live List() calls
+	// for Nodes, StorageClasses, and RuntimeClasses during usage and inventory
+	// collection. A worker whose chart withholds cluster RBAC marks the denied
+	// informer forbidden rather than blocking startup or spamming watch logs.
+	clusterFactory := informers.NewSharedInformerFactoryWithOptions(d.client, 0,
+		informers.WithTransform(stripManagedFields))
+	nodes := clusterFactory.Core().V1().Nodes()
+	storageClasses := clusterFactory.Storage().V1().StorageClasses()
+	runtimeClasses := clusterFactory.Node().V1().RuntimeClasses()
+	nodesForbidden := &atomic.Bool{}
+	storageClassesForbidden := &atomic.Bool{}
+	runtimeClassesForbidden := &atomic.Bool{}
+	attachOptionalWatchErrorHandler := func(inf cache.SharedIndexInformer, forbidden *atomic.Bool) {
+		_ = inf.SetWatchErrorHandlerWithContext(func(wctx context.Context, r *cache.Reflector, err error) {
+			if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+				forbidden.Store(true)
+				return
+			}
+			cache.DefaultWatchErrorHandler(wctx, r, err)
+		})
+	}
+	attachOptionalWatchErrorHandler(nodes.Informer(), nodesForbidden)
+	attachOptionalWatchErrorHandler(storageClasses.Informer(), storageClassesForbidden)
+	attachOptionalWatchErrorHandler(runtimeClasses.Informer(), runtimeClassesForbidden)
+
 	factory.Start(ctx.Done())
 	extFactory.Start(ctx.Done())
+	clusterFactory.Start(ctx.Done())
 	factory.WaitForCacheSync(ctx.Done())
 	extFactory.WaitForCacheSync(ctx.Done())
+	clusterSyncCtx, cancelClusterSync := context.WithTimeout(ctx, clusterInformerSyncTimeout)
+	cache.WaitForCacheSync(clusterSyncCtx.Done(),
+		func() bool { return nodes.Informer().HasSynced() || nodesForbidden.Load() },
+		func() bool { return storageClasses.Informer().HasSynced() || storageClassesForbidden.Load() },
+		func() bool { return runtimeClasses.Informer().HasSynced() || runtimeClassesForbidden.Load() },
+	)
+	cancelClusterSync()
+
 	d.views.Store(&views{
 		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(),
 		policies: policies.Lister(), claims: claims.Lister(), extClaims: extClaims.Lister(),
-		secrets: secrets.Lister(), changed: changed,
+		secrets:                 secrets.Lister(),
+		nodes:                   nodes.Lister(),
+		nodesSynced:             nodes.Informer().HasSynced,
+		nodesForbidden:          nodesForbidden,
+		storageClasses:          storageClasses.Lister(),
+		storageClassesSynced:    storageClasses.Informer().HasSynced,
+		storageClassesForbidden: storageClassesForbidden,
+		runtimeClasses:          runtimeClasses.Lister(),
+		runtimeClassesSynced:    runtimeClasses.Informer().HasSynced,
+		runtimeClassesForbidden: runtimeClassesForbidden,
+		changed:                 changed,
 	})
 	// Whatever is cached by now is routable.
 	changed()
@@ -227,7 +298,194 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	d.views.Store(nil)
 	factory.Shutdown()
 	extFactory.Shutdown()
+	clusterFactory.Shutdown()
 	return nil
+}
+
+// relevantUpdate filters out no-op informer ticks (e.g. ResourceVersion-only
+// bumps or unrelated condition timestamps) while preserving every field that
+// affects workspace, volume, routing, sidecar, or policy observation.
+func relevantUpdate(oldObj, newObj any) bool {
+	if oldObj == nil || newObj == nil {
+		return true
+	}
+	switch oldVal := oldObj.(type) {
+	case *appsv1.StatefulSet:
+		newVal, ok := newObj.(*appsv1.StatefulSet)
+		if !ok {
+			return true
+		}
+		if metaChanged(oldVal, newVal) {
+			return true
+		}
+		return oldVal.Generation != newVal.Generation ||
+			oldVal.Status.ObservedGeneration != newVal.Status.ObservedGeneration ||
+			replicas(oldVal) != replicas(newVal) ||
+			oldVal.Status.Replicas != newVal.Status.Replicas ||
+			oldVal.Status.ReadyReplicas != newVal.Status.ReadyReplicas ||
+			oldVal.Status.CurrentReplicas != newVal.Status.CurrentReplicas ||
+			oldVal.Status.UpdatedReplicas != newVal.Status.UpdatedReplicas
+	case *appsv1.Deployment:
+		newVal, ok := newObj.(*appsv1.Deployment)
+		if !ok {
+			return true
+		}
+		if metaChanged(oldVal, newVal) {
+			return true
+		}
+		return oldVal.Generation != newVal.Generation ||
+			oldVal.Status.ObservedGeneration != newVal.Status.ObservedGeneration ||
+			deployReplicas(oldVal) != deployReplicas(newVal) ||
+			oldVal.Status.Replicas != newVal.Status.Replicas ||
+			oldVal.Status.ReadyReplicas != newVal.Status.ReadyReplicas ||
+			oldVal.Status.UpdatedReplicas != newVal.Status.UpdatedReplicas
+	case *corev1.Pod:
+		newVal, ok := newObj.(*corev1.Pod)
+		if !ok {
+			return true
+		}
+		if metaChanged(oldVal, newVal) {
+			return true
+		}
+		return oldVal.Status.Phase != newVal.Status.Phase ||
+			oldVal.Status.PodIP != newVal.Status.PodIP ||
+			oldVal.Spec.NodeName != newVal.Spec.NodeName ||
+			len(oldVal.Spec.SchedulingGates) != len(newVal.Spec.SchedulingGates) ||
+			podReady(oldVal) != podReady(newVal) ||
+			podScheduledChanged(oldVal, newVal) ||
+			!containerStatusesEqual(oldVal.Status.InitContainerStatuses, newVal.Status.InitContainerStatuses) ||
+			!containerStatusesEqual(oldVal.Status.ContainerStatuses, newVal.Status.ContainerStatuses)
+	case *corev1.PersistentVolumeClaim:
+		newVal, ok := newObj.(*corev1.PersistentVolumeClaim)
+		if !ok {
+			return true
+		}
+		if metaChanged(oldVal, newVal) {
+			return true
+		}
+		return oldVal.Generation != newVal.Generation ||
+			oldVal.Status.Phase != newVal.Status.Phase ||
+			capacityOf(oldVal) != capacityOf(newVal) ||
+			requestedOf(oldVal) != requestedOf(newVal) ||
+			!pvcConditionsEqual(oldVal.Status.Conditions, newVal.Status.Conditions)
+	case *networkingv1.NetworkPolicy:
+		newVal, ok := newObj.(*networkingv1.NetworkPolicy)
+		if !ok {
+			return true
+		}
+		if metaChanged(oldVal, newVal) {
+			return true
+		}
+		return oldVal.Generation != newVal.Generation ||
+			!reflect.DeepEqual(oldVal.Spec, newVal.Spec)
+	default:
+		return true
+	}
+}
+
+func metaChanged(oldObj, newObj metav1.Object) bool {
+	if oldObj.GetUID() != newObj.GetUID() {
+		return true
+	}
+	if (oldObj.GetDeletionTimestamp() == nil) != (newObj.GetDeletionTimestamp() == nil) {
+		return true
+	}
+	if !maps.Equal(oldObj.GetLabels(), newObj.GetLabels()) {
+		return true
+	}
+	return !idekubeAnnotationsEqual(oldObj.GetAnnotations(), newObj.GetAnnotations())
+}
+
+func idekubeAnnotationsEqual(a, b map[string]string) bool {
+	const prefix = "idekube.io/"
+	for k, v := range a {
+		if strings.HasPrefix(k, prefix) {
+			if bv, ok := b[k]; !ok || bv != v {
+				return false
+			}
+		}
+	}
+	for k := range b {
+		if strings.HasPrefix(k, prefix) {
+			if _, ok := a[k]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func deployReplicas(d *appsv1.Deployment) int32 {
+	if d.Spec.Replicas == nil {
+		return 1
+	}
+	return *d.Spec.Replicas
+}
+
+func podScheduledChanged(a, b *corev1.Pod) bool {
+	find := func(pod *corev1.Pod) (corev1.ConditionStatus, string, bool) {
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodScheduled {
+				return c.Status, c.Reason, true
+			}
+		}
+		return "", "", false
+	}
+	as, ar, aok := find(a)
+	bs, br, bok := find(b)
+	return aok != bok || as != bs || ar != br
+}
+
+func containerStatusesEqual(a, b []corev1.ContainerStatus) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.Name != y.Name || x.ContainerID != y.ContainerID || x.Ready != y.Ready || !boolPtrEqual(x.Started, y.Started) {
+			return false
+		}
+		if (x.State.Running != nil) != (y.State.Running != nil) {
+			return false
+		}
+		if !waitingEqual(x.State.Waiting, y.State.Waiting) || !terminatedEqual(x.State.Terminated, y.State.Terminated) {
+			return false
+		}
+	}
+	return true
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func waitingEqual(a, b *corev1.ContainerStateWaiting) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Reason == b.Reason && a.Message == b.Message
+}
+
+func terminatedEqual(a, b *corev1.ContainerStateTerminated) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Reason == b.Reason && a.ExitCode == b.ExitCode
+}
+
+func pvcConditionsEqual(a, b []corev1.PersistentVolumeClaimCondition) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || a[i].Status != b[i].Status || a[i].Reason != b[i].Reason {
+			return false
+		}
+	}
+	return true
 }
 
 // Watched reports whether the informers of Watch have synced.
@@ -592,103 +850,165 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 	}
 	poolTotals := map[string]map[string]uint64{}
 	cfg := d.settings()
-	nodes, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-	if err := allowed(err); err != nil {
+	nodes, err := d.listNodes(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if nodes != nil {
-		for i := range nodes.Items {
-			node := &nodes.Items[i]
-			if !schedulable(node) || !matches(node.Labels, cfg.NodeSelector) {
+	for _, node := range nodes {
+		if !schedulable(node) || !matches(node.Labels, cfg.NodeSelector) {
+			continue
+		}
+		allocatable := node.Status.Allocatable
+		eligible := tolerated(node.Spec.Taints, nil)
+		nodeGlobalSeen := map[string]bool{}
+		nodePoolSeen := map[string]map[string]bool{}
+		for _, class := range cfg.Accelerators {
+			if !matches(node.Labels, class.NodeSelector) || !tolerated(node.Spec.Taints, class.Tolerations) {
 				continue
 			}
-			allocatable := node.Status.Allocatable
-			eligible := tolerated(node.Spec.Taints, nil)
-			nodeGlobalSeen := map[string]bool{}
-			nodePoolSeen := map[string]map[string]bool{}
-			for _, class := range cfg.Accelerators {
-				if !matches(node.Labels, class.NodeSelector) || !tolerated(node.Spec.Taints, class.Tolerations) {
+			units := class.UnitResources()
+			capUnits := int64(math.MaxInt64)
+			if len(units) == 0 {
+				capUnits = 0
+			}
+			for res, perUnit := range units {
+				q, ok := allocatable[corev1.ResourceName(res)]
+				if !ok || perUnit <= 0 || q.Value() < perUnit {
+					capUnits = 0
+					break
+				}
+				capUnits = min(capUnits, q.Value()/perUnit)
+			}
+			if capUnits > 0 {
+				eligible = true
+				out.Accelerators[class.Name] = uint32(min(uint64(out.Accelerators[class.Name])+uint64(capUnits), math.MaxUint32))
+			}
+			// Record the node's physical extended resources once per node
+			// (global and per pool) so sibling slice classes never double-count.
+			pk := class.PoolKey()
+			if nodePoolSeen[pk] == nil {
+				nodePoolSeen[pk] = map[string]bool{}
+			}
+			for res := range units {
+				q, ok := allocatable[corev1.ResourceName(res)]
+				if !ok || q.Value() <= 0 {
 					continue
 				}
-				units := class.UnitResources()
-				capUnits := int64(math.MaxInt64)
-				if len(units) == 0 {
-					capUnits = 0
+				if !nodeGlobalSeen[res] {
+					nodeGlobalSeen[res] = true
+					out.ExtendedResources[res] += uint64(q.Value())
 				}
-				for res, perUnit := range units {
-					q, ok := allocatable[corev1.ResourceName(res)]
-					if !ok || perUnit <= 0 || q.Value() < perUnit {
-						capUnits = 0
-						break
+				if !nodePoolSeen[pk][res] {
+					nodePoolSeen[pk][res] = true
+					if poolTotals[pk] == nil {
+						poolTotals[pk] = map[string]uint64{}
 					}
-					capUnits = min(capUnits, q.Value()/perUnit)
-				}
-				if capUnits > 0 {
-					eligible = true
-					out.Accelerators[class.Name] = uint32(min(uint64(out.Accelerators[class.Name])+uint64(capUnits), math.MaxUint32))
-				}
-				// Record the node's physical extended resources once per node
-				// (global and per pool) so sibling slice classes never double-count.
-				pk := class.PoolKey()
-				if nodePoolSeen[pk] == nil {
-					nodePoolSeen[pk] = map[string]bool{}
-				}
-				for res := range units {
-					q, ok := allocatable[corev1.ResourceName(res)]
-					if !ok || q.Value() <= 0 {
-						continue
-					}
-					if !nodeGlobalSeen[res] {
-						nodeGlobalSeen[res] = true
-						out.ExtendedResources[res] += uint64(q.Value())
-					}
-					if !nodePoolSeen[pk][res] {
-						nodePoolSeen[pk][res] = true
-						if poolTotals[pk] == nil {
-							poolTotals[pk] = map[string]uint64{}
-						}
-						poolTotals[pk][res] += uint64(q.Value())
-					}
+					poolTotals[pk][res] += uint64(q.Value())
 				}
 			}
-			if !eligible {
-				continue
-			}
-			cpu, memory := uint64(allocatable.Cpu().MilliValue()), uint64(allocatable.Memory().Value()>>20)
-			out.CpuM += cpu
-			out.MemoryMb += memory
-			out.LargestCpuM, out.LargestMemoryMb = max(out.LargestCpuM, cpu), max(out.LargestMemoryMb, memory)
 		}
+		if !eligible {
+			continue
+		}
+		cpu, memory := uint64(allocatable.Cpu().MilliValue()), uint64(allocatable.Memory().Value()>>20)
+		out.CpuM += cpu
+		out.MemoryMb += memory
+		out.LargestCpuM, out.LargestMemoryMb = max(out.LargestCpuM, cpu), max(out.LargestMemoryMb, memory)
 	}
 	for _, pk := range slices.Sorted(maps.Keys(poolTotals)) {
 		out.ResourcePools = append(out.ResourcePools, &workerv1.ResourcePool{
 			Selector: pk, Resources: poolTotals[pk],
 		})
 	}
-	storage, err := d.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
-	if err := allowed(err); err != nil {
+	storageClasses, err := d.listStorageClasses(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if storage != nil {
-		for _, class := range storage.Items {
-			out.StorageClasses = append(out.StorageClasses, class.Name)
-			if class.AllowVolumeExpansion == nil || !*class.AllowVolumeExpansion {
-				out.FixedStorageClasses = append(out.FixedStorageClasses, class.Name)
-			}
+	for _, class := range storageClasses {
+		out.StorageClasses = append(out.StorageClasses, class.Name)
+		if class.AllowVolumeExpansion == nil || !*class.AllowVolumeExpansion {
+			out.FixedStorageClasses = append(out.FixedStorageClasses, class.Name)
 		}
 	}
-	runtimes, err := d.client.NodeV1().RuntimeClasses().List(ctx, metav1.ListOptions{})
-	if err := allowed(err); err != nil {
+	runtimeClasses, err := d.listRuntimeClasses(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if runtimes != nil {
-		for _, class := range runtimes.Items {
-			out.RuntimeClasses = append(out.RuntimeClasses, class.Name)
-		}
+	for _, class := range runtimeClasses {
+		out.RuntimeClasses = append(out.RuntimeClasses, class.Name)
 	}
 	slices.Sort(out.StorageClasses)
 	slices.Sort(out.FixedStorageClasses)
 	slices.Sort(out.RuntimeClasses)
+	return out, nil
+}
+
+func (d *Driver) listNodes(ctx context.Context) ([]*corev1.Node, error) {
+	if v := d.views.Load(); v != nil {
+		if v.nodes != nil && v.nodesSynced != nil && v.nodesSynced() {
+			return v.nodes.List(labels.Everything())
+		}
+		if v.nodesForbidden != nil && v.nodesForbidden.Load() {
+			return nil, nil
+		}
+	}
+	listed, err := d.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err := allowed(err); err != nil {
+		return nil, err
+	}
+	if listed == nil {
+		return nil, nil
+	}
+	out := make([]*corev1.Node, len(listed.Items))
+	for i := range listed.Items {
+		out[i] = &listed.Items[i]
+	}
+	return out, nil
+}
+
+func (d *Driver) listStorageClasses(ctx context.Context) ([]*storagev1.StorageClass, error) {
+	if v := d.views.Load(); v != nil {
+		if v.storageClasses != nil && v.storageClassesSynced != nil && v.storageClassesSynced() {
+			return v.storageClasses.List(labels.Everything())
+		}
+		if v.storageClassesForbidden != nil && v.storageClassesForbidden.Load() {
+			return nil, nil
+		}
+	}
+	listed, err := d.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
+	if err := allowed(err); err != nil {
+		return nil, err
+	}
+	if listed == nil {
+		return nil, nil
+	}
+	out := make([]*storagev1.StorageClass, len(listed.Items))
+	for i := range listed.Items {
+		out[i] = &listed.Items[i]
+	}
+	return out, nil
+}
+
+func (d *Driver) listRuntimeClasses(ctx context.Context) ([]*nodev1.RuntimeClass, error) {
+	if v := d.views.Load(); v != nil {
+		if v.runtimeClasses != nil && v.runtimeClassesSynced != nil && v.runtimeClassesSynced() {
+			return v.runtimeClasses.List(labels.Everything())
+		}
+		if v.runtimeClassesForbidden != nil && v.runtimeClassesForbidden.Load() {
+			return nil, nil
+		}
+	}
+	listed, err := d.client.NodeV1().RuntimeClasses().List(ctx, metav1.ListOptions{})
+	if err := allowed(err); err != nil {
+		return nil, err
+	}
+	if listed == nil {
+		return nil, nil
+	}
+	out := make([]*nodev1.RuntimeClass, len(listed.Items))
+	for i := range listed.Items {
+		out[i] = &listed.Items[i]
+	}
 	return out, nil
 }
 

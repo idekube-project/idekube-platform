@@ -85,6 +85,12 @@ func TestARunningWorkspaceIsRoutedWithItsToken(t *testing.T) {
 	if strings.Join(public, ",") != "/ssh,/pub" {
 		t.Errorf("got public prefixes %v", public)
 	}
+	// CORS must remain scoped strictly to the /.idekube/ sidecar route so
+	// Envoy's pre-ext_authz CORS filter never intercepts OPTIONS preflights on
+	// workspace app routes, public paths, or elsewhere 404 fallback.
+	if config.TypedPerFilterConfig[corsFilter] != nil {
+		t.Error("RouteConfiguration must not set global CORS policy")
+	}
 	// The sidecar first, which the platform's pages may call.
 	if host.Routes[0].Match.GetPrefix() != "/.idekube/" || host.Routes[0].TypedPerFilterConfig[corsFilter] == nil {
 		t.Errorf("got %v", host.Routes[0])
@@ -239,12 +245,15 @@ func TestTheControlPlaneOutOfReachDeniesWithoutRemembering(t *testing.T) {
 	// ago stands for a while, past its usual minute, but no longer.
 	a.err = errors.New("down")
 	age := func(by time.Duration) {
-		authz.mu.Lock()
-		for key, d := range authz.decided {
-			d.until, d.stale = d.until.Add(-by), d.stale.Add(-by)
-			authz.decided[key] = d
+		for i := range authzShards {
+			s := &authz.decided[i]
+			s.mu.Lock()
+			for key, d := range s.entries {
+				d.until, d.stale = d.until.Add(-by), d.stale.Add(-by)
+				s.entries[key] = d
+			}
+			s.mu.Unlock()
 		}
-		authz.mu.Unlock()
 	}
 	age(2 * allowedFor)
 	response, _ = authz.Check(t.Context(), request)
@@ -337,10 +346,7 @@ func TestTicketNeverCachedOrCoalescedAndStripsSafely(t *testing.T) {
 	}
 
 	// Ticket must NOT have been cached in a.decided (neither allowed nor denied).
-	authz.mu.RLock()
-	cachedLen := len(authz.decided)
-	authz.mu.RUnlock()
-	if cachedLen != 0 {
+	if cachedLen := authz.decidedCount(); cachedLen != 0 {
 		t.Fatalf("ticket decision was cached in a.decided (%d entries)", cachedLen)
 	}
 
@@ -580,49 +586,52 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	first, err := g.cache.GetSnapshot(Node)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Identical routes in another order skip rebuilding and SetSnapshot.
+	firstSeq := g.versionSeq
+	firstRoute := g.routes.GetResources()[RouteConfig]
+	// Identical routes in another order skip rebuilding and updating caches.
 	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{other, running}); err != nil {
 		t.Fatal(err)
 	}
-	second, _ := g.cache.GetSnapshot(Node)
-	if first != second {
+	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt snapshot for identical routes")
 	}
 	// Changing only domain updates Authorizer without rebuilding Envoy snapshot.
 	if err := g.Serve(ctx, "new.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	third, _ := g.cache.GetSnapshot(Node)
-	if first != third {
+	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt Envoy snapshot when only domain changed")
 	}
 	// Changing only scheme updates Authorizer without rebuilding Envoy snapshot.
 	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	schemeChanged, _ := g.cache.GetSnapshot(Node)
-	if first != schemeChanged {
+	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt Envoy snapshot when only scheme changed")
 	}
-	g.Authorizer.mu.RLock()
-	gotScheme := g.Authorizer.scheme
-	g.Authorizer.mu.RUnlock()
-	if gotScheme != "http" {
+	if gotScheme := g.Authorizer.state.Load().scheme; gotScheme != "http" {
 		t.Fatalf("Authorizer scheme = %q, want http", gotScheme)
 	}
-	// Changing a route rebuilds the snapshot.
-	changed := other
-	changed.Address = "10.0.0.9"
-	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changed}); err != nil {
+	// Changing only a pod Address updates CDS clusters while skipping RDS rebuild.
+	changedIP := other
+	changedIP.Address = "10.0.0.9"
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changedIP}); err != nil {
 		t.Fatal(err)
 	}
-	fourth, _ := g.cache.GetSnapshot(Node)
-	if fourth == first || fourth.GetVersion(resource.RouteType) == first.GetVersion(resource.RouteType) {
-		t.Fatal("Serve did not rebuild snapshot after route changed")
+	if g.versionSeq == firstSeq {
+		t.Fatal("Serve did not advance versionSeq after pod address changed")
+	}
+	if g.routes.GetResources()[RouteConfig] != firstRoute {
+		t.Fatal("Serve unnecessarily rebuilt RDS RouteConfiguration when only pod Address changed")
+	}
+	// Changing an RDS-visible field (AccessToken) rebuilds RouteConfiguration.
+	changedToken := changedIP
+	changedToken.AccessToken = "t3"
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changedToken}); err != nil {
+		t.Fatal(err)
+	}
+	if g.routes.GetResources()[RouteConfig] == firstRoute {
+		t.Fatal("Serve did not rebuild RDS RouteConfiguration after AccessToken changed")
 	}
 }
 
@@ -647,23 +656,24 @@ func TestCookieAndTicketParsing(t *testing.T) {
 func TestMissLimiterCapsMemoryUnderSpoofedIPs(t *testing.T) {
 	authz := authorizer(&answer{})
 	now := time.Now()
-	authz.mu.Lock()
-	for i := range maxMissEntries {
+	targetShard := authz.missShard(missKey("203.0.113.1", "w1"))
+	targetShard.mu.Lock()
+	for i := range maxMissEntriesPerShard {
 		l := rate.NewLimiter(missesPerSecond, missBurst)
 		l.AllowN(now, 1)
-		authz.misses[missKey(fmt.Sprintf("10.0.%d.%d", i/256, i%256), "w1")] = l
+		targetShard.entries[missKey(fmt.Sprintf("10.0.%d.%d", i/256, i%256), "w1")] = l
 	}
-	authz.mu.Unlock()
+	targetShard.mu.Unlock()
 
 	if authz.allowMiss("203.0.113.1", "w1", now) {
-		t.Fatal("new address was admitted while miss map was full of active entries")
+		t.Fatal("new address was admitted while miss shard was full of active entries")
 	}
-	if len(authz.misses) > maxMissEntries {
-		t.Fatalf("misses grew past cap: %d", len(authz.misses))
+	if authz.missCount() > maxMissEntries {
+		t.Fatalf("misses grew past cap: %d", authz.missCount())
 	}
 	// Once existing entries refill to idle, new addresses reclaim space cleanly.
 	later := now.Add(10 * time.Second)
-	if !authz.allowMiss("203.0.113.2", "w1", later) {
+	if !authz.allowMiss("203.0.113.1", "w1", later) {
 		t.Fatal("new address was not admitted after idle entries could be evicted")
 	}
 }
@@ -868,10 +878,7 @@ func TestDecidedCacheCapAndCampusNATPerWorkspaceMissLimiter(t *testing.T) {
 		key := decisionHash(&workerv1.Authorize{Workspace: "w1", Session: rawSecret})
 		authz.storeDecision(key, decision{authorized: &workerv1.Authorized{Allowed: true}, until: now.Add(time.Minute)}, now)
 	}
-	authz.mu.Lock()
-	gotLen := len(authz.decided)
-	authz.mu.Unlock()
-	if gotLen > maxDecidedEntries {
+	if gotLen := authz.decidedCount(); gotLen > maxDecidedEntries {
 		t.Fatalf("decided cache exceeded cap: %d > %d", gotLen, maxDecidedEntries)
 	}
 

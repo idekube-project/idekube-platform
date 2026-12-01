@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -51,6 +54,10 @@ const (
 	snapshotEach = 10 * time.Minute
 	// Resources per page of a snapshot.
 	snapshotPage = 2000
+	// Follower connect snapshots are staggered across a jittered window so
+	// multi-replica reconnect storms do not flood the control plane simultaneously.
+	defaultFollowerSnapshotMin = 5 * time.Second
+	defaultFollowerSnapshotMax = 20 * time.Second
 	// How long a resource is an orphan, over two snapshots at least, before
 	// what it left behind is removed: a row the control plane is still
 	// creating, or one it lost to a mistake soon undone, is spared.
@@ -140,7 +147,9 @@ type Options struct {
 	Observe link.Observer
 	// What the agent logs, sent to the control plane; nil sends nothing.
 	Journal *Journal
-	Log     *slog.Logger
+	// Enables /debug/pprof/* endpoints on the ops HTTP listener.
+	PprofEnabled bool
+	Log          *slog.Logger
 }
 
 type Agent struct {
@@ -205,15 +214,21 @@ type Agent struct {
 	network atomic.Pointer[workerv1.NetworkPolicyCheck]
 	checked chan struct{}
 	// Signalled when what the agent tells of itself changed.
-	health   chan struct{}
-	standing standing
+	health       chan struct{}
+	becameLeader chan struct{}
+	standing     standing
+	deps         depsCache
+	meterSeq     atomic.Uint64
+	// Optional test overrides for follower snapshot stagger bounds.
+	followerSnapshotMin time.Duration
+	followerSnapshotMax time.Duration
 	// Asks the peers in tests.
 	askPeers func() bool
 }
 
 func New(o Options) *Agent {
 	tlsState := &sidecarTLSState{}
-	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), revisions: newRevisions(),
+	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), becameLeader: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
 		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
 		syncExt:     make(chan struct{}, 1),
@@ -336,6 +351,10 @@ func (a *Agent) Run(stop context.Context) {
 					if _, err := a.refreshMemory(ctx); err != nil && ctx.Err() == nil {
 						a.Log.Warn("reloading shared agent memory on leadership failed", "error", err)
 					}
+					select {
+					case a.becameLeader <- struct{}{}:
+					default:
+					}
 				}
 				a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
 				a.signal()
@@ -433,6 +452,15 @@ func (a *Agent) signal() {
 	}
 }
 
+// signalSidecars wakes only the sidecar configuration pusher, avoiding
+// unnecessary gateway xDS route rebuilds when only sidecar revisions change.
+func (a *Agent) signalSidecars() {
+	select {
+	case a.residecar <- struct{}{}:
+	default:
+	}
+}
+
 // token is the worker's token as it is now.
 func (a *Agent) token() string {
 	if a.TokenFile == "" {
@@ -516,6 +544,27 @@ func (a *Agent) session(ctx context.Context) error {
 	if slices.Contains(a.Cluster.Features(), worker.ExternalVolumeWatch) {
 		if err := a.syncExternalVolumes(ctx, conn); err != nil {
 			return fmt.Errorf("external volumes: %w", err)
+		}
+	}
+
+	// Stagger non-leader connect snapshots across a jittered window so
+	// multi-replica reconnects do not flood the control plane with simultaneous
+	// 25k-object snapshots while still initializing per-session state cleanly.
+	if !a.leading.Load() {
+		if delay := a.followerSnapshotDelay(); delay > 0 {
+			a.report(ctx, conn)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case err := <-ended:
+				timer.Stop()
+				return err
+			case <-a.becameLeader:
+				timer.Stop()
+			case <-timer.C:
+			}
 		}
 	}
 
@@ -641,24 +690,71 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	return nil
 }
 
+func (a *Agent) followerSnapshotDelay() time.Duration {
+	lo, hi := a.followerSnapshotMin, a.followerSnapshotMax
+	if lo == 0 && hi == 0 {
+		if a.Peers == "" {
+			return 0
+		}
+		lo, hi = defaultFollowerSnapshotMin, defaultFollowerSnapshotMax
+	}
+	if hi <= lo {
+		return lo
+	}
+	return lo + rand.N(hi-lo)
+}
+
 // sendUsage tells, as the leading agent of a worker that samples it, what
 // its workspaces, their volumes and its nodes use, a page at a time, the
-// last saying so.
+// last saying so. When feature meter.v1 is enabled, it also emits unsampled
+// monotonic workspace meter checkpoints from the same kubelet scrape.
 func (a *Agent) sendUsage(ctx context.Context, conn *link.Conn) {
-	if !a.leading.Load() || !slices.Contains(a.Cluster.Features(), worker.Usage) {
+	if !a.leading.Load() {
+		return
+	}
+	features := a.Cluster.Features()
+	wantUsage := slices.Contains(features, worker.Usage)
+	wantMeter := slices.Contains(features, worker.Meter)
+	if !wantUsage && !wantMeter {
 		return
 	}
 	sampleCtx, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
-	usage, err := a.Cluster.Usage(sampleCtx)
+	var (
+		usage  *workerv1.Usage
+		meters []*workerv1.WorkspaceMeter
+		err    error
+	)
+	if mc, ok := a.Cluster.(interface {
+		UsageAndMeter(context.Context) (*workerv1.Usage, []*workerv1.WorkspaceMeter, error)
+	}); ok {
+		usage, meters, err = mc.UsageAndMeter(sampleCtx)
+	} else if wantUsage {
+		usage, err = a.Cluster.Usage(sampleCtx)
+	}
 	if err != nil {
 		a.Log.Warn("sampling what workspaces use failed", "error", err)
 		return
 	}
-	for _, page := range usagePages(usage, usagePage) {
-		if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Usage{Usage: page}}); err != nil {
-			a.Log.Warn("telling what workspaces use failed", "error", err)
-			return
+	if wantUsage && usage != nil {
+		for _, page := range usagePages(usage, usagePage) {
+			if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Usage{Usage: page}}); err != nil {
+				a.Log.Warn("telling what workspaces use failed", "error", err)
+				return
+			}
+		}
+	}
+	if wantMeter && len(meters) > 0 {
+		at := time.Now().Unix()
+		if usage != nil && usage.At != 0 {
+			at = usage.At
+		}
+		seq := a.meterSeq.Add(1)
+		for _, page := range meterPages(at, a.boot, seq, meters, usagePage) {
+			if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_MeterReport{MeterReport: page}}); err != nil {
+				a.Log.Warn("telling workspace meter checkpoints failed", "error", err)
+				return
+			}
 		}
 	}
 }
@@ -667,7 +763,7 @@ func (a *Agent) sendUsage(ctx context.Context, conn *link.Conn) {
 // one of the same window; the last says so.
 func usagePages(u *workerv1.Usage, n int) []*workerv1.Usage {
 	var pages []*workerv1.Usage
-	for i := 0; i == 0 || i < len(u.Workspaces) || i < len(u.Volumes) || i < len(u.Nodes); i += n {
+	for i := 0; i == 0 || i < len(u.Workspaces) || i < len(u.Volumes) || i < len(u.Nodes) || i < len(u.StorageClasses); i += n {
 		cut := func(l int) (int, int) { return min(i, l), min(i+n, l) }
 		page := &workerv1.Usage{At: u.At, WindowS: u.WindowS}
 		from, to := cut(len(u.Workspaces))
@@ -676,7 +772,24 @@ func usagePages(u *workerv1.Usage, n int) []*workerv1.Usage {
 		page.Volumes = u.Volumes[from:to]
 		from, to = cut(len(u.Nodes))
 		page.Nodes = u.Nodes[from:to]
+		from, to = cut(len(u.StorageClasses))
+		page.StorageClasses = u.StorageClasses[from:to]
 		pages = append(pages, page)
+	}
+	pages[len(pages)-1].Last = true
+	return pages
+}
+
+func meterPages(at int64, boot string, seq uint64, meters []*workerv1.WorkspaceMeter, n int) []*workerv1.MeterReport {
+	var pages []*workerv1.MeterReport
+	for i := 0; i == 0 || i < len(meters); i += n {
+		end := min(i+n, len(meters))
+		pages = append(pages, &workerv1.MeterReport{
+			At:         at,
+			Boot:       boot,
+			Sequence:   seq,
+			Workspaces: meters[i:end],
+		})
 	}
 	pages[len(pages)-1].Last = true
 	return pages
@@ -1180,6 +1293,9 @@ func (a *Agent) handle(ready <-chan struct{}) link.Handler {
 }
 
 func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.Frame) (*workerv1.Frame, error) {
+	if tp := in.GetTraceparent(); tp != "" && !trace.SpanContextFromContext(ctx).IsValid() {
+		ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier{"traceparent": tp})
+	}
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Configure:
 		return nil, a.apply(ctx, body.Configure)
@@ -1187,7 +1303,7 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch, body.Resume.RestoreId)
 	case *workerv1.Frame_Revisions:
 		a.revisions.update(body.Revisions.Workspaces)
-		a.signal()
+		a.signalSidecars()
 		return nil, nil
 	case *workerv1.Frame_ExternalVolumesNotice:
 		a.mu.Lock()
