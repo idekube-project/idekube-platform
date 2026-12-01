@@ -149,7 +149,7 @@ func (t *Teams) quotaOverrideRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.quota_override_set", team.ID.String(), audit.Detail{
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.quota_override_set", team.ID.String(), audit.Detail{
 				"name":        team.Name,
 				"override_id": row.ID.String(),
 				"expires_at":  row.ExpiresAt.UTC().Format(time.RFC3339),
@@ -180,7 +180,7 @@ func (t *Teams) quotaOverrideRoutes(a *api.API) {
 			if len(revoked) == 0 {
 				return nil, apierr.NotFound("not_found", "no active quota override for this team")
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.quota_override_revoke", team.ID.String(), audit.Detail{
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.quota_override_revoke", team.ID.String(), audit.Detail{
 				"name":        team.Name,
 				"override_id": revoked[0].ID.String(),
 			}); err != nil {

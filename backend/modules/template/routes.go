@@ -246,14 +246,21 @@ func (s *Templates) saveDraft(ctx context.Context, tx *db.Tx, actor *authz.Princ
 	return number, parsed.Spec.Name, nil
 }
 
+func withTemplateTeam(ctx context.Context, teamID *uuid.UUID) context.Context {
+	if teamID == nil {
+		return ctx
+	}
+	return audit.WithTeam(ctx, *teamID)
+}
+
 // submitRevision transitions a draft revision to pending and records its audit
 // entry in the caller's transaction.
-func (s *Templates) submitRevision(ctx context.Context, tx *db.Tx, actor *authz.Principal, templateID uuid.UUID, number int32, name, status string) error {
+func (s *Templates) submitRevision(ctx context.Context, tx *db.Tx, actor *authz.Principal, templateID uuid.UUID, teamID *uuid.UUID, number int32, name, status string) error {
 	rows, err := store.New(tx).SubmitRevision(ctx, store.SubmitRevisionParams{TemplateID: templateID, Number: number})
 	if err := moved(rows, err, Revision{Number: number, Status: status}, "a draft"); err != nil {
 		return err
 	}
-	return s.d.Audit.Record(ctx, tx, actor, "template.submit", templateID.String(),
+	return s.d.Audit.Record(withTemplateTeam(ctx, teamID), tx, actor, "template.submit", templateID.String(),
 		audit.Detail{"name": name, "revision": number})
 }
 
@@ -378,12 +385,12 @@ func (s *Templates) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.create", t.ID.String(),
+			if err := s.d.Audit.Record(withTemplateTeam(ctx, t.TeamID), r.Tx, r.Actor, "template.create", t.ID.String(),
 				audit.Detail{"name": t.Name, "team": owner}); err != nil {
 				return nil, err
 			}
 			if in.Body.Submit {
-				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, rev.Number, rev.Name, rev.Status); err != nil {
+				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, t.TeamID, rev.Number, rev.Name, rev.Status); err != nil {
 					return nil, err
 				}
 			}
@@ -540,7 +547,7 @@ func (s *Templates) routes(a *api.API) {
 				return nil, err
 			}
 			if in.Body.Submit {
-				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, number, name, "draft"); err != nil {
+				if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, t.TeamID, number, name, "draft"); err != nil {
 					return nil, err
 				}
 			}
@@ -592,7 +599,7 @@ func (s *Templates) routes(a *api.API) {
 			if _, err := s.parse(ctx, r.Tx, rev.Source); err != nil {
 				return nil, err
 			}
-			if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, rev.Number, rev.Name, rev.Status); err != nil {
+			if err := s.submitRevision(ctx, r.Tx, r.Actor, t.ID, t.TeamID, rev.Number, rev.Name, rev.Status); err != nil {
 				return nil, err
 			}
 			return one(ctx, r.Tx, r.Actor, t.ID)
@@ -608,7 +615,7 @@ func (s *Templates) routes(a *api.API) {
 			if err := moved(rows, err, rev, "pending"); err != nil {
 				return nil, err
 			}
-			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, "template.withdraw", t.ID.String(),
+			if err := s.d.Audit.Record(withTemplateTeam(ctx, t.TeamID), r.Tx, r.Actor, "template.withdraw", t.ID.String(),
 				audit.Detail{"name": rev.Name, "revision": rev.Number}); err != nil {
 				return nil, err
 			}
@@ -658,7 +665,7 @@ func (s *Templates) routes(a *api.API) {
 					return nil, err
 				}
 			}
-			if err := s.d.Audit.Record(ctx, r.Tx, r.Actor, action, t.ID.String(),
+			if err := s.d.Audit.Record(withTemplateTeam(ctx, t.TeamID), r.Tx, r.Actor, action, t.ID.String(),
 				audit.Detail{"name": rev.Name, "revision": rev.Number, "note": note}); err != nil {
 				return nil, err
 			}
@@ -724,7 +731,7 @@ func (s *Templates) update(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := store.New(tx).UpdateTemplate(ctx, row); err != nil {
 		return id, err
 	}
-	return id, s.d.Audit.Record(ctx, tx, actor, "template.update", t.ID.String(),
+	return id, s.d.Audit.Record(withTemplateTeam(ctx, t.TeamID), tx, actor, "template.update", t.ID.String(),
 		audit.Detail{"name": t.Name, "visibility": row.Visibility, "enabled": row.Enabled})
 }
 
@@ -737,5 +744,5 @@ func (s *Templates) remove(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := store.New(tx).DeleteTemplate(ctx, t.ID); err != nil {
 		return err
 	}
-	return s.d.Audit.Record(ctx, tx, actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
+	return s.d.Audit.Record(withTemplateTeam(ctx, t.TeamID), tx, actor, "template.delete", t.ID.String(), audit.Detail{"name": t.Name})
 }

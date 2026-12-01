@@ -489,7 +489,7 @@ func (t *Teams) planRoutes(a *api.API) {
 				if err != nil {
 					return nil, err
 				}
-				if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_override_set", team.ID.String(), audit.Detail{
+				if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.plan_override_set", team.ID.String(), audit.Detail{
 					"name":        team.Name,
 					"plan":        row.PlanID,
 					"plan_name":   row.PlanName,
@@ -507,7 +507,7 @@ func (t *Teams) planRoutes(a *api.API) {
 			if _, err := t.revokeActivePlanOverride(ctx, r.Tx, r.Actor, team.ID); err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_assign", team.ID.String(),
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.plan_assign", team.ID.String(),
 				audit.Detail{"name": team.Name, "plan": in.Body.PlanID}); err != nil {
 				return nil, err
 			}

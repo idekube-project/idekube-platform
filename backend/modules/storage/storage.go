@@ -658,7 +658,7 @@ func (v *Volumes) create(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if external {
 		detail["external_claim"] = volume.ExternalClaim
 	}
-	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.create", volume.ID, detail)
+	return volume, v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.create", volume.ID, detail)
 }
 
 // save writes a volume's attributes back; resized volumes need Request.
@@ -943,7 +943,7 @@ func (v *Volumes) cloneForMount(ctx context.Context, tx *db.Tx, to Mounter, sour
 	if err != nil {
 		return made, err
 	}
-	return made, v.d.Audit.Record(ctx, tx, to.Actor, "volume.clone", made.ID,
+	return made, v.d.Audit.Record(audit.WithTeam(ctx, made.TeamID), tx, to.Actor, "volume.clone", made.ID,
 		audit.Detail{"name": made.Name, "from": source.ID, "team": to.Team.String(), "workspace": to.Workspace})
 }
 
@@ -1057,7 +1057,7 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 			return volume, err
 		}
 	}
-	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.update", volume.ID,
+	return volume, v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.update", volume.ID,
 		audit.Detail{"name": volume.Name, "size_mb": volume.SizeMB})
 }
 
@@ -1106,7 +1106,7 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 		return err
 	}
-	return v.d.Audit.Record(ctx, tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
+	return v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.delete", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
@@ -1298,7 +1298,7 @@ func (v *Volumes) ungrow(ctx context.Context, volume store.Volume, held int64, w
 		if err != nil {
 			return err
 		}
-		return v.d.Audit.Record(ctx, tx, nil, "volume.update", volume.ID,
+		return v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, nil, "volume.update", volume.ID,
 			audit.Detail{"name": back.Name, "size_mb": back.SizeMB, "refused": why})
 	})
 	return reconcile.Outcome{Phase: "ready", Message: text.Clip("it could not grow: "+why, 500)}, err
@@ -1404,7 +1404,7 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 			return err
 		}
 	}
-	return v.d.Audit.Record(ctx, tx, actor, "volume.forget", id, audit.Detail{"name": volume.Name, "worker": on})
+	return v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.forget", id, audit.Detail{"name": volume.Name, "worker": on})
 }
 
 // recreate claims a lost volume again, holding nothing.
@@ -1422,7 +1422,7 @@ func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := v.Request(ctx, tx, volume.ID); err != nil {
 		return volume, err
 	}
-	return recreated, v.d.Audit.Record(ctx, tx, actor, "volume.recreate", volume.ID, audit.Detail{"name": volume.Name})
+	return recreated, v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.recreate", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 // A volume may legitimately stay pending until its first consumer is scheduled.

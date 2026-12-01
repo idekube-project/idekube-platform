@@ -300,7 +300,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.create", team.ID.String(), audit.Detail{"name": team.Name}); err != nil {
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.create", team.ID.String(), audit.Detail{"name": team.Name}); err != nil {
 				return nil, err
 			}
 			return t.detail(ctx, r.Tx, r.Actor, team)
@@ -402,7 +402,7 @@ func (t *Teams) routes(a *api.API) {
 			if team, err = save(ctx, r.Tx, team); err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.update", team.ID.String(),
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.update", team.ID.String(),
 				audit.Detail{"name": team.Name, "fields": fields}); err != nil {
 				return nil, err
 			}
@@ -533,7 +533,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_add", team.ID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.member_add", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": found.Username, "role": in.Body.Role})
 		})
 
@@ -574,7 +574,7 @@ func (t *Teams) routes(a *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_update", team.ID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.member_update", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String(), "role": in.Body.Role})
 		})
 
@@ -603,7 +603,7 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_quota", team.ID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.member_quota", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String(), "quota": in.Body.Quota.Ptr()})
 		})
 
@@ -640,7 +640,7 @@ func (t *Teams) routes(a *api.API) {
 			if err := store.New(r.Tx).RemoveMember(ctx, store.RemoveMemberParams{TeamID: team.ID, UserID: in.UserID}); err != nil {
 				return nil, err
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.member_remove", team.ID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.member_remove", team.ID.String(),
 				audit.Detail{"name": team.Name, "user": in.UserID.String()})
 		})
 
@@ -698,7 +698,7 @@ func (t *Teams) routes(a *api.API) {
 			if millis(in.Body.Credits) > 0 && expiresAt != nil {
 				detail["expires_at"] = expiresAt.UTC().Format(time.RFC3339)
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.credit", team.ID.String(), detail); err != nil {
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.credit", team.ID.String(), detail); err != nil {
 				return nil, err
 			}
 			return t.detail(ctx, r.Tx, r.Actor, team)

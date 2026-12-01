@@ -228,7 +228,7 @@ func (t *Teams) requestRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.request", team.ID.String(),
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.request", team.ID.String(),
 				audit.Detail{"name": team.Name, "kind": row.Kind, "request": row.ID.String()}); err != nil {
 				return nil, err
 			}
@@ -375,7 +375,7 @@ func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 			detail["expires_at"] = exp.UTC().Format(time.RFC3339)
 		}
 	}
-	if err := t.d.Audit.Record(ctx, tx, actor, action, team.ID.String(), detail); err != nil {
+	if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), tx, actor, action, team.ID.String(), detail); err != nil {
 		return nil, err
 	}
 	if told := map[string]string{"approved": approved, "rejected": rejected}[status]; told != "" && row.RequestedBy != nil {

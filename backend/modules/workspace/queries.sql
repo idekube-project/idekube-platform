@@ -358,7 +358,7 @@ FOR UPDATE SKIP LOCKED;
 UPDATE workspaces SET required_revision = @revision
 WHERE template_id = @template_id AND deleted_at IS NULL
   AND (template_revision IS NULL OR template_revision < @revision)
-RETURNING id, name, desired;
+RETURNING id, team_id, name, desired;
 
 -- name: NudgeWorkspacesAt :exec
 UPDATE workspaces SET reconcile_at = @at::timestamptz
@@ -393,7 +393,7 @@ SET desired = 'stopped',
     phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END,
     generation = generation + 1
 WHERE id = @id AND deleted_at IS NULL AND desired = 'running'
-RETURNING id, name, status_message;
+RETURNING id, team_id, name, status_message;
 
 -- name: ActiveOnWorker :one
 SELECT count(*)::bigint FROM workspaces

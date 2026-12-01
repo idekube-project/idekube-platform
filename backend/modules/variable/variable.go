@@ -181,7 +181,7 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			out, err := v.Set(ctx, r.Tx, r.Actor, ws.Workspace.ID, in.Name, in.Body.Value)
+			out, err := v.Set(audit.WithTeam(ctx, ws.Workspace.TeamID), r.Tx, r.Actor, ws.Workspace.ID, in.Name, in.Body.Value)
 			return api.Reply(out), err
 		})
 
@@ -192,7 +192,7 @@ func (v *Variables) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			return nil, v.Unset(ctx, r.Tx, r.Actor, ws.Workspace.ID, in.Name)
+			return nil, v.Unset(audit.WithTeam(ctx, ws.Workspace.TeamID), r.Tx, r.Actor, ws.Workspace.ID, in.Name)
 		})
 }
 

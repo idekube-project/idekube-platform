@@ -288,7 +288,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			return cluster, err
 		}
 	}
-	if err := c.d.Audit.Record(ctx, tx, actor, "cluster.create", id, audit.Detail{"name": in.Name, "size": in.Size}); err != nil {
+	if err := c.d.Audit.Record(audit.WithTeam(ctx, teamID), tx, actor, "cluster.create", id, audit.Detail{"name": in.Name, "size": in.Size}); err != nil {
 		return cluster, err
 	}
 	if in.Start != nil && !*in.Start {
@@ -329,7 +329,7 @@ func (c *Clusters) start(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if err := c.save(ctx, tx, cluster); err != nil {
 		return cluster, err
 	}
-	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.start", cluster.ID, audit.Detail{"name": cluster.Name})
+	return cluster, c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.start", cluster.ID, audit.Detail{"name": cluster.Name})
 }
 
 // stop stops every node of a cluster, for reason when the platform does.
@@ -351,7 +351,7 @@ func (c *Clusters) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err := c.save(ctx, tx, cluster); err != nil {
 		return cluster, err
 	}
-	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.stop", cluster.ID, audit.Detail{"name": cluster.Name, "reason": reason})
+	return cluster, c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.stop", cluster.ID, audit.Detail{"name": cluster.Name, "reason": reason})
 }
 
 func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterCluster) error {
@@ -414,7 +414,7 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			return cluster, err
 		}
 	}
-	return cluster, c.d.Audit.Record(ctx, tx, actor, "cluster.update", cluster.ID, detail)
+	return cluster, c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.update", cluster.ID, detail)
 }
 
 // resize adds nodes made like the first one, or removes the last ones, to
@@ -511,7 +511,7 @@ func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := store.New(tx).DeleteCluster(ctx, cluster.ID); err != nil {
 		return err
 	}
-	return c.d.Audit.Record(ctx, tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
+	return c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
 }
 
 type ClusterPath struct {

@@ -337,7 +337,7 @@ func (g *Git) routes(a *api.API) {
 			if err := g.workspaces.Reconfigure(ctx, r.Tx, []string{ws.Workspace.ID}); err != nil {
 				return nil, err
 			}
-			if err := g.d.Audit.Record(ctx, r.Tx, r.Actor, "git.repositories_update", ws.Workspace.ID,
+			if err := g.d.Audit.Record(audit.WithTeam(ctx, ws.Workspace.TeamID), r.Tx, r.Actor, "git.repositories_update", ws.Workspace.ID,
 				audit.Detail{"name": ws.Workspace.Name, "count": len(out)}); err != nil {
 				return nil, err
 			}

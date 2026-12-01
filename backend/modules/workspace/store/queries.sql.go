@@ -1529,7 +1529,7 @@ const requireRevision = `-- name: RequireRevision :many
 UPDATE workspaces SET required_revision = $1
 WHERE template_id = $2 AND deleted_at IS NULL
   AND (template_revision IS NULL OR template_revision < $1)
-RETURNING id, name, desired
+RETURNING id, team_id, name, desired
 `
 
 type RequireRevisionParams struct {
@@ -1539,6 +1539,7 @@ type RequireRevisionParams struct {
 
 type RequireRevisionRow struct {
 	ID      string
+	TeamID  uuid.UUID
 	Name    string
 	Desired string
 }
@@ -1554,7 +1555,12 @@ func (q *Queries) RequireRevision(ctx context.Context, arg RequireRevisionParams
 	var items []RequireRevisionRow
 	for rows.Next() {
 		var i RequireRevisionRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Desired); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.Name,
+			&i.Desired,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1870,11 +1876,12 @@ SET desired = 'stopped',
     phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END,
     generation = generation + 1
 WHERE id = $1 AND deleted_at IS NULL AND desired = 'running'
-RETURNING id, name, status_message
+RETURNING id, team_id, name, status_message
 `
 
 type StopDrainingWorkspaceRow struct {
 	ID            string
+	TeamID        uuid.UUID
 	Name          string
 	StatusMessage string
 }
@@ -1882,7 +1889,12 @@ type StopDrainingWorkspaceRow struct {
 func (q *Queries) StopDrainingWorkspace(ctx context.Context, id string) (StopDrainingWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, stopDrainingWorkspace, id)
 	var i StopDrainingWorkspaceRow
-	err := row.Scan(&i.ID, &i.Name, &i.StatusMessage)
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Name,
+		&i.StatusMessage,
+	)
 	return i, err
 }
 

@@ -388,7 +388,7 @@ func (v *Volumes) archiveAs(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return volume, err
 	}
-	return volume, v.d.Audit.Record(ctx, tx, actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name})
+	return volume, v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.archive", volume.ID, audit.Detail{"name": volume.Name})
 }
 
 // VolumeRestore names the worker cluster to restore an archived volume to.
@@ -478,7 +478,7 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if changing && volume.WorkerID != nil {
 		detail["from_worker"] = volume.WorkerID.String()
 	}
-	return restoring, v.d.Audit.Record(ctx, tx, actor, "volume.restore", volume.ID, detail)
+	return restoring, v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.restore", volume.ID, detail)
 }
 
 // archiveIdle archives the volumes nobody used for as long as the settings
@@ -509,7 +509,7 @@ func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
 				return err
 			}
 			archived++
-			return v.d.Audit.Record(ctx, tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "idle_days": days})
+			return v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "idle_days": days})
 		})
 		// One that cannot be archived now, e.g. its worker is outdated, is
 		// tried again at the next run.
@@ -585,7 +585,7 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 				return nil, err
 			}
 			v.requested(r.Tx)
-			if err := v.d.Audit.Record(ctx, r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
 				return nil, err
 			}
 			return v.reply(ctx, r.Tx, r.Actor, kept, nil)
@@ -674,7 +674,7 @@ func (v *Volumes) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (wor
 				}
 				return workers.DrainResult{}, err
 			}
-			if err := v.d.Audit.Record(ctx, tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "reason": "worker_drain"}); err != nil {
+			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, nil, "volume.archive", id, audit.Detail{"name": volume.Name, "reason": "worker_drain"}); err != nil {
 				return workers.DrainResult{}, err
 			}
 		}

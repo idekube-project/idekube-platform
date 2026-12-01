@@ -126,7 +126,7 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err != nil {
 		return made, err
 	}
-	return made, v.d.Audit.Record(ctx, tx, actor, "volume.clone", made.ID,
+	return made, v.d.Audit.Record(audit.WithTeam(ctx, made.TeamID), tx, actor, "volume.clone", made.ID,
 		audit.Detail{"name": made.Name, "from": source.ID, "team": teamID.String()})
 }
 

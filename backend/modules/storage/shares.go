@@ -127,7 +127,7 @@ func (v *Volumes) share(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err := store.New(tx).Share(ctx, store.ShareParams{VolumeID: volume.ID, TeamID: with, Access: access, SharedBy: &actor.ID}); err != nil {
 		return err
 	}
-	if err := v.d.Audit.Record(ctx, tx, actor, "volume.share", volume.ID,
+	if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.share", volume.ID,
 		audit.Detail{"name": volume.Name, "team": with.String(), "access": access}); err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (v *Volumes) unshare(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err != nil {
 		return err
 	}
-	if err := v.d.Audit.Record(ctx, tx, actor, "volume.unshare", volume.ID,
+	if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, actor, "volume.unshare", volume.ID,
 		audit.Detail{"name": volume.Name, "team": with.String()}); err != nil {
 		return err
 	}

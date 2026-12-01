@@ -944,7 +944,7 @@ func (t *Teams) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, t
 	if err := t.markDeleting(ctx, tx, team); err != nil {
 		return err
 	}
-	return t.d.Audit.Record(ctx, tx, actor, "team.delete", team.ID.String(), audit.Detail{"name": team.Name})
+	return t.d.Audit.Record(audit.WithTeam(ctx, team.ID), tx, actor, "team.delete", team.ID.String(), audit.Detail{"name": team.Name})
 }
 
 // CollectDeleted removes teams under deletion once nothing they held remains.

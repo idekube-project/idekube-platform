@@ -358,3 +358,126 @@ func TestTeams_InvitationsByAddressFollowEmailSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestTeams_AuditPropagationAndTenantIsolation(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	alice := e.alice()
+	bob := e.user("bob")
+	tpl := e.template()
+
+	teamA := e.team(alice, "course-a", nil)
+	teamB := e.team(bob, "course-b", nil)
+
+	// Platform-global action (must remain team_id IS NULL and never leak into team audit logs).
+	expect(t, e.POST("/v1/plans", root, map[string]any{"name": "global-plan"}).status, http.StatusCreated)
+
+	// Issue a delegated service token as admin to exercise LMS-style workspace actions on teamA.
+	e.confirm(root, "admin-password")
+	tokRes := e.POST("/v1/users/me/tokens", root, map[string]any{
+		"name":              "lms-svc",
+		"delegated_subject": true,
+		"client_id":         "lms-portal",
+	})
+	expect(t, tokRes.status, http.StatusCreated, tokRes.body)
+	lmsAuth := headers{
+		"Authorization":     "Bearer " + tokRes.get("token").(string),
+		"X-Idekube-Subject": "lms-student-0001",
+	}
+
+	// Team A actions: delegated workspace create/start/stop, variable set, volume create/update/share, team update.
+	wsA := e.POST("/v1/workspaces", lmsAuth, map[string]any{
+		"name": "lab-a", "team_id": teamA, "template_id": tpl, "start": false,
+	})
+	expect(t, wsA.status, http.StatusCreated, wsA.body)
+	wsAID := wsA.get("id").(string)
+	expect(t, e.POST("/v1/workspaces/"+wsAID+"/start", lmsAuth, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.POST("/v1/workspaces/"+wsAID+"/stop", lmsAuth, nil).status, http.StatusOK)
+	expect(t, e.PUT("/v1/workspaces/"+wsAID+"/variables/COURSE_TOKEN", alice, map[string]any{"value": "v1"}).status, http.StatusOK)
+
+	volA := e.POST("/v1/volumes", alice, map[string]any{"name": "data-a", "team_id": teamA, "size_mb": 1024})
+	expect(t, volA.status, http.StatusCreated, volA.body)
+	volAID := volA.get("id").(string)
+	expect(t, e.PATCH("/v1/volumes/"+volAID, alice, map[string]any{"name": "data-a2"}).status, http.StatusOK)
+	// Sharing volA with teamB must attribute the audit record to owner teamA, not recipient teamB.
+	expect(t, e.PUT("/v1/volumes/"+volAID+"/shares/"+teamB, root, map[string]any{"access": "clone"}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/teams/"+teamA, alice, map[string]any{"description": "updated"}).status, http.StatusOK)
+
+	// Team B actions (must never appear in teamA's audit feed).
+	wsB := e.POST("/v1/workspaces", bob, map[string]any{
+		"name": "lab-b", "team_id": teamB, "template_id": tpl, "start": false,
+	})
+	expect(t, wsB.status, http.StatusCreated, wsB.body)
+	volB := e.POST("/v1/volumes", bob, map[string]any{"name": "data-b", "team_id": teamB, "size_mb": 1024})
+	expect(t, volB.status, http.StatusCreated, volB.body)
+
+	// Team A owner (without global audit:read) sees every teamA action and zero cross-tenant or global rows.
+	teamAAudit := e.GET("/v1/teams/"+teamA+"/audit?limit=100", alice)
+	expect(t, teamAAudit.status, http.StatusOK, teamAAudit.body)
+	seenA := map[string]bool{}
+	for _, raw := range teamAAudit.get("items").([]any) {
+		item := raw.(map[string]any)
+		expect(t, item["team_id"], any(teamA), item)
+		seenA[item["action"].(string)] = true
+	}
+	for _, want := range []string{
+		"team.create", "team.update",
+		"workspace.create", "workspace.start", "workspace.stop", "workspace.variable_set",
+		"volume.create", "volume.update", "volume.share",
+	} {
+		if !seenA[want] {
+			t.Fatalf("GET /v1/teams/%s/audit missing action %q (got %v)", teamA, want, seenA)
+		}
+	}
+	for _, forbidden := range []string{"user.create", "team.plan_create", "user.token_create"} {
+		if seenA[forbidden] {
+			t.Fatalf("GET /v1/teams/%s/audit leaked global action %q", teamA, forbidden)
+		}
+	}
+
+	// Delegated LMS subject filter works on both team-scoped and global audit endpoints.
+	for _, path := range []string{
+		"/v1/teams/" + teamA + "/audit?subject=lms-student-0001",
+		"/v1/audit?team_id=" + teamA + "&subject=lms-student-0001",
+	} {
+		who := alice
+		if strings.HasPrefix(path, "/v1/audit") {
+			who = root
+		}
+		res := e.GET(path, who)
+		expect(t, res.status, http.StatusOK, res.body)
+		subActions := map[string]bool{}
+		for _, raw := range res.get("items").([]any) {
+			item := raw.(map[string]any)
+			expect(t, item["team_id"], any(teamA), item)
+			expect(t, item["actor_client_id"], any("lms-portal"), item)
+			expect(t, item["end_user_subject"], any("lms-student-0001"), item)
+			subActions[item["action"].(string)] = true
+		}
+		for _, want := range []string{"workspace.create", "workspace.start", "workspace.stop"} {
+			if !subActions[want] {
+				t.Fatalf("%s missing delegated action %q (got %v)", path, want, subActions)
+			}
+		}
+	}
+
+	// Team B sees only teamB's rows (never teamA's volume.share or global plan_create) and gets 404 on teamA's audit.
+	expect(t, e.GET("/v1/teams/"+teamA+"/audit", bob).status, http.StatusNotFound)
+	teamBAudit := e.GET("/v1/teams/"+teamB+"/audit?limit=100", bob)
+	expect(t, teamBAudit.status, http.StatusOK, teamBAudit.body)
+	seenB := map[string]bool{}
+	for _, raw := range teamBAudit.get("items").([]any) {
+		item := raw.(map[string]any)
+		expect(t, item["team_id"], any(teamB), item)
+		seenB[item["action"].(string)] = true
+	}
+	for _, want := range []string{"team.create", "workspace.create", "volume.create"} {
+		if !seenB[want] {
+			t.Fatalf("GET /v1/teams/%s/audit missing action %q (got %v)", teamB, want, seenB)
+		}
+	}
+	if seenB["volume.share"] || seenB["team.plan_create"] {
+		t.Fatalf("GET /v1/teams/%s/audit leaked cross-tenant/global actions: %v", teamB, seenB)
+	}
+}

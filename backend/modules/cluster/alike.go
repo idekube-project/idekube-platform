@@ -8,8 +8,10 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/modules/cluster/store"
 	"github.com/idekube-project/idekube-platform/backend/modules/network"
 	"github.com/idekube-project/idekube-platform/backend/modules/variable"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
@@ -26,7 +28,7 @@ func (c *Clusters) alike(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		return err
 	}
 	for _, v := range variables {
-		if _, err := c.variables.Set(ctx, tx, actor, to.Workspace.ID, v.Name, v.Value); err != nil {
+		if _, err := c.variables.Set(audit.WithTeam(ctx, to.Workspace.TeamID), tx, actor, to.Workspace.ID, v.Name, v.Value); err != nil {
 			return err
 		}
 	}
@@ -58,7 +60,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/variables", "list_cluster_variables"), writeScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[[]variable.VariableOut], error) {
 			// Values may be secrets: only those who may change the cluster see them.
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
+			_, nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
 			if err != nil {
 				return nil, err
 			}
@@ -75,13 +77,14 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 			Body variable.VariableIn
 		},
 		) (*api.Body[variable.VariableOut], error) {
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			cluster, nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
 			if err != nil {
 				return nil, err
 			}
 			var out variable.VariableOut
+			varCtx := audit.WithTeam(ctx, cluster.TeamID)
 			for _, id := range nodes {
-				if out, err = c.variables.Set(ctx, r.Tx, r.Actor, id, in.Name, in.Body.Value); err != nil {
+				if out, err = c.variables.Set(varCtx, r.Tx, r.Actor, id, in.Name, in.Body.Value); err != nil {
 					return nil, err
 				}
 			}
@@ -90,12 +93,13 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 
 	api.Register(a, op(http.MethodDelete, "/v1/clusters/{cluster_id}/variables/{name}", "delete_cluster_variable"), writeScope,
 		func(ctx context.Context, r *api.Request, in *ClusterVariablePath) (*struct{}, error) {
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			cluster, nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
 			if err != nil {
 				return nil, err
 			}
+			varCtx := audit.WithTeam(ctx, cluster.TeamID)
 			for _, id := range nodes {
-				if err := c.variables.Unset(ctx, r.Tx, r.Actor, id, in.Name); err != nil {
+				if err := c.variables.Unset(varCtx, r.Tx, r.Actor, id, in.Name); err != nil {
 					return nil, err
 				}
 			}
@@ -104,7 +108,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 
 	api.Register(a, op(http.MethodGet, "/v1/clusters/{cluster_id}/network", "get_cluster_network"), readScope,
 		func(ctx context.Context, r *api.Request, in *ClusterPath) (*api.Body[network.NetworkOut], error) {
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
+			_, nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, false)
 			if err != nil {
 				return nil, err
 			}
@@ -119,7 +123,7 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 			Body network.NetworkIn
 		},
 		) (*api.Body[network.NetworkOut], error) {
-			nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
+			_, nodes, err := c.held(ctx, r.Tx, r.Actor, in.ClusterID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -141,18 +145,18 @@ func (c *Clusters) alikeRoutes(a *api.API) {
 		})
 }
 
-// held returns the nodes of a cluster actor may see, or with write change,
+// held returns the cluster and nodes actor may see, or with write change,
 // its team and it locked.
-func (c *Clusters) held(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) ([]string, error) {
+func (c *Clusters) held(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool) (store.ClusterCluster, []string, error) {
 	cluster, err := c.get(ctx, tx, actor, id, write)
 	if err != nil {
-		return nil, err
+		return store.ClusterCluster{}, nil, err
 	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
 	if err == nil && len(nodes) == 0 {
 		err = fmt.Errorf("cluster %s has no nodes", cluster.ID)
 	}
-	return nodes, err
+	return cluster, nodes, err
 }
 
 func (c *Clusters) reached(ctx context.Context, q db.DBTX, node string) (*api.Body[network.NetworkOut], error) {

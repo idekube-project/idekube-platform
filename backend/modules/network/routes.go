@@ -123,7 +123,7 @@ func (n *Network) Set(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws
 	if err := n.workspaces.Reapply(ctx, tx, ws.Workspace.ID); err != nil {
 		return err
 	}
-	return n.d.Audit.Record(ctx, tx, actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(rules)})
+	return n.d.Audit.Record(audit.WithTeam(ctx, ws.Workspace.TeamID), tx, actor, "network.update", ws.Workspace.ID, audit.Detail{"rules": len(rules)})
 }
 
 func (n *Network) routes(a *api.API) {

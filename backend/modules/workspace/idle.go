@@ -258,7 +258,7 @@ func (s *Workspaces) setIdle(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		"disconnect_timeout_s": in.DisconnectTimeoutS,
 		"max_runtime_s":        in.MaxRuntimeS,
 	}
-	if err := s.d.Audit.Record(ctx, tx, actor, "workspace.set_idle_limits", teamID.String(), detail); err != nil {
+	if err := s.d.Audit.Record(audit.WithTeam(ctx, teamID), tx, actor, "workspace.set_idle_limits", teamID.String(), detail); err != nil {
 		return IdleOut{}, err
 	}
 	return s.idle(ctx, tx, teamID)

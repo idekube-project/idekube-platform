@@ -413,7 +413,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if len(asked) > 0 {
 		detail["extensions"] = extensionKeys(asked)
 	}
-	return created, idle, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
+	return created, idle, s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.create", w.ID, detail)
 }
 
 // templateOf is the template a revision is of, nil once it is gone.
@@ -554,11 +554,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	if err := s.d.Audit.Record(ctx, tx, actor, "workspace.update", w.ID,
+	if err := s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.update", w.ID,
 		audit.Detail{"name": w.Name, "fields": in.fields()}); err != nil {
 		return ws, err
 	}
-	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
+	return ws, s.auditMounts(ctx, tx, actor, w.TeamID, w.ID, mounted, unmounted)
 }
 
 func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team) (Workspace, error) {
@@ -621,7 +621,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	tx.OnCommit(func(context.Context) {
 		s.ObserveStartupPhase(ctx, workerName, PhaseDBCommit, time.Since(admitStart))
 	})
-	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
+	return ws, s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
 }
 
 // restart recreates a running workspace's pod, refreshing its sidecar image
@@ -670,7 +670,7 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.restart", w.ID,
+	return ws, s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.restart", w.ID,
 		audit.Detail{"name": w.Name, "sidecar_image": w.SidecarImage})
 }
 
@@ -717,7 +717,7 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.stop", w.ID,
+	return ws, s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.stop", w.ID,
 		audit.Detail{"name": w.Name, "reason": reason, "message": message})
 }
 
@@ -773,7 +773,7 @@ func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
 	}
-	return s.d.Audit.Record(ctx, tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
+	return s.d.Audit.Record(audit.WithTeam(ctx, w.TeamID), tx, actor, "workspace.delete", w.ID, audit.Detail{"name": w.Name})
 }
 
 // forget removes a workspace of a worker without the worker removing what it
@@ -791,7 +791,7 @@ func (s *Workspaces) forget(ctx context.Context, tx *db.Tx, actor *authz.Princip
 		return err
 	}
 	s.workers.ForgetSidecarTLS(on, id)
-	return s.d.Audit.Record(ctx, tx, actor, "workspace.forget", id,
+	return s.d.Audit.Record(audit.WithTeam(ctx, ws.Workspace.TeamID), tx, actor, "workspace.forget", id,
 		audit.Detail{"name": ws.Workspace.Name, "worker": on})
 }
 
@@ -812,7 +812,7 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	done := Required{Revision: published.Number, Required: len(rows)}
 	var toRestart []string
 	for _, row := range rows {
-		if err := s.d.Audit.Record(ctx, tx, actor, "workspace.require_revision", row.ID,
+		if err := s.d.Audit.Record(audit.WithTeam(ctx, row.TeamID), tx, actor, "workspace.require_revision", row.ID,
 			audit.Detail{"name": row.Name, "revision": fmt.Sprint(published.Number)}); err != nil {
 			return done, err
 		}
@@ -1082,7 +1082,7 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 			return workers.DrainResult{}, err
 		}
 		stoppedIDs = append(stoppedIDs, stopped.ID)
-		if err := s.d.Audit.Record(ctx, tx, nil, "workspace.stop", stopped.ID,
+		if err := s.d.Audit.Record(audit.WithTeam(ctx, stopped.TeamID), tx, nil, "workspace.stop", stopped.ID,
 			audit.Detail{"name": stopped.Name, "reason": ReasonWorkerDrain, "message": stopped.StatusMessage}); err != nil {
 			return workers.DrainResult{}, err
 		}

@@ -160,7 +160,7 @@ func (t *Teams) planOverrideRoutes(a *api.API) {
 			if len(revoked) == 0 {
 				return nil, apierr.NotFound("not_found", "no active temporary plan for this team")
 			}
-			if err := t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.plan_override_revoke", team.ID.String(), audit.Detail{
+			if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.plan_override_revoke", team.ID.String(), audit.Detail{
 				"name":        team.Name,
 				"plan_name":   revoked[0].PlanName,
 				"override_id": revoked[0].ID.String(),

@@ -221,10 +221,12 @@ func (c *Canvas) bindCourseTeam(ctx context.Context, tx *db.Tx, actor *authz.Pri
 	}
 	if alwaysAudit || !sameTeam(previous, target) {
 		recordTarget := contextID
+		auditCtx := ctx
 		if target != nil {
 			recordTarget = target.String()
+			auditCtx = audit.WithTeam(ctx, *target)
 		}
-		if err := c.d.Audit.Record(ctx, tx, actor, "canvas.course", recordTarget,
+		if err := c.d.Audit.Record(auditCtx, tx, actor, "canvas.course", recordTarget,
 			audit.Detail{"title": courseTitle, "team": target}); err != nil {
 			return err
 		}
@@ -405,7 +407,11 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			}
 			client := c.d.Bus.Client
 			r.Tx.OnCommit(func(ctx context.Context) { client.Do(ctx, client.B().Del().Key(c.launchedKey(in.ID)).Build()) })
-			return api.Reply(Placed{ReturnURL: retURL, BaseURL: p.BaseURL, JWT: signed}), c.d.Audit.Record(ctx, r.Tx, actor,
+			auditCtx := ctx
+			if in.Body.TeamID != nil {
+				auditCtx = audit.WithTeam(ctx, *in.Body.TeamID)
+			}
+			return api.Reply(Placed{ReturnURL: retURL, BaseURL: p.BaseURL, JWT: signed}), c.d.Audit.Record(auditCtx, r.Tx, actor,
 				"canvas.place", created.ID.String(), audit.Detail{"title": created.Title, "course": course.Title, "team": in.Body.TeamID})
 		})
 

@@ -131,7 +131,7 @@ func (t *Teams) invite(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err != nil {
 		return InvitationOut{}, err
 	}
-	if err := t.d.Audit.Record(ctx, tx, actor, "team.invite", team.ID.String(),
+	if err := t.d.Audit.Record(audit.WithTeam(ctx, team.ID), tx, actor, "team.invite", team.ID.String(),
 		audit.Detail{"name": team.Name, "whom": whom, "role": in.Role}); err != nil {
 		return InvitationOut{}, err
 	}
@@ -267,7 +267,7 @@ func (t *Teams) accept(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 	if err := t.Join(ctx, tx, team.ID, actor.ID, i.Role); err != nil {
 		return err
 	}
-	return t.d.Audit.Record(ctx, tx, actor, "team.invitation_accept", team.ID.String(),
+	return t.d.Audit.Record(audit.WithTeam(ctx, team.ID), tx, actor, "team.invitation_accept", team.ID.String(),
 		audit.Detail{"name": team.Name, "role": i.Role})
 }
 
@@ -371,7 +371,7 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			if deleted == 0 {
 				return nil, apierr.NotFound("invitation_gone", "the invitation was withdrawn, used or has expired")
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.invitation_withdraw", team.ID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, team.ID), r.Tx, r.Actor, "team.invitation_withdraw", team.ID.String(),
 				audit.Detail{"name": team.Name})
 		})
 
@@ -430,7 +430,7 @@ func (t *Teams) invitationRoutes(a *api.API) {
 			if deleted == 0 {
 				return nil, apierr.NotFound("invitation_gone", "the invitation was withdrawn, used or has expired")
 			}
-			return nil, t.d.Audit.Record(ctx, r.Tx, r.Actor, "team.invitation_decline", found.TeamID.String(),
+			return nil, t.d.Audit.Record(audit.WithTeam(ctx, found.TeamID), r.Tx, r.Actor, "team.invitation_decline", found.TeamID.String(),
 				audit.Detail{"name": found.TeamName})
 		})
 }

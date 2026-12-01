@@ -44,7 +44,8 @@ func (s *Workspaces) applyMounts(ctx context.Context, tx *db.Tx, actor *authz.Pr
 	return s.volumes.Remount(ctx, tx, mounter(w, actor), want)
 }
 
-func (s *Workspaces) auditMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, workspaceID string, mounted, unmounted []storage.Mount) error {
+func (s *Workspaces) auditMounts(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, workspaceID string, mounted, unmounted []storage.Mount) error {
+	ctx = audit.WithTeam(ctx, teamID)
 	for _, m := range mounted {
 		detail := audit.Detail{"volume": m.VolumeID, "path": m.MountPath, "read_only": m.ReadOnly}
 		if m.SubPath != "" {
@@ -87,7 +88,7 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
+	return ws, s.auditMounts(ctx, tx, actor, w.TeamID, w.ID, mounted, unmounted)
 }
 
 const markVolumesChunk = 500
