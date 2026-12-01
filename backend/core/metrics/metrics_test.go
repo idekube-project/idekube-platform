@@ -10,11 +10,22 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 func scrape(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func scrapeOpenMetrics(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil)
+	req.Header.Set("Accept", "application/openmetrics-text;version=1.0.0;charset=utf-8")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -126,7 +137,7 @@ func TestHandlerConcurrentScrapesAndCaching(t *testing.T) {
 	}
 }
 
-func TestHandlerStaleFallbackAndColdError(t *testing.T) {
+func TestHandlerNeverReturns503OnDBFailure(t *testing.T) {
 	m := New()
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
@@ -140,53 +151,65 @@ func TestHandlerStaleFallbackAndColdError(t *testing.T) {
 		return counts, nil
 	})
 
-	// Cold start with no snapshot returns 503.
-	if rec := scrape(t, h); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 on cold failure, got %d", rec.Code)
+	// Cold start failure must still return HTTP 200 with stale=1 and healthy process/HTTP metrics.
+	m.Observe(http.MethodGet, "/v1/workspaces", http.StatusOK, 10*time.Millisecond)
+	rec := scrape(t, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cold DB failure, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `idekube_metrics_collector_stale{collector="objects"} 1`) {
+		t.Fatalf("expected stale=1 on cold DB failure:\n%s", body)
+	}
+	if !strings.Contains(body, `idekube_http_requests_total{method="GET",route="/v1/workspaces",status="200"} 1`) {
+		t.Fatalf("expected HTTP metrics to remain served during DB outage:\n%s", body)
+	}
+	if !strings.Contains(body, `idekube_observability_collector_duration_seconds_count{collector="objects"} 1`) {
+		t.Fatalf("expected collector duration observation:\n%s", body)
 	}
 
 	// Populate snapshot.
 	fail = false
-	rec := scrape(t, h)
+	rec = scrape(t, h)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on healthy scrape, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), `idekube_objects{kind="workspace",phase="running"} 7`) {
-		t.Fatalf("missing expected metric:\n%s", rec.Body.String())
+	body = rec.Body.String()
+	if !strings.Contains(body, `idekube_objects{kind="workspace",phase="running"} 7`) {
+		t.Fatalf("missing expected metric:\n%s", body)
+	}
+	if !strings.Contains(body, `idekube_metrics_collector_stale{collector="objects"} 0`) {
+		t.Fatalf("expected stale=0 after healthy scrape:\n%s", body)
 	}
 
-	// Failure after fresh TTL but within 2m stale TTL serves stale snapshot with 200.
+	// Failure even well beyond 2m must keep returning HTTP 200 with stale=1 and cached snapshot.
 	fail = true
-	now = now.Add(20 * time.Second)
+	now = now.Add(10 * time.Minute)
 	rec = scrape(t, h)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 serving stale snapshot at 20s, got %d", rec.Code)
+		t.Fatalf("expected 200 serving stale snapshot after 10m outage, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), `idekube_objects{kind="workspace",phase="running"} 7`) {
-		t.Fatalf("expected stale metric in response:\n%s", rec.Body.String())
+	body = rec.Body.String()
+	if !strings.Contains(body, `idekube_objects{kind="workspace",phase="running"} 7`) {
+		t.Fatalf("expected cached stale metric in response:\n%s", body)
 	}
-
-	// Still within 2m boundary.
-	now = now.Add(100 * time.Second) // total age = 2m
-	if rec = scrape(t, h); rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 serving stale snapshot at 2m boundary, got %d", rec.Code)
+	if !strings.Contains(body, `idekube_metrics_collector_stale{collector="objects"} 1`) {
+		t.Fatalf("expected stale=1 after prolonged outage:\n%s", body)
 	}
 
-	// Beyond 2m stale window returns 503.
-	now = now.Add(time.Second) // total age = 2m1s
-	if rec = scrape(t, h); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 after stale TTL expired, got %d", rec.Code)
-	}
-
-	// Recovery refreshes the snapshot.
+	// Recovery refreshes the snapshot and clears stale.
 	fail = false
 	counts = []Count{{Kind: "workspace", Phase: "running", N: 9}}
 	rec = scrape(t, h)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on recovery, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), `idekube_objects{kind="workspace",phase="running"} 9`) {
-		t.Fatalf("expected recovered metric:\n%s", rec.Body.String())
+	body = rec.Body.String()
+	if !strings.Contains(body, `idekube_objects{kind="workspace",phase="running"} 9`) {
+		t.Fatalf("expected recovered metric:\n%s", body)
+	}
+	if !strings.Contains(body, `idekube_metrics_collector_stale{collector="objects"} 0`) {
+		t.Fatalf("expected stale=0 after recovery:\n%s", body)
 	}
 }
 
@@ -217,9 +240,9 @@ func TestHandlerEmptySnapshotCached(t *testing.T) {
 	}
 
 	fail = true
-	now = now.Add(10 * time.Second) // age = 20s
+	now = now.Add(10 * time.Second)
 	if rec := scrape(t, h); rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 serving stale empty snapshot within 2m, got %d", rec.Code)
+		t.Fatalf("expected 200 serving stale empty snapshot, got %d", rec.Code)
 	}
 }
 
@@ -239,14 +262,68 @@ func TestNormalizeMethodBoundsCardinality(t *testing.T) {
 	}
 
 	m := New()
-	h := m.Handler(func(context.Context) ([]Count, error) { return nil, nil })
-	m.Observe("SCANNER_1", "unmatched", http.StatusMethodNotAllowed, time.Millisecond)
-	m.Observe("SCANNER_2", "unmatched", http.StatusMethodNotAllowed, time.Millisecond)
+	h := m.Handler(nil)
+	m.Observe("SCANNER_1", "__unmatched__", http.StatusMethodNotAllowed, time.Millisecond)
+	m.Observe("SCANNER_2", "__unmatched__", http.StatusMethodNotAllowed, time.Millisecond)
 	body := scrape(t, h).Body.String()
 	if strings.Contains(body, "SCANNER_1") || strings.Contains(body, "SCANNER_2") {
 		t.Fatalf("unnormalized method leaked into /metrics:\n%s", body)
 	}
-	if !strings.Contains(body, `idekube_http_requests_total{method="OTHER",route="unmatched",status="405"} 2`) {
+	if !strings.Contains(body, `idekube_http_requests_total{method="OTHER",route="__unmatched__",status="405"} 2`) {
 		t.Fatalf("expected aggregated OTHER counter in /metrics:\n%s", body)
+	}
+}
+
+func TestOpenMetricsExemplarAndSeriesEstimate(t *testing.T) {
+	m := New()
+	h := m.Handler(nil)
+
+	tid, err := oteltrace.TraceIDFromHex("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatalf("TraceIDFromHex: %v", err)
+	}
+	sid, err := oteltrace.SpanIDFromHex("0123456789abcdef")
+	if err != nil {
+		t.Fatalf("SpanIDFromHex: %v", err)
+	}
+	sc := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+		TraceID:    tid,
+		SpanID:     sid,
+		TraceFlags: oteltrace.FlagsSampled,
+	})
+	ctx := oteltrace.ContextWithSpanContext(context.Background(), sc)
+
+	m.ObserveContext(ctx, http.MethodPost, "/v1/workspaces", http.StatusCreated, 42*time.Millisecond)
+
+	// First OpenMetrics scrape emits the exemplar and updates ActiveSeriesEstimated.
+	rec := scrapeOpenMetrics(t, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `trace_id="0123456789abcdef0123456789abcdef"`) {
+		t.Fatalf("expected OpenMetrics trace_id exemplar in body:\n%s", body)
+	}
+	// Second scrape observes the non-zero ActiveSeriesEstimated populated on the first scrape.
+	rec2 := scrape(t, h)
+	if !strings.Contains(rec2.Body.String(), "idekube_observability_active_series_estimated ") {
+		t.Fatalf("expected idekube_observability_active_series_estimated in body:\n%s", rec2.Body.String())
+	}
+}
+
+func TestSetAndClearObjects(t *testing.T) {
+	m := New()
+	h := m.Handler(nil)
+
+	m.SetObjects([]Count{{Kind: "workspace", Phase: "running", N: 12}}, false)
+	body := scrape(t, h).Body.String()
+	if !strings.Contains(body, `idekube_objects{kind="workspace",phase="running"} 12`) {
+		t.Fatalf("expected SetObjects gauge:\n%s", body)
+	}
+
+	m.ClearObjects()
+	body = scrape(t, h).Body.String()
+	if strings.Contains(body, `idekube_objects{`) {
+		t.Fatalf("expected ClearObjects to omit idekube_objects:\n%s", body)
 	}
 }

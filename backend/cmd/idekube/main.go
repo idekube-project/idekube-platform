@@ -13,14 +13,19 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/idekube-project/idekube-platform/backend/app"
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/ops"
+	"github.com/idekube-project/idekube-platform/backend/core/trace"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/backup"
@@ -88,6 +93,26 @@ func build(d *module.Deps) []*module.Module {
 }
 
 func serve(ctx context.Context, cfg config.Config) error {
+	tracer, err := trace.Init(ctx, trace.Config{
+		Endpoint:       cfg.OTLPEndpoint,
+		Protocol:       cfg.OTLPProtocol,
+		Insecure:       cfg.OTLPInsecure,
+		SampleRatio:    cfg.OTLPSampleRatio,
+		ServiceName:    cfg.OTLPServiceName,
+		ServiceVersion: config.Version,
+		InstanceID:     cfg.Replica,
+	})
+	if err != nil {
+		return fmt.Errorf("init tracing: %w", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := tracer.Shutdown(shutCtx); err != nil {
+			slog.Warn("trace shutdown failed", "error", err)
+		}
+	}()
+
 	pool, b, err := app.Connect(ctx, cfg)
 	if err != nil {
 		return err
@@ -114,7 +139,74 @@ func serve(ctx context.Context, cfg config.Config) error {
 		a.WithReadPool(readPool)
 	}
 	defer a.Close()
+
+	if err := db.RegisterPoolMetrics(a.Deps.Metrics, "primary", pool); err != nil {
+		return fmt.Errorf("register primary db pool metrics: %w", err)
+	}
+	if err := db.RegisterPoolMetrics(a.Deps.Metrics, "read", readPool); err != nil {
+		return fmt.Errorf("register read db pool metrics: %w", err)
+	}
+	if err := bus.RegisterMetrics(a.Deps.Metrics); err != nil {
+		return fmt.Errorf("register bus metrics: %w", err)
+	}
+
+	if opsSrv := buildOpsServer(cfg, a, pool, readPool, b); opsSrv != nil {
+		if err := opsSrv.Start(ctx); err != nil {
+			return fmt.Errorf("start ops server: %w", err)
+		}
+		// Immediately mark /healthz/readiness unready when shutdown begins,
+		// before a.Serve finishes its drain settle window.
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				opsSrv.SetReady(false)
+			case <-done:
+			}
+		}()
+		defer func() {
+			close(done)
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := opsSrv.Shutdown(shutCtx); err != nil {
+				slog.Warn("ops server shutdown failed", "error", err)
+			}
+		}()
+		opsSrv.MarkStarted()
+		opsSrv.SetReady(true)
+	}
+
 	return a.Serve(ctx)
+}
+
+func buildOpsServer(cfg config.Config, a *app.App, pool, readPool *pgxpool.Pool, b *bus.Bus) *ops.Server {
+	addr := cfg.OpsAddr()
+	if addr == "" {
+		return nil
+	}
+	deps := []ops.DependencyCheck{
+		{Name: "postgres_primary", Check: func(ctx context.Context) error { return pool.Ping(ctx) }},
+	}
+	if readPool != nil {
+		deps = append(deps, ops.DependencyCheck{
+			Name:  "postgres_read",
+			Check: func(ctx context.Context) error { return readPool.Ping(ctx) },
+		})
+	}
+	if b != nil {
+		deps = append(deps, ops.DependencyCheck{
+			Name:  "valkey",
+			Check: func(ctx context.Context) error { return b.Ping(ctx) },
+		})
+	}
+	gatherer, _ := a.Deps.Metrics.(prometheus.Gatherer)
+	return ops.New(ops.Options{
+		Addr:         addr,
+		Gatherer:     gatherer,
+		Readiness:    func(ctx context.Context) error { return pool.Ping(ctx) },
+		Dependencies: deps,
+		PprofEnabled: cfg.PprofEnabled,
+	})
 }
 
 func migrate(ctx context.Context, cfg config.Config) error {

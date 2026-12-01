@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 
@@ -38,6 +39,20 @@ type Config struct {
 	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
 	LogJSON  bool   `env:"LOG_JSON"`
 
+	// Internal ops HTTP listener (probes, /metrics, /internal/v1/telemetry/summary,
+	// opt-in /debug/pprof). Defaults to "9090" when IDEKUBE_OPS_PORT is unset;
+	// setting IDEKUBE_OPS_PORT="" (or "off"/"disabled") disables the ops listener.
+	OpsHost      string `env:"OPS_HOST"`
+	OpsPort      string `env:"OPS_PORT"`
+	PprofEnabled bool   `env:"PPROF_ENABLED"`
+
+	// OpenTelemetry OTLP trace export; disabled when OTLPEndpoint is empty (Lite mode).
+	OTLPEndpoint    string  `env:"OTLP_ENDPOINT"`
+	OTLPProtocol    string  `env:"OTLP_PROTOCOL" envDefault:"grpc"`
+	OTLPInsecure    bool    `env:"OTLP_INSECURE"`
+	OTLPSampleRatio float64 `env:"OTLP_SAMPLE_RATIO" envDefault:"0.05"`
+	OTLPServiceName string  `env:"OTLP_SERVICE_NAME" envDefault:"idekube-apiserver"`
+
 	// Optional YAML file of deployment-level settings, below operator overrides.
 	SettingsFile           string `env:"SETTINGS_FILE"`
 	BootstrapAdminUsername string `env:"BOOTSTRAP_ADMIN_USERNAME" envDefault:"admin"`
@@ -56,6 +71,9 @@ func Load() (Config, error) {
 	if cfg.Replica == "" {
 		cfg.Replica, _ = os.Hostname()
 	}
+	if _, set := os.LookupEnv("IDEKUBE_OPS_PORT"); !set {
+		cfg.OpsPort = "9090"
+	}
 	return cfg, nil
 }
 
@@ -73,4 +91,15 @@ func (c Config) ValidateSecretKey() error {
 		return fmt.Errorf("IDEKUBE_SECRET_KEY must be at least %d bytes in release builds (got %d)", MinSecretKeyLen, len(key))
 	}
 	return nil
+}
+
+// OpsAddr returns the bind address for the internal ops HTTP server, or "" when disabled.
+func (c Config) OpsAddr() string {
+	port := strings.TrimSpace(c.OpsPort)
+	switch strings.ToLower(port) {
+	case "", "off", "disabled", "none":
+		return ""
+	default:
+		return net.JoinHostPort(strings.TrimSpace(c.OpsHost), port)
+	}
 }

@@ -58,24 +58,35 @@ func IsNoGroup(err error) bool {
 // an unconsumed stream never grows unboundedly.
 func (b *Bus) StreamAdd(ctx context.Context, stream string, maxLen int64, values map[string]string) (string, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("add", time.Time{}, ErrUnavailable)
 		return "", ErrUnavailable
 	}
 	if len(values) == 0 {
-		return "", errors.New("stream entry must have at least one field")
+		err := errors.New("stream entry must have at least one field")
+		observeStreamOp("add", time.Time{}, err)
+		return "", err
 	}
+	started := time.Now()
 	key := b.StreamKey(stream)
+	var (
+		id  string
+		err error
+	)
 	if maxLen > 0 {
 		fv := b.Client.B().Xadd().Key(key).Maxlen().Almost().Threshold(strconv.FormatInt(maxLen, 10)).Id("*").FieldValue()
 		for k, v := range values {
 			fv = fv.FieldValue(k, v)
 		}
-		return b.Client.Do(ctx, fv.Build()).ToString()
+		id, err = b.Client.Do(ctx, fv.Build()).ToString()
+	} else {
+		fv := b.Client.B().Xadd().Key(key).Id("*").FieldValue()
+		for k, v := range values {
+			fv = fv.FieldValue(k, v)
+		}
+		id, err = b.Client.Do(ctx, fv.Build()).ToString()
 	}
-	fv := b.Client.B().Xadd().Key(key).Id("*").FieldValue()
-	for k, v := range values {
-		fv = fv.FieldValue(k, v)
-	}
-	return b.Client.Do(ctx, fv.Build()).ToString()
+	observeStreamOp("add", started, err)
+	return id, err
 }
 
 func boundedStreamArgs(maxLen int64, fields map[string]string) []string {
@@ -92,18 +103,26 @@ func boundedStreamArgs(maxLen int64, fields map[string]string) []string {
 // ErrStreamFull without evicting existing entries.
 func (b *Bus) StreamAddBounded(ctx context.Context, stream string, maxLen int64, fields map[string]string) (string, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("add_bounded", time.Time{}, ErrUnavailable)
 		return "", ErrUnavailable
 	}
 	if maxLen <= 0 {
-		return "", errors.New("stream maxLen must be positive")
+		err := errors.New("stream maxLen must be positive")
+		observeStreamOp("add_bounded", time.Time{}, err)
+		return "", err
 	}
 	if len(fields) == 0 {
-		return "", errors.New("stream entry must have at least one field")
+		err := errors.New("stream entry must have at least one field")
+		observeStreamOp("add_bounded", time.Time{}, err)
+		return "", err
 	}
+	started := time.Now()
 	id, err := streamAddBounded.Exec(ctx, b.Client, []string{b.StreamKey(stream)}, boundedStreamArgs(maxLen, fields)).ToString()
 	if valkey.IsValkeyNil(err) {
+		observeStreamOp("add_bounded", started, ErrStreamFull)
 		return "", ErrStreamFull
 	}
+	observeStreamOp("add_bounded", started, err)
 	if err != nil {
 		return "", err
 	}
@@ -116,16 +135,19 @@ func (b *Bus) StreamAddBounded(ctx context.Context, stream string, maxLen int64,
 // (BUSYGROUP) the call succeeds idempotently.
 func (b *Bus) StreamGroupCreate(ctx context.Context, stream, group, startID string) error {
 	if b == nil || b.Client == nil {
+		observeStreamOp("group_create", time.Time{}, ErrUnavailable)
 		return ErrUnavailable
 	}
 	if startID == "" {
 		startID = "0"
 	}
+	started := time.Now()
 	cmd := b.Client.B().XgroupCreate().Key(b.StreamKey(stream)).Group(group).Id(startID).Mkstream().Build()
 	err := b.Client.Do(ctx, cmd).Error()
 	if err != nil && strings.Contains(err.Error(), "BUSYGROUP") {
-		return nil
+		err = nil
 	}
+	observeStreamOp("group_create", started, err)
 	return err
 }
 
@@ -135,11 +157,13 @@ func (b *Bus) StreamGroupCreate(ctx context.Context, stream, group, startID stri
 // for entries; a timeout returns (nil, nil).
 func (b *Bus) StreamReadGroup(ctx context.Context, stream, group, consumer, id string, count int64, block time.Duration) ([]StreamEntry, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("read_group", time.Time{}, ErrUnavailable)
 		return nil, ErrUnavailable
 	}
 	if id == "" {
 		id = ">"
 	}
+	started := time.Now()
 	key := b.StreamKey(stream)
 	g := b.Client.B().Xreadgroup().Group(group, consumer)
 	var cmd valkey.Completed
@@ -156,10 +180,13 @@ func (b *Bus) StreamReadGroup(ctx context.Context, stream, group, consumer, id s
 	res, err := b.Client.Do(ctx, cmd).AsXRead()
 	if err != nil {
 		if valkey.IsValkeyNil(err) {
+			observeStreamOp("read_group", started, nil)
 			return nil, nil
 		}
+		observeStreamOp("read_group", started, err)
 		return nil, err
 	}
+	observeStreamOp("read_group", started, nil)
 	raw := res[key]
 	if len(raw) == 0 {
 		return nil, nil
@@ -175,26 +202,34 @@ func (b *Bus) StreamReadGroup(ctx context.Context, stream, group, consumer, id s
 // number of entries acknowledged.
 func (b *Bus) StreamAck(ctx context.Context, stream, group string, ids ...string) (int64, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("ack", time.Time{}, ErrUnavailable)
 		return 0, ErrUnavailable
 	}
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	started := time.Now()
 	cmd := b.Client.B().Xack().Key(b.StreamKey(stream)).Group(group).Id(ids...).Build()
-	return b.Client.Do(ctx, cmd).AsInt64()
+	n, err := b.Client.Do(ctx, cmd).AsInt64()
+	observeStreamOp("ack", started, err)
+	return n, err
 }
 
 // StreamDel removes entry IDs from stream (XDEL). It is a no-op when ids is
 // empty.
 func (b *Bus) StreamDel(ctx context.Context, stream string, ids ...string) error {
 	if b == nil || b.Client == nil {
+		observeStreamOp("del", time.Time{}, ErrUnavailable)
 		return ErrUnavailable
 	}
 	if len(ids) == 0 {
 		return nil
 	}
+	started := time.Now()
 	cmd := b.Client.B().Xdel().Key(b.StreamKey(stream)).Id(ids...).Build()
-	return b.Client.Do(ctx, cmd).Error()
+	err := b.Client.Do(ctx, cmd).Error()
+	observeStreamOp("del", started, err)
+	return err
 }
 
 // StreamAutoClaim transfers ownership of pending entries in group that have
@@ -203,11 +238,13 @@ func (b *Bus) StreamDel(ctx context.Context, stream string, ids ...string) error
 // the scan completes).
 func (b *Bus) StreamAutoClaim(ctx context.Context, stream, group, consumer string, minIdle time.Duration, start string, count int64) ([]StreamEntry, string, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("autoclaim", time.Time{}, ErrUnavailable)
 		return nil, "", ErrUnavailable
 	}
 	if start == "" {
 		start = "0-0"
 	}
+	started := time.Now()
 	idleMs := max(int64(0), minIdle.Milliseconds())
 	req := b.Client.B().Xautoclaim().Key(b.StreamKey(stream)).Group(group).Consumer(consumer).
 		MinIdleTime(strconv.FormatInt(idleMs, 10)).Start(start)
@@ -219,17 +256,22 @@ func (b *Bus) StreamAutoClaim(ctx context.Context, stream, group, consumer strin
 	}
 	arr, err := b.Client.Do(ctx, cmd).ToArray()
 	if err != nil {
+		observeStreamOp("autoclaim", started, err)
 		return nil, "", err
 	}
 	if len(arr) < 2 {
-		return nil, "", errors.New("unexpected XAUTOCLAIM response")
+		err = errors.New("unexpected XAUTOCLAIM response")
+		observeStreamOp("autoclaim", started, err)
+		return nil, "", err
 	}
 	nextStart, err := arr[0].ToString()
 	if err != nil {
+		observeStreamOp("autoclaim", started, err)
 		return nil, "", err
 	}
 	rawItems, err := arr[1].ToArray()
 	if err != nil {
+		observeStreamOp("autoclaim", started, err)
 		return nil, "", err
 	}
 	entries := make([]StreamEntry, 0, len(rawItems))
@@ -239,10 +281,12 @@ func (b *Bus) StreamAutoClaim(ctx context.Context, stream, group, consumer strin
 		}
 		e, err := item.AsXRangeEntry()
 		if err != nil {
+			observeStreamOp("autoclaim", started, err)
 			return nil, "", err
 		}
 		entries = append(entries, StreamEntry{ID: e.ID, Values: e.FieldValues})
 	}
+	observeStreamOp("autoclaim", started, nil)
 	return entries, nextStart, nil
 }
 
@@ -250,11 +294,15 @@ func (b *Bus) StreamAutoClaim(ctx context.Context, stream, group, consumer strin
 // (XTRIM ... MAXLEN ~) and returns the number of entries removed.
 func (b *Bus) StreamTrimMaxLen(ctx context.Context, stream string, maxLen int64) (int64, error) {
 	if b == nil || b.Client == nil {
+		observeStreamOp("trim", time.Time{}, ErrUnavailable)
 		return 0, ErrUnavailable
 	}
 	if maxLen < 0 {
 		maxLen = 0
 	}
+	started := time.Now()
 	cmd := b.Client.B().Xtrim().Key(b.StreamKey(stream)).Maxlen().Almost().Threshold(strconv.FormatInt(maxLen, 10)).Build()
-	return b.Client.Do(ctx, cmd).AsInt64()
+	n, err := b.Client.Do(ctx, cmd).AsInt64()
+	observeStreamOp("trim", started, err)
+	return n, err
 }

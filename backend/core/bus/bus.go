@@ -78,11 +78,13 @@ func (b *Bus) enqueue(topic string) {
 	}
 	if len(b.pending) >= maxPendingTopics {
 		b.outMu.Unlock()
+		publishTotal.WithLabelValues("dropped").Inc()
 		b.log.Warn("too many distinct hints queued; one is dropped", "topic", topic)
 		return
 	}
 	b.pending[topic] = struct{}{}
 	b.order = append(b.order, topic)
+	publishPending.Set(float64(len(b.pending)))
 	b.outMu.Unlock()
 	select {
 	case b.wake <- struct{}{}:
@@ -103,6 +105,7 @@ func (b *Bus) nextTopic() (string, bool) {
 		b.order = nil
 	}
 	delete(b.pending, topic)
+	publishPending.Set(float64(len(b.pending)))
 	return topic, true
 }
 
@@ -117,8 +120,14 @@ func (b *Bus) runPublisher() {
 				break
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if err := b.publish(ctx, topic); err != nil {
+			started := time.Now()
+			err := b.publish(ctx, topic)
+			commandDuration.WithLabelValues("publish").Observe(time.Since(started).Seconds())
+			if err != nil {
+				publishTotal.WithLabelValues("error").Inc()
 				b.log.Warn("publish failed", "topic", topic, "error", err)
+			} else {
+				publishTotal.WithLabelValues("ok").Inc()
 			}
 			cancel()
 		}
@@ -164,6 +173,14 @@ func (b *Bus) Subscribe(topic string, handler Handler) {
 	b.handlers[topic] = append(b.handlers[topic], handler)
 }
 
+// Ping checks Valkey reachability for dependency health checks.
+func (b *Bus) Ping(ctx context.Context) error {
+	if b == nil || b.Client == nil {
+		return ErrUnavailable
+	}
+	return b.Client.Do(ctx, b.Client.B().Ping().Build()).Error()
+}
+
 func (b *Bus) Publish(ctx context.Context, topic string) error {
 	if b == nil || b.Client == nil {
 		return ErrUnavailable
@@ -186,7 +203,10 @@ func (b *Bus) PublishAfter(topic string) func(context.Context) {
 func (b *Bus) dispatch(ctx context.Context, topic string) {
 	for _, handler := range b.handlers[topic] {
 		if err := safe.Do("bus", func() error { return handler(ctx) }); err != nil {
+			receiveTotal.WithLabelValues("error").Inc()
 			b.log.Error("handler failed", "topic", topic, "error", err)
+		} else {
+			receiveTotal.WithLabelValues("ok").Inc()
 		}
 	}
 }
@@ -236,6 +256,7 @@ func (b *Bus) Listen(ctx context.Context) {
 		err := b.Client.Receive(hooked, b.Client.B().Subscribe().Channel(names...).Build(),
 			func(message valkey.PubSubMessage) { notify(message.Channel) })
 		if ctx.Err() == nil {
+			reconnectsTotal.Inc()
 			b.log.Warn("disconnected", "error", err)
 			select {
 			case <-ctx.Done():
