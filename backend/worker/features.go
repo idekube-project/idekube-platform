@@ -110,6 +110,8 @@ var (
 	AcceleratorSlices = Feature{"accelerator.slices", 1}
 	// MountSubPath mounts a relative subdirectory of a volume in both workspace and sidecar containers.
 	MountSubPath = Feature{"mount.sub_path", 1}
+	// Meter reports unsampled monotonic per-workspace meter checkpoints for billing.
+	Meter = Feature{"meter", 1}
 )
 
 // Baseline is what the agents of the release before features were listed

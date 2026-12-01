@@ -17,6 +17,8 @@ message Usage {
   repeated VolumeUsage volumes = 4;
   repeated NodeUsage nodes = 5;
   bool last = 6;
+  // Physical storage totals deduplicated per storage class on the worker.
+  repeated StorageClassUsage storage_classes = 7;
 }
 
 // A running workspace over the window; one that did not run is left out.
@@ -44,6 +46,45 @@ message VolumeUsage {
   string id = 1;
   uint64 used_mb = 2;
   uint64 capacity_mb = 3;
+  // StorageClass of the PVC when known from the cluster informer.
+  string storage_class = 4;
+  // Whether this PVC is backed by a shared filesystem (e.g. RWX / NFS / SFS Turbo)
+  // whose kubelet capacity/used reflects the shared backend rather than a dedicated volume.
+  bool shared = 5;
+}
+
+// Physical storage totals aggregated per storage class on a worker cluster.
+message StorageClassUsage {
+  string storage_class = 1;
+  bool shared = 2;
+  uint64 physical_used_mb = 3;
+  uint64 physical_capacity_mb = 4;
+}
+
+// Unsampled monotonic per-workspace meter checkpoints reported by the leading
+// agent for billing (feature meter.v1). A worker with more workspaces than fit
+// a frame sends several pages sharing the same at and sequence, the last saying so.
+message MeterReport {
+  // When the snapshot was taken, in seconds since the epoch.
+  int64 at = 1;
+  // Agent process boot identifier so receivers can detect counter resets.
+  string boot = 2;
+  // Strictly increasing per-boot report sequence number for idempotency.
+  uint64 sequence = 3;
+  repeated WorkspaceMeter workspaces = 4;
+  bool last = 5;
+}
+
+// Monotonic cumulative counters for one running workspace pod.
+message WorkspaceMeter {
+  string id = 1;
+  // Pod UID; changes when the pod is recreated, distinguishing counter resets.
+  string pod_uid = 2;
+  // Cumulative network bytes received and transmitted by the workspace pod since start.
+  uint64 network_rx_bytes_total = 3;
+  uint64 network_tx_bytes_total = 4;
+  // Cumulative CPU time consumed by the workspace pod in millicore-seconds, when available.
+  uint64 cpu_usage_ms_total = 5;
 }
 
 // A node of the worker's cluster that workspaces run on.

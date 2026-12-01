@@ -198,8 +198,16 @@ type Principal struct {
 	TokenPrefix string
 	// Who acts as the account, if someone does.
 	Impersonator *Impersonator
-	permissions  map[string]bool
-	scopes       map[string]bool
+	// Whether the API token is authorized to pass delegated end-user subject/group headers.
+	DelegatedSubject bool
+	// External client/application identifier bound to a delegated service API token.
+	ClientID string
+	// End-user subject propagated by an authorized delegated service client (never a metric label).
+	Subject string
+	// Logical group/course slug propagated by an authorized delegated service client.
+	Group       string
+	permissions map[string]bool
+	scopes      map[string]bool
 }
 
 // Impersonator is someone acting as another account, with its permissions,
@@ -228,7 +236,8 @@ func NewPrincipal(id uuid.UUID, username string, roles []string, custom map[stri
 	return p
 }
 
-// Clone returns an independent copy of p without session or impersonation state.
+// Clone returns an independent copy of p without per-request session,
+// impersonation, or delegated subject/group state.
 func (p *Principal) Clone() *Principal {
 	if p == nil {
 		return nil
@@ -237,8 +246,32 @@ func (p *Principal) Clone() *Principal {
 	cp.Roles = slices.Clone(p.Roles)
 	cp.Session = ""
 	cp.Impersonator = nil
+	cp.Subject = ""
+	cp.Group = ""
 	cp.permissions = maps.Clone(p.permissions)
 	cp.scopes = maps.Clone(p.scopes)
+	return &cp
+}
+
+// WithDelegated returns a shallow copy of p with delegated client, subject, and
+// group metadata attached without mutating the receiver (safe on shared cached
+// principals). When p is nil or not authorized for delegated subjects, Subject
+// and Group are cleared.
+func (p *Principal) WithDelegated(clientID, subject, group string) *Principal {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if !cp.DelegatedSubject {
+		cp.Subject = ""
+		cp.Group = ""
+		return &cp
+	}
+	if clientID != "" {
+		cp.ClientID = clientID
+	}
+	cp.Subject = subject
+	cp.Group = group
 	return &cp
 }
 

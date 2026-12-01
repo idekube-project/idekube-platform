@@ -69,6 +69,8 @@ message Frame {
   uint32 timeout_ms = 5;
   // The caller gave up on its request of this id; the peer stops serving it.
   uint64 cancel = 6;
+  // Optional W3C traceparent propagated across the link for distributed tracing.
+  string traceparent = 7;
   reserved 13;
   reserved "sweep";
   oneof body {
@@ -120,6 +122,8 @@ message Frame {
     // Notice that the worker's registered external-volume set changed,
     // prompting the agent to fetch pages via ListExternalVolumes.
     ExternalVolumesNotice external_volumes_notice = 37;
+    // Unsampled monotonic per-workspace meter checkpoints for billing (feature meter.v1).
+    MeterReport meter_report = 38;
   }
 }
 

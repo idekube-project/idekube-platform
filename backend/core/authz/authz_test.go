@@ -277,3 +277,37 @@ func TestMayAccessRouteDoesNotBypassRolesEndpoint(t *testing.T) {
 		t.Fatal("token scoped to role:read should be allowed on GET /v1/roles")
 	}
 }
+
+func TestPrincipalWithDelegated(t *testing.T) {
+	t.Parallel()
+	var nilPrincipal *Principal
+	if got := nilPrincipal.WithDelegated("lms", "stu-1", "cs101"); got != nil {
+		t.Fatalf("nil.WithDelegated() = %v, want nil", got)
+	}
+
+	base := NewPrincipal(uuid.New(), "svc-lms", []string{Default}, nil)
+	nonDelegated := base.WithToken("idk_plain", []string{"workspaces:write"})
+	if got := nonDelegated.WithDelegated("lms", "stu-1", "cs101"); got.Subject != "" || got.Group != "" {
+		t.Fatalf("non-delegated principal must drop subject/group, got subject=%q group=%q", got.Subject, got.Group)
+	}
+
+	cached := base.WithToken("idk_svc", []string{"workspaces:write"})
+	cached.DelegatedSubject = true
+	cached.ClientID = "canvas-gateway"
+
+	derived := cached.WithDelegated("", "student-42", "course-101")
+	if derived == cached {
+		t.Fatal("WithDelegated must return a distinct shallow copy")
+	}
+	if cached.Subject != "" || cached.Group != "" || cached.ClientID != "canvas-gateway" {
+		t.Fatalf("WithDelegated mutated cached principal: %+v", cached)
+	}
+	if derived.ClientID != "canvas-gateway" || derived.Subject != "student-42" || derived.Group != "course-101" {
+		t.Fatalf("unexpected derived delegated metadata: %+v", derived)
+	}
+
+	cloned := derived.Clone()
+	if cloned.Subject != "" || cloned.Group != "" || !cloned.DelegatedSubject || cloned.ClientID != "canvas-gateway" {
+		t.Fatalf("Clone must clear per-request subject/group while preserving token delegation flags: %+v", cloned)
+	}
+}

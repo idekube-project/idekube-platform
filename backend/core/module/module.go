@@ -82,6 +82,8 @@ type Module struct {
 	Usage ownership.Usage
 	// What a team is charged for; nil charges what Usage counts.
 	Billable ownership.Usage
+	// Settles unsampled billable usage deltas (in unit-hours) inside the billing transaction.
+	Settle ownership.Settlement
 	// Schedules everything a team holds for deletion.
 	Release ownership.Release
 	// Stops what a team runs, e.g. when it is out of credit.

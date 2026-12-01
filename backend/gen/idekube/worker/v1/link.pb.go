@@ -237,6 +237,8 @@ type Frame struct {
 	TimeoutMs uint32 `protobuf:"varint,5,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	// The caller gave up on its request of this id; the peer stops serving it.
 	Cancel uint64 `protobuf:"varint,6,opt,name=cancel,proto3" json:"cancel,omitempty"`
+	// Optional W3C traceparent propagated across the link for distributed tracing.
+	Traceparent string `protobuf:"bytes,7,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Frame_Hello
@@ -266,6 +268,7 @@ type Frame struct {
 	//	*Frame_Resume
 	//	*Frame_ExternalVolumesPage
 	//	*Frame_ExternalVolumesNotice
+	//	*Frame_MeterReport
 	Body          isFrame_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -341,6 +344,13 @@ func (x *Frame) GetCancel() uint64 {
 		return x.Cancel
 	}
 	return 0
+}
+
+func (x *Frame) GetTraceparent() string {
+	if x != nil {
+		return x.Traceparent
+	}
+	return ""
 }
 
 func (x *Frame) GetBody() isFrame_Body {
@@ -593,6 +603,15 @@ func (x *Frame) GetExternalVolumesNotice() *ExternalVolumesNotice {
 	return nil
 }
 
+func (x *Frame) GetMeterReport() *MeterReport {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_MeterReport); ok {
+			return x.MeterReport
+		}
+	}
+	return nil
+}
+
 type isFrame_Body interface {
 	isFrame_Body()
 }
@@ -726,6 +745,11 @@ type Frame_ExternalVolumesNotice struct {
 	ExternalVolumesNotice *ExternalVolumesNotice `protobuf:"bytes,37,opt,name=external_volumes_notice,json=externalVolumesNotice,proto3,oneof"`
 }
 
+type Frame_MeterReport struct {
+	// Unsampled monotonic per-workspace meter checkpoints for billing (feature meter.v1).
+	MeterReport *MeterReport `protobuf:"bytes,38,opt,name=meter_report,json=meterReport,proto3,oneof"`
+}
+
 func (*Frame_Hello) isFrame_Body() {}
 
 func (*Frame_Inventory) isFrame_Body() {}
@@ -779,6 +803,8 @@ func (*Frame_Resume) isFrame_Body() {}
 func (*Frame_ExternalVolumesPage) isFrame_Body() {}
 
 func (*Frame_ExternalVolumesNotice) isFrame_Body() {}
+
+func (*Frame_MeterReport) isFrame_Body() {}
 
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2696,7 +2722,7 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1f\n" +
 	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
-	"capacityMb\"\xf6\x0e\n" +
+	"capacityMb\"\xdd\x0f\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +
@@ -2705,7 +2731,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"error_code\x18\x04 \x01(\x0e2\x1c.idekube.worker.v1.ErrorCodeR\terrorCode\x12\x1d\n" +
 	"\n" +
 	"timeout_ms\x18\x05 \x01(\rR\ttimeoutMs\x12\x16\n" +
-	"\x06cancel\x18\x06 \x01(\x04R\x06cancel\x120\n" +
+	"\x06cancel\x18\x06 \x01(\x04R\x06cancel\x12 \n" +
+	"\vtraceparent\x18\a \x01(\tR\vtraceparent\x120\n" +
 	"\x05hello\x18\n" +
 	" \x01(\v2\x18.idekube.worker.v1.HelloH\x00R\x05hello\x12<\n" +
 	"\tinventory\x18\v \x01(\v2\x1c.idekube.worker.v1.InventoryH\x00R\tinventory\x126\n" +
@@ -2735,7 +2762,8 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\bdigested\x18\x1d \x01(\v2\x1b.idekube.worker.v1.DigestedH\x00R\bdigested\x123\n" +
 	"\x06resume\x18\x1c \x01(\v2\x19.idekube.worker.v1.ResumeH\x00R\x06resume\x12\\\n" +
 	"\x15external_volumes_page\x18$ \x01(\v2&.idekube.worker.v1.ExternalVolumesPageH\x00R\x13externalVolumesPage\x12b\n" +
-	"\x17external_volumes_notice\x18% \x01(\v2(.idekube.worker.v1.ExternalVolumesNoticeH\x00R\x15externalVolumesNoticeB\x06\n" +
+	"\x17external_volumes_notice\x18% \x01(\v2(.idekube.worker.v1.ExternalVolumesNoticeH\x00R\x15externalVolumesNotice\x12C\n" +
+	"\fmeter_report\x18& \x01(\v2\x1e.idekube.worker.v1.MeterReportH\x00R\vmeterReportB\x06\n" +
 	"\x04bodyJ\x04\b\r\x10\x0eR\x05sweep\"\xe5\x01\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
@@ -2978,8 +3006,9 @@ var file_idekube_worker_v1_link_proto_goTypes = []any{
 	(*SidecarConfig)(nil),         // 42: idekube.worker.v1.SidecarConfig
 	(*Revisions)(nil),             // 43: idekube.worker.v1.Revisions
 	(*BlobURL)(nil),               // 44: idekube.worker.v1.BlobURL
-	(*WorkspaceSpec)(nil),         // 45: idekube.worker.v1.WorkspaceSpec
-	(*VolumeSpec)(nil),            // 46: idekube.worker.v1.VolumeSpec
+	(*MeterReport)(nil),           // 45: idekube.worker.v1.MeterReport
+	(*WorkspaceSpec)(nil),         // 46: idekube.worker.v1.WorkspaceSpec
+	(*VolumeSpec)(nil),            // 47: idekube.worker.v1.VolumeSpec
 }
 var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	0,  // 0: idekube.worker.v1.Observation.phase:type_name -> idekube.worker.v1.Phase
@@ -3011,33 +3040,34 @@ var file_idekube_worker_v1_link_proto_depIdxs = []int32{
 	13, // 26: idekube.worker.v1.Frame.resume:type_name -> idekube.worker.v1.Resume
 	29, // 27: idekube.worker.v1.Frame.external_volumes_page:type_name -> idekube.worker.v1.ExternalVolumesPage
 	30, // 28: idekube.worker.v1.Frame.external_volumes_notice:type_name -> idekube.worker.v1.ExternalVolumesNotice
-	45, // 29: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
-	46, // 30: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
-	8,  // 31: idekube.worker.v1.Configure.sidecar_tls:type_name -> idekube.worker.v1.SidecarAgentTLS
-	11, // 32: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
-	6,  // 33: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
-	5,  // 34: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
-	31, // 35: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
-	17, // 36: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
-	32, // 37: idekube.worker.v1.Inventory.extended_resources:type_name -> idekube.worker.v1.Inventory.ExtendedResourcesEntry
-	16, // 38: idekube.worker.v1.Inventory.resource_pools:type_name -> idekube.worker.v1.ResourcePool
-	33, // 39: idekube.worker.v1.ResourcePool.resources:type_name -> idekube.worker.v1.ResourcePool.ResourcesEntry
-	5,  // 40: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
-	5,  // 41: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
-	0,  // 42: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
-	19, // 43: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
-	34, // 44: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
-	5,  // 45: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
-	5,  // 46: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
-	35, // 47: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
-	36, // 48: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
-	37, // 49: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
-	27, // 50: idekube.worker.v1.ExternalVolumesPage.volumes:type_name -> idekube.worker.v1.ExternalVolume
-	51, // [51:51] is the sub-list for method output_type
-	51, // [51:51] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	45, // 29: idekube.worker.v1.Frame.meter_report:type_name -> idekube.worker.v1.MeterReport
+	46, // 30: idekube.worker.v1.Apply.workspace:type_name -> idekube.worker.v1.WorkspaceSpec
+	47, // 31: idekube.worker.v1.Apply.volume:type_name -> idekube.worker.v1.VolumeSpec
+	8,  // 32: idekube.worker.v1.Configure.sidecar_tls:type_name -> idekube.worker.v1.SidecarAgentTLS
+	11, // 33: idekube.worker.v1.Logs.lines:type_name -> idekube.worker.v1.LogLine
+	6,  // 34: idekube.worker.v1.Command.apply:type_name -> idekube.worker.v1.Apply
+	5,  // 35: idekube.worker.v1.Command.delete:type_name -> idekube.worker.v1.Object
+	31, // 36: idekube.worker.v1.Inventory.accelerators:type_name -> idekube.worker.v1.Inventory.AcceleratorsEntry
+	17, // 37: idekube.worker.v1.Inventory.network_policies:type_name -> idekube.worker.v1.NetworkPolicyCheck
+	32, // 38: idekube.worker.v1.Inventory.extended_resources:type_name -> idekube.worker.v1.Inventory.ExtendedResourcesEntry
+	16, // 39: idekube.worker.v1.Inventory.resource_pools:type_name -> idekube.worker.v1.ResourcePool
+	33, // 40: idekube.worker.v1.ResourcePool.resources:type_name -> idekube.worker.v1.ResourcePool.ResourcesEntry
+	5,  // 41: idekube.worker.v1.Changed.objects:type_name -> idekube.worker.v1.Object
+	5,  // 42: idekube.worker.v1.ObjectStatus.object:type_name -> idekube.worker.v1.Object
+	0,  // 43: idekube.worker.v1.ObjectStatus.phase:type_name -> idekube.worker.v1.Phase
+	19, // 44: idekube.worker.v1.Statuses.objects:type_name -> idekube.worker.v1.ObjectStatus
+	34, // 45: idekube.worker.v1.Statuses.strangers:type_name -> idekube.worker.v1.Statuses.StrangersEntry
+	5,  // 46: idekube.worker.v1.Digested.orphans:type_name -> idekube.worker.v1.Object
+	5,  // 47: idekube.worker.v1.Orphans.objects:type_name -> idekube.worker.v1.Object
+	35, // 48: idekube.worker.v1.Activity.bytes:type_name -> idekube.worker.v1.Activity.BytesEntry
+	36, // 49: idekube.worker.v1.Activity.ws_bytes:type_name -> idekube.worker.v1.Activity.WsBytesEntry
+	37, // 50: idekube.worker.v1.Activity.active_connections:type_name -> idekube.worker.v1.Activity.ActiveConnectionsEntry
+	27, // 51: idekube.worker.v1.ExternalVolumesPage.volumes:type_name -> idekube.worker.v1.ExternalVolume
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_link_proto_init() }
@@ -3077,6 +3107,7 @@ func file_idekube_worker_v1_link_proto_init() {
 		(*Frame_Resume)(nil),
 		(*Frame_ExternalVolumesPage)(nil),
 		(*Frame_ExternalVolumesNotice)(nil),
+		(*Frame_MeterReport)(nil),
 	}
 	file_idekube_worker_v1_link_proto_msgTypes[4].OneofWrappers = []any{
 		(*Apply_Workspace)(nil),

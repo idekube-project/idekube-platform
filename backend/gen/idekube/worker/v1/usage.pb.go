@@ -30,14 +30,16 @@ const (
 type Usage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// When the window ended, in seconds since the epoch, and how long it was.
-	At            int64             `protobuf:"varint,1,opt,name=at,proto3" json:"at,omitempty"`
-	WindowS       uint32            `protobuf:"varint,2,opt,name=window_s,json=windowS,proto3" json:"window_s,omitempty"`
-	Workspaces    []*WorkspaceUsage `protobuf:"bytes,3,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
-	Volumes       []*VolumeUsage    `protobuf:"bytes,4,rep,name=volumes,proto3" json:"volumes,omitempty"`
-	Nodes         []*NodeUsage      `protobuf:"bytes,5,rep,name=nodes,proto3" json:"nodes,omitempty"`
-	Last          bool              `protobuf:"varint,6,opt,name=last,proto3" json:"last,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	At         int64             `protobuf:"varint,1,opt,name=at,proto3" json:"at,omitempty"`
+	WindowS    uint32            `protobuf:"varint,2,opt,name=window_s,json=windowS,proto3" json:"window_s,omitempty"`
+	Workspaces []*WorkspaceUsage `protobuf:"bytes,3,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	Volumes    []*VolumeUsage    `protobuf:"bytes,4,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Nodes      []*NodeUsage      `protobuf:"bytes,5,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	Last       bool              `protobuf:"varint,6,opt,name=last,proto3" json:"last,omitempty"`
+	// Physical storage totals deduplicated per storage class on the worker.
+	StorageClasses []*StorageClassUsage `protobuf:"bytes,7,rep,name=storage_classes,json=storageClasses,proto3" json:"storage_classes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Usage) Reset() {
@@ -110,6 +112,13 @@ func (x *Usage) GetLast() bool {
 		return x.Last
 	}
 	return false
+}
+
+func (x *Usage) GetStorageClasses() []*StorageClassUsage {
+	if x != nil {
+		return x.StorageClasses
+	}
+	return nil
 }
 
 // A running workspace over the window; one that did not run is left out.
@@ -256,10 +265,15 @@ func (x *AcceleratorUsage) GetMemoryMb() uint64 {
 
 // A volume some running workspace mounts, at the end of the window.
 type VolumeUsage struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	UsedMb        uint64                 `protobuf:"varint,2,opt,name=used_mb,json=usedMb,proto3" json:"used_mb,omitempty"`
-	CapacityMb    uint64                 `protobuf:"varint,3,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	UsedMb     uint64                 `protobuf:"varint,2,opt,name=used_mb,json=usedMb,proto3" json:"used_mb,omitempty"`
+	CapacityMb uint64                 `protobuf:"varint,3,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
+	// StorageClass of the PVC when known from the cluster informer.
+	StorageClass string `protobuf:"bytes,4,opt,name=storage_class,json=storageClass,proto3" json:"storage_class,omitempty"`
+	// Whether this PVC is backed by a shared filesystem (e.g. RWX / NFS / SFS Turbo)
+	// whose kubelet capacity/used reflects the shared backend rather than a dedicated volume.
+	Shared        bool `protobuf:"varint,5,opt,name=shared,proto3" json:"shared,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -315,6 +329,251 @@ func (x *VolumeUsage) GetCapacityMb() uint64 {
 	return 0
 }
 
+func (x *VolumeUsage) GetStorageClass() string {
+	if x != nil {
+		return x.StorageClass
+	}
+	return ""
+}
+
+func (x *VolumeUsage) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+// Physical storage totals aggregated per storage class on a worker cluster.
+type StorageClassUsage struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	StorageClass       string                 `protobuf:"bytes,1,opt,name=storage_class,json=storageClass,proto3" json:"storage_class,omitempty"`
+	Shared             bool                   `protobuf:"varint,2,opt,name=shared,proto3" json:"shared,omitempty"`
+	PhysicalUsedMb     uint64                 `protobuf:"varint,3,opt,name=physical_used_mb,json=physicalUsedMb,proto3" json:"physical_used_mb,omitempty"`
+	PhysicalCapacityMb uint64                 `protobuf:"varint,4,opt,name=physical_capacity_mb,json=physicalCapacityMb,proto3" json:"physical_capacity_mb,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *StorageClassUsage) Reset() {
+	*x = StorageClassUsage{}
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StorageClassUsage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StorageClassUsage) ProtoMessage() {}
+
+func (x *StorageClassUsage) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StorageClassUsage.ProtoReflect.Descriptor instead.
+func (*StorageClassUsage) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_usage_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *StorageClassUsage) GetStorageClass() string {
+	if x != nil {
+		return x.StorageClass
+	}
+	return ""
+}
+
+func (x *StorageClassUsage) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+func (x *StorageClassUsage) GetPhysicalUsedMb() uint64 {
+	if x != nil {
+		return x.PhysicalUsedMb
+	}
+	return 0
+}
+
+func (x *StorageClassUsage) GetPhysicalCapacityMb() uint64 {
+	if x != nil {
+		return x.PhysicalCapacityMb
+	}
+	return 0
+}
+
+// Unsampled monotonic per-workspace meter checkpoints reported by the leading
+// agent for billing (feature meter.v1). A worker with more workspaces than fit
+// a frame sends several pages sharing the same at and sequence, the last saying so.
+type MeterReport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// When the snapshot was taken, in seconds since the epoch.
+	At int64 `protobuf:"varint,1,opt,name=at,proto3" json:"at,omitempty"`
+	// Agent process boot identifier so receivers can detect counter resets.
+	Boot string `protobuf:"bytes,2,opt,name=boot,proto3" json:"boot,omitempty"`
+	// Strictly increasing per-boot report sequence number for idempotency.
+	Sequence      uint64            `protobuf:"varint,3,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Workspaces    []*WorkspaceMeter `protobuf:"bytes,4,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+	Last          bool              `protobuf:"varint,5,opt,name=last,proto3" json:"last,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MeterReport) Reset() {
+	*x = MeterReport{}
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MeterReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MeterReport) ProtoMessage() {}
+
+func (x *MeterReport) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MeterReport.ProtoReflect.Descriptor instead.
+func (*MeterReport) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_usage_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *MeterReport) GetAt() int64 {
+	if x != nil {
+		return x.At
+	}
+	return 0
+}
+
+func (x *MeterReport) GetBoot() string {
+	if x != nil {
+		return x.Boot
+	}
+	return ""
+}
+
+func (x *MeterReport) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *MeterReport) GetWorkspaces() []*WorkspaceMeter {
+	if x != nil {
+		return x.Workspaces
+	}
+	return nil
+}
+
+func (x *MeterReport) GetLast() bool {
+	if x != nil {
+		return x.Last
+	}
+	return false
+}
+
+// Monotonic cumulative counters for one running workspace pod.
+type WorkspaceMeter struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Pod UID; changes when the pod is recreated, distinguishing counter resets.
+	PodUid string `protobuf:"bytes,2,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	// Cumulative network bytes received and transmitted by the workspace pod since start.
+	NetworkRxBytesTotal uint64 `protobuf:"varint,3,opt,name=network_rx_bytes_total,json=networkRxBytesTotal,proto3" json:"network_rx_bytes_total,omitempty"`
+	NetworkTxBytesTotal uint64 `protobuf:"varint,4,opt,name=network_tx_bytes_total,json=networkTxBytesTotal,proto3" json:"network_tx_bytes_total,omitempty"`
+	// Cumulative CPU time consumed by the workspace pod in millicore-seconds, when available.
+	CpuUsageMsTotal uint64 `protobuf:"varint,5,opt,name=cpu_usage_ms_total,json=cpuUsageMsTotal,proto3" json:"cpu_usage_ms_total,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *WorkspaceMeter) Reset() {
+	*x = WorkspaceMeter{}
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkspaceMeter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkspaceMeter) ProtoMessage() {}
+
+func (x *WorkspaceMeter) ProtoReflect() protoreflect.Message {
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkspaceMeter.ProtoReflect.Descriptor instead.
+func (*WorkspaceMeter) Descriptor() ([]byte, []int) {
+	return file_idekube_worker_v1_usage_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *WorkspaceMeter) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *WorkspaceMeter) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
+}
+
+func (x *WorkspaceMeter) GetNetworkRxBytesTotal() uint64 {
+	if x != nil {
+		return x.NetworkRxBytesTotal
+	}
+	return 0
+}
+
+func (x *WorkspaceMeter) GetNetworkTxBytesTotal() uint64 {
+	if x != nil {
+		return x.NetworkTxBytesTotal
+	}
+	return 0
+}
+
+func (x *WorkspaceMeter) GetCpuUsageMsTotal() uint64 {
+	if x != nil {
+		return x.CpuUsageMsTotal
+	}
+	return 0
+}
+
 // A node of the worker's cluster that workspaces run on.
 type NodeUsage struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -339,7 +598,7 @@ type NodeUsage struct {
 
 func (x *NodeUsage) Reset() {
 	*x = NodeUsage{}
-	mi := &file_idekube_worker_v1_usage_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -351,7 +610,7 @@ func (x *NodeUsage) String() string {
 func (*NodeUsage) ProtoMessage() {}
 
 func (x *NodeUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_idekube_worker_v1_usage_proto_msgTypes[4]
+	mi := &file_idekube_worker_v1_usage_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -364,7 +623,7 @@ func (x *NodeUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeUsage.ProtoReflect.Descriptor instead.
 func (*NodeUsage) Descriptor() ([]byte, []int) {
-	return file_idekube_worker_v1_usage_proto_rawDescGZIP(), []int{4}
+	return file_idekube_worker_v1_usage_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *NodeUsage) GetName() string {
@@ -455,7 +714,7 @@ var File_idekube_worker_v1_usage_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_usage_proto_rawDesc = "" +
 	"\n" +
-	"\x1didekube/worker/v1/usage.proto\x12\x11idekube.worker.v1\"\xf7\x01\n" +
+	"\x1didekube/worker/v1/usage.proto\x12\x11idekube.worker.v1\"\xc6\x02\n" +
 	"\x05Usage\x12\x0e\n" +
 	"\x02at\x18\x01 \x01(\x03R\x02at\x12\x19\n" +
 	"\bwindow_s\x18\x02 \x01(\rR\awindowS\x12A\n" +
@@ -464,7 +723,8 @@ const file_idekube_worker_v1_usage_proto_rawDesc = "" +
 	"workspaces\x128\n" +
 	"\avolumes\x18\x04 \x03(\v2\x1e.idekube.worker.v1.VolumeUsageR\avolumes\x122\n" +
 	"\x05nodes\x18\x05 \x03(\v2\x1c.idekube.worker.v1.NodeUsageR\x05nodes\x12\x12\n" +
-	"\x04last\x18\x06 \x01(\bR\x04last\"\xef\x01\n" +
+	"\x04last\x18\x06 \x01(\bR\x04last\x12M\n" +
+	"\x0fstorage_classes\x18\a \x03(\v2$.idekube.worker.v1.StorageClassUsageR\x0estorageClasses\"\xef\x01\n" +
 	"\x0eWorkspaceUsage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x13\n" +
 	"\x05cpu_m\x18\x02 \x01(\x04R\x04cpuM\x12\x1b\n" +
@@ -474,12 +734,33 @@ const file_idekube_worker_v1_usage_proto_rawDesc = "" +
 	"\faccelerators\x18\x06 \x03(\v2#.idekube.worker.v1.AcceleratorUsageR\faccelerators\"R\n" +
 	"\x10AcceleratorUsage\x12!\n" +
 	"\fbusy_percent\x18\x01 \x01(\rR\vbusyPercent\x12\x1b\n" +
-	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\"W\n" +
+	"\tmemory_mb\x18\x02 \x01(\x04R\bmemoryMb\"\x94\x01\n" +
 	"\vVolumeUsage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\aused_mb\x18\x02 \x01(\x04R\x06usedMb\x12\x1f\n" +
 	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
-	"capacityMb\"\xb3\x03\n" +
+	"capacityMb\x12#\n" +
+	"\rstorage_class\x18\x04 \x01(\tR\fstorageClass\x12\x16\n" +
+	"\x06shared\x18\x05 \x01(\bR\x06shared\"\xac\x01\n" +
+	"\x11StorageClassUsage\x12#\n" +
+	"\rstorage_class\x18\x01 \x01(\tR\fstorageClass\x12\x16\n" +
+	"\x06shared\x18\x02 \x01(\bR\x06shared\x12(\n" +
+	"\x10physical_used_mb\x18\x03 \x01(\x04R\x0ephysicalUsedMb\x120\n" +
+	"\x14physical_capacity_mb\x18\x04 \x01(\x04R\x12physicalCapacityMb\"\xa4\x01\n" +
+	"\vMeterReport\x12\x0e\n" +
+	"\x02at\x18\x01 \x01(\x03R\x02at\x12\x12\n" +
+	"\x04boot\x18\x02 \x01(\tR\x04boot\x12\x1a\n" +
+	"\bsequence\x18\x03 \x01(\x04R\bsequence\x12A\n" +
+	"\n" +
+	"workspaces\x18\x04 \x03(\v2!.idekube.worker.v1.WorkspaceMeterR\n" +
+	"workspaces\x12\x12\n" +
+	"\x04last\x18\x05 \x01(\bR\x04last\"\xd0\x01\n" +
+	"\x0eWorkspaceMeter\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\apod_uid\x18\x02 \x01(\tR\x06podUid\x123\n" +
+	"\x16network_rx_bytes_total\x18\x03 \x01(\x04R\x13networkRxBytesTotal\x123\n" +
+	"\x16network_tx_bytes_total\x18\x04 \x01(\x04R\x13networkTxBytesTotal\x12+\n" +
+	"\x12cpu_usage_ms_total\x18\x05 \x01(\x04R\x0fcpuUsageMsTotal\"\xb3\x03\n" +
 	"\tNodeUsage\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x13\n" +
 	"\x05cpu_m\x18\x02 \x01(\x04R\x04cpuM\x12\x1b\n" +
@@ -508,24 +789,29 @@ func file_idekube_worker_v1_usage_proto_rawDescGZIP() []byte {
 	return file_idekube_worker_v1_usage_proto_rawDescData
 }
 
-var file_idekube_worker_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_idekube_worker_v1_usage_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_idekube_worker_v1_usage_proto_goTypes = []any{
-	(*Usage)(nil),            // 0: idekube.worker.v1.Usage
-	(*WorkspaceUsage)(nil),   // 1: idekube.worker.v1.WorkspaceUsage
-	(*AcceleratorUsage)(nil), // 2: idekube.worker.v1.AcceleratorUsage
-	(*VolumeUsage)(nil),      // 3: idekube.worker.v1.VolumeUsage
-	(*NodeUsage)(nil),        // 4: idekube.worker.v1.NodeUsage
+	(*Usage)(nil),             // 0: idekube.worker.v1.Usage
+	(*WorkspaceUsage)(nil),    // 1: idekube.worker.v1.WorkspaceUsage
+	(*AcceleratorUsage)(nil),  // 2: idekube.worker.v1.AcceleratorUsage
+	(*VolumeUsage)(nil),       // 3: idekube.worker.v1.VolumeUsage
+	(*StorageClassUsage)(nil), // 4: idekube.worker.v1.StorageClassUsage
+	(*MeterReport)(nil),       // 5: idekube.worker.v1.MeterReport
+	(*WorkspaceMeter)(nil),    // 6: idekube.worker.v1.WorkspaceMeter
+	(*NodeUsage)(nil),         // 7: idekube.worker.v1.NodeUsage
 }
 var file_idekube_worker_v1_usage_proto_depIdxs = []int32{
 	1, // 0: idekube.worker.v1.Usage.workspaces:type_name -> idekube.worker.v1.WorkspaceUsage
 	3, // 1: idekube.worker.v1.Usage.volumes:type_name -> idekube.worker.v1.VolumeUsage
-	4, // 2: idekube.worker.v1.Usage.nodes:type_name -> idekube.worker.v1.NodeUsage
-	2, // 3: idekube.worker.v1.WorkspaceUsage.accelerators:type_name -> idekube.worker.v1.AcceleratorUsage
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	7, // 2: idekube.worker.v1.Usage.nodes:type_name -> idekube.worker.v1.NodeUsage
+	4, // 3: idekube.worker.v1.Usage.storage_classes:type_name -> idekube.worker.v1.StorageClassUsage
+	2, // 4: idekube.worker.v1.WorkspaceUsage.accelerators:type_name -> idekube.worker.v1.AcceleratorUsage
+	6, // 5: idekube.worker.v1.MeterReport.workspaces:type_name -> idekube.worker.v1.WorkspaceMeter
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_idekube_worker_v1_usage_proto_init() }
@@ -539,7 +825,7 @@ func file_idekube_worker_v1_usage_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_idekube_worker_v1_usage_proto_rawDesc), len(file_idekube_worker_v1_usage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
