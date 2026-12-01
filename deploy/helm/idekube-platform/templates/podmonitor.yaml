@@ -1,0 +1,67 @@
+{{- $pm := dig "podMonitor" dict (.Values.monitoring | default dict) -}}
+{{- if $pm.enabled -}}
+{{- $fullname := include "idekube.fullname" . -}}
+{{- $ns := $pm.namespace | default .Release.Namespace -}}
+{{- $agentMetricsPort := int (dig "agent" "metricsPort" 9091 .Values.worker | default 0) -}}
+{{- $envoyMetricsPort := int (dig "gateway" "metricsPort" 9902 .Values.worker | default 0) -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $fullname }}-apiserver
+  namespace: {{ $ns }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+    {{- with $pm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels: {{- include "idekube.selector" (dict "root" . "component" "apiserver") | nindent 6 }}
+  podMetricsEndpoints:
+    - port: ops
+      path: /metrics
+      interval: {{ $pm.interval | default "30s" }}
+      scrapeTimeout: {{ $pm.scrapeTimeout | default "10s" }}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $fullname }}-agent
+  namespace: {{ $ns }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+    {{- with $pm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels: {{- include "worker.selector" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: {{ ternary "metrics" "http" (gt $agentMetricsPort 0) }}
+      path: /metrics
+      interval: {{ $pm.interval | default "30s" }}
+      scrapeTimeout: {{ $pm.scrapeTimeout | default "10s" }}
+    {{- if and (ne $pm.scrapeEnvoy false) (gt $envoyMetricsPort 0) }}
+    - port: envoy-metrics
+      path: /stats/prometheus
+      params:
+        filter:
+          - '^(server\.|http\.gateway\.|cluster\.agent\.)'
+      interval: {{ $pm.interval | default "30s" }}
+      scrapeTimeout: {{ $pm.scrapeTimeout | default "10s" }}
+      metricRelabelings:
+        - sourceLabels: [envoy_cluster_name]
+          regex: '(ws|side)-.+'
+          action: drop
+    {{- end }}
+{{- end }}
+{{- end }}

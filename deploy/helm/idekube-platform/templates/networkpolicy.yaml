@@ -12,6 +12,8 @@ spec:
     matchLabels: {{- include "idekube.selector" $apiserver | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    # Business traffic (:8080): ingress controller, local worker agents, and
+    # explicit apiserverFrom peers. Prometheus is intentionally blocked here.
     - ports: [{port: http}]
       from:
         - namespaceSelector:
@@ -20,13 +22,21 @@ spec:
         - podSelector:
             matchLabels: {{- include "worker.selector" . | nindent 14 }}
         {{- end }}
+        {{- with $np.apiserverFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- if or .Values.prometheus.enabled $np.opsFrom }}
+    # Internal ops/metrics plane (:9090): Prometheus and explicit opsFrom peers only.
+    - ports: [{port: ops}]
+      from:
         {{- if .Values.prometheus.enabled }}
         - podSelector:
             matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
         {{- end }}
-        {{- with $np.apiserverFrom }}
+        {{- with $np.opsFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+    {{- end }}
 {{- range $component, $port := dict "postgresql" "postgresql" "valkey" "valkey" }}
 {{- if (index $.Values $component).enabled }}
 ---
@@ -50,11 +60,14 @@ spec:
 {{- end }}
 {{- if and .Values.worker.enabled (ne (dig "networkPolicy" "enabled" true .Values.worker) false) }}
 {{- $metricsPort := int (dig "agent" "metricsPort" 9091 .Values.worker | default 0) }}
+{{- $envoyMetricsPort := int (dig "gateway" "metricsPort" 9902 .Values.worker | default 0) }}
 {{- $ingressEnabled := dig "gateway" "ingress" "enabled" true .Values.worker }}
+{{- $workerPromEnabled := dig "prometheus" "enabled" false .Values.worker }}
 ---
 # Restricts Envoy gateway ingress (:8080/:8443) to the ingress controller so
 # tenant workspace pods cannot hit Envoy directly or forge X-Forwarded-For,
-# and isolates agent metrics/standing from workspace sidecar traffic (:8081).
+# and isolates agent ops/metrics (:9091) and Envoy stats (:9902) from
+# workspace sidecar traffic (:8081).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -87,6 +100,9 @@ spec:
         - podSelector:
             matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
         {{- end }}
+        {{- with $np.opsFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- with $np.agentFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -100,12 +116,36 @@ spec:
         - podSelector:
             matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
         {{- end }}
-        {{- if dig "prometheus" "enabled" false .Values.worker }}
+        {{- if $workerPromEnabled }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: idekube-worker
               app.kubernetes.io/instance: {{ .Release.Name }}
               app.kubernetes.io/component: prometheus
+        {{- end }}
+        {{- with $np.opsFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with $np.agentFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- end }}
+    {{- if and (gt $envoyMetricsPort 0) (or .Values.prometheus.enabled $workerPromEnabled $np.opsFrom $np.agentFrom) }}
+    - ports: [{port: envoy-metrics}]
+      from:
+        {{- if .Values.prometheus.enabled }}
+        - podSelector:
+            matchLabels: {{- include "idekube.selector" (dict "root" . "component" "prometheus") | nindent 14 }}
+        {{- end }}
+        {{- if $workerPromEnabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: idekube-worker
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: prometheus
+        {{- end }}
+        {{- with $np.opsFrom }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- with $np.agentFrom }}
         {{- toYaml . | nindent 8 }}

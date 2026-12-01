@@ -21,11 +21,32 @@ apiserver:
   replicas: 1
   # Maximum PostgreSQL connections per apiserver replica.
   poolMaxConns: 20
+  # Dedicated internal port for /metrics, /healthz/*, /internal/v1/telemetry/summary
+  # and opt-in /debug/pprof/*, physically separated from business traffic (:8080).
+  opsPort: 9090
+  # Opt-in Go pprof endpoints on the internal ops port only; disabled by default.
+  pprofEnabled: false
+  # OpenTelemetry OTLP trace export; disabled by default (Lite profile).
+  tracing:
+    enabled: false
+    # OTLP collector endpoint, e.g. otel-collector.monitoring.svc:4317
+    endpoint: ""
+    # grpc or http
+    protocol: grpc
+    # Plaintext OTLP transport (only for trusted in-cluster collectors).
+    insecure: false
+    # Head sampling ratio (0.0–1.0); error and slow spans remain tagged for tail sampling.
+    sampleRatio: 0.05
+    # Optional override for IDEKUBE_OTLP_SERVICE_NAME (backend defaults to idekube-apiserver).
+    serviceName: ""
   logLevel: INFO
   resources:
     requests:
       cpu: 100m
       memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
   pdb:
     # Defaults to enabled when replicas > 1 or autoscaling.enabled is true.
     enabled: null
@@ -64,6 +85,9 @@ frontend:
     requests:
       cpu: 10m
       memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
   pdb:
     # Defaults to enabled when replicas > 1 or autoscaling.enabled is true.
     enabled: null
@@ -176,7 +200,13 @@ postgresql:
   storage:
     size: 10Gi
     storageClass: ""
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
 externalDatabase:
   # postgresql://user:password@host:5432/database
@@ -208,6 +238,7 @@ valkey:
       cpu: 50m
       memory: 256Mi
     limits:
+      cpu: 500m
       memory: 512Mi
 
 externalValkey:
@@ -215,38 +246,104 @@ externalValkey:
   url: ""
 
 networkPolicy:
-  # Only the ingress controller, the bundled worker's agents and the bundled
-  # Prometheus reach the API servers; only the API servers reach PostgreSQL
-  # and Valkey; and only the ingress controller reaches the bundled Envoy
-  # gateway so workspace pods cannot spoof X-Forwarded-For or hit Envoy directly.
+  # Only the ingress controller and the bundled worker's agents reach business
+  # port :8080; only Prometheus / opsFrom peers reach internal ops ports (:9090,
+  # :9091, :9902); only the API servers reach PostgreSQL and Valkey; and only
+  # the ingress controller reaches the bundled Envoy gateway so workspace pods
+  # cannot spoof X-Forwarded-For or hit Envoy directly.
   # Takes effect where the cluster's CNI enforces NetworkPolicy.
   enabled: true
   # Namespace of the ingress controller in front of the API and workspace gateway.
   ingressNamespace: ingress-nginx
-  # More NetworkPolicy peers that reach the API servers, e.g. a Prometheus of
-  # the cluster: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  # More NetworkPolicy peers that reach the API servers' business port (:8080).
   apiserverFrom: []
+  # NetworkPolicy peers allowed to reach the internal ops/metrics ports
+  # (apiserver :9090, bundled agent :9091, Envoy stats :9902), e.g. an external
+  # Prometheus: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  opsFrom: []
   # More NetworkPolicy peers that reach the bundled worker's Envoy gateway.
   gatewayFrom: []
-  # More NetworkPolicy peers that reach the bundled worker's agent metrics port.
+  # More NetworkPolicy peers that reach the bundled worker's agent/Envoy metrics ports.
   agentFrom: []
 
 prometheus:
-  # A small Prometheus that scrapes the API servers. Clusters that already run
-  # one can scrape the pods instead: they carry prometheus.io/* annotations.
+  # A small Prometheus that scrapes the API servers (:9090), local worker agents
+  # (:9091), Envoy stats (:9902), and optional database/cache exporters. Clusters
+  # that already run Prometheus Operator can enable monitoring.serviceMonitor instead.
   enabled: false
   image:
     registry: quay.io
     repository: prometheus/prometheus
     tag: v3.1.0
   retention: 15d
+  scrapeInterval: 30s
+  # Scrape Envoy read-only /stats/prometheus on the bundled worker gateway.
+  scrapeEnvoy: true
+  # Optional external exporter scrape targets (host:port).
+  exporters:
+    postgresql:
+      enabled: false
+      targets: []
+    valkey:
+      enabled: false
+      targets: []
   storage:
     size: 20Gi
     storageClass: ""
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Opt-in Prometheus Operator CRDs (monitoring.coreos.com/v1) for clusters running
+# kube-prometheus-stack / VictoriaMetrics Operator.
+monitoring:
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    # Extra labels required by Prometheus Operator's serviceMonitorSelector.
+    labels: {}
+    # Scrape Envoy read-only /stats/prometheus on the bundled worker gateway.
+    scrapeEnvoy: true
+    honorLabels: false
+    relabelings: []
+    metricRelabelings: []
+  podMonitor:
+    # Alternative to ServiceMonitor when discovering pods directly without Services.
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    scrapeEnvoy: true
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    # Extra labels required by Prometheus Operator's ruleSelector.
+    labels: {}
+    # Minimum healthy targets for scrape-completeness alerts; empty derives from
+    # apiserver.replicas (or autoscaling.minReplicas) and worker.agent.replicas.
+    expectedApiserverReplicas: ""
+    expectedAgentReplicas: ""
+    # Meta-observability guardrails.
+    scrapeDurationThresholdSeconds: 5
+    scrapeSamplesThreshold: 10000
+    # Burst workspace startup SLO (seconds, excluding cold large-image pulls).
+    startupP95ThresholdSeconds: 30
+    startupP99ThresholdSeconds: 60
+    # Billing meter lag and GC freshness thresholds (seconds).
+    billingMeterLagThresholdSeconds: 900
+    gcStaleThresholdSeconds: 7200
+    # DaemonSet log collector sustained CPU burn guardrail (cores).
+    logCollectorCpuThresholdCores: 0.5
 
 filebeat:
-  # Ships the logs of the control plane and of the workspaces.
+  # Ships control-plane logs and (optionally) workspace pod logs as separate inputs.
   # Note: the default docker.elastic.co/beats/filebeat image is licensed under
   # the Elastic License v2 / SSPL (not OSI open source); disabled by default.
   enabled: false
@@ -254,8 +351,29 @@ filebeat:
     registry: docker.elastic.co
     repository: beats/filebeat
     tag: 8.17.0
+  # Control-plane container log input (release namespace).
+  controlPlane:
+    enabled: true
+    # Cap single event size to prevent memory spikes from oversized lines.
+    maxBytes: 65536
+    # Drop noisy probe/scrape access log lines before shipping.
+    dropHealthChecks: true
+  # Optional workspace pod log input (disabled by default to isolate tenant log
+  # volume and prevent DaemonSet log collector CPU runaway).
+  workspaces:
+    enabled: false
+    maxBytes: 16384
+    closeInactive: 5m
+    ignoreOlder: 24h
   # Rendered verbatim as the `output` section of filebeat.yml.
   output:
     elasticsearch:
       hosts: ["http://elasticsearch:9200"]
-  resources: {}
+  # Explicit requests and limits prevent node-level collector CPU runaway.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi

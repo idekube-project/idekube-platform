@@ -47,10 +47,16 @@ gateway:
     pullPolicy: IfNotPresent
   # Worker threads Envoy spawns; bounded so high-core nodes do not exhaust pod memory.
   concurrency: 2
+  # Dedicated read-only port exposing GET /stats/prometheus (Envoy's full admin
+  # interface stays bound to 127.0.0.1:9901). Set to 0 to disable.
+  metricsPort: 9902
   resources:
     requests:
       cpu: 100m
       memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   service:
     # LoadBalancer or NodePort to reach the gateway without an ingress controller.
     type: ClusterIP
@@ -91,10 +97,20 @@ agent:
   # Skip TLS verification when scraping kubelet :10250/stats/summary. Enable
   # only on clusters whose kubelet uses a self-signed serving certificate.
   kubeletInsecureTLS: false
-  # Dedicated port for /metrics and /standing, isolated from the sidecar port
-  # (8081) so workspace pods cannot scrape agent metrics or peer standing.
+  # Dedicated port for /metrics, /standing and /healthz/*, isolated from the
+  # sidecar port (8081) so workspace pods cannot scrape agent metrics or probes.
   # Set to 0 to serve everything on 8081.
   metricsPort: 9091
+  # Opt-in Go pprof endpoints on the internal metrics port only; disabled by default.
+  pprofEnabled: false
+  # OpenTelemetry OTLP trace export; disabled by default (Lite profile).
+  tracing:
+    enabled: false
+    endpoint: ""
+    protocol: grpc
+    insecure: false
+    sampleRatio: 0.05
+    serviceName: ""
   # Optional Kubernetes API client rate limits (agent defaults: 200 QPS / 400 burst).
   kubeQPS: ""
   kubeBurst: ""
@@ -103,6 +119,9 @@ agent:
     requests:
       cpu: 50m
       memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
@@ -135,6 +154,9 @@ prometheus:
     repository: prometheus/prometheus
     tag: v3.1.0
   retention: 15d
+  scrapeInterval: 30s
+  # Scrape Envoy read-only /stats/prometheus on gateway.metricsPort.
+  scrapeEnvoy: true
   # Skip TLS verification on kubelet :10250 scrapes (needed when kubelets use
   # self-signed serving certs; set false when signed by the cluster CA).
   kubeletInsecureSkipVerify: true
@@ -146,10 +168,37 @@ prometheus:
   storage:
     size: 20Gi
     storageClass: ""
-  resources: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
-# A Filebeat on every node that ships the logs of the agents and of the
-# workspaces.
+# Opt-in Prometheus Operator CRDs for standalone worker clusters (ignored when
+# bundled inside idekube-platform, where the parent chart renders them).
+monitoring:
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    scrapeEnvoy: true
+    honorLabels: false
+    relabelings: []
+    metricRelabelings: []
+  podMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    scrapeEnvoy: true
+
+# A Filebeat on every node that ships the logs of the agents and (optionally)
+# of the workspaces as separate inputs.
 # Note: the default docker.elastic.co/beats/filebeat image is licensed under
 # the Elastic License v2 / SSPL (not OSI open source); disabled by default.
 filebeat:
@@ -158,10 +207,29 @@ filebeat:
     registry: docker.elastic.co
     repository: beats/filebeat
     tag: 8.17.0
+  # Agent / gateway container log input (release namespace).
+  agent:
+    enabled: true
+    maxBytes: 65536
+    dropHealthChecks: true
+  # Optional workspace pod log input (disabled by default to keep tenant output
+  # isolated from agent log budgets and prevent collector CPU runaway).
+  workspaces:
+    enabled: false
+    maxBytes: 16384
+    closeInactive: 5m
+    ignoreOlder: 24h
   # Fields every event is sent with, e.g. {worker: gpu-a}.
   fields: {}
   # Rendered verbatim as the output section of filebeat.yml.
   output:
     elasticsearch:
       hosts: ["http://elasticsearch:9200"]
-  resources: {}
+  # Explicit requests and limits prevent node-level collector CPU runaway.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi

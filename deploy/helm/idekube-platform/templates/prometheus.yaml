@@ -1,20 +1,54 @@
 {{- define "idekube.prometheusConfig" -}}
+{{- $opsPort := int (.Values.apiserver.opsPort | default 9090) -}}
+{{- $agentMetricsPort := int (dig "agent" "metricsPort" 9091 .Values.worker | default 8081) -}}
+{{- $envoyMetricsPort := int (dig "gateway" "metricsPort" 9902 .Values.worker | default 0) -}}
+{{- $exporters := .Values.prometheus.exporters | default dict -}}
+{{- $pgExp := $exporters.postgresql | default dict -}}
+{{- $valkeyExp := $exporters.valkey | default dict -}}
 global:
-  scrape_interval: 30s
+  scrape_interval: {{ .Values.prometheus.scrapeInterval | default "30s" }}
 scrape_configs:
-  # One A record per API server replica, no cluster permissions needed.
+  # One A record per API server replica on the isolated ops port (:9090).
   - job_name: idekube-apiserver
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
     dns_sd_configs:
       - names: [{{ include "idekube.fullname" . }}-apiserver-headless.{{ .Release.Namespace }}.svc]
         type: A
-        port: 8080
+        port: {{ $opsPort }}
   {{- if .Values.worker.enabled }}
-  # The agents of the local worker, in the same way.
+  # Every agent replica of the local worker on its isolated ops/metrics port (:9091).
   - job_name: idekube-agent
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
     dns_sd_configs:
       - names: [{{ include "idekube.fullname" . }}-agent-headless.{{ .Release.Namespace }}.svc]
         type: A
-        port: {{ dig "agent" "metricsPort" 9091 .Values.worker | default 8081 }}
+        port: {{ $agentMetricsPort }}
+  {{- if and (ne .Values.prometheus.scrapeEnvoy false) (gt $envoyMetricsPort 0) }}
+  # Read-only Envoy stats listener (:9902/stats/prometheus), filtered to low-cardinality
+  # server/gateway/agent metrics (never ingesting per-workspace ws-*/side-* clusters).
+  - job_name: idekube-envoy
+    metrics_path: /stats/prometheus
+    params:
+      filter: ['^(server\.|http\.gateway\.|cluster\.agent\.)']
+    dns_sd_configs:
+      - names: [{{ include "idekube.fullname" . }}-agent-headless.{{ .Release.Namespace }}.svc]
+        type: A
+        port: {{ $envoyMetricsPort }}
+    metric_relabel_configs:
+      - source_labels: [envoy_cluster_name]
+        regex: '(ws|side)-.+'
+        action: drop
+  {{- end }}
+  {{- end }}
+  {{- if and $pgExp.enabled $pgExp.targets }}
+  - job_name: idekube-postgresql
+    static_configs:
+      - targets: {{- toYaml $pgExp.targets | nindent 10 }}
+  {{- end }}
+  {{- if and $valkeyExp.enabled $valkeyExp.targets }}
+  - job_name: idekube-valkey
+    static_configs:
+      - targets: {{- toYaml $valkeyExp.targets | nindent 10 }}
   {{- end }}
 {{- end -}}
 
@@ -75,6 +109,7 @@ spec:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time={{ .Values.prometheus.retention }}
+            - --enable-feature=exemplar-storage
           ports:
             - name: http
               containerPort: 9090

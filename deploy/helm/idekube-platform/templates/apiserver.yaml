@@ -4,6 +4,8 @@
 {{- $hasReadUrl := or .Values.externalDatabase.readUrl (dig "readUrl" "" (.Values.database | default dict)) .Values.existingSecret (dig "existingSecret" "" (.Values.global | default dict)) -}}
 {{- $autoscaling := .Values.apiserver.autoscaling | default dict -}}
 {{- $pdb := .Values.apiserver.pdb | default dict -}}
+{{- $opsPort := int (.Values.apiserver.opsPort | default 9090) -}}
+{{- $tracing := .Values.apiserver.tracing | default dict -}}
 {{- define "idekube.apiserver.env" -}}
 - name: IDEKUBE_DATABASE_URL
   valueFrom: {secretKeyRef: {name: {{ .secret }}, key: database-url}}
@@ -47,7 +49,9 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ $name }}
-  labels: {{- include "idekube.labels" . | nindent 4 }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
 spec:
   selector: {{- include "idekube.selector" $selector | nindent 4 }}
   ports:
@@ -55,12 +59,15 @@ spec:
       port: 8080
       targetPort: http
 ---
-# Stable per-replica DNS names for the StatefulSet and for metrics discovery.
+# Stable per-replica DNS names for the StatefulSet and for ops/metrics discovery.
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ $name }}-headless
-  labels: {{- include "idekube.labels" . | nindent 4 }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+    idekube.io/service: headless
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -69,6 +76,9 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    - name: ops
+      port: {{ $opsPort }}
+      targetPort: ops
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -88,7 +98,7 @@ spec:
       labels: {{- include "idekube.selector" $selector | nindent 8 }}
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/port: {{ $opsPort | quote }}
         prometheus.io/path: /metrics
         {{- with .Values.apiserver.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -133,19 +143,50 @@ spec:
           image: {{ include "idekube.image" (dict "root" . "image" .Values.apiserver.image) }}
           imagePullPolicy: {{ .Values.apiserver.image.pullPolicy }}
           args: ["serve"]
-          env: {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret "hasReadUrl" $hasReadUrl) | nindent 12 }}
+          env:
+            {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret "hasReadUrl" $hasReadUrl) | nindent 12 }}
+            - name: IDEKUBE_OPS_PORT
+              value: {{ $opsPort | quote }}
+            {{- if .Values.apiserver.pprofEnabled }}
+            - name: IDEKUBE_PPROF_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if and $tracing.enabled $tracing.endpoint }}
+            - name: IDEKUBE_OTLP_ENDPOINT
+              value: {{ $tracing.endpoint | quote }}
+            - name: IDEKUBE_OTLP_PROTOCOL
+              value: {{ $tracing.protocol | default "grpc" | quote }}
+            {{- if $tracing.insecure }}
+            - name: IDEKUBE_OTLP_INSECURE
+              value: "true"
+            {{- end }}
+            {{- if and (hasKey $tracing "sampleRatio") (ne (toString $tracing.sampleRatio) "") }}
+            - name: IDEKUBE_OTLP_SAMPLE_RATIO
+              value: {{ $tracing.sampleRatio | quote }}
+            {{- end }}
+            {{- with $tracing.serviceName }}
+            - name: IDEKUBE_OTLP_SERVICE_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
+            - name: ops
+              containerPort: {{ $opsPort }}
           startupProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /healthz/startup, port: ops}
             periodSeconds: 2
             failureThreshold: 30
           livenessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /healthz/liveness, port: ops}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
           readinessProbe:
-            httpGet: {path: /readyz, port: http}
-            periodSeconds: 2
+            httpGet: {path: /healthz/readiness, port: ops}
+            periodSeconds: 5
+            timeoutSeconds: 2
             failureThreshold: 2
           resources: {{- toYaml .Values.apiserver.resources | nindent 12 }}
           securityContext:

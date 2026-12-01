@@ -1,0 +1,339 @@
+{{- $pr := dig "prometheusRule" dict (.Values.monitoring | default dict) -}}
+{{- if $pr.enabled -}}
+{{- $fullname := include "idekube.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $ruleNs := $pr.namespace | default $ns -}}
+{{- $autoscaling := .Values.apiserver.autoscaling | default dict -}}
+{{- $expectedApiserver := int (ternary ($autoscaling.minReplicas | default 2) (.Values.apiserver.replicas | default 1) (eq $autoscaling.enabled true)) -}}
+{{- if ne (toString ($pr.expectedApiserverReplicas | default "")) "" -}}
+{{- $expectedApiserver = int $pr.expectedApiserverReplicas -}}
+{{- end -}}
+{{- $expectedAgent := int (dig "agent" "replicas" 2 .Values.worker) -}}
+{{- if ne (toString ($pr.expectedAgentReplicas | default "")) "" -}}
+{{- $expectedAgent = int $pr.expectedAgentReplicas -}}
+{{- end -}}
+{{- $scrapeDur := $pr.scrapeDurationThresholdSeconds | default 5 -}}
+{{- $scrapeSamples := int ($pr.scrapeSamplesThreshold | default 10000) -}}
+{{- $startupP95 := $pr.startupP95ThresholdSeconds | default 30 -}}
+{{- $startupP99 := $pr.startupP99ThresholdSeconds | default 60 -}}
+{{- $meterLag := int ($pr.billingMeterLagThresholdSeconds | default 900) -}}
+{{- $gcStale := int ($pr.gcStaleThresholdSeconds | default 7200) -}}
+{{- $logCpu := $pr.logCollectorCpuThresholdCores | default 0.5 -}}
+{{- $apiserverJobRegex := printf "%s-apiserver.*|idekube-apiserver" $fullname -}}
+{{- $agentJobRegex := printf "%s-agent.*|idekube-agent" $fullname -}}
+{{- $allJobRegex := printf "%s-(apiserver|agent).*|idekube-(apiserver|agent|envoy)" $fullname -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}-observability
+  namespace: {{ $ruleNs }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    {{- with $pr.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: idekube.recording
+      rules:
+        - record: idekube:http_requests:rate5m
+          expr: sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}"}[5m]))
+        - record: idekube:http_requests_5xx:rate5m
+          expr: sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[5m]))
+        - record: idekube:http_requests_5xx:ratio5m
+          expr: >-
+            idekube:http_requests_5xx:rate5m{namespace="{{ $ns }}"}
+            / clamp_min(idekube:http_requests:rate5m{namespace="{{ $ns }}"}, 1e-9)
+        - record: idekube:http_requests_5xx:ratio1h
+          expr: >-
+            sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[1h]))
+            / clamp_min(sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}"}[1h])), 1e-9)
+        - record: idekube:http_requests_5xx:ratio6h
+          expr: >-
+            sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[6h]))
+            / clamp_min(sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}"}[6h])), 1e-9)
+        - record: idekube:http_requests_5xx:ratio24h
+          expr: >-
+            sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[24h]))
+            / clamp_min(sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}"}[24h])), 1e-9)
+        - record: idekube:http_request_duration_seconds:p95
+          expr: >-
+            histogram_quantile(0.95,
+              sum by (namespace, le, route) (rate(idekube_http_request_duration_seconds_bucket{namespace="{{ $ns }}"}[5m])))
+        - record: idekube:workspace_startup_phase_duration_seconds:p95
+          expr: >-
+            histogram_quantile(0.95,
+              sum by (namespace, le, worker, phase) (rate(idekube_workspace_startup_phase_duration_seconds_bucket{namespace="{{ $ns }}"}[5m])))
+        - record: idekube:workspace_startup_phase_duration_seconds:p99
+          expr: >-
+            histogram_quantile(0.99,
+              sum by (namespace, le, worker, phase) (rate(idekube_workspace_startup_phase_duration_seconds_bucket{namespace="{{ $ns }}"}[5m])))
+        - record: idekube:db_pool_utilization:ratio
+          expr: >-
+            idekube_db_pool_acquired{namespace="{{ $ns }}"}
+            / clamp_min(idekube_db_pool_max{namespace="{{ $ns }}"}, 1)
+
+    - name: idekube.scrape_completeness_and_meta
+      rules:
+        - alert: IdekubeApiserverScrapeIncomplete
+          expr: >-
+            sum by (job) (up{namespace="{{ $ns }}",job=~"{{ $apiserverJobRegex }}"}) < {{ $expectedApiserver }}
+          for: 5m
+          labels:
+            severity: critical
+            pillar: meta
+          annotations:
+            summary: "API server scrape coverage below expected replicas"
+            description: "Job {{ "{{ $labels.job }}" }} has {{ "{{ $value }}" }} healthy scraped API server replicas (expected at least {{ $expectedApiserver }})."
+
+        - alert: IdekubeApiserverTargetsAbsent
+          expr: >-
+            absent(up{namespace="{{ $ns }}",job=~"{{ $apiserverJobRegex }}"})
+          for: 5m
+          labels:
+            severity: critical
+            pillar: meta
+          annotations:
+            summary: "No API server scrape targets discovered"
+            description: "Prometheus is not discovering any API server targets on ops port :9090 in namespace {{ $ns }}."
+        {{- if .Values.worker.enabled }}
+
+        - alert: IdekubeAgentScrapeIncomplete
+          expr: >-
+            sum by (job) (up{namespace="{{ $ns }}",job=~"{{ $agentJobRegex }}"}) < {{ $expectedAgent }}
+          for: 5m
+          labels:
+            severity: critical
+            pillar: meta
+          annotations:
+            summary: "Worker agent scrape coverage below expected replicas"
+            description: "Job {{ "{{ $labels.job }}" }} has {{ "{{ $value }}" }} healthy scraped worker agents (expected at least {{ $expectedAgent }})."
+        {{- end }}
+
+        - alert: IdekubeClusterMetricsLeaderMissing
+          expr: >-
+            sum(idekube_cluster_metrics_leader{namespace="{{ $ns }}"}) != 1
+          for: 5m
+          labels:
+            severity: warning
+            pillar: meta
+          annotations:
+            summary: "Cluster metrics leader count is not 1"
+            description: "Observed {{ "{{ $value }}" }} cluster-metrics leaders in namespace {{ $ns }} (expected exactly 1)."
+
+        - alert: IdekubeScrapeSlow
+          expr: >-
+            scrape_duration_seconds{namespace="{{ $ns }}",job=~"{{ $allJobRegex }}"} > {{ $scrapeDur }}
+          for: 5m
+          labels:
+            severity: warning
+            pillar: meta
+          annotations:
+            summary: "IDEKube metrics scrape exceeds {{ $scrapeDur }}s budget"
+            description: "Target {{ "{{ $labels.instance }}" }} ({{ "{{ $labels.job }}" }}) took {{ "{{ $value | humanizeDuration }}" }} to scrape."
+
+        - alert: IdekubeScrapeSampleBudgetExceeded
+          expr: >-
+            scrape_samples_scraped{namespace="{{ $ns }}",job=~"{{ $allJobRegex }}"} > {{ $scrapeSamples }}
+          for: 5m
+          labels:
+            severity: warning
+            pillar: meta
+          annotations:
+            summary: "IDEKube scrape sample count exceeds {{ $scrapeSamples }} series budget"
+            description: "Target {{ "{{ $labels.instance }}" }} ({{ "{{ $labels.job }}" }}) exposed {{ "{{ $value }}" }} series (budget {{ $scrapeSamples }})."
+
+        - alert: IdekubeCardinalityDropped
+          expr: >-
+            sum by (metric, reason) (increase(idekube_observability_cardinality_dropped_total{namespace="{{ $ns }}"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            pillar: meta
+          annotations:
+            summary: "Metric cardinality cap triggered"
+            description: 'Metric {{ "{{ $labels.metric }}" }} folded {{ "{{ $value | printf \"%.0f\" }}" }} series into __other__ (reason={{ "{{ $labels.reason }}" }}).'
+
+        - alert: IdekubeLogRateLimited
+          expr: >-
+            sum by (level, stream) (rate(idekube_observability_log_rate_limited_total{namespace="{{ $ns }}"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            pillar: logs
+          annotations:
+            summary: "Structured log storm rate-limited"
+            description: "Stream {{ "{{ $labels.stream }}" }} ({{ "{{ $labels.level }}" }}) is dropping duplicate log lines to protect I/O and collectors."
+
+        - alert: IdekubeMetricsCollectorStale
+          expr: >-
+            idekube_metrics_collector_stale{namespace="{{ $ns }}"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            pillar: metrics
+          annotations:
+            summary: "Observability collector serving stale cached snapshot"
+            description: "Collector {{ "{{ $labels.collector }}" }} on {{ "{{ $labels.instance }}" }} is serving stale data; inspect database connectivity."
+
+        - alert: IdekubeLogCollectorCPUBurn
+          expr: >-
+            sum by (namespace, pod, node) (
+              rate(container_cpu_usage_seconds_total{container=~"filebeat|fluent-bit|fluentbit|otel-collector|icagent|vector|alloy"}[5m])
+            ) > {{ $logCpu }}
+          for: 10m
+          labels:
+            severity: warning
+            pillar: meta
+          annotations:
+            summary: "Node log collector CPU burn exceeds {{ $logCpu }} cores"
+            description: 'Log collector pod {{ "{{ $labels.namespace }}" }}/{{ "{{ $labels.pod }}" }} on node {{ "{{ $labels.node }}" }} is consuming {{ "{{ $value | printf \"%.2f\" }}" }} CPU cores.'
+
+    - name: idekube.state_drift_and_metering
+      rules:
+        - alert: IdekubeStateDriftDetected
+          expr: >-
+            max by (worker, kind) (idekube_state_drift_objects{namespace="{{ $ns }}"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            pillar: meters
+          annotations:
+            summary: "Persistent state drift detected between control plane and cluster"
+            description: "Worker {{ "{{ $labels.worker }}" }} reports {{ "{{ $value }}" }} drifted objects of kind {{ "{{ $labels.kind }}" }} for over 15m."
+
+        - alert: IdekubeUsageOpenSessionOrphan
+          expr: >-
+            max by (worker) (idekube_state_drift_objects{namespace="{{ $ns }}",kind="usage_open_session_orphan"}) > 0
+          for: 15m
+          labels:
+            severity: critical
+            pillar: meters
+          annotations:
+            summary: "Orphan open billing usage sessions detected"
+            description: "Worker {{ "{{ $labels.worker }}" }} has {{ "{{ $value }}" }} unclosed workspace usage sessions without matching running workspaces."
+
+        - alert: IdekubeBillingMeterLagHigh
+          expr: >-
+            max(idekube_billing_meter_lag_seconds{namespace="{{ $ns }}"}) > {{ $meterLag }}
+          for: 5m
+          labels:
+            severity: critical
+            pillar: meters
+          annotations:
+            summary: "Billing metering lag exceeds {{ $meterLag }}s"
+            description: "Billing meter checkpoint lag reached {{ "{{ $value | humanizeDuration }}" }} in namespace {{ $ns }}."
+
+        - alert: IdekubeGCJobStale
+          expr: >-
+            (time() - max by (job, exported_job) (idekube_gc_last_success_timestamp_seconds{namespace="{{ $ns }}"})) > {{ $gcStale }}
+          for: 10m
+          labels:
+            severity: warning
+            pillar: meters
+          annotations:
+            summary: "Background cleanup/GC job has not succeeded recently"
+            description: "Job {{ "{{ $labels.exported_job }}" }} ({{ "{{ $labels.job }}" }}) last succeeded {{ "{{ $value | humanizeDuration }}" }} ago."
+
+    - name: idekube.slo_and_burst
+      rules:
+        - alert: IdekubeAPIFastBurn5xx
+          expr: >-
+            (
+              idekube:http_requests_5xx:ratio5m{namespace="{{ $ns }}"} > 0.0144
+              and
+              idekube:http_requests_5xx:ratio1h{namespace="{{ $ns }}"} > 0.0144
+            )
+            and
+            idekube:http_requests:rate5m{namespace="{{ $ns }}"} > 0.2
+          for: 2m
+          labels:
+            severity: critical
+            pillar: metrics
+          annotations:
+            summary: "API 5xx error budget fast burn (5m/1h)"
+            description: "API 5xx error ratio is {{ "{{ $value | humanizePercentage }}" }} over 5m and 1h (14.4x 99.9% SLO burn)."
+
+        - alert: IdekubeAPISlowBurn5xx
+          expr: >-
+            (
+              idekube:http_requests_5xx:ratio6h{namespace="{{ $ns }}"} > 0.003
+              and
+              idekube:http_requests_5xx:ratio24h{namespace="{{ $ns }}"} > 0.003
+            )
+            and
+            sum by (namespace) (rate(idekube_http_requests_total{namespace="{{ $ns }}"}[6h])) > 0.05
+          for: 15m
+          labels:
+            severity: warning
+            pillar: metrics
+          annotations:
+            summary: "API 5xx error budget slow burn (6h/24h)"
+            description: "API 5xx error ratio is {{ "{{ $value | humanizePercentage }}" }} over 6h and 24h (3x 99.9% SLO burn)."
+
+        - alert: IdekubeWorkspaceStartupP95Slow
+          expr: >-
+            idekube:workspace_startup_phase_duration_seconds:p95{namespace="{{ $ns }}"} > {{ $startupP95 }}
+          for: 10m
+          labels:
+            severity: warning
+            pillar: metrics
+          annotations:
+            summary: "Workspace startup phase p95 exceeds {{ $startupP95 }}s"
+            description: "Worker {{ "{{ $labels.worker }}" }} phase {{ "{{ $labels.phase }}" }} p95 latency is {{ "{{ $value | humanizeDuration }}" }}."
+
+        - alert: IdekubeWorkspaceStartupP99Slow
+          expr: >-
+            idekube:workspace_startup_phase_duration_seconds:p99{namespace="{{ $ns }}"} > {{ $startupP99 }}
+          for: 10m
+          labels:
+            severity: critical
+            pillar: metrics
+          annotations:
+            summary: "Workspace startup phase p99 exceeds {{ $startupP99 }}s"
+            description: "Worker {{ "{{ $labels.worker }}" }} phase {{ "{{ $labels.phase }}" }} p99 latency is {{ "{{ $value | humanizeDuration }}" }}."
+
+        - alert: IdekubeDBPoolSaturated
+          expr: >-
+            idekube:db_pool_utilization:ratio{namespace="{{ $ns }}"} > 0.9
+          for: 5m
+          labels:
+            severity: warning
+            pillar: metrics
+          annotations:
+            summary: "PostgreSQL connection pool utilization above 90%"
+            description: "Replica {{ "{{ $labels.instance }}" }} pool={{ "{{ $labels.pool }}" }} is at {{ "{{ $value | humanizePercentage }}" }} of max_conns."
+
+        - alert: IdekubeGatewayXDSNack
+          expr: >-
+            sum by (type) (increase(idekube_gateway_xds_nacks_total{namespace="{{ $ns }}"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            pillar: metrics
+          annotations:
+            summary: "Envoy gateway rejected xDS snapshot updates"
+            description: 'Gateway xDS type {{ "{{ $labels.type }}" }} recorded {{ "{{ $value | printf \"%.0f\" }}" }} NACKs in the last 5m.'
+
+        - alert: IdekubeWorkerOffline
+          expr: >-
+            sum by (worker) (idekube_worker_agents{namespace="{{ $ns }}"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+            pillar: metrics
+          annotations:
+            summary: "Worker has zero connected agents"
+            description: "Worker {{ "{{ $labels.worker }}" }} has no active agent links across all API replicas."
+
+        - alert: IdekubePanicsDetected
+          expr: >-
+            sum by (where) (increase(idekube_panics_total{namespace="{{ $ns }}"}[5m])) > 0
+          for: 0m
+          labels:
+            severity: critical
+            pillar: metrics
+          annotations:
+            summary: "Recovered runtime panic in {{ "{{ $labels.where }}" }}"
+            description: '{{ "{{ $value | printf \"%.0f\" }}" }} recovered panic(s) in {{ "{{ $labels.where }}" }} in the last 5m.'
+{{- end }}

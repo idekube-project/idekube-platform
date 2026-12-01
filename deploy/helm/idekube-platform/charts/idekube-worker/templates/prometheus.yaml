@@ -1,16 +1,34 @@
 {{- define "worker.prometheusConfig" -}}
+{{- $envoyMetricsPort := int (dig "metricsPort" 9902 (.Values.gateway | default dict) | default 0) -}}
 global:
-  scrape_interval: 30s
+  scrape_interval: {{ .Values.prometheus.scrapeInterval | default "30s" }}
   {{- with .Values.prometheus.externalLabels }}
   external_labels: {{- toYaml . | nindent 4 }}
   {{- end }}
 scrape_configs:
-  # One A record per agent, no cluster permissions needed.
+  # One A record per agent on its isolated ops/metrics port (:9091).
   - job_name: idekube-agent
+    scrape_protocols: [OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]
     dns_sd_configs:
       - names: [{{ include "worker.fullname" . }}-headless.{{ .Release.Namespace }}.svc]
         type: A
         port: {{ include "worker.metricsPort" . }}
+  {{- if and (ne .Values.prometheus.scrapeEnvoy false) (gt $envoyMetricsPort 0) }}
+  # Read-only Envoy stats listener (:9902/stats/prometheus), filtered to low-cardinality
+  # server/gateway/agent metrics (never ingesting per-workspace ws-*/side-* clusters).
+  - job_name: idekube-envoy
+    metrics_path: /stats/prometheus
+    params:
+      filter: ['^(server\.|http\.gateway\.|cluster\.agent\.)']
+    dns_sd_configs:
+      - names: [{{ include "worker.fullname" . }}-headless.{{ .Release.Namespace }}.svc]
+        type: A
+        port: {{ $envoyMetricsPort }}
+    metric_relabel_configs:
+      - source_labels: [envoy_cluster_name]
+        regex: '(ws|side)-.+'
+        action: drop
+  {{- end }}
   # What the workspaces' containers use, scraped directly from each node's
   # kubelet cAdvisor on :10250 using least-privilege nodes/metrics RBAC.
   - job_name: idekube-workspaces
@@ -131,6 +149,7 @@ spec:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time={{ .Values.prometheus.retention }}
+            - --enable-feature=exemplar-storage
           ports:
             - name: http
               containerPort: 9090

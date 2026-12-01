@@ -1,0 +1,88 @@
+{{- $sm := dig "serviceMonitor" dict (.Values.monitoring | default dict) -}}
+{{- if $sm.enabled -}}
+{{- $fullname := include "idekube.fullname" . -}}
+{{- $ns := $sm.namespace | default .Release.Namespace -}}
+{{- $agentMetricsPort := int (dig "agent" "metricsPort" 9091 .Values.worker | default 0) -}}
+{{- $envoyMetricsPort := int (dig "gateway" "metricsPort" 9902 .Values.worker | default 0) -}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-apiserver
+  namespace: {{ $ns }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: apiserver
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "idekube.selector" (dict "root" . "component" "apiserver") | nindent 6 }}
+      idekube.io/service: headless
+  endpoints:
+    - port: ops
+      path: /metrics
+      interval: {{ $sm.interval | default "30s" }}
+      scrapeTimeout: {{ $sm.scrapeTimeout | default "10s" }}
+      honorLabels: {{ $sm.honorLabels | default false }}
+      {{- with $sm.relabelings }}
+      relabelings: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.metricRelabelings }}
+      metricRelabelings: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-agent
+  namespace: {{ $ns }}
+  labels:
+    {{- include "idekube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "worker.selector" . | nindent 6 }}
+      idekube.io/service: headless
+  endpoints:
+    - port: {{ ternary "metrics" "http" (gt $agentMetricsPort 0) }}
+      path: /metrics
+      interval: {{ $sm.interval | default "30s" }}
+      scrapeTimeout: {{ $sm.scrapeTimeout | default "10s" }}
+      honorLabels: {{ $sm.honorLabels | default false }}
+      {{- with $sm.relabelings }}
+      relabelings: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $sm.metricRelabelings }}
+      metricRelabelings: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if and (ne $sm.scrapeEnvoy false) (gt $envoyMetricsPort 0) }}
+    - port: envoy-metrics
+      path: /stats/prometheus
+      params:
+        filter:
+          - '^(server\.|http\.gateway\.|cluster\.agent\.)'
+      interval: {{ $sm.interval | default "30s" }}
+      scrapeTimeout: {{ $sm.scrapeTimeout | default "10s" }}
+      metricRelabelings:
+        - sourceLabels: [envoy_cluster_name]
+          regex: '(ws|side)-.+'
+          action: drop
+        {{- with $sm.metricRelabelings }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

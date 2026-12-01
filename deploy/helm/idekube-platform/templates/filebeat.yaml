@@ -1,7 +1,83 @@
+{{- define "idekube.filebeatConfig" -}}
+{{- $cp := .Values.filebeat.controlPlane | default dict -}}
+{{- $ws := .Values.filebeat.workspaces | default dict -}}
+{{- $cpEnabled := ne $cp.enabled false -}}
+{{- $wsEnabled := eq $ws.enabled true -}}
+{{- $wsNs := include "idekube.workspaceNamespace" . -}}
+{{- $sameNs := eq $wsNs .Release.Namespace -}}
+filebeat.inputs:
+  {{- if $cpEnabled }}
+  # Control-plane container logs (JSON decoded; probe/scrape noise dropped).
+  - type: filestream
+    id: idekube-control-plane
+    paths:
+      - /var/log/containers/*_{{ .Release.Namespace }}_*.log
+    {{- if $sameNs }}
+    prospector.scanner.exclude_files:
+      - '/ws-'
+    {{- end }}
+    prospector.scanner.symlinks: true
+    parsers:
+      - container:
+          max_bytes: {{ int ($cp.maxBytes | default 65536) }}
+    fields:
+      idekube_stream: control_plane
+    fields_under_root: true
+    processors:
+      # Control-plane services emit one JSON object per line.
+      - decode_json_fields:
+          fields: ["message"]
+          target: idekube
+          add_error_key: false
+      {{- if ne $cp.dropHealthChecks false }}
+      - drop_event:
+          when:
+            and:
+              - equals:
+                  idekube.stream: access
+              - regexp:
+                  idekube.path: '^/(healthz|readyz|metrics)'
+      {{- end }}
+  {{- end }}
+  {{- if $wsEnabled }}
+  # Optional tenant workspace pod logs (strictly bounded; never JSON-decoded into idekube.*).
+  - type: filestream
+    id: idekube-workspaces
+    paths:
+      - /var/log/containers/*_{{ $wsNs }}_*.log
+    {{- if $sameNs }}
+    prospector.scanner.exclude_files:
+      - '/{{ include "idekube.fullname" . }}-'
+    {{- end }}
+    prospector.scanner.symlinks: true
+    close.on_state_change.inactive: {{ $ws.closeInactive | default "5m" }}
+    ignore_older: {{ $ws.ignoreOlder | default "24h" }}
+    parsers:
+      - container:
+          max_bytes: {{ int ($ws.maxBytes | default 16384) }}
+    fields:
+      idekube_stream: workspace
+    fields_under_root: true
+    processors:
+      - drop_event:
+          when:
+            regexp:
+              message: '^\s*$'
+  {{- end }}
+  {{- if and (not $cpEnabled) (not $wsEnabled) }}
+  []
+  {{- end }}
+processors:
+  - add_kubernetes_metadata:
+      host: ${NODE_NAME}
+      matchers:
+        - logs_path:
+            logs_path: /var/log/containers/
+output: {{- toYaml .Values.filebeat.output | nindent 2 }}
+{{- end -}}
 {{- if .Values.filebeat.enabled }}
 {{- $name := printf "%s-filebeat" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "filebeat" -}}
-{{- $namespaces := list .Release.Namespace (include "idekube.workspaceNamespace" .) | uniq -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,28 +85,7 @@ metadata:
   labels: {{- include "idekube.labels" . | nindent 4 }}
 data:
   filebeat.yml: |
-    filebeat.inputs:
-      - type: filestream
-        id: idekube
-        paths:
-          {{- range $namespaces }}
-          - /var/log/containers/*_{{ . }}_*.log
-          {{- end }}
-        prospector.scanner.symlinks: true
-        parsers:
-          - container: {}
-    processors:
-      - add_kubernetes_metadata:
-          host: ${NODE_NAME}
-          matchers:
-            - logs_path:
-                logs_path: /var/log/containers/
-      # The API servers log one JSON object per line.
-      - decode_json_fields:
-          fields: ["message"]
-          target: idekube
-          add_error_key: false
-    output: {{- toYaml .Values.filebeat.output | nindent 6 }}
+    {{- include "idekube.filebeatConfig" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -74,7 +129,7 @@ spec:
     metadata:
       labels: {{- include "idekube.selector" $selector | nindent 8 }}
       annotations:
-        checksum/output: {{ toYaml .Values.filebeat.output | sha256sum | trunc 16 }}
+        checksum/config: {{ include "idekube.filebeatConfig" . | sha256sum | trunc 16 }}
     spec:
       serviceAccountName: {{ $name }}
       {{- include "idekube.imagePullSecrets" . | nindent 6 }}

@@ -1,0 +1,222 @@
+# Large-scale production preset for idekube-platform.
+#
+# Sized for:
+#   - 10,000 students / 100 teachers / 100 courses (~10,200 teams)
+#   - 2,000 DAU, 5,000 concurrent running workspaces
+#   - 2,000 workspace starts in 5 minutes (~6.67 starts/s burst)
+#   - 10,000–20,000 persistent volumes (PVCs)
+#
+# Usage:
+#   helm upgrade --install idekube deploy/helm/idekube-platform \
+#     -f deploy/helm/idekube-platform/values-scale.yaml \
+#     --set global.existingSecret=idekube-prod-secrets \
+#     --set ingress.host=idekube.example.org \
+#     --set worker.workspaces.domain=ws.idekube.example.org
+#
+# Note: Prefer 2–4 worker clusters (1,500–2,500 concurrent workspaces and
+# 5,000–10,000 PVCs per worker cluster) over placing all 5,000 workspaces in one
+# worker. Replace placeholder externalDatabase / externalValkey URLs below or
+# provide them via global.existingSecret before deploying.
+
+apiserver:
+  # 4–6 replicas baseline (HPA scales 4–10 during class-start bursts).
+  replicas: 4
+  # 4–6 replicas * 40 = 160–240 connections (keep below PG max_connections=500
+  # or route through PgBouncer in transaction pooling mode).
+  poolMaxConns: 40
+  opsPort: 9090
+  pprofEnabled: false
+  # Standard/Scale OTLP trace export (non-blocking drop-on-full batcher).
+  tracing:
+    enabled: true
+    endpoint: "otel-collector.monitoring.svc:4317"
+    protocol: grpc
+    insecure: true
+    sampleRatio: 0.01
+  logLevel: INFO
+  resources:
+    requests:
+      cpu: "2"
+      memory: 2Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  autoscaling:
+    enabled: true
+    minReplicas: 4
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+frontend:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+
+# Set ingress.trustedProxies to your ingress controller pod/subnet CIDR(s) so
+# campus NAT / LMS client IPs are resolved accurately without trusting arbitrary
+# private networks.
+ingress:
+  trustedProxies: []
+  trustedProxyHops: 1
+
+# External HA PostgreSQL 16/17 primary + streaming read replica.
+# Recommended host sizing (per node):
+#   - 8–16 vCPU, 32–64 GiB RAM, 200–500 GiB NVMe (>= 10k IOPS)
+#   - max_connections = 500 (or PgBouncer transaction pooling for >8 API replicas)
+#   - shared_buffers = 8–16GiB, work_mem = 32–64MB, max_wal_size = 8–16GB
+#   - autovacuum_vacuum_scale_factor = 0.02 on workspaces, volumes, jobs, observability_*
+postgresql:
+  enabled: false
+
+externalDatabase:
+  url: "postgresql://idekube:CHANGE_ME@postgres-primary.database.svc:5432/idekube"
+  readUrl: "postgresql://idekube:CHANGE_ME@postgres-replica.database.svc:5432/idekube"
+
+# External HA Valkey (Sentinel or managed HA).
+# Recommended sizing:
+#   - 1–2 vCPU, 2 GiB RAM, maxmemory 1536mb, volatile-lru
+#   - NVMe PVC with no-appendfsync-on-rewrite yes
+valkey:
+  enabled: false
+  maxmemory: 1536mb
+  maxmemoryPolicy: volatile-lru
+
+externalValkey:
+  url: "valkey://:CHANGE_ME@valkey-ha.cache.svc:6379/0"
+
+# Bundled local worker sizing (repeat in idekube-worker values for remote workers;
+# prefer 2–4 worker clusters for 5,000 concurrent workspaces / 20,000 PVCs).
+worker:
+  enabled: true
+  agent:
+    # 2–4 active replicas per worker cluster.
+    replicas: 3
+    metricsPort: 9091
+    pprofEnabled: false
+    # Match kube-apiserver API Priority & Fairness (APF) budgets.
+    kubeQPS: "400"
+    kubeBurst: "800"
+    tracing:
+      enabled: true
+      endpoint: "otel-collector.monitoring.svc:4317"
+      protocol: grpc
+      insecure: true
+      sampleRatio: 0.01
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "2"
+        memory: 4Gi
+  gateway:
+    concurrency: 4
+    metricsPort: 9902
+    # Raise to 100000 if a single worker serves > 3,000 concurrent workspaces.
+    maxConnections: 50000
+    resources:
+      requests:
+        cpu: "2"
+        memory: 2Gi
+      limits:
+        cpu: "4"
+        memory: 4Gi
+
+networkPolicy:
+  enabled: true
+  # Authorize external Prometheus / VictoriaMetrics / OTel Collector namespace
+  # to scrape :9090 (apiserver), :9091 (agent) and :9902 (Envoy stats) ONLY.
+  opsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+
+# Standard/Scale profile uses Prometheus Operator / VictoriaMetrics / Thanos via
+# ServiceMonitor and PrometheusRule CRDs rather than the single-replica bundled Prometheus.
+prometheus:
+  enabled: false
+  # If using bundled Prometheus instead, enable external DB/cache exporters:
+  # exporters:
+  #   postgresql:
+  #     enabled: true
+  #     targets: ["postgres-exporter.database.svc:9187"]
+  #   valkey:
+  #     enabled: true
+  #     targets: ["valkey-exporter.cache.svc:9121"]
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    scrapeTimeout: 10s
+    scrapeEnvoy: true
+    # Match your cluster's kube-prometheus-stack / VictoriaMetrics selector, e.g.:
+    # labels: {release: kube-prometheus-stack}
+    labels: {}
+  podMonitor:
+    enabled: false
+  prometheusRule:
+    enabled: true
+    labels: {}
+    expectedApiserverReplicas: 4
+    expectedAgentReplicas: 3
+    scrapeDurationThresholdSeconds: 5
+    scrapeSamplesThreshold: 10000
+    startupP95ThresholdSeconds: 30
+    startupP99ThresholdSeconds: 60
+    billingMeterLagThresholdSeconds: 900
+    gcStaleThresholdSeconds: 7200
+    logCollectorCpuThresholdCores: 0.5
+
+# Prefer Fluent Bit, Vector, or OTel Collector for node log shipping. If Filebeat
+# is enabled, hard CPU/memory budgets and separated inputs prevent collector runaway.
+filebeat:
+  enabled: false
+  controlPlane:
+    enabled: true
+    maxBytes: 65536
+    dropHealthChecks: true
+  workspaces:
+    enabled: false
+    maxBytes: 16384
+    closeInactive: 5m
+    ignoreOlder: 24h
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+# Deployment-level runtime settings merged into /etc/idekube/settings.yaml.
+settings:
+  jobs:
+    concurrency: 16
+  logging:
+    access_log: errors
+    slow_request_ms: 2000
+  observability:
+    # Point the Metrics page at your cluster Prometheus / VictoriaMetrics endpoint.
+    prometheus_url: "http://prometheus-operated.monitoring.svc:9090"
+  # Raise rate limits if an external LMS calls IDEKube from a single service token
+  # (and grant delegated_subject on that API token instead of sharing one identity):
+  # security:
+  #   address_requests_per_minute: 12000
+  #   credential_requests_per_minute: 6000

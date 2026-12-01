@@ -1,9 +1,11 @@
 {{- $np := .Values.networkPolicy | default dict }}
 {{- if and (not .Values.bundled) (ne (dig "enabled" true $np) false) }}
 {{- $metricsPort := int (.Values.agent.metricsPort | default 0) }}
+{{- $envoyMetricsPort := int (dig "metricsPort" 9902 (.Values.gateway | default dict) | default 0) }}
 # Restricts Envoy gateway ingress (:8080/:8443) to the ingress controller so
 # tenant workspace pods cannot hit Envoy directly or forge X-Forwarded-For,
-# and isolates agent metrics/standing from workspace sidecar traffic (:8081).
+# and isolates agent ops/metrics (:9091) and Envoy stats (:9902) from
+# workspace sidecar traffic (:8081).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -48,6 +50,20 @@ spec:
       from:
         - podSelector:
             matchLabels: {{- include "worker.selector" . | nindent 14 }}
+        {{- if .Values.prometheus.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: idekube-worker
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: prometheus
+        {{- end }}
+        {{- with $np.agentFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- end }}
+    {{- if and (gt $envoyMetricsPort 0) (or .Values.prometheus.enabled $np.agentFrom) }}
+    - ports: [{port: envoy-metrics}]
+      from:
         {{- if .Values.prometheus.enabled }}
         - podSelector:
             matchLabels:

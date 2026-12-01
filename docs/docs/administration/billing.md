@@ -28,13 +28,15 @@ The built-in `billing_admin` and `admin` roles hold all four billing permissions
 | `memory_gib` | GiB of memory | Same. |
 | `gpu` | device | Same, for devices of a class without a price of its own. |
 | `accelerators.<class>` | device of the class | Same. See [GPU tiers](#gpu-tiers). |
-| `storage_gib` | GiB of volume | Always, attached or not. |
+| `storage_gib` | GiB of volume | Always, attached or not (nominal PVC size; mounted vs unmounted breakdown is tracked in [resource metrics](observability.md#resource-metrics)). |
 | `archive_gib` | GiB an archived volume's archive holds, compressed | While it is archived, instead of `storage_gib`. |
-| `network_gib` | GiB a workspace sends or receives | As its worker measures it, every minute, from the traffic of its pod. Charged at the rate of the last sample while it is fresh, so a worker that stops telling charges no more. |
+| `network_gib` | GiB a workspace sends or receives | Collected via the dedicated, unsampled `meter.v1` monotonic traffic stream over the Worker Link (decoupled from diagnostic observability tables so diagnostic sampling or degradation never alters bills). |
 
-Compute is charged only while a workspace actually runs. A workspace waiting to be scheduled, for example for a free GPU, pulling its image or failing to start is not charged, although it holds its [quota](quotas.md) from the moment it is asked to run.
+Compute is charged only while a workspace actually runs. A workspace waiting to be scheduled, for example for a free GPU, pulling its image, or failing to start is not charged, although it holds its [quota](quotas.md) from the moment it is asked to run.
 
-The `team.meter` job runs every minute. It samples what each team holds and charges it for the time since it was last metered, at most 15 minutes, so an outage of the platform is not charged. Charges of one day are summed in a single ledger entry with a breakdown per resource. Because holdings are sampled, a change is charged from the previous metering on: the error is at most one interval per change.
+Compute usage is tracked through transactional, idempotent `workspace_usage_sessions` opened and closed on workspace lifecycle and reconciliation phase transitions (`running` enter and exit) rather than instantaneous polling snapshots. Short runs are never dropped, and an unreachable worker does not over-bill past its last observed state.
+
+The high-priority `team.meter` job runs every minute in parallel chunks. Inside each team's transaction it checkpoints open usage sessions, settles monotonic traffic deltas, and bills elapsed storage hours into a single daily `credit_ledger` entry broken down by resource. Teams with no running compute and no network traffic—including personal teams holding only stopped home volumes—transition to `metered_idle` and settle every 15 minutes for exact elapsed storage hours, eliminating minute-by-minute database write amplification across large inactive populations. Metering lag (`idekube_billing_meter_lag_seconds`) and orphan open sessions (`idekube_state_drift_objects{kind="usage_open_session_orphan"}`) are monitored in [Observability](observability.md#metrics).
 
 ## GPU tiers
 

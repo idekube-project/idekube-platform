@@ -2,12 +2,16 @@
 {{- $direct := and (not .Values.gateway.ingress.enabled) .Values.workspaces.tlsSecret -}}
 {{- $metricsPort := int (.Values.agent.metricsPort | default 0) -}}
 {{- $effectiveMetricsPort := int (include "worker.metricsPort" .) -}}
+{{- $envoyMetricsPort := int (dig "metricsPort" 9902 (.Values.gateway | default dict) | default 0) -}}
+{{- $tracing := .Values.agent.tracing | default dict -}}
 # Where the sidecars of workspaces reach the agents.
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ $name }}
-  labels: {{- include "worker.labels" . | nindent 4 }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
 spec:
   selector: {{- include "worker.selector" . | nindent 4 }}
   ports:
@@ -21,7 +25,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ $name }}-headless
-  labels: {{- include "worker.labels" . | nindent 4 }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+    idekube.io/service: headless
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -30,6 +37,11 @@ spec:
     - name: {{ ternary "metrics" "http" (gt $metricsPort 0) }}
       port: {{ $effectiveMetricsPort }}
       targetPort: {{ ternary "metrics" "http" (gt $metricsPort 0) }}
+    {{- if gt $envoyMetricsPort 0 }}
+    - name: envoy-metrics
+      port: {{ $envoyMetricsPort }}
+      targetPort: envoy-metrics
+    {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -116,6 +128,28 @@ spec:
             - name: IDEKUBE_METRICS_LISTEN
               value: {{ printf ":%d" $metricsPort | quote }}
             {{- end }}
+            {{- if .Values.agent.pprofEnabled }}
+            - name: IDEKUBE_PPROF_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if and $tracing.enabled $tracing.endpoint }}
+            - name: IDEKUBE_OTLP_ENDPOINT
+              value: {{ $tracing.endpoint | quote }}
+            - name: IDEKUBE_OTLP_PROTOCOL
+              value: {{ $tracing.protocol | default "grpc" | quote }}
+            {{- if $tracing.insecure }}
+            - name: IDEKUBE_OTLP_INSECURE
+              value: "true"
+            {{- end }}
+            {{- if and (hasKey $tracing "sampleRatio") (ne (toString $tracing.sampleRatio) "") }}
+            - name: IDEKUBE_OTLP_SAMPLE_RATIO
+              value: {{ $tracing.sampleRatio | quote }}
+            {{- end }}
+            {{- with $tracing.serviceName }}
+            - name: IDEKUBE_OTLP_SERVICE_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.agent.usage }}
             - name: IDEKUBE_USAGE
               value: "true"
@@ -166,13 +200,30 @@ spec:
             - name: metrics
               containerPort: {{ $metricsPort }}
             {{- end }}
+          {{- if gt $metricsPort 0 }}
+          startupProbe:
+            httpGet: {path: /healthz/startup, port: metrics}
+            periodSeconds: 2
+            failureThreshold: 30
           livenessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /healthz/liveness, port: metrics}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
           # Ready once it knows the cluster's objects and serves the gateway;
           # its link to the control plane is left out, see agent.Ready.
           readinessProbe:
+            httpGet: {path: /healthz/readiness, port: metrics}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          {{- else }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
+          {{- end }}
           resources: {{- toYaml .Values.agent.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -202,6 +253,10 @@ spec:
           ports:
             - name: gateway
               containerPort: {{ ternary 8443 8080 (not (empty $direct)) }}
+            {{- if gt $envoyMetricsPort 0 }}
+            - name: envoy-metrics
+              containerPort: {{ $envoyMetricsPort }}
+            {{- end }}
           readinessProbe:
             tcpSocket: {port: gateway}
             periodSeconds: 5
