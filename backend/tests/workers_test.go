@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -335,7 +336,7 @@ func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inventory != nil {
-		return f.inventory, nil
+		return proto.CloneOf(f.inventory), nil
 	}
 	return &workerv1.Inventory{CpuM: 16000, MemoryMb: 65536, LargestCpuM: 8000, LargestMemoryMb: 32768,
 		Accelerators: map[string]uint32{"t4": 2}}, nil
@@ -1289,7 +1290,7 @@ func TestWorkspaces_ExternalVolumeRecoveryAndObservation(t *testing.T) {
 	e.eventually("resized external PVC updates capacity_mb", func() bool {
 		e.reconcile()
 		r := e.GET("/v1/volumes/"+extID, root)
-		return r.get("phase") == "ready" && num(r.get("capacity_mb")) == 20480
+		return r.get("phase") == "ready" && r.get("capacity_mb") != nil && num(r.get("capacity_mb")) == 20480
 	})
 
 	// Mount the external volume in a running workspace so we also verify volume.lost stops it.
@@ -1324,7 +1325,7 @@ func TestWorkspaces_ExternalVolumeRecoveryAndObservation(t *testing.T) {
 	e.eventually("recreated external PVC recovers lost -> ready", func() bool {
 		e.reconcile()
 		r := e.GET("/v1/volumes/"+extID, root)
-		return r.get("phase") == "ready" && num(r.get("capacity_mb")) == 25600
+		return r.get("phase") == "ready" && r.get("capacity_mb") != nil && num(r.get("capacity_mb")) == 25600
 	})
 	// Restart workspace now that volume is ready again.
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/start", alice, nil).status, http.StatusOK)
@@ -1408,7 +1409,7 @@ func TestWorkspaces_ExternalVolumeRecoveryAndObservation(t *testing.T) {
 		r := e.GET("/v1/volumes/"+offResizeID, root)
 		d := e.GET("/v1/volumes/"+offDeleteID, root)
 		return a.get("phase") == "ready" && a.get("capacity_mb") != nil && num(a.get("capacity_mb")) == 8192 &&
-			r.get("phase") == "ready" && num(r.get("capacity_mb")) == 12288 &&
+			r.get("phase") == "ready" && r.get("capacity_mb") != nil && num(r.get("capacity_mb")) == 12288 &&
 			d.get("phase") == "lost"
 	})
 	expect(t, e.worker(workerID).get("state"), any("active"))
@@ -1520,10 +1521,12 @@ func TestWorkers_MixedSliceAcceleratorsOpaqueGatedAndSharedCapacity(t *testing.T
 	defer stopSliced()
 
 	e.eventually("legacy worker inventory reported", func() bool {
-		return e.worker(legacyID).get("inventory", "accelerators", "ascend-910b3-1-4") != nil
+		acc, ok := e.worker(legacyID).get("inventory", "accelerators").(map[string]any)
+		return ok && acc["ascend-910b3-1-4"] != nil
 	})
 	e.eventually("sliced worker inventory reported", func() bool {
-		return e.worker(slicedID).get("inventory", "extended_resources", "huawei.com/Ascend910B3-memory") != nil
+		ext, ok := e.worker(slicedID).get("inventory", "extended_resources").(map[string]any)
+		return ok && ext["huawei.com/Ascend910B3-memory"] != nil
 	})
 
 	tmpl := e.publish(root, "name: npu\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n  accelerator: {classes: [ascend-910b3-1-8, ascend-910b3-1-4, ascend-910b3-1-2], count: 1}\n", "public")
@@ -1632,8 +1635,8 @@ func TestWorkers_MountSubPathOutdatedAgent(t *testing.T) {
 
 	// Downgrade the worker's agent to one that lacks mount.sub_path.v1.
 	modern.stop()
-	downgraded := &fakeCluster{FakeDriver: fakeDriver(), features: slices.Clone(worker.Baseline)}
-	_, stopDown := e.runAgent(modern.token, "modern-subpath", "ws.modsub.example.org", downgraded)
+	modern.features = slices.Clone(worker.Baseline)
+	_, stopDown := e.runAgent(modern.token, "modern-subpath", "ws.modsub.example.org", modern.fakeCluster)
 	defer stopDown()
 	e.eventually("downgraded agent drops mount.sub_path.v1", func() bool {
 		return !e.fleet.Registry.HasFeature(mustUUID(t, modern.id), worker.Workspace, worker.MountSubPath)

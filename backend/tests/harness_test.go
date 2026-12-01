@@ -502,6 +502,9 @@ func (r response) get(path ...any) any {
 
 func dig(node any, path ...any) any {
 	for _, step := range path {
+		if node == nil {
+			return nil
+		}
 		switch key := step.(type) {
 		case string:
 			node = node.(map[string]any)[key]
