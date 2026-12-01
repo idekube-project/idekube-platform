@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
@@ -131,10 +133,58 @@ type Override struct {
 	Read, Manage string
 }
 
+// Team is a team row, e.g. as Lock returns it for Admit.
+type Team = store.Team
+
+const meterLagTTL = 2 * time.Minute
+
+var meterLagDesc = prometheus.NewDesc(
+	"idekube_billing_meter_lag_seconds",
+	"Age in seconds of the oldest active team awaiting billing metering.",
+	nil,
+	nil,
+)
+
+type meterLagSnapshot struct {
+	value float64
+	at    time.Time
+}
+
+// meterLagCollector serves the cluster-scoped billing lag from an atomic
+// snapshot and omits the series past ttl so replicas that stop winning the
+// team.meter lease do not export stale peaks forever.
+type meterLagCollector struct {
+	ttl   time.Duration
+	now   func() time.Time
+	state atomic.Pointer[meterLagSnapshot]
+}
+
+func newMeterLagCollector(now func() time.Time) *meterLagCollector {
+	return &meterLagCollector{ttl: meterLagTTL, now: now}
+}
+
+func (c *meterLagCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- meterLagDesc
+}
+
+func (c *meterLagCollector) Collect(ch chan<- prometheus.Metric) {
+	snap := c.state.Load()
+	if snap == nil || c.now().Sub(snap.at) > c.ttl {
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(meterLagDesc, prometheus.GaugeValue, snap.value)
+}
+
+func (c *meterLagCollector) Set(v float64) {
+	c.state.Store(&meterLagSnapshot{value: v, at: c.now()})
+}
+
 type Teams struct {
-	d         *module.Deps
-	planCache planCache
-	clock     func() time.Time
+	d             *module.Deps
+	planCache     planCache
+	clock         func() time.Time
+	meterLag      *meterLagCollector
+	gcLastSuccess *prometheus.GaugeVec
 }
 
 func (t *Teams) now() time.Time {
@@ -144,8 +194,43 @@ func (t *Teams) now() time.Time {
 	return time.Now()
 }
 
+func (t *Teams) registerMetrics() {
+	if t.d == nil || t.d.Metrics == nil {
+		return
+	}
+	lag := newMeterLagCollector(t.now)
+	if err := t.d.Metrics.Register(lag); err != nil {
+		if already, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
+			if existing, ok := already.ExistingCollector.(*meterLagCollector); ok {
+				lag = existing
+			}
+		}
+	}
+	t.meterLag = lag
+
+	gc := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_gc_last_success_timestamp_seconds",
+		Help: "Unix timestamp of the last successful run of a background maintenance job.",
+	}, []string{"job"})
+	if err := t.d.Metrics.Register(gc); err != nil {
+		if already, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
+			if existing, ok := already.ExistingCollector.(*prometheus.GaugeVec); ok {
+				gc = existing
+			}
+		}
+	}
+	t.gcLastSuccess = gc
+}
+
+func (t *Teams) recordGCSuccess(job string) {
+	if t != nil && t.gcLastSuccess != nil {
+		t.gcLastSuccess.WithLabelValues(job).Set(float64(t.now().Unix()))
+	}
+}
+
 func New(d *module.Deps, users *user.Users) *Teams {
 	t := &Teams{d: d}
+	t.registerMetrics()
 	if d != nil && d.Bus != nil {
 		d.Bus.Subscribe(plansTopic, func(context.Context) error {
 			t.invalidatePlans()
@@ -281,44 +366,56 @@ type Held struct {
 func Fetch[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Principal, write bool, override Override,
 	what string, read func(lock bool) (T, error), held func(T) Held,
 ) (T, error) {
+	found, _, err := FetchWithTeam(ctx, tx, teams, actor, write, override, what, read, held)
+	return found, err
+}
+
+// FetchWithTeam behaves like Fetch and also returns the locked team row when
+// write is true so callers can pass it directly to Teams.Admit without taking
+// the team row lock a second time.
+func FetchWithTeam[T any](ctx context.Context, tx *db.Tx, teams *Teams, actor *authz.Principal, write bool, override Override,
+	what string, read func(lock bool) (T, error), held func(T) Held,
+) (T, store.Team, error) {
 	var zero T
+	var locked store.Team
 	notFound := apierr.NotFound("not_found", "%s not found", what)
 	found, err := read(false)
 	if db.IsNotFound(err) {
-		return zero, notFound
+		return zero, locked, notFound
 	}
 	if err != nil {
-		return zero, err
+		return zero, locked, err
 	}
 	h := held(found)
 	err = Authorize(ctx, tx, actor, h.Team, h.Creator, write, override)
 	if apierr.IsNotFound(err) {
-		return found, notFound
+		return found, locked, notFound
 	}
 	if err != nil || !write {
-		return found, err
+		return found, locked, err
 	}
-	if _, err := teams.Lock(ctx, tx, h.Team); err != nil {
+	locked, err = teams.Lock(ctx, tx, h.Team)
+	if err != nil {
 		if apierr.IsNotFound(err) {
-			return zero, notFound
+			return zero, store.Team{}, notFound
 		}
-		return zero, err
+		return zero, store.Team{}, err
 	}
 	if found, err = read(true); err != nil {
 		if db.IsNotFound(err) {
-			return zero, notFound
+			return zero, locked, notFound
 		}
-		return zero, err
+		return zero, locked, err
 	}
 	h = held(found)
 	if h.Deleted {
-		return found, notFound
+		return found, locked, notFound
 	}
 	err = Authorize(ctx, tx, actor, h.Team, h.Creator, write, override)
 	if apierr.IsNotFound(err) {
-		return found, notFound
+		return found, locked, notFound
 	}
-	return found, err
+	return found, locked, err
 }
 
 // MayCreate checks that actor may create resources in team.
@@ -598,7 +695,7 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 		return err
 	}
 	if !compute || !BillingSection.Of(t.d.Settings).Enforce {
-		return t.wakeIfIdle(ctx, tx, team, compute, delta)
+		return t.wakeIfIdle(ctx, tx, team, used, compute, delta)
 	}
 	if _, err := t.expireTeam(ctx, tx, team.ID, t.now()); err != nil {
 		return err
@@ -614,12 +711,22 @@ func (t *Teams) Admit(ctx context.Context, tx *db.Tx, team store.Team, creator *
 	if reason := credit.exhausted(); reason != "" {
 		return apierr.New(402, "insufficient_credit", "%s", reason)
 	}
-	return t.wakeIfIdle(ctx, tx, team, compute, delta)
+	return t.wakeIfIdle(ctx, tx, team, used, compute, delta)
 }
 
-func (t *Teams) wakeIfIdle(ctx context.Context, tx *db.Tx, team store.Team, compute bool, delta []Delta) error {
+func (t *Teams) wakeIfIdle(ctx context.Context, tx *db.Tx, team store.Team, used map[string]int64, compute bool, delta []Delta) error {
 	if !team.MeteredIdle {
 		return nil
+	}
+	hasStorage := used["storage_mb"] > 0 || used["archive_mb"] > 0
+	if hasStorage {
+		// Teams with passive storage stay on the 15m idle cadence unless compute
+		// starts; when compute starts, keep metered_at intact so accrued storage
+		// is billed on the next active tick.
+		if !compute {
+			return nil
+		}
+		return store.New(tx).ClearTeamMeterIdle(ctx, team.ID)
 	}
 	growing := compute
 	for _, extra := range delta {
@@ -860,7 +967,12 @@ func (t *Teams) CollectDeleted(ctx context.Context, job *jobs.Job) error {
 		}
 		return nil
 	})
-	job.Result = map[string]int{"collected": collected}
+	if job != nil {
+		job.Result = map[string]int{"collected": collected}
+	}
+	if err == nil {
+		t.recordGCSuccess("team.collect_deleted")
+	}
 	return err
 }
 
@@ -900,6 +1012,9 @@ func (t *Teams) Prune(ctx context.Context, job *jobs.Job) error {
 			"plan_overrides":  po,
 			"requests":        reqs,
 		}
+	}
+	if err == nil {
+		t.recordGCSuccess("team.prune")
 	}
 	return err
 }

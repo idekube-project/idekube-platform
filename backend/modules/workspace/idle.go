@@ -173,15 +173,20 @@ func computeLifecycle(w store.Workspace, hasDomain bool, limits IdleOut) lifecyc
 // IdleTimeout is the idle timeout a workspace of a team is to have: the one
 // asked for, which must keep to the team's most, or else the team's default.
 func (s *Workspaces) IdleTimeout(ctx context.Context, q db.DBTX, teamID uuid.UUID, asked *int64) (int32, error) {
+	_, timeout, err := s.idleChecked(ctx, q, teamID, asked)
+	return timeout, err
+}
+
+func (s *Workspaces) idleChecked(ctx context.Context, q db.DBTX, teamID uuid.UUID, asked *int64) (IdleOut, int32, error) {
 	limits, err := s.idle(ctx, q, teamID)
 	if err != nil || asked == nil {
-		return limits.DefaultS, err
+		return limits, limits.DefaultS, err
 	}
 	if timeout := int32(*asked); !within(timeout, limits.MaxS) {
-		return 0, apierr.New(http.StatusUnprocessableEntity, "idle_timeout_too_long",
+		return limits, 0, apierr.New(http.StatusUnprocessableEntity, "idle_timeout_too_long",
 			"the team's workspaces may stay idle for %s at most", time.Duration(limits.MaxS)*time.Second)
 	}
-	return int32(*asked), nil
+	return limits, int32(*asked), nil
 }
 
 // IdleAfter is how long a workspace of a team that asked for timeout stays

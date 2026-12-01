@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
@@ -254,8 +255,33 @@ type Volumes struct {
 	loadMap   map[uuid.UUID]workers.Load
 	loadAt    time.Time
 
-	gcMu     sync.Mutex
-	gcCursor string
+	gcMu          sync.Mutex
+	gcCursor      string
+	gcLastSuccess *prometheus.GaugeVec
+}
+
+func (v *Volumes) registerMetrics() {
+	if v.d == nil || v.d.Metrics == nil {
+		return
+	}
+	gc := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_gc_last_success_timestamp_seconds",
+		Help: "Unix timestamp of the last successful run of a background maintenance job.",
+	}, []string{"job"})
+	if err := v.d.Metrics.Register(gc); err != nil {
+		if already, ok := errors.AsType[prometheus.AlreadyRegisteredError](err); ok {
+			if existing, ok := already.ExistingCollector.(*prometheus.GaugeVec); ok {
+				gc = existing
+			}
+		}
+	}
+	v.gcLastSuccess = gc
+}
+
+func (v *Volumes) recordGCSuccess(job string) {
+	if v != nil && v.gcLastSuccess != nil {
+		v.gcLastSuccess.WithLabelValues(job).Set(float64(time.Now().Unix()))
+	}
 }
 
 func validateVolumeName(name string) error {
@@ -333,6 +359,7 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 	v := &Volumes{d: d, teams: teams, workers: fleet}
+	v.registerMetrics()
 	v.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "volume", Handle: v.handle, Finalize: v.finalize, Held: fleet.Registry.Held, Changed: v.changed,
 	}
@@ -653,7 +680,7 @@ type Mounter struct {
 }
 
 type VolumeBatch struct {
-	IDs      []string                `json:"ids" minItems:"1" maxItems:"500"`
+	IDs      []string                `json:"ids" minItems:"1" maxItems:"50"`
 	Action   string                  `json:"action" enum:"delete,archive,restore"`
 	WorkerID api.Nullable[uuid.UUID] `json:"worker_id,omitzero" doc:"Target worker when restoring; unset restores each volume to its current worker."`
 }
@@ -1085,6 +1112,65 @@ func (v *Volumes) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
 	total, err := store.New(tx).StorageUsage(ctx, store.StorageUsageParams{TeamID: teamID, Creator: creator})
 	return map[string]int64{"storage_mb": total.StorageMb, "archive_mb": total.ArchiveMb}, err
+}
+
+// Breakdown distinguishes requested storage by whether volumes are currently
+// mounted on a workspace, unmounted (retained), or archived.
+type Breakdown struct {
+	NominalMB   int64 `json:"nominal_mb"`
+	MountedMB   int64 `json:"mounted_mb"`
+	UnmountedMB int64 `json:"unmounted_mb"`
+	ArchivedMB  int64 `json:"archived_mb"`
+}
+
+// WorkerClassBreakdown summarizes mounted vs unmounted requested PVC capacity
+// per worker and storage class.
+type WorkerClassBreakdown struct {
+	WorkerID         uuid.UUID `json:"worker_id"`
+	Class            string    `json:"class"`
+	TotalVolumes     int64     `json:"total_volumes"`
+	MountedVolumes   int64     `json:"mounted_volumes"`
+	UnmountedVolumes int64     `json:"unmounted_volumes"`
+	NominalMB        int64     `json:"nominal_mb"`
+	MountedMB        int64     `json:"mounted_mb"`
+	UnmountedMB      int64     `json:"unmounted_mb"`
+}
+
+// StorageBreakdown reports a team's nominal, mounted, unmounted, and archived storage.
+func StorageBreakdown(ctx context.Context, q db.DBTX, teamID uuid.UUID) (Breakdown, error) {
+	row, err := store.New(q).StorageBreakdown(ctx, teamID)
+	return Breakdown{
+		NominalMB:   row.NominalMb,
+		MountedMB:   row.MountedMb,
+		UnmountedMB: row.UnmountedMb,
+		ArchivedMB:  row.ArchivedMb,
+	}, err
+}
+
+// WorkerStorageBreakdown reports mounted vs unmounted volume counts and nominal
+// requested sizes grouped by worker and storage class.
+func WorkerStorageBreakdown(ctx context.Context, q db.DBTX) ([]WorkerClassBreakdown, error) {
+	rows, err := store.New(q).WorkerStorageBreakdown(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]WorkerClassBreakdown, 0, len(rows))
+	for _, r := range rows {
+		if r.WorkerID == nil {
+			continue
+		}
+		out = append(out, WorkerClassBreakdown{
+			WorkerID:         *r.WorkerID,
+			Class:            r.Class,
+			TotalVolumes:     r.TotalVolumes,
+			MountedVolumes:   r.MountedVolumes,
+			UnmountedVolumes: r.UnmountedVolumes,
+			NominalMB:        r.NominalMb,
+			MountedMB:        r.MountedMb,
+			UnmountedMB:      r.UnmountedMb,
+		})
+	}
+	return out, nil
 }
 
 // billable is what a team is charged for: a volume on no worker yet holds

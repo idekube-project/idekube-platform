@@ -197,7 +197,7 @@ func parseArchivePrefix(name string) (pfx string, transferID uuid.UUID, ok bool)
 // volume row on the primary database. A persisted cursor advances across runs
 // so orphans beyond gcMaxPrefixesPerRun active prefixes are never starved.
 func (v *Volumes) gcArchives(ctx context.Context, job *jobs.Job) error {
-	return v.gcArchivesWith(ctx, job, time.Now(), func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	err := v.gcArchivesWith(ctx, job, time.Now(), func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
 		rows, err := store.New(v.d.Pool).ActiveArchiveTransfers(ctx, ids)
 		if err != nil {
 			return nil, err
@@ -210,6 +210,10 @@ func (v *Volumes) gcArchives(ctx context.Context, job *jobs.Job) error {
 		}
 		return active, nil
 	})
+	if err == nil {
+		v.recordGCSuccess("storage.gc_archives")
+	}
+	return err
 }
 
 func (v *Volumes) loadGCCursor(ctx context.Context) string {
@@ -513,7 +517,10 @@ func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
 			return err
 		}
 	}
-	job.Result = map[string]int{"archived": archived}
+	if job != nil {
+		job.Result = map[string]int{"archived": archived}
+	}
+	v.recordGCSuccess("storage.archive_idle")
 	return nil
 }
 

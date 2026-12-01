@@ -595,7 +595,12 @@ func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerPa
 }
 
 const externalVolumesVersionOn = `-- name: ExternalVolumesVersionOn :one
-SELECT coalesce(md5(string_agg(id || ':' || external_claim || ':' || shared, ',' ORDER BY id)), '')::text
+SELECT CASE
+           WHEN count(*) = 0 THEN ''
+           ELSE count(*)::text
+                || ':' || coalesce(bit_xor(hashtextextended(id || ':' || external_claim || ':' || shared, 0)), 0)::text
+                || ':' || coalesce(bit_xor(hashtextextended(id || ':' || external_claim || ':' || shared, 1)), 0)::text
+       END::text
 FROM volumes
 WHERE worker_id = $1::uuid AND external_claim <> '' AND deleted_at IS NULL
 `
@@ -1664,6 +1669,41 @@ func (q *Queries) SharesOf(ctx context.Context, ids []string) ([]SharesOfRow, er
 	return items, nil
 }
 
+const storageBreakdown = `-- name: StorageBreakdown :one
+SELECT coalesce(sum(v.size_mb) FILTER (WHERE v.archive IS DISTINCT FROM 'archived'), 0)::bigint AS nominal_mb,
+    coalesce(sum(v.size_mb) FILTER (
+        WHERE v.archive IS DISTINCT FROM 'archived'
+          AND EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
+    ), 0)::bigint AS mounted_mb,
+    coalesce(sum(v.size_mb) FILTER (
+        WHERE v.archive IS DISTINCT FROM 'archived'
+          AND NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
+    ), 0)::bigint AS unmounted_mb,
+    coalesce(sum(coalesce(v.archived_mb, v.size_mb)) FILTER (WHERE v.archive = 'archived'), 0)::bigint AS archived_mb
+FROM volumes v
+WHERE v.team_id = $1 AND v.deleted_at IS NULL AND v.external_claim = ''
+`
+
+type StorageBreakdownRow struct {
+	NominalMb   int64
+	MountedMb   int64
+	UnmountedMb int64
+	ArchivedMb  int64
+}
+
+// Distinguishes mounted vs unmounted requested storage for a team.
+func (q *Queries) StorageBreakdown(ctx context.Context, teamID uuid.UUID) (StorageBreakdownRow, error) {
+	row := q.db.QueryRow(ctx, storageBreakdown, teamID)
+	var i StorageBreakdownRow
+	err := row.Scan(
+		&i.NominalMb,
+		&i.MountedMb,
+		&i.UnmountedMb,
+		&i.ArchivedMb,
+	)
+	return i, err
+}
+
 const storageUsage = `-- name: StorageUsage :one
 SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
@@ -1919,10 +1959,16 @@ func (q *Queries) UpdateVolume(ctx context.Context, arg UpdateVolumeParams) (Vol
 }
 
 const versionOn = `-- name: VersionOn :one
-SELECT coalesce(md5(string_agg(
-    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
-       || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END,
-    ',' ORDER BY id)), '')::text
+SELECT CASE
+           WHEN count(*) = 0 THEN ''
+           ELSE count(*)::text
+                || ':' || coalesce(bit_xor(hashtextextended(
+                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                       || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 0)), 0)::text
+                || ':' || coalesce(bit_xor(hashtextextended(
+                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                       || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 1)), 0)::text
+       END::text
 FROM volumes
 WHERE worker_id = $1::uuid AND ($2::boolean OR external_claim = '')
 `
@@ -1933,6 +1979,7 @@ type VersionOnParams struct {
 }
 
 // What of a worker's rows a snapshot of its cluster is compared with, in brief.
+// Uses order-independent 128-bit XOR hash aggregation for O(1) PG memory.
 func (q *Queries) VersionOn(ctx context.Context, arg VersionOnParams) (string, error) {
 	row := q.db.QueryRow(ctx, versionOn, arg.WorkerID, arg.IncludeExternal)
 	var column_1 string
@@ -1997,6 +2044,61 @@ func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 	for rows.Next() {
 		var i WorkerLoadsRow
 		if err := rows.Scan(&i.WorkerID, &i.Volumes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workerStorageBreakdown = `-- name: WorkerStorageBreakdown :many
+SELECT v.worker_id, v.class,
+    count(*)::bigint AS total_volumes,
+    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id))::bigint AS mounted_volumes,
+    count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id))::bigint AS unmounted_volumes,
+    coalesce(sum(v.size_mb), 0)::bigint AS nominal_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS mounted_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS unmounted_mb
+FROM volumes v
+WHERE v.deleted_at IS NULL AND v.external_claim = '' AND v.worker_id IS NOT NULL AND v.archive IS DISTINCT FROM 'archived'
+GROUP BY v.worker_id, v.class
+ORDER BY v.worker_id, v.class
+`
+
+type WorkerStorageBreakdownRow struct {
+	WorkerID         *uuid.UUID
+	Class            string
+	TotalVolumes     int64
+	MountedVolumes   int64
+	UnmountedVolumes int64
+	NominalMb        int64
+	MountedMb        int64
+	UnmountedMb      int64
+}
+
+// Nominal, mounted, and unmounted requested storage per worker and volume class.
+func (q *Queries) WorkerStorageBreakdown(ctx context.Context) ([]WorkerStorageBreakdownRow, error) {
+	rows, err := q.db.Query(ctx, workerStorageBreakdown)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerStorageBreakdownRow
+	for rows.Next() {
+		var i WorkerStorageBreakdownRow
+		if err := rows.Scan(
+			&i.WorkerID,
+			&i.Class,
+			&i.TotalVolumes,
+			&i.MountedVolumes,
+			&i.UnmountedVolumes,
+			&i.NominalMb,
+			&i.MountedMb,
+			&i.UnmountedMb,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

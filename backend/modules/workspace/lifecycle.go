@@ -42,9 +42,13 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 	})
 }
 
-// converge saves the workspace and records that it must be driven to its
-// desired state again.
+// converge saves the workspace and bumps generation in a single UPDATE so
+// the reconcile_requested trigger makes it due without a second round-trip.
+// Lock order is strictly (teams ->) workspaces -> workspace_usage_sessions so
+// ConvergeWorkspace always acquires the workspace row lock before closing any
+// open usage session.
 func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
+	wasRunning := w.Phase == "running"
 	switch {
 	case w.DeletedAt != nil:
 		w.Phase = "deleting"
@@ -53,37 +57,62 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	case w.Phase != "stopped":
 		w.Phase = "stopping"
 	}
-	if err := save(ctx, tx, *w); err != nil {
+	if err := store.New(tx).ConvergeWorkspace(ctx, store.ConvergeWorkspaceParams{
+		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
+		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired,
+		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,
+		Phase: w.Phase, StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
+		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
+		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys,
+	}); err != nil {
 		return err
 	}
+	if wasRunning && w.Phase != "running" {
+		if err := closeUsageSession(ctx, tx, w.ID, time.Now(), w.Phase); err != nil {
+			return err
+		}
+	}
 	s.NudgeRevisions(tx)
-	return reconcile.Request(ctx, tx, table, w.ID, s.d.Bus.PublishAfter(reconcile.Topic))
+	if s.d != nil && s.d.Bus != nil {
+		tx.OnCommit(s.d.Bus.PublishAfter(reconcile.Topic))
+	}
+	return nil
 }
 
 func (s *Workspaces) create(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, error) {
+	ws, _, err := s.createWithIdle(ctx, tx, actor, teamID, in)
+	return ws, err
+}
+
+func (s *Workspaces) createWithIdle(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID, in WorkspaceCreate) (Workspace, *IdleOut, error) {
 	if err := ValidateName(in.Name); err != nil {
-		return Workspace{}, err
+		return Workspace{}, nil, err
 	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
-		return Workspace{}, err
+		return Workspace{}, nil, err
 	}
 	locked, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, nil, err
 	}
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
-		return Workspace{}, err
+		return Workspace{}, nil, err
 	}
+	var preloadedIdle *IdleOut
 	if in.Group == 0 {
-		if _, err := s.IdleTimeout(ctx, tx, teamID, in.IdleTimeoutS); err != nil {
-			return Workspace{}, err
+		limits, _, err := s.idleChecked(ctx, tx, teamID, in.IdleTimeoutS)
+		if err != nil {
+			return Workspace{}, nil, err
 		}
+		preloadedIdle = &limits
 	}
 	published, err := template.Usable(ctx, tx, actor, in.TemplateID)
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, nil, err
 	}
-	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
+	ws, limits, err := s.made(ctx, tx, actor, &actor.ID, locked, preloadedIdle, in, published)
+	return ws, &limits, err
 }
 
 func (s *Workspaces) createFrom(ctx context.Context, tx *db.Tx, actor *authz.Principal, teamID uuid.UUID,
@@ -102,7 +131,8 @@ func (s *Workspaces) createFrom(ctx context.Context, tx *db.Tx, actor *authz.Pri
 	if err := team.MayCreate(ctx, tx, actor, teamID, Manage); err != nil {
 		return Workspace{}, err
 	}
-	return s.made(ctx, tx, actor, &actor.ID, locked.ID, locked.PersonalUserID, in, published)
+	ws, _, err := s.made(ctx, tx, actor, &actor.ID, locked, nil, in, published)
+	return ws, err
 }
 
 // CreateLike creates a stopped workspace as another one is, for a plugin
@@ -176,19 +206,30 @@ func (s *Workspaces) CreateLike(ctx context.Context, tx *db.Tx, actor *authz.Pri
 		// Its maker's account is gone: the workspace is the actor's.
 		creator = &actor.ID
 	}
-	return s.made(ctx, tx, actor, creator, locked.ID, locked.PersonalUserID, in, published)
+	ws, _, err := s.made(ctx, tx, actor, creator, locked, nil, in, published)
+	return ws, err
 }
 
 // made creates, as actor, a workspace of creator's of the revision given in
-// a team the caller locked, whose personal one it is if any.
-func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal, creator *uuid.UUID, teamID uuid.UUID,
-	personal *uuid.UUID, in WorkspaceCreate, published template.Published,
-) (Workspace, error) {
+// a team the caller locked.
+func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal, creator *uuid.UUID, locked team.Team,
+	preloadedIdle *IdleOut, in WorkspaceCreate, published template.Published,
+) (Workspace, IdleOut, error) {
+	ctx, span := workspaceTracer.Start(ctx, "workspace.create")
+	defer span.End()
+	admitStart := time.Now()
+
+	teamID, personal := locked.ID, locked.PersonalUserID
 	creatorsOwn := personal != nil && *personal == *creator
 	start := in.Start == nil || *in.Start
 	_, sshKeys, err := normalizeSSHKeys(in.SSHKeys)
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
+	}
+	var endUserSubject, groupSlug string
+	if actor != nil {
+		endUserSubject = actor.Subject
+		groupSlug = actor.Group
 	}
 	spec := published.Spec
 	defaults := spec.Resources
@@ -196,12 +237,17 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		ID: security.ShortID(), TeamID: teamID, CreatedBy: creator, Name: in.Name, Description: in.Description,
 		TemplateID: templateOf(published), TemplateRevision: &published.Number, Spec: published.Document,
 		CPUm: int32(cmpOr(in.CPUm, defaults.CPUm)), MemoryMB: int32(cmpOr(in.MemoryMB, defaults.MemoryMB)),
-		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped", Phase: "pending",
-		SshKeys: sshKeys,
+		GPU: int32(defaults.GPU), Accelerator: in.Accelerator, Desired: "stopped", Phase: "stopping",
+		SshKeys: sshKeys, EndUserSubject: endUserSubject, GroupSlug: groupSlug,
 	}
-	idle, err := s.idle(ctx, tx, teamID)
-	if err != nil {
-		return Workspace{}, err
+	var idle IdleOut
+	if preloadedIdle != nil {
+		idle = *preloadedIdle
+	} else {
+		idle, err = s.idle(ctx, tx, teamID)
+		if err != nil {
+			return Workspace{}, IdleOut{}, err
+		}
 	}
 	w.IdleTimeoutS = idle.DefaultS
 	w.ShmMB = int32(min(defaults.ShmMB, int64(w.MemoryMB)))
@@ -218,17 +264,17 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		devices = []AcceleratorRequest{{Class: cmp.Or(w.Accelerator, defaults.Accelerator), Count: int64(w.GPU)}}
 	}
 	if err := equip(spec, &w, devices); err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	if in.IdleTimeoutS != nil {
 		w.IdleTimeoutS = int32(*in.IdleTimeoutS)
 	}
 	if w.BandwidthMbps, err = s.bandwidth(in.BandwidthMbps); err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	asked, err := in.asked()
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	admission := &Admission{
 		Seen: Seen{ID: w.ID, Team: w.TeamID, Creator: w.CreatedBy, Template: w.TemplateID, Spec: w.Spec,
@@ -236,12 +282,12 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		Actor: actor, CPUm: w.CPUm, MemoryMB: w.MemoryMB,
 	}
 	if err := s.admitted(ctx, tx, admission, asked); err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
 	if start {
 		now := time.Now()
-		w.Desired, w.StartedAt, w.AccessToken, w.SidecarToken = "running", &now, security.Token(32), security.Token(32)
+		w.Desired, w.Phase, w.StartedAt, w.AccessToken, w.SidecarToken = "running", "starting", &now, security.Token(32), security.Token(32)
 	}
 	storageMB := int64(0)
 	if spec.Home != "" {
@@ -251,8 +297,8 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if start {
 		quota = append(quota, difference(nil, holdings(w))...)
 	}
-	if err := s.admit(ctx, tx, teamID, creator, start, quota...); err != nil {
-		return Workspace{}, err
+	if err := s.admitLocked(ctx, tx, &locked, teamID, creator, start, quota...); err != nil {
+		return Workspace{}, IdleOut{}, err
 	}
 	// A workspace runs where the volumes it mounts are; those on no worker
 	// yet go where it does, which must offer their classes.
@@ -262,14 +308,14 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	var hasSubPath bool
 	for _, m := range in.Volumes {
 		if err := worker.ValidateSubPath(m.SubPath); err != nil {
-			return Workspace{}, apierr.Invalid("sub_path: %v", err)
+			return Workspace{}, IdleOut{}, apierr.Invalid("sub_path: %v", err)
 		}
 		if m.SubPath != "" {
 			hasSubPath = true
 		}
 		volume, err := s.volumes.CheckMount(ctx, tx, actor, m.VolumeID, teamID)
 		if err != nil {
-			return Workspace{}, err
+			return Workspace{}, IdleOut{}, err
 		}
 		if volume.ExternalClaim != "" {
 			hasExternal = true
@@ -280,7 +326,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 				pending = append(pending, volume.Class)
 			}
 		case bound != nil && *bound != *volume.WorkerID:
-			return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+			return Workspace{}, IdleOut{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
 		default:
 			bound = volume.WorkerID
@@ -300,7 +346,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	var on worker.Config
 	switch {
 	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:
-		return Workspace{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
+		return Workspace{}, IdleOut{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 			"the volumes are on another worker; a workspace can only mount volumes of its own worker")
 	case bound != nil:
 		w.WorkerID = *bound
@@ -312,7 +358,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		w.WorkerID, on, err = s.workers.Place(ctx, tx, needs)
 	}
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	if start {
 		w.SidecarImage = workers.SidecarImage(on.Sidecar.Image)
@@ -320,45 +366,54 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
-		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired, IdleTimeoutS: w.IdleTimeoutS,
-		StartedAt: w.StartedAt, WorkerID: w.WorkerID, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
-		SidecarToken: w.SidecarToken, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade, BandwidthMbps: w.BandwidthMbps,
-		SshKeys: w.SshKeys,
+		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired, Phase: w.Phase,
+		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, WorkerID: w.WorkerID, AccessToken: w.AccessToken,
+		SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade,
+		BandwidthMbps: w.BandwidthMbps, SshKeys: w.SshKeys, EndUserSubject: w.EndUserSubject, GroupSlug: w.GroupSlug,
 	}); err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	if storageMB > 0 {
 		if _, err := s.volumes.Insert(ctx, tx, storage.NewVolume{
 			Team: teamID, Creator: creator, Name: text.Clip(in.Name+" home", 128), SizeMB: storageMB,
 			Class: in.VolumeClass, MountedBy: w.ID, MountPath: spec.Home, AutoDelete: true, Worker: w.WorkerID,
 		}); err != nil {
-			return Workspace{}, err
+			return Workspace{}, IdleOut{}, err
 		}
 	}
 	if len(in.Volumes) > 0 {
 		home, err := storage.Mounts(ctx, tx, w.ID)
 		if err != nil {
-			return Workspace{}, err
+			return Workspace{}, IdleOut{}, err
 		}
 		if _, _, err := s.volumes.Remount(ctx, tx, mounter(w, actor), append(home, in.Volumes...)); err != nil {
-			return Workspace{}, err
+			return Workspace{}, IdleOut{}, err
 		}
 	}
 	created, err := store.New(tx).GetWorkspace(ctx, w.ID)
 	if err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
 	if err := s.created(ctx, tx, seen(created), asked); err != nil {
-		return Workspace{}, err
+		return Workspace{}, IdleOut{}, err
 	}
-	if err := s.converge(ctx, tx, &created.Workspace); err != nil {
-		return Workspace{}, err
+	// CreateWorkspace already wrote the initial phase and reconcile_at = now().
+	s.NudgeRevisions(tx)
+	if s.d != nil && s.d.Bus != nil {
+		tx.OnCommit(s.d.Bus.PublishAfter(reconcile.Topic))
+	}
+	if start {
+		s.ObserveStartupPhase(ctx, created.Worker.Name, PhaseAPIAdmit, time.Since(admitStart))
+		workerName := created.Worker.Name
+		tx.OnCommit(func(context.Context) {
+			s.ObserveStartupPhase(ctx, workerName, PhaseDBCommit, time.Since(admitStart))
+		})
 	}
 	detail := audit.Detail{"name": w.Name, "template": in.TemplateID.String()}
 	if len(asked) > 0 {
 		detail["extensions"] = extensionKeys(asked)
 	}
-	return created, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
+	return created, idle, s.d.Audit.Record(ctx, tx, actor, "workspace.create", w.ID, detail)
 }
 
 // templateOf is the template a revision is of, nil once it is gone.
@@ -376,7 +431,7 @@ func cmpOr(value *int64, fallback int64) int64 {
 	return fallback
 }
 
-func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, in WorkspaceUpdate) (Workspace, error) {
+func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team, in WorkspaceUpdate) (Workspace, error) {
 	w := &ws.Workspace
 	before, shm, held := holdings(*w), w.ShmMB, load(*w)
 	beforeSSHKeys := decodeSSHKeys(w.SshKeys)
@@ -483,7 +538,7 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if w.Desired == "running" {
 		delta := difference(before, after)
 		grows := slices.ContainsFunc(delta, func(d team.Delta) bool { return d.N > 0 })
-		if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, grows, delta...); err != nil {
+		if err := s.admitLocked(ctx, tx, locked, w.TeamID, w.CreatedBy, grows, delta...); err != nil {
 			return ws, err
 		}
 	}
@@ -506,7 +561,11 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
 }
 
-func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
+func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team) (Workspace, error) {
+	ctx, span := workspaceTracer.Start(ctx, "workspace.start")
+	defer span.End()
+	admitStart := time.Now()
+
 	w := &ws.Workspace
 	if w.Desired == "running" {
 		return ws, nil
@@ -548,7 +607,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return ws, err
 	}
-	if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, true, difference(nil, holdings(*w))...); err != nil {
+	if err := s.admitLocked(ctx, tx, locked, w.TeamID, w.CreatedBy, true, difference(nil, holdings(*w))...); err != nil {
 		return ws, err
 	}
 	now := time.Now()
@@ -557,12 +616,17 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
+	s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseAPIAdmit, time.Since(admitStart))
+	workerName := ws.Worker.Name
+	tx.OnCommit(func(context.Context) {
+		s.ObserveStartupPhase(ctx, workerName, PhaseDBCommit, time.Since(admitStart))
+	})
 	return ws, s.d.Audit.Record(ctx, tx, actor, "workspace.start", w.ID, audit.Detail{"name": w.Name})
 }
 
 // restart recreates a running workspace's pod, refreshing its sidecar image
 // to the worker's current one and taking any eligible template revision.
-func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) (Workspace, error) {
+func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team) (Workspace, error) {
 	w := &ws.Workspace
 	if w.Desired != "running" {
 		return ws, apierr.Conflict("conflict", "only a running workspace can be restarted")
@@ -594,7 +658,7 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	for _, dim := range slices.Sorted(maps.Keys(after)) {
 		deltas = append(deltas, team.Delta{Dimension: dim, N: after[dim] - before[dim], Held: before[dim]})
 	}
-	if err := s.admit(ctx, tx, w.TeamID, w.CreatedBy, true, deltas...); err != nil {
+	if err := s.admitLocked(ctx, tx, locked, w.TeamID, w.CreatedBy, true, deltas...); err != nil {
 		return ws, err
 	}
 	now := time.Now()
@@ -663,6 +727,8 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 	timeout := time.Duration(Section.Of(s.d.Settings).StartTimeoutS) * time.Second
 	if timeout == 0 {
+		s.refreshStartQueueDepth(ctx)
+		s.recordGCSuccess("workspace.give_up_starting")
 		return nil
 	}
 	cutoff := time.Now().Add(-timeout)
@@ -680,8 +746,10 @@ func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 			}
 			for _, row := range rows {
 				if _, err := s.stop(ctx, tx, nil, Workspace(row), ReasonUnschedulable); err != nil {
+					s.recordIdleReaperAction("stop", ReasonUnschedulable, "error")
 					return err
 				}
+				s.recordIdleReaperAction("stop", ReasonUnschedulable, "ok")
 				n++
 			}
 			return nil
@@ -690,9 +758,11 @@ func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 			return err
 		}
 		if n < sweepBatchSize {
-			return nil
+			break
 		}
 	}
+	s.refreshStartQueueDepth(ctx)
+	s.recordGCSuccess("workspace.give_up_starting")
 	return nil
 }
 
@@ -931,8 +1001,10 @@ func (s *Workspaces) StopIdle(ctx context.Context, tx *db.Tx) (int, error) {
 				continue
 			}
 			if _, err := s.stop(ctx, tx, nil, Workspace(row), reason); err != nil {
+				s.recordIdleReaperAction("stop", reason, "error")
 				return err
 			}
+			s.recordIdleReaperAction("stop", reason, "ok")
 			stopped++
 		}
 		return nil
@@ -979,9 +1051,11 @@ func (s *Workspaces) StopIdleBatched(ctx context.Context) (int, error) {
 			return total, err
 		}
 		if n == 0 {
+			s.recordGCSuccess("workspace.stop_idle")
 			return total, nil
 		}
 	}
+	s.recordGCSuccess("workspace.stop_idle")
 	return total, nil
 }
 
@@ -998,6 +1072,7 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 	if err != nil {
 		return workers.DrainResult{}, err
 	}
+	stoppedIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		stopped, err := q.StopDrainingWorkspace(ctx, id)
 		if db.IsNotFound(err) {
@@ -1006,13 +1081,19 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 		if err != nil {
 			return workers.DrainResult{}, err
 		}
-		s.NudgeRevisions(tx)
-		if err := reconcile.Request(ctx, tx, table, stopped.ID, s.d.Bus.PublishAfter(reconcile.Topic)); err != nil {
-			return workers.DrainResult{}, err
-		}
+		stoppedIDs = append(stoppedIDs, stopped.ID)
 		if err := s.d.Audit.Record(ctx, tx, nil, "workspace.stop", stopped.ID,
 			audit.Detail{"name": stopped.Name, "reason": ReasonWorkerDrain, "message": stopped.StatusMessage}); err != nil {
 			return workers.DrainResult{}, err
+		}
+	}
+	if len(stoppedIDs) > 0 {
+		if err := closeUsageSessions(ctx, tx, stoppedIDs, time.Now(), ReasonWorkerDrain); err != nil {
+			return workers.DrainResult{}, err
+		}
+		s.NudgeRevisions(tx)
+		if s.d != nil && s.d.Bus != nil {
+			tx.OnCommit(s.d.Bus.PublishAfter(reconcile.Topic))
 		}
 	}
 	remaining, err := q.ActiveOnWorker(ctx, workerID)

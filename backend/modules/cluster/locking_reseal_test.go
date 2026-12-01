@@ -357,7 +357,8 @@ func TestClusterCreatePostLockTOCTOUAndNameValidation(t *testing.T) {
 			plan_id uuid,
 			balance_millis bigint NOT NULL DEFAULT 0,
 			max_owned_teams integer,
-			metered_idle boolean NOT NULL DEFAULT false
+			metered_idle boolean NOT NULL DEFAULT false,
+			settled_at timestamptz
 		);
 		CREATE TABLE team_members (
 			team_id uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,

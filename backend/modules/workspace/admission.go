@@ -122,15 +122,20 @@ func (s *Workspaces) mountFeatures(ctx context.Context, q db.DBTX, workspaceID s
 	return features, nil
 }
 
-func (s *Workspaces) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, error) {
-	ws, err := team.Fetch(ctx, tx, s.teams, actor, write, ov, "workspace",
+func (s *Workspaces) fetchWithTeam(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, team.Team, error) {
+	ws, locked, err := team.FetchWithTeam(ctx, tx, s.teams, actor, write, ov, "workspace",
 		func(lock bool) (Workspace, error) { return read(ctx, tx, id, lock) },
 		func(ws Workspace) team.Held {
 			return team.Held{Team: ws.Workspace.TeamID, Creator: ws.Workspace.CreatedBy, Deleted: ws.Workspace.DeletedAt != nil}
 		})
 	if write && apierr.IsNotFound(err) && ws.Workspace.ID != "" && ws.Workspace.DeletedAt == nil && (actor.Can(Read) || actor.Can(Maintain)) {
-		return ws, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this workspace", ov.Manage)
+		return ws, locked, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this workspace", ov.Manage)
 	}
+	return ws, locked, err
+}
+
+func (s *Workspaces) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, write bool, ov team.Override) (Workspace, error) {
+	ws, _, err := s.fetchWithTeam(ctx, tx, actor, id, write, ov)
 	return ws, err
 }
 
@@ -226,15 +231,19 @@ func equip(spec template.Spec, w *store.Workspace, devices []AcceleratorRequest)
 }
 
 // admit checks that a team, and the member who made what grows, may hold
-// delta more, and pay for it when compute starts.
-func (s *Workspaces) admit(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID, compute bool,
+// delta more, and pay for it when compute starts. When locked is non-nil it
+// reuses the caller's locked team row instead of issuing a second FOR UPDATE.
+func (s *Workspaces) admitLocked(ctx context.Context, tx *db.Tx, locked *team.Team, teamID uuid.UUID, creator *uuid.UUID, compute bool,
 	delta ...team.Delta,
 ) error {
-	locked, err := s.teams.Lock(ctx, tx, teamID)
+	if locked != nil {
+		return s.teams.Admit(ctx, tx, *locked, creator, compute, delta...)
+	}
+	row, err := s.teams.Lock(ctx, tx, teamID)
 	if err != nil {
 		return err
 	}
-	return s.teams.Admit(ctx, tx, locked, creator, compute, delta...)
+	return s.teams.Admit(ctx, tx, row, creator, compute, delta...)
 }
 
 func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID) (map[string]int64, error) {
@@ -243,10 +252,13 @@ func usage(ctx context.Context, tx *db.Tx, teamID uuid.UUID, creator *uuid.UUID)
 	if err != nil {
 		return nil, err
 	}
-	devices, err := q.DeviceUsage(ctx, store.DeviceUsageParams{TeamID: teamID, Creator: creator})
 	used := map[string]int64{
 		"workspaces": row.Workspaces, "cpu_m": row.CPUm, "memory_mb": row.MemoryMB, "gpu": 0, "bandwidth_mbps": row.BandwidthMbps,
 	}
+	if row.GPU == 0 {
+		return used, nil
+	}
+	devices, err := q.DeviceUsage(ctx, store.DeviceUsageParams{TeamID: teamID, Creator: creator})
 	for _, class := range devices {
 		used[team.Devices(class.Accelerator)] = class.Devices
 		used["gpu"] += class.Devices
@@ -261,8 +273,11 @@ func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (m
 	if err != nil {
 		return nil, err
 	}
-	devices, err := q.BillableDevices(ctx, teamID)
 	charged := map[string]int64{"cpu_m": row.CPUm, "memory_mb": row.MemoryMB}
+	if row.GPU == 0 {
+		return charged, nil
+	}
+	devices, err := q.BillableDevices(ctx, teamID)
 	for _, class := range devices {
 		charged[team.Devices(class.Accelerator)] = class.Devices
 	}

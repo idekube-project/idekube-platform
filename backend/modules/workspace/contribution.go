@@ -299,25 +299,35 @@ func (s *Workspaces) created(ctx context.Context, tx *db.Tx, w Seen, asked map[s
 // act gets a workspace someone is to change, unless it is changed only
 // through what manages it.
 func (s *Workspaces) act(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	ws, _, err := s.actLocked(ctx, tx, actor, id)
+	return ws, err
+}
+
+func (s *Workspaces) actLocked(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, team.Team, error) {
 	return s.actWith(ctx, tx, actor, id, ReadOverride(actor))
 }
 
 // maintain gets a workspace someone may start, stop or delete, unless it is
 // changed only through what manages it.
 func (s *Workspaces) maintain(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, error) {
+	ws, _, err := s.maintainLocked(ctx, tx, actor, id)
+	return ws, err
+}
+
+func (s *Workspaces) maintainLocked(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string) (Workspace, team.Team, error) {
 	return s.actWith(ctx, tx, actor, id, MaintainOverride(actor))
 }
 
-func (s *Workspaces) actWith(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, ov team.Override) (Workspace, error) {
-	ws, err := s.fetch(ctx, tx, actor, id, true, ov)
+func (s *Workspaces) actWith(ctx context.Context, tx *db.Tx, actor *authz.Principal, id string, ov team.Override) (Workspace, team.Team, error) {
+	ws, locked, err := s.fetchWithTeam(ctx, tx, actor, id, true, ov)
 	if err != nil {
-		return ws, err
+		return ws, locked, err
 	}
 	managers, err := s.managers(ctx, tx, []string{id})
 	if m, ok := managers[id]; ok {
-		return ws, apierr.Conflict("workspace_managed", "the workspace is part of %s %q, and changes only with it", m.Kind, m.Name)
+		return ws, locked, apierr.Conflict("workspace_managed", "the workspace is part of %s %q, and changes only with it", m.Kind, m.Name)
 	}
-	return ws, err
+	return ws, locked, err
 }
 
 // Act gets a workspace actor is to change, as the API does for its routes:
@@ -348,24 +358,41 @@ func (s *Workspaces) managers(ctx context.Context, q db.DBTX, ids []string) (map
 	return out, nil
 }
 
+// describeHint carries already-verified facts from a mutation handler so
+// describedWith skips redundant queries while the team row lock is held.
+type describeHint struct {
+	idle      *IdleOut
+	unmanaged bool
+}
+
 // described is how workspaces are shown, with what the contributions add.
 func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace) ([]WorkspaceOut, error) {
+	return s.describedWith(ctx, q, describeHint{}, rows...)
+}
+
+func (s *Workspaces) describedWith(ctx context.Context, q db.DBTX, hint describeHint, rows ...Workspace) ([]WorkspaceOut, error) {
 	if len(rows) == 0 {
 		return []WorkspaceOut{}, nil
 	}
 	described := make([]WorkspaceOut, len(rows))
 	ids := make([]string, len(rows))
-	seenTeams := make(map[uuid.UUID]struct{}, len(rows))
-	teamIDs := make([]uuid.UUID, 0, len(rows))
-	for _, ws := range rows {
-		if _, ok := seenTeams[ws.Workspace.TeamID]; !ok {
-			seenTeams[ws.Workspace.TeamID] = struct{}{}
-			teamIDs = append(teamIDs, ws.Workspace.TeamID)
+	var limitsByTeam map[uuid.UUID]IdleOut
+	if hint.idle != nil && len(rows) == 1 {
+		limitsByTeam = map[uuid.UUID]IdleOut{rows[0].Workspace.TeamID: *hint.idle}
+	} else {
+		seenTeams := make(map[uuid.UUID]struct{}, len(rows))
+		teamIDs := make([]uuid.UUID, 0, len(rows))
+		for _, ws := range rows {
+			if _, ok := seenTeams[ws.Workspace.TeamID]; !ok {
+				seenTeams[ws.Workspace.TeamID] = struct{}{}
+				teamIDs = append(teamIDs, ws.Workspace.TeamID)
+			}
 		}
-	}
-	limitsByTeam, err := s.idleByTeams(ctx, q, teamIDs)
-	if err != nil {
-		return nil, err
+		var err error
+		limitsByTeam, err = s.idleByTeams(ctx, q, teamIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	sidecars := map[uuid.UUID]string{}
 	for i, ws := range rows {
@@ -395,13 +422,15 @@ func (s *Workspaces) described(ctx context.Context, q db.DBTX, rows ...Workspace
 		}
 		described[i], ids[i] = o, ws.Workspace.ID
 	}
-	managers, err := s.managers(ctx, q, ids)
-	if err != nil {
-		return nil, err
-	}
-	for i := range described {
-		if m, ok := managers[ids[i]]; ok {
-			described[i].Managed = &m
+	if !hint.unmanaged {
+		managers, err := s.managers(ctx, q, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range described {
+			if m, ok := managers[ids[i]]; ok {
+				described[i].Managed = &m
+			}
 		}
 	}
 	for _, c := range s.active() {
@@ -539,7 +568,7 @@ func (s *Workspaces) Start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return ws, err
 	}
-	return s.start(ctx, tx, actor, ws)
+	return s.start(ctx, tx, actor, ws, nil)
 }
 
 // Stop stops a workspace for the reason given, as Start says.
@@ -557,7 +586,7 @@ func (s *Workspaces) Update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	if err != nil {
 		return ws, err
 	}
-	return s.update(ctx, tx, actor, ws, in)
+	return s.update(ctx, tx, actor, ws, nil, in)
 }
 
 // SetMounts has a workspace mount exactly the volumes given, as Start says.

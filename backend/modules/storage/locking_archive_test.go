@@ -373,6 +373,8 @@ func setupStorageLockDB(t *testing.T) (*pgxpool.Pool, *Volumes) {
 		"00012_sharing_and_restore.sql",
 		"00013_indexes.sql",
 		"00014_external_volumes.sql",
+		"00015_mount_sub_path.sql",
+		"00016_drop_redundant_team_index.sql",
 	} {
 		raw, err := migrations.ReadFile("migrations/" + f)
 		if err != nil {

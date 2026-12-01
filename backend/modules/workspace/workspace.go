@@ -102,6 +102,8 @@ type Workspaces struct {
 	workers    *workers.Workers
 	Reconciler *reconcile.Reconciler
 	api        atomic.Pointer[api.API]
+	metrics    *workspaceMetrics
+	clock      func() time.Time
 	// What plugins add to workspaces.
 	contributions []Contribution
 	mu            sync.Mutex
@@ -129,6 +131,7 @@ func (s *Workspaces) readPool() *pgxpool.Pool {
 
 func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *workers.Workers) *Workspaces {
 	w := &Workspaces{d: d, teams: teams, volumes: volumes, workers: fleet, read: map[uuid.UUID]revisionsRead{}}
+	w.registerMetrics()
 	w.Reconciler = &reconcile.Reconciler{
 		Table: table, Kind: "workspace", Handle: w.handle, Finalize: w.finalize, Held: fleet.Registry.Held,
 		Changed: w.changed, Recorded: w.recorded,
@@ -180,6 +183,7 @@ func New(d *module.Deps, teams *team.Teams, volumes *storage.Volumes, fleet *wor
 	})
 	workers.Serve(fleet, w.sidecar)
 	workers.Serve(fleet, w.blob)
+	workers.Serve(fleet, w.meterReport)
 	fleet.Tell(w.revisions)
 	d.Plugins.OnToggle(w.toggled)
 	volumes.Manage(w.managers)
@@ -228,10 +232,11 @@ func (s *Workspaces) Module() *module.Module {
 		Jobs: []jobs.Kind{
 			{Name: "workspace.mark_volumes_used", Every: 5 * time.Minute, Run: s.markVolumesUsed},
 			{Name: "workspace.mark_unreachable", Every: time.Minute, Run: s.markUnreachable},
-			{Name: "workspace.give_up_starting", Every: time.Minute, Run: s.giveUpStarting},
+			{Name: "workspace.give_up_starting", Every: time.Minute, Priority: jobs.PriorityHigh, Run: s.giveUpStarting},
 		},
 		Usage:    usage,
 		Billable: billable,
+		Settle:   s.settle,
 		Release:  s.release,
 		Suspend:  s.suspend,
 	}

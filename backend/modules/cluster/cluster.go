@@ -140,13 +140,24 @@ func (c *Clusters) reseal(ctx context.Context, tx *db.Tx) (int, error) {
 	return updated, nil
 }
 
-// membership is the cluster a workspace is a node of, if any.
+type membershipMemoKey string
+
+type membershipResult struct {
+	row store.MembershipOfRow
+	ok  bool
+}
+
+// membership is the cluster a workspace is a node of, if any. Within one
+// reconcile call (workspace.WithMemo), peers and spec share a single primary read.
 func membership(ctx context.Context, q db.DBTX, id string) (store.MembershipOfRow, bool, error) {
-	rows, err := store.New(q).MembershipOf(ctx, []string{id})
-	if err != nil || len(rows) == 0 {
-		return store.MembershipOfRow{}, false, err
-	}
-	return rows[0], true, nil
+	res, err := workspace.MemoLoad(ctx, membershipMemoKey(id), func() (membershipResult, error) {
+		rows, err := store.New(q).MembershipOf(ctx, []string{id})
+		if err != nil || len(rows) == 0 {
+			return membershipResult{}, err
+		}
+		return membershipResult{row: rows[0], ok: true}, nil
+	})
+	return res.row, res.ok, err
 }
 
 // peers are the workspaces a node reaches on every port: those of its cluster.

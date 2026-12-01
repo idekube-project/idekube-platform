@@ -209,7 +209,12 @@ ORDER BY id
 FOR UPDATE;
 
 -- name: SetMetered :exec
-UPDATE teams SET metered_at = @metered_at, metered_idle = @idle WHERE id = ANY(@ids::uuid[]);
+UPDATE teams SET metered_at = @metered_at, metered_idle = @idle, settled_at = @metered_at WHERE id = ANY(@ids::uuid[]);
+
+-- name: OldestActiveMeterLag :one
+SELECT coalesce(greatest(extract(epoch FROM ($1::timestamptz - min(metered_at))), 0), 0)::double precision
+FROM teams
+WHERE status = 'active' AND NOT metered_idle;
 
 -- name: WakeTeamMetering :exec
 UPDATE teams SET metered_idle = false, metered_at = @metered_at WHERE id = @id AND metered_idle;

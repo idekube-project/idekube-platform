@@ -84,9 +84,10 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
-                        memory_mb, gpu, accelerator, accelerators, shm_mb, desired, idle_timeout_s, started_at,
-                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24);
+                        memory_mb, gpu, accelerator, accelerators, shm_mb, desired, phase, idle_timeout_s, started_at,
+                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys,
+                        end_user_subject, group_slug)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
@@ -97,6 +98,15 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     disconnected_at = $26, ssh_keys = $27
 WHERE id = $1;
 
+-- name: ConvergeWorkspace :exec
+UPDATE workspaces
+SET name = $2, description = $3, template_id = $4, template_revision = $5, spec = $6, cpu_m = $7, memory_mb = $8,
+    gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
+    started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
+    sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
+    disconnected_at = $26, ssh_keys = $27, generation = generation + 1
+WHERE id = $1;
+
 -- name: DeleteWorkspace :exec
 DELETE FROM workspaces WHERE id = $1;
 
@@ -104,6 +114,7 @@ DELETE FROM workspaces WHERE id = $1;
 SELECT count(*) AS workspaces,
        coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
        coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb,
+       coalesce(sum(gpu) FILTER (WHERE desired = 'running'), 0)::bigint AS gpu,
        coalesce(sum(bandwidth_mbps) FILTER (WHERE desired = 'running'), 0)::bigint AS bandwidth_mbps
 FROM workspaces
 WHERE team_id = @team_id AND deleted_at IS NULL
@@ -111,7 +122,9 @@ WHERE team_id = @team_id AND deleted_at IS NULL
 
 -- What runs and is charged: compute counts from ready on, not while it waits to be scheduled.
 -- name: BillableUsage :one
-SELECT coalesce(sum(cpu_m), 0)::bigint AS cpu_m, coalesce(sum(memory_mb), 0)::bigint AS memory_mb
+SELECT coalesce(sum(cpu_m), 0)::bigint AS cpu_m,
+       coalesce(sum(memory_mb), 0)::bigint AS memory_mb,
+       coalesce(sum(gpu), 0)::bigint AS gpu
 FROM workspaces
 WHERE team_id = $1 AND deleted_at IS NULL AND phase = 'running';
 
@@ -353,8 +366,14 @@ WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
 
 -- name: VersionOn :one
 -- What of a worker's rows a snapshot of its cluster is compared with, in brief.
-SELECT coalesce(md5(string_agg(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL),
-                               ',' ORDER BY id)), '')::text
+-- Uses order-independent 128-bit XOR hash aggregation so PostgreSQL uses O(1)
+-- memory regardless of how many workspaces belong to the worker.
+SELECT CASE
+           WHEN count(*) = 0 THEN ''
+           ELSE count(*)::text
+                || ':' || coalesce(bit_xor(hashtextextended(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL), 0)), 0)::text
+                || ':' || coalesce(bit_xor(hashtextextended(id || ':' || generation || ':' || phase || ':' || desired || ':' || (deleted_at IS NOT NULL), 1)), 0)::text
+       END::text
 FROM workspaces WHERE worker_id = @worker_id;
 
 -- name: ByTeam :many
@@ -371,7 +390,8 @@ FOR UPDATE SKIP LOCKED;
 UPDATE workspaces
 SET desired = 'stopped',
     disconnected_at = NULL,
-    phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END
+    phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END,
+    generation = generation + 1
 WHERE id = @id AND deleted_at IS NULL AND desired = 'running'
 RETURNING id, name, status_message;
 
@@ -382,3 +402,117 @@ WHERE worker_id = @worker_id AND deleted_at IS NULL AND (desired = 'running' OR 
 -- name: FailedOnWorker :one
 SELECT count(*)::bigint FROM workspaces
 WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed';
+
+-- name: StartQueueDepthByWorker :many
+SELECT k.name AS worker_name, count(w.id)::bigint AS queued
+FROM workers k
+LEFT JOIN workspaces w
+  ON w.worker_id = k.id AND w.desired = 'running' AND w.phase IN ('pending', 'starting') AND w.deleted_at IS NULL
+GROUP BY k.name;
+
+-- name: OpenUsageSession :exec
+INSERT INTO workspace_usage_sessions (
+    workspace_id, team_id, started_at, checkpoint_at,
+    cpu_m, memory_mb, gpu_count, accelerators, end_user_subject, idempotency_key
+)
+VALUES (
+    @workspace_id, @team_id, @started_at, @started_at,
+    @cpu_m, @memory_mb, @gpu_count, @accelerators, @end_user_subject, @idempotency_key
+)
+ON CONFLICT DO NOTHING;
+
+-- name: CloseUsageSession :exec
+UPDATE workspace_usage_sessions
+SET stopped_at = greatest(started_at, @stopped_at::timestamptz),
+    close_reason = @reason
+WHERE workspace_id = @workspace_id AND stopped_at IS NULL;
+
+-- name: CloseUsageSessions :exec
+UPDATE workspace_usage_sessions
+SET stopped_at = greatest(started_at, @stopped_at::timestamptz),
+    close_reason = @reason
+WHERE workspace_id = ANY(@workspace_ids::text[]) AND stopped_at IS NULL;
+
+-- name: SettleUsageSessions :many
+WITH unsettled AS (
+    SELECT q.id, q.cpu_m, q.memory_mb, q.gpu_count, q.accelerators, q.checkpoint_at, q.stopped_at
+    FROM workspace_usage_sessions q
+    WHERE q.team_id = @team_id
+      AND (q.stopped_at IS NULL OR q.checkpoint_at < q.stopped_at)
+    ORDER BY q.id
+    FOR UPDATE
+),
+advanced AS (
+    UPDATE workspace_usage_sessions s
+    SET checkpoint_at = CASE
+            WHEN u.stopped_at IS NOT NULL THEN u.stopped_at
+            ELSE greatest(u.checkpoint_at, @now::timestamptz)
+        END
+    FROM unsettled u
+    WHERE s.id = u.id
+    RETURNING u.cpu_m, u.memory_mb, u.gpu_count, u.accelerators,
+        u.checkpoint_at AS prev_checkpoint,
+        s.checkpoint_at AS next_checkpoint
+)
+SELECT cpu_m, memory_mb, gpu_count, accelerators,
+    greatest(extract(epoch FROM (next_checkpoint - prev_checkpoint)), 0)::double precision AS settled_seconds
+FROM advanced;
+
+-- name: UpsertTrafficMeters :exec
+INSERT INTO workspace_traffic_meters (
+    workspace_id, pod_uid, team_id, worker_id,
+    rx_bytes_total, tx_bytes_total, cpu_usage_ms_total, last_boot, last_sequence
+)
+SELECT w.id, u.pod_uid, w.team_id, w.worker_id,
+    u.rx_bytes_total, u.tx_bytes_total, u.cpu_usage_ms_total, @boot, @sequence
+FROM jsonb_to_recordset(@rows::jsonb)
+    AS u(id text, pod_uid text, rx_bytes_total bigint, tx_bytes_total bigint, cpu_usage_ms_total bigint)
+JOIN workspaces w ON w.id = u.id AND w.worker_id = @worker_id
+ON CONFLICT (workspace_id, pod_uid) DO UPDATE SET
+    rx_bytes_total = greatest(workspace_traffic_meters.rx_bytes_total, excluded.rx_bytes_total),
+    tx_bytes_total = greatest(workspace_traffic_meters.tx_bytes_total, excluded.tx_bytes_total),
+    cpu_usage_ms_total = greatest(workspace_traffic_meters.cpu_usage_ms_total, excluded.cpu_usage_ms_total),
+    last_boot = excluded.last_boot,
+    last_sequence = greatest(workspace_traffic_meters.last_sequence, excluded.last_sequence);
+
+-- name: AccumulateLegacyTraffic :exec
+INSERT INTO workspace_traffic_meters (
+    workspace_id, pod_uid, team_id, worker_id,
+    rx_bytes_total, tx_bytes_total, last_boot, last_sequence
+)
+SELECT w.id, 'usage-fallback', w.team_id, w.worker_id,
+    u.rx_bytes, u.tx_bytes, 'usage-fallback', @at
+FROM jsonb_to_recordset(@rows::jsonb)
+    AS u(id text, rx_bytes bigint, tx_bytes bigint)
+JOIN workspaces w ON w.id = u.id AND w.worker_id = @worker_id
+ON CONFLICT (workspace_id, pod_uid) DO UPDATE SET
+    rx_bytes_total = workspace_traffic_meters.rx_bytes_total + excluded.rx_bytes_total,
+    tx_bytes_total = workspace_traffic_meters.tx_bytes_total + excluded.tx_bytes_total,
+    last_sequence = excluded.last_sequence
+WHERE workspace_traffic_meters.last_sequence < excluded.last_sequence;
+
+-- name: SettleTrafficMeters :one
+WITH unsettled AS (
+    SELECT q.workspace_id, q.pod_uid, q.rx_bytes_total, q.tx_bytes_total, q.settled_rx_bytes, q.settled_tx_bytes
+    FROM workspace_traffic_meters q
+    WHERE q.team_id = @team_id
+      AND (q.rx_bytes_total > q.settled_rx_bytes OR q.tx_bytes_total > q.settled_tx_bytes)
+    ORDER BY q.workspace_id, q.pod_uid
+    FOR UPDATE
+),
+advanced AS (
+    UPDATE workspace_traffic_meters m
+    SET settled_rx_bytes = greatest(m.settled_rx_bytes, u.rx_bytes_total),
+        settled_tx_bytes = greatest(m.settled_tx_bytes, u.tx_bytes_total)
+    FROM unsettled u
+    WHERE m.workspace_id = u.workspace_id AND m.pod_uid = u.pod_uid
+    RETURNING greatest(u.rx_bytes_total - u.settled_rx_bytes, 0)::bigint AS delta_rx,
+              greatest(u.tx_bytes_total - u.settled_tx_bytes, 0)::bigint AS delta_tx
+)
+SELECT coalesce(sum(delta_rx + delta_tx), 0)::bigint AS delta_bytes
+FROM advanced;
+
+-- name: ListWorkspaceUsageSessions :many
+SELECT * FROM workspace_usage_sessions
+WHERE workspace_id = $1
+ORDER BY started_at DESC, id DESC;

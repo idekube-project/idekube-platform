@@ -143,6 +143,7 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		"00009_billing_v2.sql",
 		"00010_plan_unification.sql",
 		"00011_indexes_and_metering.sql",
+		"00012_billing_checkpoints.sql",
 	} {
 		execMigration(t, pool, f)
 	}
@@ -585,8 +586,8 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 		t.Fatalf("approve permanent = %v, want nil", gotCreditExp)
 	}
 
-	// 8. Verify Down + Up migration symmetry for 00011, 00010, 00009 and 00008.
-	for _, f := range []string{"00011_indexes_and_metering.sql", "00010_plan_unification.sql", "00009_billing_v2.sql", "00008_credit_expiry.sql"} {
+	// 8. Verify Down + Up migration symmetry for 00012, 00011, 00010, 00009 and 00008.
+	for _, f := range []string{"00012_billing_checkpoints.sql", "00011_indexes_and_metering.sql", "00010_plan_unification.sql", "00009_billing_v2.sql", "00008_credit_expiry.sql"} {
 		if f == "00008_credit_expiry.sql" {
 			if _, err := pool.Exec(ctx, `DELETE FROM credit_ledger WHERE kind = 'expire'`); err != nil {
 				t.Fatal(err)
@@ -608,4 +609,5 @@ func TestCreditExpiryFEFOClawbackJobAndRequests(t *testing.T) {
 	execMigration(t, pool, "00009_billing_v2.sql")
 	execMigration(t, pool, "00010_plan_unification.sql")
 	execMigration(t, pool, "00011_indexes_and_metering.sql")
+	execMigration(t, pool, "00012_billing_checkpoints.sql")
 }

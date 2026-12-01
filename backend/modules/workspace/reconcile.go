@@ -24,10 +24,19 @@ import (
 // its worker has been silent for a while. The worker's agent reports the
 // workspace's objects when it is back, which makes it be looked at again.
 func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
-	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+	if err := db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
 		marked, err := store.New(tx).MarkUnreachable(ctx, unreachableAfter.Seconds())
 		if err != nil {
 			return err
+		}
+		if len(marked) > 0 {
+			ids := make([]string, len(marked))
+			for i, w := range marked {
+				ids[i] = w.ID
+			}
+			if err := closeUsageSessions(ctx, tx, ids, time.Now(), "unreachable"); err != nil {
+				return err
+			}
 		}
 		for _, w := range marked {
 			var started int64
@@ -42,11 +51,17 @@ func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	s.refreshStartQueueDepth(ctx)
+	s.recordGCSuccess("workspace.mark_unreachable")
+	return nil
 }
 
 // workerSpec is what the cluster must run for a workspace.
 func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.WorkspaceSpec, error) {
+	ctx = WithMemo(ctx)
 	w := ws.Workspace
 	mounts, err := storage.ResolvedMounts(ctx, s.d.Pool, w.ID)
 	if err != nil {
@@ -152,6 +167,9 @@ func pendingRequeue(startedAt *time.Time, now time.Time) time.Duration {
 }
 
 func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (reconcile.Outcome, error) {
+	ctx, span := workspaceTracer.Start(ctx, "workspace.reconcile")
+	defer span.End()
+
 	ws, err := store.New(s.d.Pool).GetWorkspace(ctx, claimed.ID)
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -211,11 +229,18 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 			}
 		}
 	}
+	if spec.Running && ws.Workspace.ObservedGeneration < claimed.Generation && ws.Workspace.StartedAt != nil {
+		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseQueueWait, time.Since(*ws.Workspace.StartedAt))
+	}
+	applyStart := time.Now()
 	seen, err := driver.Apply(ctx, &workerv1.Apply{
 		Spec: &workerv1.Apply_Workspace{Workspace: spec}, Generation: uint64(claimed.Generation),
 	})
 	if err != nil {
 		return reconcile.Outcome{}, err
+	}
+	if spec.Running {
+		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseK8sApply, time.Since(applyStart))
 	}
 	if spec.Running {
 		outcome, ok := running[seen.Phase]
@@ -235,10 +260,16 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 5 * time.Second}, nil
 }
 
-// changed publishes that a workspace runs, or failed to. Each happens once
-// per start, whatever the phase does in between: a crash loop goes from
-// failed to starting and back.
-func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) error {
+// changed records usage-session open/close transitions and publishes that a
+// workspace runs, or failed to. Each event happens once per start, whatever
+// the phase does in between: a crash loop goes from failed to starting and back.
+func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string) error {
+	now := time.Now()
+	if from == "running" && to != "running" {
+		if err := closeUsageSession(ctx, tx, id, now, to); err != nil {
+			return err
+		}
+	}
 	if to == "running" {
 		s.NudgeRevisions(tx)
 	}
@@ -250,6 +281,14 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, _, to string) e
 		return err
 	}
 	w := ws.Workspace
+	if to == "running" {
+		if err := openUsageSession(ctx, tx, w, now); err != nil {
+			return err
+		}
+		if w.StartedAt != nil {
+			s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseContainerReady, now.Sub(*w.StartedAt))
+		}
+	}
 	var started int64
 	if w.StartedAt != nil {
 		started = w.StartedAt.UnixMicro()
@@ -277,5 +316,10 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 	if err := s.volumes.Leave(ctx, tx, id); err != nil {
 		return err
 	}
-	return store.New(tx).DeleteWorkspace(ctx, id)
+	if err := store.New(tx).DeleteWorkspace(ctx, id); err != nil {
+		return err
+	}
+	// Close after DeleteWorkspace so lock order stays workspaces -> workspace_usage_sessions
+	// even for callers like forget that do not pre-lock the workspace row.
+	return closeUsageSession(ctx, tx, id, time.Now(), "deleted")
 }

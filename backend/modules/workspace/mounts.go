@@ -90,15 +90,25 @@ func (s *Workspaces) remount(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	return ws, s.auditMounts(ctx, tx, actor, w.ID, mounted, unmounted)
 }
 
-// markVolumesUsed records that the volumes of running workspaces are in use.
+const markVolumesChunk = 500
+
+// markVolumesUsed records that the volumes of running workspaces are in use,
+// chunked into bounded per-batch transactions so large fleets never lock
+// thousands of volume rows in one transaction.
 func (s *Workspaces) markVolumesUsed(ctx context.Context, _ *jobs.Job) error {
-	return db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
-		running, err := store.New(tx).RunningWorkspaces(ctx)
-		if err != nil {
+	running, err := store.New(s.d.Pool).RunningWorkspaces(ctx)
+	if err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(running, markVolumesChunk) {
+		if err := db.In(ctx, s.d.Pool, func(tx *db.Tx) error {
+			return storage.MarkUsed(ctx, tx, chunk)
+		}); err != nil {
 			return err
 		}
-		return storage.MarkUsed(ctx, tx, running)
-	})
+	}
+	s.recordGCSuccess("workspace.mark_volumes_used")
+	return nil
 }
 
 // volumeUnshared has the workspaces of a team a volume is no longer shared

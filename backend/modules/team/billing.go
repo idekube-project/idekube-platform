@@ -9,9 +9,11 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -29,13 +31,16 @@ const (
 
 	// Ledger amounts are in millicredits.
 	milli = 1000
-	// Usage of an outage longer than this is not charged.
+	// Usage of an outage longer than this is not charged for active teams.
 	maxMetered = 15 * time.Minute
-	// Idle teams (no billable resources and ok credit state) are re-checked on
-	// this coarser cadence instead of every minute.
+	// Idle teams (no running compute or traffic) are re-checked on this
+	// coarser cadence instead of every minute; their elapsed window is capped
+	// at twice the cadence so minor scheduling jitter does not clip storage.
 	idleMeterEvery = 15 * time.Minute
+	maxIdleMetered = 2 * idleMeterEvery
 	meterBatch     = 100
-	meterChunk     = 20
+	meterChunk     = 5
+	meterWorkers   = 4
 	allowanceBatch = 100
 	expireBatch    = 50
 	pageSize       = 500
@@ -485,8 +490,21 @@ func (t *Teams) Meter(ctx context.Context, job *jobs.Job) error {
 			job.Result = map[string]int{"metered": metered, "suspended": suspended}
 		}
 		if err != nil || due < meterBatch || n == 0 {
+			if err == nil {
+				t.updateMeterLag(ctx)
+				t.recordGCSuccess("team.meter")
+			}
 			return err
 		}
+	}
+}
+
+func (t *Teams) updateMeterLag(ctx context.Context) {
+	if t == nil || t.meterLag == nil || t.d == nil || t.d.Pool == nil {
+		return
+	}
+	if lag, err := store.New(t.d.Pool).OldestActiveMeterLag(ctx, t.now()); err == nil {
+		t.meterLag.Set(lag)
 	}
 }
 
@@ -526,20 +544,31 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 		}
 	}
 
-	metered, suspended := 0, 0
-	for chunk := range slices.Chunk(ids, meterChunk) {
-		n, stopped, err := t.meterChunk(ctx, chunk, activeBefore, idleBefore, now, billing, book)
-		metered += n
-		suspended += stopped
-		if err != nil {
-			return len(dueRows), metered, suspended, err
-		}
+	if len(ids) <= meterChunk {
+		n, stopped, err := t.meterChunk(ctx, ids, activeBefore, idleBefore, now, billing, book)
+		return len(dueRows), n, stopped, err
 	}
-	return len(dueRows), metered, suspended, nil
+
+	var metered, suspended atomic.Int64
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(meterWorkers)
+	// Chunks are disjoint slices of sorted team IDs so concurrent transactions
+	// never contend on the same team row.
+	for chunk := range slices.Chunk(ids, meterChunk) {
+		g.Go(func() error {
+			n, stopped, err := t.meterChunk(gctx, chunk, activeBefore, idleBefore, now, billing, book)
+			metered.Add(int64(n))
+			suspended.Add(int64(stopped))
+			return err
+		})
+	}
+	err = g.Wait()
+	return len(dueRows), int(metered.Load()), int(suspended.Load()), err
 }
 
 func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing, book plans) (int, int, error) {
 	n, suspended := 0, 0
+	var suspendIDs []uuid.UUID
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
 		teams, err := q.LockTeamsForMetering(ctx, store.LockTeamsForMeteringParams{
@@ -561,18 +590,38 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 					return err
 				}
 			}
-			hours := min(max(now.Sub(team.MeteredAt), 0), maxMetered).Hours()
-			var charged map[string]int64
+			maxWindow := maxMetered
+			if team.MeteredIdle {
+				maxWindow = maxIdleMetered
+			}
+			hours := min(max(now.Sub(team.MeteredAt), 0), maxWindow).Hours()
+			var (
+				charged map[string]int64
+				settled map[string]float64
+			)
 			if t.d.Ownership != nil {
+				if settled, err = t.d.Ownership.Settle(ctx, tx, team.ID, now); err != nil {
+					return err
+				}
 				if charged, err = t.d.Ownership.Billable(ctx, tx, team.ID); err != nil {
 					return err
 				}
 			}
 			detail, total := map[string]int64{}, int64(0)
+			for dimension, unitHours := range settled {
+				if unitHours > 0 {
+					if cost := millis(unitHours * billing.Prices.of(dimension)); cost > 0 {
+						detail[dimension], total = detail[dimension]+cost, total+cost
+					}
+				}
+			}
 			if hours > 0 {
 				for dimension, v := range charged {
+					if settledDimension(settled, dimension) {
+						continue
+					}
 					if cost := millis(float64(v) * billing.Prices.of(dimension) * hours); cost > 0 {
-						detail[dimension], total = cost, total+cost
+						detail[dimension], total = detail[dimension]+cost, total+cost
 					}
 				}
 			}
@@ -614,15 +663,14 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 						}
 						usedChecked = true
 						if running(used) {
-							if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
-								return err
-							}
-							suspended++
+							suspendIDs = append(suspendIDs, team.ID)
 						}
 					}
 				}
 			}
-			canIdle := team.Status == "active" && state == "ok" && !exhausted && total == 0 && !hasPositive(charged)
+			// Teams holding only passive storage/archives (no running compute or
+			// traffic) enter the 15m idle cadence; elapsed hours still bill storage.
+			canIdle := team.Status == "active" && state == "ok" && !exhausted && !hasActiveComputeOrTraffic(charged, settled)
 			if canIdle && !team.MeteredIdle && !usedChecked && t.d.Ownership != nil {
 				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 				if err != nil {
@@ -647,6 +695,36 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 			if err := q.SetMetered(ctx, store.SetMeteredParams{Ids: idleIDs, MeteredAt: now, Idle: true}); err != nil {
 				return err
 			}
+		}
+		return nil
+	})
+	if err != nil || len(suspendIDs) == 0 || t.d.Ownership == nil {
+		return n, suspended, err
+	}
+	// Suspend exhausted teams in a second transaction after settlement commits so
+	// row locks never invert against jobs locking workspaces -> usage_sessions.
+	err = db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		locked, err := q.LockActiveTeams(ctx, suspendIDs)
+		if err != nil {
+			return err
+		}
+		freshBook, err := t.plans(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, team := range locked {
+			credit, err := t.creditWith(ctx, tx, freshBook, team)
+			if err != nil {
+				return err
+			}
+			if credit.exhausted() == "" {
+				continue
+			}
+			if err := t.d.Ownership.Suspend(ctx, tx, team.ID); err != nil {
+				return err
+			}
+			suspended++
 		}
 		return nil
 	})
@@ -697,9 +775,32 @@ func running(used map[string]int64) bool {
 	return used["cpu_m"] > 0 || used["memory_mb"] > 0 || used["gpu"] > 0
 }
 
-func hasPositive(m map[string]int64) bool {
-	for _, v := range m {
-		if v > 0 {
+func isPassiveStorage(dimension string) bool {
+	return dimension == "storage_mb" || dimension == "archive_mb"
+}
+
+func settledDimension(settled map[string]float64, dimension string) bool {
+	if len(settled) == 0 {
+		return false
+	}
+	if _, ok := settled[dimension]; ok {
+		return true
+	}
+	if strings.HasPrefix(dimension, devicesOf) {
+		_, hasCompute := settled["cpu_m"]
+		return hasCompute
+	}
+	return false
+}
+
+func hasActiveComputeOrTraffic(charged map[string]int64, settled map[string]float64) bool {
+	for dim, v := range charged {
+		if v > 0 && !isPassiveStorage(dim) {
+			return true
+		}
+	}
+	for dim, v := range settled {
+		if v > 0 && !isPassiveStorage(dim) {
 			return true
 		}
 	}

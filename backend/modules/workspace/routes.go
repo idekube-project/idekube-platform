@@ -64,6 +64,8 @@ type WorkspaceOut struct {
 	Accelerators          []string             `json:"accelerators" doc:"Classes its template lets it choose from; empty lets it choose any its worker offers."`
 	Devices               []AcceleratorRequest `json:"devices" doc:"Accelerator devices requested by class."`
 	SSHKeys               []string             `json:"ssh_keys" doc:"Workspace-level OpenSSH public keys."`
+	EndUserSubject        string               `json:"end_user_subject,omitempty" doc:"Delegated end-user subject recorded when created via a delegated service token."`
+	GroupSlug             string               `json:"group_slug,omitempty" doc:"Delegated group or course slug recorded when created via a delegated service token."`
 	Worker                WorkerRef            `json:"worker" doc:"The worker it runs on, which also holds its volumes."`
 	Extensions            Told                 `json:"extensions" doc:"What plugins that are on tell about it, by their keys."`
 }
@@ -98,10 +100,12 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), BandwidthMbps: int64(w.BandwidthMbps), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,
-		Devices:    DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU),
-		SSHKeys:    decodeSSHKeys(w.SshKeys),
-		Worker:     WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
-		Extensions: Told{},
+		Devices:        DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU),
+		SSHKeys:        decodeSSHKeys(w.SshKeys),
+		EndUserSubject: w.EndUserSubject,
+		GroupSlug:      w.GroupSlug,
+		Worker:         WorkerRef{ID: ws.Worker.ID, Name: ws.Worker.Name, Title: ws.Worker.Title, Online: ws.WorkerOnline},
+		Extensions:     Told{},
 	}
 	for _, endpoint := range spec.Endpoints {
 		e := EndpointOut{Endpoint: endpoint}
@@ -223,7 +227,7 @@ func (in WorkspaceUpdate) fields() []string {
 }
 
 type WorkspaceBatch struct {
-	IDs    []string `json:"ids" minItems:"1" maxItems:"500"`
+	IDs    []string `json:"ids" minItems:"1" maxItems:"50"`
 	Action string   `json:"action" enum:"start,stop,restart,delete"`
 }
 
@@ -236,10 +240,14 @@ type WorkspacePath struct {
 }
 
 func (s *Workspaces) reply(ctx context.Context, tx *db.Tx, ws Workspace, err error) (*api.Body[WorkspaceOut], error) {
+	return s.replyWith(ctx, tx, ws, describeHint{}, err)
+}
+
+func (s *Workspaces) replyWith(ctx context.Context, tx *db.Tx, ws Workspace, hint describeHint, err error) (*api.Body[WorkspaceOut], error) {
 	if err != nil {
 		return nil, err
 	}
-	described, err := s.described(ctx, tx, ws)
+	described, err := s.describedWith(ctx, tx, hint, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -345,17 +353,26 @@ func (s *Workspaces) routes(a *api.API) {
 					return nil, err
 				}
 			}
-			ws, err := s.create(ctx, r.Tx, r.Actor, teamID, in.Body)
-			return s.reply(ctx, r.Tx, ws, err)
+			ws, idle, err := s.createWithIdle(ctx, r.Tx, r.Actor, teamID, in.Body)
+			return s.replyWith(ctx, r.Tx, ws, describeHint{idle: idle}, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/batch", "batch_workspaces"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *struct{ Body WorkspaceBatch }) (*api.Body[api.BatchResult], error) {
-			action := map[string]func(*db.Tx, Workspace) error{
-				"start":   func(tx *db.Tx, ws Workspace) error { _, err := s.start(ctx, tx, r.Actor, ws); return err },
-				"stop":    func(tx *db.Tx, ws Workspace) error { _, err := s.stop(ctx, tx, r.Actor, ws, ""); return err },
-				"restart": func(tx *db.Tx, ws Workspace) error { _, err := s.restart(ctx, tx, r.Actor, ws); return err },
-				"delete":  func(tx *db.Tx, ws Workspace) error { return s.delete(ctx, tx, r.Actor, ws) },
+			action := map[string]func(*db.Tx, Workspace, *team.Team) error{
+				"start": func(tx *db.Tx, ws Workspace, locked *team.Team) error {
+					_, err := s.start(ctx, tx, r.Actor, ws, locked)
+					return err
+				},
+				"stop": func(tx *db.Tx, ws Workspace, _ *team.Team) error {
+					_, err := s.stop(ctx, tx, r.Actor, ws, "")
+					return err
+				},
+				"restart": func(tx *db.Tx, ws Workspace, locked *team.Team) error {
+					_, err := s.restart(ctx, tx, r.Actor, ws, locked)
+					return err
+				},
+				"delete": func(tx *db.Tx, ws Workspace, _ *team.Team) error { return s.delete(ctx, tx, r.Actor, ws) },
 			}[in.Body.Action]
 			// By team, as each locks its team: two batches never wait on each other in a cycle.
 			ids, err := store.New(r.Tx).ByTeam(ctx, in.Body.IDs)
@@ -365,11 +382,11 @@ func (s *Workspaces) routes(a *api.API) {
 			ids = append(ids, slices.DeleteFunc(slices.Clone(in.Body.IDs), func(id string) bool { return slices.Contains(ids, id) })...)
 			result, err := api.Batch(ctx, r.Tx, ids, func(id string) string { return id },
 				func(tx *db.Tx, id string) error {
-					ws, err := s.maintain(ctx, tx, r.Actor, id)
+					ws, locked, err := s.maintainLocked(ctx, tx, r.Actor, id)
 					if err != nil {
 						return err
 					}
-					return action(tx, ws)
+					return action(tx, ws, &locked)
 				})
 			return api.Reply(result), err
 		})
@@ -386,27 +403,30 @@ func (s *Workspaces) routes(a *api.API) {
 			Body WorkspaceUpdate
 		},
 		) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.act(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			ws, locked, err := s.actLocked(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
+			var preloadedIdle *IdleOut
 			if in.Body.IdleTimeoutS != nil {
-				if _, err := s.IdleTimeout(ctx, r.Tx, ws.Workspace.TeamID, in.Body.IdleTimeoutS); err != nil {
+				limits, _, err := s.idleChecked(ctx, r.Tx, ws.Workspace.TeamID, in.Body.IdleTimeoutS)
+				if err != nil {
 					return nil, err
 				}
+				preloadedIdle = &limits
 			}
-			ws, err = s.update(ctx, r.Tx, r.Actor, ws, in.Body)
-			return s.reply(ctx, r.Tx, ws, err)
+			ws, err = s.update(ctx, r.Tx, r.Actor, ws, &locked, in.Body)
+			return s.replyWith(ctx, r.Tx, ws, describeHint{idle: preloadedIdle, unmanaged: true}, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/start", "start_workspace"), maintainScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
-			ws, err := s.maintain(ctx, r.Tx, r.Actor, in.WorkspaceID)
+			ws, locked, err := s.maintainLocked(ctx, r.Tx, r.Actor, in.WorkspaceID)
 			if err != nil {
 				return nil, err
 			}
-			ws, err = s.start(ctx, r.Tx, r.Actor, ws)
-			return s.reply(ctx, r.Tx, ws, err)
+			ws, err = s.start(ctx, r.Tx, r.Actor, ws, &locked)
+			return s.replyWith(ctx, r.Tx, ws, describeHint{unmanaged: true}, err)
 		})
 
 	api.Register(a, op(http.MethodPost, "/v1/workspaces/{workspace_id}/stop", "stop_workspace"), maintainScope,
@@ -416,7 +436,7 @@ func (s *Workspaces) routes(a *api.API) {
 				return nil, err
 			}
 			ws, err = s.stop(ctx, r.Tx, r.Actor, ws, "")
-			return s.reply(ctx, r.Tx, ws, err)
+			return s.replyWith(ctx, r.Tx, ws, describeHint{unmanaged: true}, err)
 		})
 
 	api.Register(a, op(http.MethodDelete, "/v1/workspaces/{workspace_id}", "delete_workspace"), maintainScope,
@@ -440,6 +460,6 @@ func (s *Workspaces) routes(a *api.API) {
 				return nil, err
 			}
 			ws, err = s.remount(ctx, r.Tx, r.Actor, ws, in.Body.Mounts)
-			return s.reply(ctx, r.Tx, ws, err)
+			return s.replyWith(ctx, r.Tx, ws, describeHint{unmanaged: true}, err)
 		})
 }

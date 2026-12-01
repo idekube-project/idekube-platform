@@ -164,7 +164,7 @@ func TestValidateNameControlCharacters(t *testing.T) {
 			return e
 		}(),
 		func() error {
-			_, e := s.update(t.Context(), nil, actor, Workspace{}, WorkspaceUpdate{Name: &bad})
+			_, e := s.update(t.Context(), nil, actor, Workspace{}, nil, WorkspaceUpdate{Name: &bad})
 			return e
 		}(),
 	} {
@@ -207,11 +207,11 @@ func TestWorkspaceRestartPreservesStartedAtAndChecksAdmit(t *testing.T) {
 	// 1. Restart at 100% of valid quota succeeds (no double-count) and preserves StartedAt.
 	var restarted Workspace
 	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		ws, err := s.maintain(ctx, tx, alice, "ws-restart")
+		ws, locked, err := s.maintainLocked(ctx, tx, alice, "ws-restart")
 		if err != nil {
 			return err
 		}
-		restarted, err = s.restart(ctx, tx, alice, ws)
+		restarted, err = s.restart(ctx, tx, alice, ws, &locked)
 		return err
 	}); err != nil {
 		t.Fatalf("restart at 100%% quota: %v", err)
@@ -226,11 +226,11 @@ func TestWorkspaceRestartPreservesStartedAtAndChecksAdmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := db.In(ctx, pool, func(tx *db.Tx) error {
-		ws, err := s.maintain(ctx, tx, alice, "ws-restart")
+		ws, locked, err := s.maintainLocked(ctx, tx, alice, "ws-restart")
 		if err != nil {
 			return err
 		}
-		_, err = s.restart(ctx, tx, alice, ws)
+		_, err = s.restart(ctx, tx, alice, ws, &locked)
 		return err
 	})
 	var aerr *apierr.Error
@@ -252,11 +252,11 @@ func TestWorkspaceRestartPreservesStartedAtAndChecksAdmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = db.In(ctx, pool, func(tx *db.Tx) error {
-		ws, err := s.maintain(ctx, tx, alice, "ws-restart")
+		ws, locked, err := s.maintainLocked(ctx, tx, alice, "ws-restart")
 		if err != nil {
 			return err
 		}
-		_, err = s.restart(ctx, tx, alice, ws)
+		_, err = s.restart(ctx, tx, alice, ws, &locked)
 		return err
 	})
 	if !errors.As(err, &aerr) || aerr.Status != http.StatusPaymentRequired || aerr.Code != "insufficient_credit" {

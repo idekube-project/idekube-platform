@@ -165,6 +165,7 @@ type Team struct {
 	BalanceMillis  int64
 	MaxOwnedTeams  *int32
 	MeteredIdle    bool
+	SettledAt      *time.Time
 }
 
 type TeamInvitation struct {
@@ -507,6 +508,8 @@ type Workspace struct {
 	Accelerators       json.RawMessage
 	DisconnectedAt     *time.Time
 	SshKeys            json.RawMessage
+	EndUserSubject     string
+	GroupSlug          string
 }
 
 type WorkspaceIdleLimit struct {
@@ -517,4 +520,37 @@ type WorkspaceIdleLimit struct {
 	StrictIdle         bool
 	DisconnectTimeoutS int32
 	MaxRuntimeS        int32
+}
+
+type WorkspaceTrafficMeter struct {
+	WorkspaceID     string
+	PodUid          string
+	TeamID          uuid.UUID
+	WorkerID        uuid.UUID
+	RxBytesTotal    int64
+	TxBytesTotal    int64
+	SettledRxBytes  int64
+	SettledTxBytes  int64
+	CpuUsageMsTotal int64
+	LastBoot        string
+	LastSequence    int64
+	UpdatedAt       time.Time
+}
+
+type WorkspaceUsageSession struct {
+	ID             int64
+	WorkspaceID    string
+	TeamID         uuid.UUID
+	StartedAt      time.Time
+	CheckpointAt   time.Time
+	StoppedAt      *time.Time
+	CloseReason    string
+	CPUm           int32
+	MemoryMB       int32
+	GpuCount       int32
+	Accelerators   json.RawMessage
+	EndUserSubject string
+	IdempotencyKey string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }

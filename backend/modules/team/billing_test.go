@@ -403,6 +403,7 @@ func TestBalanceTriggerBackfillAndMeterBatch(t *testing.T) {
 	execMigration(t, pool, "00009_billing_v2.sql")
 	execMigration(t, pool, "00010_plan_unification.sql")
 	execMigration(t, pool, "00011_indexes_and_metering.sql")
+	execMigration(t, pool, "00012_billing_checkpoints.sql")
 
 	q := store.New(pool)
 	balA, err := q.Balance(ctx, teamA)
