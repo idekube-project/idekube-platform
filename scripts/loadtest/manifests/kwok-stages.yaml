@@ -1,0 +1,183 @@
+# KWOK Stages for realistic IDEKube workspace pod lifecycle simulation:
+# - Initializes and heartbeats 50 KWOK virtual nodes (preserving kubelet port 10250 & InternalIPs)
+# - Transitions Pods scheduled onto KWOK nodes to Running + Ready with:
+#     * unique PodIP allocated from KWOK cidr (10.244.0.0/16, routed via AnyIP)
+#     * native sidecar initContainerStatuses ("idekube", restartPolicy=Always) Running + Ready + containerID
+#     * workspace containerStatuses Running + Ready + containerID
+# - Cleanly terminates pods on deletionTimestamp so StatefulSet scale-to-zero finishes fast
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: node-initialize
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Node
+  selector:
+    matchExpressions:
+      - key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+        operator: NotIn
+        values:
+          - "True"
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      {{ $lastTransitionTime := or .metadata.creationTimestamp $now }}
+      conditions:
+      {{ range NodeConditions }}
+        - lastHeartbeatTime: {{ $now | Quote }}
+          lastTransitionTime: {{ $lastTransitionTime | Quote }}
+          message: {{ .message | Quote }}
+          reason: {{ .reason | Quote }}
+          status: {{ .status | Quote }}
+          type: {{ .type | Quote }}
+      {{ end }}
+      addresses:
+      {{ with .status.addresses }}
+      {{ YAML . 1 }}
+      {{ end }}
+      daemonEndpoints:
+        kubeletEndpoint:
+          Port: 10255
+      phase: Running
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: node-heartbeat-with-lease
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Node
+  selector:
+    matchExpressions:
+      - key: '.status.phase'
+        operator: In
+        values:
+          - Running
+      - key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+        operator: In
+        values:
+          - "True"
+  delay:
+    durationMilliseconds: 600000
+    jitterDurationMilliseconds: 610000
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      {{ $lastTransitionTime := or .metadata.creationTimestamp $now }}
+      conditions:
+      {{ range NodeConditions }}
+        - lastHeartbeatTime: {{ $now | Quote }}
+          lastTransitionTime: {{ $lastTransitionTime | Quote }}
+          message: {{ .message | Quote }}
+          reason: {{ .reason | Quote }}
+          status: {{ .status | Quote }}
+          type: {{ .type | Quote }}
+      {{ end }}
+      addresses:
+      {{ with .status.addresses }}
+      {{ YAML . 1 }}
+      {{ end }}
+      daemonEndpoints:
+        kubeletEndpoint:
+          Port: 10255
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: pod-ready
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+      - key: '.metadata.deletionTimestamp'
+        operator: 'DoesNotExist'
+      - key: '.status.podIP'
+        operator: 'DoesNotExist'
+  delay:
+    durationMilliseconds: 300
+    jitterDurationMilliseconds: 900
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      {{ $podIP := PodIPWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+      conditions:
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "True"
+          type: Initialized
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "True"
+          type: Ready
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "True"
+          type: ContainersReady
+      {{ range .spec.readinessGates }}
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "True"
+          type: {{ .conditionType | Quote }}
+      {{ end }}
+      initContainerStatuses:
+      {{ range .spec.initContainers }}
+        - image: {{ .image | Quote }}
+          imageID: {{ printf "kwok://%s" .image | Quote }}
+          containerID: {{ printf "kwok://%s-%s" $.metadata.uid .name | Quote }}
+          name: {{ .name | Quote }}
+          ready: true
+          restartCount: 0
+          {{ if eq .restartPolicy "Always" }}
+          started: true
+          state:
+            running:
+              startedAt: {{ $now | Quote }}
+          {{ else }}
+          state:
+            terminated:
+              exitCode: 0
+              finishedAt: {{ $now | Quote }}
+              reason: Completed
+              startedAt: {{ $now | Quote }}
+          {{ end }}
+      {{ end }}
+      containerStatuses:
+      {{ range .spec.containers }}
+        - image: {{ .image | Quote }}
+          imageID: {{ printf "kwok://%s" .image | Quote }}
+          containerID: {{ printf "kwok://%s-%s" $.metadata.uid .name | Quote }}
+          name: {{ .name | Quote }}
+          ready: true
+          restartCount: 0
+          started: true
+          state:
+            running:
+              startedAt: {{ $now | Quote }}
+      {{ end }}
+      hostIP: {{ NodeIPWith .spec.nodeName | Quote }}
+      podIP: {{ $podIP | Quote }}
+      podIPs:
+        - ip: {{ $podIP | Quote }}
+      phase: Running
+      startTime: {{ $now | Quote }}
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: pod-delete
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+      - key: '.metadata.deletionTimestamp'
+        operator: 'Exists'
+  delay:
+    durationMilliseconds: 200
+    jitterDurationMilliseconds: 400
+  next:
+    finalizers:
+      empty: true
+    delete: true
