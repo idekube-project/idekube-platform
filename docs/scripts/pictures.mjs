@@ -1,9 +1,9 @@
 // The pictures the pages show, which e2e/shots takes, and the check run
-// before every build: every picture is shown by a page of its language, and
-// every shot takes an English picture that is there. A picture no page shows
-// is left behind, and a shot whose picture was never taken was never run. A
-// translated page shows the English picture until its own is taken
-// (src/remark/pictures.ts).
+// before every build: every picture is shown by a page of its language, every
+// shot takes an English picture that is there, and every picture the
+// repository's README shows is there. A picture no page shows is left behind,
+// and a shot whose picture was never taken was never run. A translated page
+// shows the English picture until its own is taken (src/remark/translations.ts).
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,6 +48,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     .filter((file) => file.endsWith('.shot.ts'))
     .flatMap((file) => [...readFileSync(file, 'utf8').matchAll(/\bshot\(\s*'([^']+)'/g)].map(([, path]) => path))
   const english = pictures('en')
+  const root = join(site, '..')
+  const readme = [...readFileSync(join(root, 'README.md'), 'utf8').matchAll(/!\[[^\]]*\]\(([^)\s]+)|<img src="([^"]+)"/g)]
+    .map(([, markdown, html]) => markdown ?? html)
+    .filter((src) => !/^[a-z]+:/.test(src))
   const problems = [
     ...locales.flatMap((locale) => {
       const seen = shown(locale)
@@ -58,6 +62,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...taken
       .filter((path) => !english.includes(path))
       .map((path) => `e2e/shots takes ${path}, which is not in docs/docs: run make docs.shots`),
+    ...readme.filter((src) => !existsSync(join(root, src))).map((src) => `README.md shows ${src}, which is not there`),
   ]
   if (problems.length) {
     console.error(problems.join('\n'))

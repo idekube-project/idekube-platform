@@ -71,6 +71,8 @@ find something on, a form they fill in. It never replaces the words.
   run the code being documented: `GET /v1/meta` answers its version,
   `dev-<time>-<commit>`, `-dirty` when built with uncommitted changes. When
   in doubt, `make minikube.up` first.
+- The repository's README shows a few of them by their path under
+  `docs/docs`; the check fails on one it shows that is no longer there.
 - Fonts come from the machine, so pictures are taken on Linux with Chrome;
   elsewhere every picture would be rewritten.
 - Look at every picture you retake before committing it.
