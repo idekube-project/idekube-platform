@@ -51,9 +51,12 @@ target "_common" {
     VERSION = VERSION
   }
   labels = {
-    "org.opencontainers.image.source"   = "https://github.com/idekube-project/idekube-platform"
-    "org.opencontainers.image.version"  = VERSION
-    "org.opencontainers.image.licenses" = "Apache-2.0"
+    "org.opencontainers.image.url"           = "https://idekube.io"
+    "org.opencontainers.image.documentation" = "https://docs.idekube.io"
+    "org.opencontainers.image.source"        = "https://github.com/idekube-project/idekube-platform"
+    "org.opencontainers.image.version"       = VERSION
+    "org.opencontainers.image.licenses"      = "Apache-2.0"
+    "org.opencontainers.image.vendor"        = "IDEKube Project"
   }
 }
 
@@ -71,18 +74,30 @@ target "apiserver" {
   inherits = ["_backend"]
   target   = "apiserver"
   tags     = tags("apiserver")
+  labels = {
+    "org.opencontainers.image.title"       = "IDEKube Platform API server"
+    "org.opencontainers.image.description" = "The control plane of IDEKube Platform: API, reconcilers and jobs; also runs its migrations"
+  }
 }
 
 target "agent" {
   inherits = ["_backend"]
   target   = "agent"
   tags     = tags("agent")
+  labels = {
+    "org.opencontainers.image.title"       = "IDEKube Platform worker agent"
+    "org.opencontainers.image.description" = "The agent of an IDEKube worker: it applies workspaces and volumes in its cluster and configures its gateway"
+  }
 }
 
 target "sidecar" {
   inherits = ["_backend"]
   target   = "sidecar"
   tags     = tags("sidecar")
+  labels = {
+    "org.opencontainers.image.title"       = "IDEKube Platform workspace sidecar"
+    "org.opencontainers.image.description" = "The native sidecar container of every IDEKube workspace"
+  }
 }
 
 target "frontend" {
@@ -90,6 +105,10 @@ target "frontend" {
   context    = "frontend"
   dockerfile = "../deploy/docker/frontend.Dockerfile"
   tags       = tags("frontend")
+  labels = {
+    "org.opencontainers.image.title"       = "IDEKube Platform web console"
+    "org.opencontainers.image.description" = "The web console of IDEKube Platform, served by nginx"
+  }
   contexts = {
     nginx-conf = "deploy/docker"
   }

@@ -6,8 +6,21 @@ type: application
 version: 0.0.0
 appVersion: dev
 kubeVersion: ">=1.29.0-0"
-home: https://github.com/idekube-project/idekube-platform
+home: https://idekube.io
+icon: https://docs.idekube.io/img/logo.svg
+keywords:
+  - ide
+  - cloud-ide
+  - development-environment
+  - remote-development
+  - workspaces
+  - gpu
 sources:
   - https://github.com/idekube-project/idekube-platform
 annotations:
   artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://docs.idekube.io
+    - name: Issues
+      url: https://github.com/idekube-project/idekube-platform/issues
