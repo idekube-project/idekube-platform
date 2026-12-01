@@ -298,3 +298,8 @@ Rules that keep it correct:
   `test:`, `chore:`), lower case and imperative, in English. The body explains
   why.
 - One logical change per commit. Do not mix a refactor with a behaviour change.
+- Legacy tags and branches prior to `v0.1.0` (`v0.0.*`, `archive/dev`, `dev`,
+  `fix-rf1123`) are intentionally preserved historical snapshots from earlier
+  archived prototypes (including unrelated frontend-only tags
+  `v0.0.11-ng`–`v0.0.13`) and should not be rewritten or deleted. Any test OAuth
+  credentials present in deleted pre-`v0.1.0` commits have already been revoked.
