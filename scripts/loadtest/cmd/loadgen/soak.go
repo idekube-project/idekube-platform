@@ -368,13 +368,13 @@ func runSoak(ctx context.Context, args []string) error {
 						var path string
 						switch n % 4 {
 						case 0:
-							path = fmt.Sprintf("/wp-login.php?r=%d", n)
+							path = fmt.Sprintf("/v1/wp-login.php?r=%d", n)
 						case 1:
-							path = fmt.Sprintf("/.env.%d", n)
+							path = fmt.Sprintf("/v1/.env.%d", n)
 						case 2:
 							path = fmt.Sprintf("/v1/workspaces/%s/bogus/%d", detUUID("scan", n), n)
 						case 3:
-							path = fmt.Sprintf("/phpMyAdmin/index_%d.php", n)
+							path = fmt.Sprintf("/v1/phpMyAdmin/index_%d.php", n)
 						}
 						n += workers
 						code, _, err := api.doJSON(soakCtx, http.MethodGet, path, nil,

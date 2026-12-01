@@ -81,6 +81,8 @@ data:
     }
 EOF
 )"
+# Keep CoreDNS pinned to the real system node on ik-worker-kwok so it never schedules onto a KWOK virtual node
+vm_ssh "${IP_WORKER}" 'export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; kubectl -n kube-system patch deploy coredns --type=merge -p '\''{"spec":{"template":{"spec":{"nodeSelector":{"idekube.io/role":"system"}}}}}'\'' >/dev/null'
 for ip in "${IP_CP}" "${IP_WORKER}"; do
   printf '%s\n' "${COREDNS_YAML}" | vm_ssh "${ip}" "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; kubectl apply -f - && kubectl -n kube-system rollout restart deploy/coredns && kubectl -n kube-system rollout status deploy/coredns --timeout=90s"
 done
@@ -228,8 +230,15 @@ PY
 kubectl -n "${NS}" get pods -o wide
 for i in $(seq 0 $((REPLICAS - 1))); do
   port=$((30900 + i))
-  curl -fsS "http://127.0.0.1:${port}/healthz/readiness" >/dev/null
-  curl -fsS "http://127.0.0.1:${port}/healthz/liveness" >/dev/null
+  ok=0
+  for try in $(seq 1 15); do
+    if curl -fsS "http://127.0.0.1:${port}/healthz/readiness" >/dev/null 2>&1 && \
+       curl -fsS "http://127.0.0.1:${port}/healthz/liveness" >/dev/null 2>&1; then
+      ok=1; break
+    fi
+    sleep 1
+  done
+  [[ "${ok}" == "1" ]] || { echo "error: apiserver-${i} ops :${port} failed readiness" >&2; exit 1; }
   echo "  apiserver-${i} ops :${port} READY"
 done
 REMOTE
@@ -382,7 +391,7 @@ tar -xzf /tmp/idekube-charts.tgz -C /tmp/idekube-charts
 helm upgrade --install kwok-worker /tmp/idekube-charts/idekube-platform/charts/idekube-worker \
   --namespace "${WNS}" --create-namespace \
   -f /tmp/worker-values.yaml \
-  --wait --timeout 5m
+  --wait --timeout 5m >&2
 
 kubectl -n "${WNS}" get pods -o wide >&2
 

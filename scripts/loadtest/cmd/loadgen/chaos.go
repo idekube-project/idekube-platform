@@ -244,10 +244,29 @@ func runChaosVerify(ctx context.Context, args []string) error {
 	addGate("direct_metrics_latency_series_pii", allScrapesOK,
 		fmt.Sprintf("checked=%d targets, total_leaks=%d (max_ms=%.0f, max_series=%d)", len(directScrapes), totalLeaks, *maxScrapeMS, *maxSeries))
 
-	// Check :8080 ingress /metrics isolation (MUST return 404)
-	code8080, _, err8080 := api.doJSON(ctx, http.MethodGet, "/metrics", nil, reqOpts{xff: "10.99.0.99"}, nil)
-	addGate("business_port_8080_metrics_isolated", err8080 == nil && code8080 == http.StatusNotFound,
-		fmt.Sprintf("GET http://%s/metrics -> HTTP %d (want 404)", cfg.apiHost, code8080))
+	// Check :8080 business port /metrics isolation:
+	// 1. Public ingress GET /metrics must never expose Prometheus text (routes to frontend SPA)
+	// 2. Direct apiserver-0:8080/metrics via K8s pod proxy MUST return HTTP 404
+	codeIng, rawIng, errIng := api.doJSON(ctx, http.MethodGet, "/metrics", nil, reqOpts{xff: "10.99.0.99"}, nil)
+	ingSafe := errIng == nil && !strings.Contains(string(rawIng), "# HELP") && !strings.Contains(string(rawIng), "idekube_")
+	direct8080Code := 0
+	direct8080OK := false
+	if cpCfg, err := clientcmd.BuildConfigFromFlags("", cfg.cpKubeconfig); err == nil {
+		if cpK8s, err := kubernetes.NewForConfig(cpCfg); err == nil {
+			res := cpK8s.CoreV1().RESTClient().Get().
+				Namespace(cfg.platformNS).
+				Resource("pods").
+				Name("idekube-apiserver-0:8080").
+				SubResource("proxy").
+				Suffix("metrics").
+				Do(ctx)
+			res.StatusCode(&direct8080Code)
+			direct8080OK = direct8080Code == http.StatusNotFound
+		}
+	}
+	addGate("business_port_8080_metrics_isolated", ingSafe && direct8080OK,
+		fmt.Sprintf("ingress /metrics HTTP %d (no_prom=%v); direct apiserver-0:8080/metrics HTTP %d (want 404)",
+			codeIng, ingSafe, direct8080Code))
 
 	// Check apiserver /healthz/* and /internal/v1/telemetry/summary on all replicas
 	opsPaths := []string{"/healthz/liveness", "/healthz/readiness", "/healthz/startup", "/healthz/dependencies", "/internal/v1/telemetry/summary"}
@@ -664,17 +683,20 @@ func runPodKillGate(
 	// 1. Kill idekube-apiserver-2
 	t0 := time.Now()
 	victimAPI := fmt.Sprintf("idekube-apiserver-%d", apiserverReplicas-1)
-	_ = cpK8s.CoreV1().Pods(cfg.platformNS).Delete(ctx, victimAPI, metav1.DeleteOptions{})
-	apiRecovered := waitReadyDeploymentOrSTS(ctx, cpK8s, cfg.platformNS, "app.kubernetes.io/component=apiserver", apiserverReplicas, 90*time.Second)
+	apiDelErr := cpK8s.CoreV1().Pods(cfg.platformNS).Delete(ctx, victimAPI, metav1.DeleteOptions{})
+	apiRecovered := apiDelErr == nil && waitReadyDeploymentOrSTS(ctx, cpK8s, cfg.platformNS, "app.kubernetes.io/component=apiserver", apiserverReplicas, 90*time.Second)
 	apiRecoveryS := round2(time.Since(t0).Seconds())
 
-	// 2. Identify & kill leader agent pod
+	// 2. Identify & kill leader agent pod (correlating Lease holderIdentity UUID -> Pod name via :19091 /standing)
 	t1 := time.Now()
-	leaderPod := findLeaderAgentPod(ctx, wkK8s, cfg.workerNamespace)
+	leaderPod := findLeaderAgentPod(ctx, wkK8s, cfg.workerNamespace, cfg.workerIP)
+	var agentDelErr error
 	if leaderPod != "" {
-		_ = wkK8s.CoreV1().Pods(cfg.workerNamespace).Delete(ctx, leaderPod, metav1.DeleteOptions{})
+		agentDelErr = wkK8s.CoreV1().Pods(cfg.workerNamespace).Delete(ctx, leaderPod, metav1.DeleteOptions{})
+	} else {
+		agentDelErr = fmt.Errorf("leader agent pod not found")
 	}
-	agentRecovered := waitReadyDeploymentOrSTS(ctx, wkK8s, cfg.workerNamespace, "app.kubernetes.io/component=agent", agentReplicas, 90*time.Second)
+	agentRecovered := agentDelErr == nil && waitReadyDeploymentOrSTS(ctx, wkK8s, cfg.workerNamespace, "app.kubernetes.io/component=agent", agentReplicas, 90*time.Second)
 	agentRecoveryS := round2(time.Since(t1).Seconds())
 
 	stopProbe()
@@ -714,12 +736,40 @@ func runPodKillGate(
 	}
 }
 
-func findLeaderAgentPod(ctx context.Context, k8s *kubernetes.Clientset, ns string) string {
-	leases, err := k8s.CoordinationV1().Leases(ns).List(ctx, metav1.ListOptions{})
-	if err == nil {
+func findLeaderAgentPod(ctx context.Context, k8s *kubernetes.Clientset, ns, workerIP string) string {
+	var holderID string
+	if leases, err := k8s.CoordinationV1().Leases(ns).List(ctx, metav1.ListOptions{}); err == nil {
 		for _, l := range leases.Items {
 			if l.Spec.HolderIdentity != nil && *l.Spec.HolderIdentity != "" {
-				return *l.Spec.HolderIdentity
+				holderID = *l.Spec.HolderIdentity
+				break
+			}
+		}
+	}
+	// Agent Lease holderIdentity is its instance UUID; match it against /agents.json + /agent/{slot}/standing
+	if holderID != "" && workerIP != "" {
+		hc := &http.Client{Timeout: 5 * time.Second}
+		if resp, err := hc.Get(fmt.Sprintf("http://%s:19091/agents.json", workerIP)); err == nil {
+			var slots []struct {
+				Slot int    `json:"slot"`
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&slots)
+			_ = resp.Body.Close()
+			for _, sl := range slots {
+				if sl.Name == holderID {
+					return sl.Name
+				}
+				if sr, err := hc.Get(fmt.Sprintf("http://%s:19091/agent/%d/standing", workerIP, sl.Slot)); err == nil {
+					var st struct {
+						Instance string `json:"instance"`
+					}
+					_ = json.NewDecoder(sr.Body).Decode(&st)
+					_ = sr.Body.Close()
+					if st.Instance == holderID {
+						return sl.Name
+					}
+				}
 			}
 		}
 	}

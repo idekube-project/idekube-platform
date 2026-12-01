@@ -199,7 +199,7 @@ func runSeed(ctx context.Context, args []string) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO users (id, username, email, display_name, password_hash, status)
 			VALUES ($1::uuid, $2, $3, $4, $5, 'active')
-			ON CONFLICT (username) DO NOTHING`,
+			ON CONFLICT DO NOTHING`,
 			teacherIDs[i], uname, uname+"@loadtest.local", fmt.Sprintf("Teacher %03d", i), sampleHash); err != nil {
 			return fmt.Errorf("seed teacher %d: %w", i, err)
 		}
@@ -209,7 +209,7 @@ func runSeed(ctx context.Context, args []string) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO teams (id, name, description, personal_user_id, status)
 			VALUES ($1::uuid, $2, 'Personal team', $3::uuid, 'active')
-			ON CONFLICT (personal_user_id) DO NOTHING`,
+			ON CONFLICT DO NOTHING`,
 			detUUID("teacher-personal", i), uname, teacherIDs[i]); err != nil {
 			return err
 		}
@@ -250,7 +250,7 @@ func runSeed(ctx context.Context, args []string) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO users (id, username, email, display_name, password_hash, status)
 		SELECT id, username, email, display_name, password_hash, 'active' FROM _seed_users
-		ON CONFLICT (username) DO NOTHING;
+		ON CONFLICT DO NOTHING;
 		INSERT INTO user_roles (user_id, role)
 		SELECT id, 'user' FROM _seed_users ON CONFLICT DO NOTHING;
 	`); err != nil {
@@ -262,7 +262,7 @@ func runSeed(ctx context.Context, args []string) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO teams (id, name, description, personal_user_id, quota, status)
 		SELECT id, name, 'Personal team', personal_user_id, quota, 'active' FROM _seed_teams
-		ON CONFLICT (personal_user_id) DO NOTHING;
+		ON CONFLICT DO NOTHING;
 	`); err != nil {
 		return fmt.Errorf("insert personal teams: %w", err)
 	}
@@ -347,7 +347,7 @@ func runSeed(ctx context.Context, args []string) error {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scopes)
 		SELECT id, user_id, name, token_hash, prefix, '{}' FROM _seed_tokens
-		ON CONFLICT (token_hash) DO NOTHING;
+		ON CONFLICT DO NOTHING;
 	`); err != nil {
 		return fmt.Errorf("insert dau api tokens: %w", err)
 	}

@@ -98,7 +98,7 @@ run_stage soak "${SOAK_ARGS[@]}"
 # (keeps SSH keys strictly off ik-loadgen while toggling ik-otel-collector & ik-loki on ik-obs).
 if [[ -z "${ONLY}" || "${ONLY}" == "chaos-verify" ]]; then
   log_step "Stage: obs-outage-toggle (stopping OTel Collector & Loki on ik-obs mid-load)"
-  AUDIT_BEFORE="$(vm_ssh "${IP_DATA}" "sudo -u postgres psql -At -d idekube -c 'SELECT count(*) FROM audit_logs;'")"
+  AUDIT_BEFORE="$(vm_ssh "${IP_DATA}" "sudo docker exec ik-postgres psql -U idekube -At -d idekube -c 'SELECT count(*) FROM audit_logs;'")"
   vm_ssh "${IP_OBS}" "sudo docker stop ik-otel-collector ik-loki >/dev/null"
   OBS_RESTORED=0
   restore_obs() {
@@ -125,7 +125,7 @@ for p in 30900 30901 30902; do
   curl -fsS "http://${LOADTEST_CP_IP}:${p}/metrics" >/dev/null
 done
 REMOTE
-  AUDIT_AFTER="$(vm_ssh "${IP_DATA}" "sudo -u postgres psql -At -d idekube -c 'SELECT count(*) FROM audit_logs;'")"
+  AUDIT_AFTER="$(vm_ssh "${IP_DATA}" "sudo docker exec ik-postgres psql -U idekube -At -d idekube -c 'SELECT count(*) FROM audit_logs;'")"
   AUDIT_DELTA=$((AUDIT_AFTER - AUDIT_BEFORE))
   printf '{"audit_before":%s,"audit_after":%s,"audit_delta":%s,"pass":%s}\n' \
     "${AUDIT_BEFORE}" "${AUDIT_AFTER}" "${AUDIT_DELTA}" "$( [[ ${AUDIT_DELTA} -ge 20 ]] && echo true || echo false )" \
