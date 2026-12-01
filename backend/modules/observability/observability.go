@@ -1,26 +1,28 @@
 // Package observability keeps what workers' agents say their workspaces,
 // the volumes these mount and their nodes use: the latest of it, shown to
 // administrators and to the people of each workspace, and exposed as
-// metrics for Prometheus to keep the history of. It tells people whose
-// volume is nearly full.
+// low-cardinality leader-only cluster metrics for Prometheus. It also tells
+// people whose volume is nearly full.
 package observability
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
-	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -28,6 +30,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/observability/store"
@@ -42,6 +45,13 @@ const (
 	fresh = 5 * time.Minute
 	// volumeFull is the event of a volume nearly full.
 	volumeFull = "observability.volume_full"
+
+	// Lease and background snapshot timing for leader-only cluster metrics.
+	clusterMetricsLeaseName = "cluster_metrics"
+	snapshotInterval        = 30 * time.Second
+	clusterMetricsLeaseTTL  = 45 * time.Second
+	collectorStaleTTL       = 2 * time.Minute
+	collectorTimeout        = 5 * time.Second
 )
 
 //go:embed migrations/*.sql
@@ -69,10 +79,79 @@ const trafficFresh = 5 * time.Minute
 
 var Section = settings.New(Name, "Observability", func() Settings { return Settings{VolumeFull: 90} })
 
+// UsageHook observes raw worker Usage frames after they are recorded.
+type UsageHook func(ctx context.Context, workerID uuid.UUID, u *workerv1.Usage) error
+
+// OrphanSessionCounter returns per-worker counts of open billing usage sessions
+// whose workspaces are no longer running (injected in Wave 2 from workspace module).
+type OrphanSessionCounter func(ctx context.Context) (map[string]int64, error)
+
+// TelemetrySummary is the lightweight JSON payload exposed on the internal ops
+// plane (/internal/v1/telemetry/summary) for Lite/Netdata deployments.
+type TelemetrySummary struct {
+	GeneratedAt              time.Time             `json:"generated_at"`
+	Replica                  string                `json:"replica"`
+	Leader                   bool                  `json:"leader"`
+	Stale                    bool                  `json:"stale"`
+	Workers                  []WorkerSummary       `json:"workers"`
+	WorkspacesByPhase        map[string]int64      `json:"workspaces_by_phase"`
+	WorkspacesByActivityTier map[string]int64      `json:"workspaces_by_activity_tier"`
+	IdleMemoryBytes          int64                 `json:"idle_memory_bytes"`
+	Storage                  []StorageClassSummary `json:"storage"`
+	Drift                    map[string]int64      `json:"drift"`
+	DroppedSeries            int64                 `json:"dropped_series"`
+}
+
+// WorkerSummary summarizes one worker in TelemetrySummary.
+type WorkerSummary struct {
+	Worker          string  `json:"worker"`
+	State           string  `json:"state"`
+	Online          bool    `json:"online"`
+	Workspaces      int64   `json:"workspaces"`
+	CPUCores        float64 `json:"cpu_cores"`
+	MemoryBytes     int64   `json:"memory_bytes"`
+	RxBps           int64   `json:"rx_bps"`
+	TxBps           int64   `json:"tx_bps"`
+	IdleMemoryBytes int64   `json:"idle_memory_bytes"`
+}
+
+// StorageClassSummary summarizes nominal vs physical storage in TelemetrySummary.
+type StorageClassSummary struct {
+	Worker                string `json:"worker"`
+	StorageClass          string `json:"storage_class"`
+	Shared                bool   `json:"shared"`
+	NominalBytes          int64  `json:"nominal_bytes"`
+	MountedBytes          int64  `json:"mounted_bytes"`
+	UnmountedBytes        int64  `json:"unmounted_bytes"`
+	PhysicalUsedBytes     int64  `json:"physical_used_bytes"`
+	PhysicalCapacityBytes int64  `json:"physical_capacity_bytes"`
+}
+
 type Observability struct {
-	d    *module.Deps
-	prom *promHistory
-	api  atomic.Pointer[api.API]
+	d         *module.Deps
+	prom      *promHistory
+	api       atomic.Pointer[api.API]
+	replica   string
+	collector *Collector
+
+	cardinalityDropped *prometheus.CounterVec
+	collectorStale     *prometheus.GaugeVec
+	collectorDuration  *prometheus.HistogramVec
+	recordCollector    func(collector string, stale bool, took time.Duration)
+	metaMu             sync.RWMutex
+	stale              atomic.Bool
+
+	refreshMu sync.Mutex
+
+	hooksMu        sync.RWMutex
+	usageHooks     []UsageHook
+	orphanSessions OrphanSessionCounter
+
+	loopMu      sync.Mutex
+	loopCancel  context.CancelFunc
+	loopDone    chan struct{}
+	loopRunning atomic.Bool
+	wakeCh      chan struct{}
 }
 
 func (o *Observability) readPool() *pgxpool.Pool {
@@ -82,18 +161,71 @@ func (o *Observability) readPool() *pgxpool.Pool {
 	return o.d.Pool
 }
 
+// New builds the observability module with its default wiring.
 func New(d *module.Deps, workers *worker.Workers) *module.Module {
-	o := &Observability{d: d, prom: newPromHistory()}
-	worker.Serve(workers, o.usage)
-	d.Metrics.MustRegister(newCollector(
-		func(ctx context.Context) ([]store.FreshRow, error) {
-			return store.New(o.readPool()).Fresh(ctx, fresh.Seconds())
-		},
-		func() bool {
-			return Section.Of(o.d.Settings).WorkspaceMetrics
-		},
-	))
-	return &module.Module{
+	_, mod := NewService(d, workers)
+	return mod
+}
+
+// NewService builds the observability service and its module descriptor so
+// assembly can wire Start, Summary, OnUsage, and SetOrphanSessionCounter.
+func NewService(d *module.Deps, workers *worker.Workers) (*Observability, *module.Module) {
+	replica := SanitizeLabel(cmp.Or(d.Config.Replica, "r_"+shortHash(uuid.NewString(), 8)), "r")
+	o := &Observability{
+		d:       d,
+		prom:    newPromHistory(),
+		replica: replica,
+		wakeCh:  make(chan struct{}, 1),
+	}
+	o.collector = NewCollector(replica, func() bool {
+		if o.d == nil || o.d.Settings == nil {
+			return false
+		}
+		return Section.Of(o.d.Settings).WorkspaceMetrics
+	})
+	if d != nil && d.Metrics != nil {
+		o.cardinalityDropped = registerCounterVec(d.Metrics, prometheus.CounterOpts{
+			Name: "idekube_observability_cardinality_dropped_total",
+			Help: "Metric observations folded or dropped by runtime cardinality caps",
+		}, []string{"metric", "reason"})
+		o.collectorStale = registerGaugeVec(d.Metrics, prometheus.GaugeOpts{
+			Name: "idekube_metrics_collector_stale",
+			Help: "Whether a background or cached metrics collector is currently serving stale data (1=stale, 0=fresh)",
+		}, []string{"collector"})
+		o.collectorDuration = registerHistogramVec(d.Metrics, prometheus.HistogramOpts{
+			Name:    "idekube_observability_collector_duration_seconds",
+			Help:    "Duration of metrics collector refresh runs in seconds",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+		}, []string{"collector"})
+		o.collector.onDrop = func(metric, reason string, delta float64) {
+			o.metaMu.RLock()
+			c := o.cardinalityDropped
+			o.metaMu.RUnlock()
+			if c != nil {
+				c.WithLabelValues(metric, reason).Add(delta)
+			}
+		}
+		d.Metrics.MustRegister(o.collector)
+	}
+	if workers != nil {
+		worker.Serve(workers, o.usage)
+	}
+	if d != nil && d.Settings != nil {
+		d.Settings.OnUpdate(Name, func(_ context.Context, tx *db.Tx, before, after any) error {
+			b, _ := before.(Settings)
+			a, _ := after.(Settings)
+			if b.WorkspaceMetrics != a.WorkspaceMetrics && tx != nil {
+				detailed := a.WorkspaceMetrics
+				tx.OnCommit(func(ctx context.Context) {
+					rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), collectorTimeout)
+					defer cancel()
+					_ = o.refreshWithDetailed(rctx, detailed)
+				})
+			}
+			return nil
+		})
+	}
+	mod := &module.Module{
 		Name:       Name,
 		Migrations: module.Migrations(migrations),
 		Settings:   []settings.Entry{Section},
@@ -101,7 +233,567 @@ func New(d *module.Deps, workers *worker.Workers) *module.Module {
 		Notices:    notices,
 		Routes:     o.routes,
 		Billable:   o.traffic,
+		Stop:       o.Stop,
 	}
+	return o, mod
+}
+
+// Collector returns the underlying non-blocking Prometheus collector.
+func (o *Observability) Collector() *Collector { return o.collector }
+
+// OnUsage registers a callback invoked after worker Usage frames are persisted.
+func (o *Observability) OnUsage(fn UsageHook) {
+	if fn == nil {
+		return
+	}
+	o.hooksMu.Lock()
+	o.usageHooks = append(o.usageHooks, fn)
+	o.hooksMu.Unlock()
+}
+
+// SetOrphanSessionCounter injects an optional provider for usage_open_session_orphan drift counts.
+func (o *Observability) SetOrphanSessionCounter(fn OrphanSessionCounter) {
+	o.hooksMu.Lock()
+	o.orphanSessions = fn
+	o.hooksMu.Unlock()
+}
+
+// SetDetailedCap configures the hard runtime cap applied when workspace_metrics is enabled.
+func (o *Observability) SetDetailedCap(maxWorkspaces, maxVolumes int) {
+	caps := o.collector.Caps()
+	if maxWorkspaces > 0 {
+		caps.MaxDetailedWorkspaces = maxWorkspaces
+	}
+	if maxVolumes > 0 {
+		caps.MaxDetailedVolumes = maxVolumes
+	}
+	o.collector.SetCaps(caps)
+}
+
+// SetMetaMetrics binds shared meta-observability collectors owned by core/metrics
+// (used during Wave 2 assembly when core/metrics registers them first).
+func (o *Observability) SetMetaMetrics(dropped *prometheus.CounterVec, stale *prometheus.GaugeVec, duration *prometheus.HistogramVec) {
+	o.metaMu.Lock()
+	if dropped != nil {
+		o.cardinalityDropped = dropped
+	}
+	if stale != nil {
+		o.collectorStale = stale
+	}
+	if duration != nil {
+		o.collectorDuration = duration
+	}
+	o.metaMu.Unlock()
+}
+
+// SetCollectorRecorder wires core/metrics's RecordCollector callback so stale
+// and duration metrics are reported directly through the shared registry.
+func (o *Observability) SetCollectorRecorder(fn func(collector string, stale bool, took time.Duration)) {
+	o.metaMu.Lock()
+	o.recordCollector = fn
+	o.metaMu.Unlock()
+}
+
+// Start runs the leader-gated background snapshot loop every 30s until ctx or Stop ends it.
+func (o *Observability) Start(ctx context.Context) {
+	if o.d == nil || o.d.Pool == nil {
+		return
+	}
+	o.loopMu.Lock()
+	if o.loopCancel != nil {
+		o.loopMu.Unlock()
+		return
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	o.loopCancel = cancel
+	o.loopDone = done
+	o.loopRunning.Store(true)
+	if o.wakeCh == nil {
+		o.wakeCh = make(chan struct{}, 1)
+	}
+	o.loopMu.Unlock()
+
+	go func() {
+		defer func() {
+			o.loopRunning.Store(false)
+			close(done)
+		}()
+		runOnce := func() {
+			if err := safe.Do("observability.snapshot", func() error {
+				rctx, rcancel := context.WithTimeout(loopCtx, collectorTimeout)
+				defer rcancel()
+				return o.Refresh(rctx)
+			}); err != nil && loopCtx.Err() == nil {
+				slog.Warn("cluster metrics snapshot refresh failed", "replica", o.replica, "error", err)
+			}
+		}
+		runOnce()
+		ticker := time.NewTicker(snapshotInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				runOnce()
+			case <-o.wakeCh:
+				runOnce()
+			}
+		}
+	}()
+}
+
+// Stop terminates the background snapshot loop and releases the leader lease so
+// another replica can assume cluster-metrics emission immediately.
+func (o *Observability) Stop(ctx context.Context) {
+	o.loopMu.Lock()
+	cancel := o.loopCancel
+	done := o.loopDone
+	o.loopCancel = nil
+	o.loopDone = nil
+	o.loopMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	if o.collector.IsLeader() && o.d != nil && o.d.Pool != nil {
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer rcancel()
+		_ = store.New(o.d.Pool).ReleaseLease(rctx, store.ReleaseLeaseParams{
+			Name:  clusterMetricsLeaseName,
+			Owner: o.replica,
+		})
+	}
+	o.collector.SetFollower()
+}
+
+// Refresh acquires or renews the transactional leader lease and, when leading,
+// refreshes the in-memory cluster metrics snapshot from SQL aggregates.
+func (o *Observability) Refresh(ctx context.Context) error {
+	detailed := false
+	if o.d != nil && o.d.Settings != nil {
+		detailed = Section.Of(o.d.Settings).WorkspaceMetrics
+	}
+	return o.refreshWithDetailed(ctx, detailed)
+}
+
+func (o *Observability) refreshWithDetailed(ctx context.Context, detailed bool) error {
+	if o.d == nil || o.d.Pool == nil {
+		return nil
+	}
+	o.refreshMu.Lock()
+	defer o.refreshMu.Unlock()
+
+	start := time.Now()
+	_, err := store.New(o.d.Pool).AcquireLease(ctx, store.AcquireLeaseParams{
+		Name:  clusterMetricsLeaseName,
+		Owner: o.replica,
+		TtlS:  clusterMetricsLeaseTTL.Seconds(),
+	})
+	if db.IsNotFound(err) {
+		o.collector.SetFollower()
+		o.recordRefresh(false, time.Since(start))
+		return nil
+	}
+	if err != nil {
+		o.recordRefresh(true, time.Since(start))
+		return err
+	}
+
+	snap, err := o.querySnapshot(ctx, detailed)
+	if err != nil {
+		o.recordRefresh(true, time.Since(start))
+		return err
+	}
+	o.recordRefresh(false, time.Since(start))
+	o.collector.SetLeaderSnapshot(snap)
+	return nil
+}
+
+func (o *Observability) recordRefresh(stale bool, d time.Duration) {
+	o.stale.Store(stale)
+	o.metaMu.RLock()
+	rec := o.recordCollector
+	g := o.collectorStale
+	h := o.collectorDuration
+	o.metaMu.RUnlock()
+	if rec != nil {
+		rec(Name, stale, d)
+		return
+	}
+	if g != nil {
+		val := 0.0
+		if stale {
+			val = 1.0
+		}
+		g.WithLabelValues(Name).Set(val)
+	}
+	if h != nil {
+		h.WithLabelValues(Name).Observe(d.Seconds())
+	}
+}
+
+func (o *Observability) querySnapshot(ctx context.Context, detailed bool) (Snapshot, error) {
+	q := store.New(o.readPool())
+	freshSec := fresh.Seconds()
+	caps := o.collector.Caps()
+	snap := Snapshot{
+		At:                time.Now().UTC(),
+		WorkspacesByPhase: map[string]int64{},
+	}
+
+	workerRows, err := q.WorkerWorkspaceAggregates(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap.Workers = make([]WorkerMetrics, len(workerRows))
+	for i, r := range workerRows {
+		snap.Workers[i] = WorkerMetrics{
+			Worker:     r.Worker,
+			Workspaces: r.Workspaces,
+			CPUm:       r.CPUm,
+			MemoryMB:   r.MemoryMB,
+			RxBps:      r.RxBps,
+			TxBps:      r.TxBps,
+			GPUMemMB:   r.GpuMemoryMb,
+		}
+	}
+
+	teamWS, err := q.TeamWorkspaceAggregates(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, r := range teamWS {
+		snap.Teams = append(snap.Teams, TeamMetrics{
+			Worker:     r.Worker,
+			TeamKey:    r.TeamKey,
+			TeamName:   r.TeamName,
+			Personal:   r.Personal,
+			Workspaces: r.Workspaces,
+			CPUm:       r.CPUm,
+			MemoryMB:   r.MemoryMB,
+			RxBps:      r.RxBps,
+			TxBps:      r.TxBps,
+			GPUMemMB:   r.GpuMemoryMb,
+		})
+	}
+
+	teamVol, err := q.TeamVolumeAggregates(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, r := range teamVol {
+		snap.Teams = append(snap.Teams, TeamMetrics{
+			Worker:    r.Worker,
+			TeamKey:   r.TeamKey,
+			TeamName:  r.TeamName,
+			Personal:  r.Personal,
+			VolUsedMB: r.UsedMb,
+			VolCapMB:  r.CapacityMb,
+			HasVolume: true,
+		})
+	}
+
+	nomRows, err := q.StorageClassNominal(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, r := range nomRows {
+		snap.Storage = append(snap.Storage, StorageClassMetrics{
+			Worker:       r.Worker,
+			StorageClass: r.StorageClass,
+			NominalMB:    r.NominalMb,
+			MountedMB:    r.MountedMb,
+			UnmountedMB:  r.UnmountedMb,
+		})
+	}
+	physRows, err := q.StorageClassPhysical(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, r := range physRows {
+		snap.Storage = append(snap.Storage, StorageClassMetrics{
+			Worker:             r.Worker,
+			StorageClass:       r.StorageClass,
+			Shared:             r.Shared,
+			PhysicalUsedMB:     r.PhysicalUsedMb,
+			PhysicalCapacityMB: r.PhysicalCapacityMb,
+			HasPhysical:        true,
+		})
+	}
+
+	tierRows, err := q.WorkspaceActivityTiers(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap.ActivityTiers = make([]ActivityTierMetrics, len(tierRows))
+	for i, r := range tierRows {
+		snap.ActivityTiers[i] = ActivityTierMetrics{
+			Worker:     r.Worker,
+			Tier:       r.Tier,
+			Workspaces: r.Workspaces,
+			MemoryMB:   r.MemoryMB,
+		}
+	}
+
+	workersOverview, err := q.WorkersOverview(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap.WorkerOverview = make([]WorkerInfo, len(workersOverview))
+	for i, w := range workersOverview {
+		snap.WorkerOverview[i] = WorkerInfo{Name: w.Name, State: w.State, Online: w.Online}
+	}
+
+	phaseRows, err := q.WorkspacePhaseCounts(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, r := range phaseRows {
+		snap.WorkspacesByPhase[r.Phase] = r.N
+	}
+
+	driftRows, err := q.StateDriftCounts(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	type driftKey struct{ worker, kind string }
+	driftMap := map[driftKey]int64{}
+	for _, w := range workersOverview {
+		for _, kind := range allDriftKinds {
+			driftMap[driftKey{w.Name, kind}] = 0
+		}
+	}
+	for _, r := range driftRows {
+		driftMap[driftKey{r.Worker, r.Kind}] = r.N
+	}
+	o.hooksMu.RLock()
+	orphanFn := o.orphanSessions
+	o.hooksMu.RUnlock()
+	if orphanFn != nil {
+		if counts, err := orphanFn(ctx); err == nil {
+			for wk, n := range counts {
+				driftMap[driftKey{wk, DriftUsageOpenSessionOrphan}] = n
+			}
+		}
+	}
+	for k, n := range driftMap {
+		snap.Drift = append(snap.Drift, DriftMetric{Worker: k.worker, Kind: k.kind, Count: n})
+	}
+	slices.SortFunc(snap.Drift, func(a, b DriftMetric) int {
+		if c := cmp.Compare(a.Worker, b.Worker); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Kind, b.Kind)
+	})
+
+	nodeLimit := int32(caps.MaxNodesPerWorker * max(len(workersOverview), 1))
+	nodeRows, err := q.FreshNodesCapped(ctx, store.FreshNodesCappedParams{FreshS: freshSec, Lim: nodeLimit})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	totalNodes, err := q.CountFreshNodes(ctx, freshSec)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap.TotalNodes = totalNodes
+	snap.Nodes = make([]NodeMetrics, len(nodeRows))
+	for i, n := range nodeRows {
+		snap.Nodes[i] = NodeMetrics{
+			Worker:              n.WorkerName,
+			Node:                n.Name,
+			CPUm:                n.CPUm,
+			MemoryMB:            n.MemoryMB,
+			AllocatableCPUm:     n.AllocatableCpuM,
+			AllocatableMemoryMB: n.AllocatableMemoryMb,
+			FsUsedMB:            n.FsUsedMb,
+			FsCapacityMB:        n.FsCapacityMb,
+			GPUCount:            int64(n.GpuCount),
+			GPUUsed:             int64(n.GpuUsed),
+			GPUBusyPercent:      int64(n.GpuBusyPercent),
+			GPUMemoryUsedMB:     n.GpuMemoryUsedMb,
+			GPUMemoryTotalMB:    n.GpuMemoryTotalMb,
+		}
+	}
+
+	if detailed {
+		wsRows, err := q.FreshWorkspacesCapped(ctx, store.FreshWorkspacesCappedParams{FreshS: freshSec, Lim: int32(caps.MaxDetailedWorkspaces)})
+		if err != nil {
+			return Snapshot{}, err
+		}
+		totalWS, err := q.CountFreshWorkspaces(ctx, freshSec)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		snap.TotalWorkspaces = totalWS
+		snap.Workspaces = make([]DetailedWorkspaceMetrics, len(wsRows))
+		for i, w := range wsRows {
+			snap.Workspaces[i] = DetailedWorkspaceMetrics{
+				Worker:         w.Worker,
+				Workspace:      w.WorkspaceID,
+				TeamKey:        w.TeamKey,
+				TeamName:       w.TeamName,
+				Personal:       w.Personal,
+				CPUm:           w.CPUm,
+				MemoryMB:       w.MemoryMB,
+				RxBps:          w.RxBps,
+				TxBps:          w.TxBps,
+				GPUBusyPercent: int64(w.GpuBusyPercent),
+				GPUMemoryMB:    w.GpuMemoryMb,
+			}
+		}
+
+		volRows, err := q.FreshVolumesCapped(ctx, store.FreshVolumesCappedParams{FreshS: freshSec, Lim: int32(caps.MaxDetailedVolumes)})
+		if err != nil {
+			return Snapshot{}, err
+		}
+		totalVol, err := q.CountFreshVolumes(ctx, freshSec)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		snap.TotalVolumes = totalVol
+		snap.Volumes = make([]DetailedVolumeMetrics, len(volRows))
+		for i, v := range volRows {
+			snap.Volumes[i] = DetailedVolumeMetrics{
+				Worker:     v.Worker,
+				Volume:     v.VolumeID,
+				TeamKey:    v.TeamKey,
+				TeamName:   v.TeamName,
+				Personal:   v.Personal,
+				UsedMB:     v.UsedMb,
+				CapacityMB: v.CapacityMb,
+			}
+		}
+	}
+
+	return snap, nil
+}
+
+// Summary builds a lightweight JSON telemetry summary for /internal/v1/telemetry/summary
+// (Lite/Netdata mode). Reads from the leader's in-memory snapshot when fresh, or
+// executes read-replica SQL aggregates on followers.
+func (o *Observability) Summary(ctx context.Context) (TelemetrySummary, error) {
+	snap := o.collector.Snapshot()
+	if snap == nil || time.Since(snap.At) > snapshotInterval {
+		if o.d != nil && o.d.Pool != nil {
+			qctx, cancel := context.WithTimeout(ctx, collectorTimeout)
+			defer cancel()
+			freshSnap, err := o.querySnapshot(qctx, false)
+			if err != nil {
+				if snap == nil {
+					return TelemetrySummary{}, err
+				}
+			} else {
+				capped, _ := ApplyCaps(freshSnap, o.collector.Caps())
+				snap = &capped
+			}
+		}
+	}
+	if snap == nil {
+		return TelemetrySummary{
+			GeneratedAt:              time.Now().UTC(),
+			Replica:                  o.replica,
+			Leader:                   o.collector.IsLeader(),
+			Stale:                    o.stale.Load(),
+			Workers:                  []WorkerSummary{},
+			WorkspacesByPhase:        map[string]int64{},
+			WorkspacesByActivityTier: map[string]int64{},
+			Storage:                  []StorageClassSummary{},
+			Drift:                    map[string]int64{},
+		}, nil
+	}
+	return buildTelemetrySummary(*snap, o.replica, o.collector.IsLeader(), o.stale.Load()), nil
+}
+
+func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) TelemetrySummary {
+	const mb = 1 << 20
+	out := TelemetrySummary{
+		GeneratedAt:              snap.At,
+		Replica:                  replica,
+		Leader:                   leader,
+		Stale:                    stale,
+		WorkspacesByPhase:        map[string]int64{},
+		WorkspacesByActivityTier: map[string]int64{},
+		Drift:                    map[string]int64{},
+	}
+	maps.Copy(out.WorkspacesByPhase, snap.WorkspacesByPhase)
+
+	idleByWorker := map[string]int64{}
+	for _, a := range snap.ActivityTiers {
+		out.WorkspacesByActivityTier[a.Tier] += a.Workspaces
+		if a.Tier == TierIdleConnected || a.Tier == TierIdleZombie {
+			idleByWorker[a.Worker] += a.MemoryMB * mb
+			out.IdleMemoryBytes += a.MemoryMB * mb
+		}
+	}
+
+	workerStats := map[string]WorkerMetrics{}
+	for _, w := range snap.Workers {
+		workerStats[w.Worker] = w
+	}
+	seenWorkers := map[string]bool{}
+	for _, info := range snap.WorkerOverview {
+		wk := SanitizeLabel(info.Name, "w")
+		seenWorkers[wk] = true
+		ws := workerStats[wk]
+		out.Workers = append(out.Workers, WorkerSummary{
+			Worker:          wk,
+			State:           info.State,
+			Online:          info.Online,
+			Workspaces:      ws.Workspaces,
+			CPUCores:        float64(ws.CPUm) / 1000,
+			MemoryBytes:     ws.MemoryMB * mb,
+			RxBps:           ws.RxBps,
+			TxBps:           ws.TxBps,
+			IdleMemoryBytes: idleByWorker[wk],
+		})
+	}
+	for _, ws := range snap.Workers {
+		if seenWorkers[ws.Worker] {
+			continue
+		}
+		out.Workers = append(out.Workers, WorkerSummary{
+			Worker:          ws.Worker,
+			State:           "active",
+			Online:          true,
+			Workspaces:      ws.Workspaces,
+			CPUCores:        float64(ws.CPUm) / 1000,
+			MemoryBytes:     ws.MemoryMB * mb,
+			RxBps:           ws.RxBps,
+			TxBps:           ws.TxBps,
+			IdleMemoryBytes: idleByWorker[ws.Worker],
+		})
+	}
+	if out.Workers == nil {
+		out.Workers = []WorkerSummary{}
+	}
+
+	out.Storage = make([]StorageClassSummary, len(snap.Storage))
+	for i, s := range snap.Storage {
+		out.Storage[i] = StorageClassSummary{
+			Worker:                s.Worker,
+			StorageClass:          s.StorageClass,
+			Shared:                s.Shared,
+			NominalBytes:          s.NominalMB * mb,
+			MountedBytes:          s.MountedMB * mb,
+			UnmountedBytes:        s.UnmountedMB * mb,
+			PhysicalUsedBytes:     s.PhysicalUsedMB * mb,
+			PhysicalCapacityBytes: s.PhysicalCapacityMB * mb,
+		}
+	}
+
+	for _, d := range snap.Drift {
+		out.Drift[d.Kind] += d.Count
+	}
+	out.DroppedSeries = snap.DroppedSeries
+	return out
 }
 
 // traffic is what a team's running workspaces send and receive, as their
@@ -130,9 +822,17 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		GPUMemoryMB    uint64 `json:"gpu_memory_mb"`
 	}
 	type vol struct {
-		ID         string `json:"id"`
-		UsedMB     uint64 `json:"used_mb"`
-		CapacityMB uint64 `json:"capacity_mb"`
+		ID           string `json:"id"`
+		UsedMB       uint64 `json:"used_mb"`
+		CapacityMB   uint64 `json:"capacity_mb"`
+		StorageClass string `json:"storage_class"`
+		Shared       bool   `json:"shared"`
+	}
+	type storageClass struct {
+		StorageClass       string `json:"storage_class"`
+		Shared             bool   `json:"shared"`
+		PhysicalUsedMB     uint64 `json:"physical_used_mb"`
+		PhysicalCapacityMB uint64 `json:"physical_capacity_mb"`
 	}
 	type node struct {
 		Name                string `json:"name"`
@@ -167,7 +867,11 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 	}
 	volumes := make([]vol, len(u.Volumes))
 	for i, v := range u.Volumes {
-		volumes[i] = vol{v.Id, v.UsedMb, v.CapacityMb}
+		volumes[i] = vol{v.Id, v.UsedMb, v.CapacityMb, v.StorageClass, v.Shared}
+	}
+	storageClasses := make([]storageClass, len(u.StorageClasses))
+	for i, sc := range u.StorageClasses {
+		storageClasses[i] = storageClass{sc.StorageClass, sc.Shared, sc.PhysicalUsedMb, sc.PhysicalCapacityMb}
 	}
 	nodes := make([]node, len(u.Nodes))
 	for i, n := range u.Nodes {
@@ -180,13 +884,28 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		raw, _ := json.Marshal(v)
 		return raw
 	}
-	return nil, db.In(ctx, o.d.Pool, func(tx *db.Tx) error {
+	alertPct := int64(0)
+	if o.d != nil && o.d.Settings != nil {
+		alertPct = int64(Section.Of(o.d.Settings).VolumeFull)
+	}
+	err := db.In(ctx, o.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
 		if err := q.RecordWorkspaces(ctx, store.RecordWorkspacesParams{WorkerID: workerID, At: at, Rows: rows(workspaces)}); err != nil {
 			return err
 		}
-		if err := q.RecordVolumes(ctx, store.RecordVolumesParams{WorkerID: &workerID, At: at, Rows: rows(volumes)}); err != nil {
+		if err := q.RecordVolumes(ctx, store.RecordVolumesParams{
+			WorkerID:          &workerID,
+			At:                at,
+			Rows:              rows(volumes),
+			AlertPercent:      alertPct,
+			AlertClearPercent: max(alertPct-5, 0),
+		}); err != nil {
 			return err
+		}
+		if len(storageClasses) > 0 {
+			if err := q.RecordStorageClasses(ctx, store.RecordStorageClassesParams{WorkerID: workerID, At: at, Rows: rows(storageClasses)}); err != nil {
+				return err
+			}
 		}
 		if err := q.RecordNodes(ctx, store.RecordNodesParams{WorkerID: workerID, At: at, Rows: rows(nodes)}); err != nil {
 			return err
@@ -200,8 +919,39 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		if err := q.ForgetNodes(ctx, store.ForgetNodesParams{WorkerID: workerID, At: at}); err != nil {
 			return err
 		}
+		if len(storageClasses) > 0 {
+			if err := q.ForgetStorageClasses(ctx, store.ForgetStorageClassesParams{WorkerID: workerID, At: at}); err != nil {
+				return err
+			}
+		}
 		return o.alert(ctx, tx, workerID, at)
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	o.hooksMu.RLock()
+	hooks := slices.Clone(o.usageHooks)
+	o.hooksMu.RUnlock()
+	for _, hook := range hooks {
+		if err := hook(ctx, workerID, u); err != nil {
+			return nil, err
+		}
+	}
+
+	if u.Last {
+		if o.loopRunning.Load() {
+			select {
+			case o.wakeCh <- struct{}{}:
+			default:
+			}
+		} else {
+			rctx, cancel := context.WithTimeout(ctx, collectorTimeout)
+			defer cancel()
+			_ = o.Refresh(rctx)
+		}
+	}
+	return nil, nil
 }
 
 // alert tells the people of the worker's volumes that became nearly full,
@@ -264,217 +1014,4 @@ func toVolumePeople(ctx context.Context, q db.DBTX, e events.Event) (*notice.Not
 	}
 	owners, err := team.Owners(ctx, q, teamID)
 	return &notice.Notice{To: owners, Link: link, Params: params}, err
-}
-
-const (
-	collectorFreshTTL = 15 * time.Second
-	collectorStaleTTL = 2 * time.Minute
-	collectorTimeout  = 5 * time.Second
-)
-
-type freshSnapshot struct {
-	rows []store.FreshRow
-	at   time.Time
-}
-
-// collector exposes what was measured lately as metrics, cached briefly so
-// frequent or concurrent scrapes do not hammer PostgreSQL: every replica
-// tells the same, so aggregate with max.
-type collector struct {
-	fetch    func(context.Context) ([]store.FreshRow, error)
-	detailed func() bool
-	now      func() time.Time
-	group    singleflight.Group
-	snapshot atomic.Pointer[freshSnapshot]
-}
-
-func newCollector(fetch func(context.Context) ([]store.FreshRow, error), detailed func() bool) *collector {
-	if detailed == nil {
-		detailed = func() bool { return false }
-	}
-	return &collector{fetch: fetch, detailed: detailed, now: time.Now}
-}
-
-var (
-	teamLabels      = []string{"worker", "team"}
-	workspaceLabels = []string{"worker", "workspace", "team"}
-	nodeLabels      = []string{"worker", "node"}
-	descs           = map[string][]*prometheus.Desc{
-		"team_workspace": {
-			prometheus.NewDesc("idekube_team_workspaces", "Running workspaces measured for a team on a worker.", teamLabels, nil),
-			prometheus.NewDesc("idekube_team_cpu_cores", "Total CPU used by a team's workspaces on a worker.", teamLabels, nil),
-			prometheus.NewDesc("idekube_team_memory_bytes", "Total memory used by a team's workspaces on a worker.", teamLabels, nil),
-			prometheus.NewDesc("idekube_team_network_receive_bytes_per_second", "Total network receive rate of a team's workspaces on a worker.", teamLabels, nil),
-			prometheus.NewDesc("idekube_team_network_transmit_bytes_per_second", "Total network transmit rate of a team's workspaces on a worker.", teamLabels, nil),
-		},
-		"team_gpu": {
-			prometheus.NewDesc("idekube_team_gpu_memory_bytes", "Total GPU memory used by a team's workspaces on a worker.", teamLabels, nil),
-		},
-		"team_volume": {
-			prometheus.NewDesc("idekube_team_volume_used_bytes", "Total bytes used by a team's measured volumes on a worker.", teamLabels, nil),
-			prometheus.NewDesc("idekube_team_volume_capacity_bytes", "Total capacity of a team's measured volumes on a worker.", teamLabels, nil),
-		},
-		"workspace": {
-			prometheus.NewDesc("idekube_workspace_cpu_cores", "CPU a workspace uses.", workspaceLabels, nil),
-			prometheus.NewDesc("idekube_workspace_memory_bytes", "Memory a workspace uses that it cannot give back.", workspaceLabels, nil),
-			prometheus.NewDesc("idekube_workspace_network_receive_bytes_per_second", "What a workspace received, per second over the last minute.", workspaceLabels, nil),
-			prometheus.NewDesc("idekube_workspace_network_transmit_bytes_per_second", "What a workspace sent, per second over the last minute.", workspaceLabels, nil),
-		},
-		"workspace_gpu": {
-			prometheus.NewDesc("idekube_workspace_gpu_busy_percent", "Average GPU utilization of a workspace, in percent.", workspaceLabels, nil),
-			prometheus.NewDesc("idekube_workspace_gpu_memory_bytes", "GPU memory used by a workspace.", workspaceLabels, nil),
-		},
-		"volume": {
-			prometheus.NewDesc("idekube_volume_used_bytes", "What a volume holds, as last measured while mounted.", []string{"worker", "volume", "team"}, nil),
-			prometheus.NewDesc("idekube_volume_capacity_bytes", "What a volume may hold.", []string{"worker", "volume", "team"}, nil),
-		},
-		"node": {
-			prometheus.NewDesc("idekube_node_cpu_cores", "CPU a node of a worker uses.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_memory_bytes", "Memory a node of a worker uses.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_allocatable_cpu_cores", "CPU a node of a worker can give to pods.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_allocatable_memory_bytes", "Memory a node of a worker can give to pods.", nodeLabels, nil),
-		},
-		"node_fs": {
-			prometheus.NewDesc("idekube_node_fs_used_bytes", "Root filesystem bytes used on a node.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_fs_capacity_bytes", "Root filesystem capacity in bytes on a node.", nodeLabels, nil),
-		},
-		"node_gpu": {
-			prometheus.NewDesc("idekube_node_gpu_count", "Total allocatable GPUs on a node.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_gpu_used", "GPUs currently allocated or active on a node.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_gpu_busy_percent", "Average GPU utilization on a node, in percent.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_gpu_memory_used_bytes", "GPU memory used on a node.", nodeLabels, nil),
-			prometheus.NewDesc("idekube_node_gpu_memory_total_bytes", "Total GPU memory on a node.", nodeLabels, nil),
-		},
-	}
-)
-
-func (c *collector) Describe(ch chan<- *prometheus.Desc) {
-	for _, list := range descs {
-		for _, d := range list {
-			ch <- d
-		}
-	}
-}
-
-func (c *collector) rows() ([]store.FreshRow, bool) {
-	if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) < collectorFreshTTL {
-		return snap.rows, true
-	}
-	v, err, _ := c.group.Do("fresh", func() (any, error) {
-		if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) < collectorFreshTTL {
-			return snap.rows, nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), collectorTimeout)
-		defer cancel()
-		rows, err := c.fetch(ctx)
-		if err != nil {
-			return nil, err
-		}
-		cloned := slices.Clone(rows)
-		c.snapshot.Store(&freshSnapshot{rows: cloned, at: c.now()})
-		return cloned, nil
-	})
-	if err != nil {
-		if snap := c.snapshot.Load(); snap != nil && c.now().Sub(snap.at) <= collectorStaleTTL {
-			slog.Warn("reading usage for the metrics failed, serving stale snapshot", "error", err, "age", c.now().Sub(snap.at))
-			return snap.rows, true
-		}
-		slog.Warn("reading usage for the metrics failed", "error", err)
-		return nil, false
-	}
-	return v.([]store.FreshRow), true
-}
-
-func (c *collector) Collect(ch chan<- prometheus.Metric) {
-	rows, ok := c.rows()
-	if !ok {
-		return
-	}
-	const mb = 1 << 20
-	emitDetail := c.detailed()
-	type teamKey struct{ worker, team string }
-	type teamWS struct {
-		count, cpuM, memMB, rxBps, txBps, gpuMemMB int64
-	}
-	type teamVol struct {
-		usedMB, capMB int64
-	}
-	wsTotals := map[teamKey]teamWS{}
-	volTotals := map[teamKey]teamVol{}
-
-	for _, r := range rows {
-		switch r.Kind {
-		case "workspace":
-			tk := teamKey{r.Worker, r.Team}
-			agg := wsTotals[tk]
-			agg.count++
-			agg.cpuM += r.A
-			agg.memMB += r.B
-			agg.rxBps += r.C
-			agg.txBps += r.D
-			agg.gpuMemMB += r.F
-			wsTotals[tk] = agg
-			if emitDetail {
-				labels := []string{r.Worker, r.ID, r.Team}
-				values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C), float64(r.D)}
-				for i, desc := range descs["workspace"] {
-					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
-				}
-				if r.E > 0 || r.F > 0 {
-					gpuVals := []float64{float64(r.E), float64(r.F) * mb}
-					for i, desc := range descs["workspace_gpu"] {
-						ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], labels...)
-					}
-				}
-			}
-		case "volume":
-			tk := teamKey{r.Worker, r.Team}
-			agg := volTotals[tk]
-			agg.usedMB += r.A
-			agg.capMB += r.B
-			volTotals[tk] = agg
-			if emitDetail {
-				labels := []string{r.Worker, r.ID, r.Team}
-				values := []float64{float64(r.A) * mb, float64(r.B) * mb}
-				for i, desc := range descs["volume"] {
-					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], labels...)
-				}
-			}
-		case "node":
-			nl := []string{r.Worker, r.ID}
-			values := []float64{float64(r.A) / 1000, float64(r.B) * mb, float64(r.C) / 1000, float64(r.D) * mb}
-			for i, desc := range descs["node"] {
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], nl...)
-			}
-			if r.F > 0 {
-				fsVals := []float64{float64(r.E) * mb, float64(r.F) * mb}
-				for i, desc := range descs["node_fs"] {
-					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, fsVals[i], nl...)
-				}
-			}
-			if r.G > 0 || r.I > 0 || r.K > 0 {
-				gpuVals := []float64{float64(r.G), float64(r.H), float64(r.I), float64(r.J) * mb, float64(r.K) * mb}
-				for i, desc := range descs["node_gpu"] {
-					ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, gpuVals[i], nl...)
-				}
-			}
-		}
-	}
-	for tk, agg := range wsTotals {
-		tl := []string{tk.worker, tk.team}
-		values := []float64{float64(agg.count), float64(agg.cpuM) / 1000, float64(agg.memMB) * mb, float64(agg.rxBps), float64(agg.txBps)}
-		for i, desc := range descs["team_workspace"] {
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], tl...)
-		}
-		if agg.gpuMemMB > 0 {
-			ch <- prometheus.MustNewConstMetric(descs["team_gpu"][0], prometheus.GaugeValue, float64(agg.gpuMemMB)*mb, tl...)
-		}
-	}
-	for tk, agg := range volTotals {
-		tl := []string{tk.worker, tk.team}
-		values := []float64{float64(agg.usedMB) * mb, float64(agg.capMB) * mb}
-		for i, desc := range descs["team_volume"] {
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, values[i], tl...)
-		}
-	}
 }

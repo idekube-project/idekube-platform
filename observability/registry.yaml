@@ -1,0 +1,864 @@
+# Single source of truth for every idekube_* Prometheus metric emitted by
+# IDEKube Platform (control plane API server and worker agents).
+#
+# Enforced by backend/archtest/metrics_cardinality_test.go:
+# - Every idekube_* metric emitted in Go code must be declared here.
+# - Label keys must match the declared allowlist for each metric.
+# - Label values must never contain UUIDs, IPs, emails, or raw resource paths.
+# - Total active series per replica must remain within budget.
+version: 1
+
+budget:
+  max_active_series_per_replica: 10000
+  max_top_teams_per_worker: 50
+  max_detailed_workspaces: 500
+  max_detailed_volumes: 500
+  max_nodes_per_worker: 500
+  forbidden_label_value_patterns:
+    - name: uuid
+      regex: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    - name: ipv4
+      regex: '^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?::\d+)?$'
+    - name: ipv6
+      regex: '^[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]+$'
+    - name: email
+      regex: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    - name: raw_path_with_id
+      regex: '^/v[0-9]+/.*/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-'
+
+metrics:
+  # --- Core HTTP, Process & Meta-Observability (core/metrics, core/safe, core/work) ---
+  - name: idekube_http_requests_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/metrics
+    labels: [method, route, status]
+    description: HTTP requests served on the business API port with normalized route templates.
+
+  - name: idekube_http_request_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/metrics
+    labels: [method, route]
+    description: HTTP request duration histogram with OpenMetrics exemplar support.
+
+  - name: idekube_objects
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: core/metrics
+    labels: [kind, phase]
+    description: Database object counts by kind and phase (jobs by status).
+
+  - name: idekube_metrics_collector_stale
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/metrics
+    labels: [collector]
+    description: Whether a background metrics collector is serving a stale snapshot (1) or fresh (0).
+
+  - name: idekube_observability_collector_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/metrics
+    labels: [collector]
+    description: Duration of background metrics snapshot refresh cycles by collector.
+
+  - name: idekube_observability_log_rate_limited_total
+    type: counter
+    pillar: logs
+    scope: instance
+    cardinality: low
+    owner: core/logging
+    labels: [level, stream]
+    description: Structured log records suppressed by per-key rate limiting during log storms.
+
+  - name: idekube_observability_active_series_estimated
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/metrics
+    labels: []
+    description: Estimated active Prometheus time series emitted by this replica.
+
+  - name: idekube_observability_cardinality_dropped_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/observability
+    labels: [metric, reason]
+    description: Dynamic label values folded into __other__ or dropped by runtime cardinality caps.
+
+  - name: idekube_observability_trace_export_errors_total
+    type: counter
+    pillar: traces
+    scope: instance
+    cardinality: low
+    owner: core/trace
+    labels: []
+    description: Total OTLP trace span export errors (non-blocking drop-on-full).
+
+  - name: idekube_cluster_metrics_leader
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/observability
+    labels: [replica]
+    description: Whether this API server replica currently holds the cluster-metrics leader lease (1) or is a follower (0).
+
+  - name: idekube_panics_total
+    type: counter
+    pillar: logs
+    scope: instance
+    cardinality: low
+    owner: core/safe
+    labels: [where]
+    description: Panics recovered by core/safe, grouped by recovery boundary.
+
+  - name: idekube_work_running
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/work
+    labels: [loop]
+    description: Concurrent leased work items currently running on this replica.
+
+  - name: idekube_work_items_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/work
+    labels: [loop, outcome]
+    description: Completed leased work items by loop and outcome.
+
+  - name: idekube_work_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/work
+    labels: [loop]
+    description: Execution duration of leased work items by loop.
+
+  # --- Database Pool, Valkey Bus & Admission Guard (core/db, core/bus, core/guard) ---
+  - name: idekube_db_pool_acquired
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Currently acquired PostgreSQL connections in pgxpool.
+
+  - name: idekube_db_pool_idle
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Currently idle PostgreSQL connections in pgxpool.
+
+  - name: idekube_db_pool_total
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Total open PostgreSQL connections in pgxpool.
+
+  - name: idekube_db_pool_max
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Configured maximum PostgreSQL connections in pgxpool.
+
+  - name: idekube_db_pool_empty_acquire_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Total connection acquires that had to wait because the pool was empty.
+
+  - name: idekube_db_pool_wait_seconds_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Cumulative seconds spent waiting to acquire a connection from pgxpool.
+
+  - name: idekube_db_pool_acquire_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Total successful connection acquires from pgxpool.
+
+  - name: idekube_db_pool_canceled_acquire_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/db
+    labels: [pool]
+    description: Total canceled connection acquires from pgxpool.
+
+  - name: idekube_bus_publish_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: [result]
+    description: Valkey bus pub/sub publish attempts by result (ok, error, dropped).
+
+  - name: idekube_bus_publish_pending
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: []
+    description: Buffered Valkey pub/sub publish messages waiting to be sent.
+
+  - name: idekube_bus_receive_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: [result]
+    description: Valkey bus subscription messages received by result (ok, error).
+
+  - name: idekube_bus_reconnects_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: []
+    description: Valkey subscription reconnects.
+
+  - name: idekube_bus_stream_ops_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: [op, result]
+    description: Valkey stream operations by operation kind and result.
+
+  - name: idekube_bus_command_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: core/bus
+    labels: [op]
+    description: Latency of Valkey bus operations by operation kind.
+
+  - name: idekube_admission_rate_limited_total
+    type: counter
+    pillar: audit
+    scope: instance
+    cardinality: low
+    owner: core/guard
+    labels: [scope, reason]
+    description: Requests rejected or degraded by admission rate limiting.
+
+  # --- Worker Link, Control-Plane Worker Module, Agent, Gateway & Access ---
+  - name: idekube_worker_agents
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/worker
+    labels: [worker]
+    description: Worker agents currently linked to this API server replica.
+
+  - name: idekube_worker_agents_refused_total
+    type: counter
+    pillar: audit
+    scope: instance
+    cardinality: low
+    owner: modules/worker
+    labels: [reason]
+    description: Worker agent link handshakes refused by reason.
+
+  - name: idekube_worker_ask_in_flight
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/worker
+    labels: [lane]
+    description: Agent-originated control-plane asks currently in flight by concurrency lane.
+
+  - name: idekube_worker_ask_rejected_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/worker
+    labels: [lane]
+    description: Agent-originated control-plane asks rejected with busy by concurrency lane.
+
+  - name: idekube_link_requests_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [direction, kind, outcome]
+    description: Requests and notices over control plane <-> agent WebSocket links.
+
+  - name: idekube_link_request_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [direction, kind]
+    description: Round-trip latency of requests over control plane <-> agent links.
+
+  - name: idekube_link_frames_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [direction, kind]
+    description: Frames transmitted over control plane <-> agent links.
+
+  - name: idekube_link_frame_bytes_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [direction, kind]
+    description: Uncompressed frame bytes transmitted over control plane <-> agent links.
+
+  - name: idekube_link_queue_depth
+    type: gauge
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [queue]
+    description: Buffered frames waiting in worker link outbound or notice queues.
+
+  - name: idekube_link_drops_total
+    type: counter
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: worker/link
+    labels: [queue, reason]
+    description: Frames dropped due to worker link queue backpressure or timeout.
+
+  - name: idekube_agent_connected
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: cmd/idekube-agent
+    labels: []
+    description: Whether the worker agent link to the control plane is connected (1) or down (0).
+
+  - name: idekube_agent_leading
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: cmd/idekube-agent
+    labels: []
+    description: Whether this agent replica holds the worker cluster leader lease.
+
+  - name: idekube_agent_orphan_claims
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: cmd/idekube-agent
+    labels: []
+    description: PersistentVolumeClaims in the worker cluster unknown to the control plane.
+
+  - name: idekube_gateway_checks_total
+    type: counter
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: [outcome]
+    description: Envoy ext_authz workspace authorization checks by outcome.
+
+  - name: idekube_gateway_xds_pushes_total
+    type: counter
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: [type]
+    description: Envoy xDS configuration pushes by resource type (cds, rds, other).
+
+  - name: idekube_gateway_xds_push_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: [type]
+    description: Envoy xDS snapshot push duration by resource type (cds, rds, other).
+
+  - name: idekube_gateway_xds_nacks_total
+    type: counter
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: [type]
+    description: Envoy xDS NACK responses received by resource type (cds, rds, other).
+
+  - name: idekube_gateway_xds_snapshot_build_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: []
+    description: Duration of building an Envoy xDS snapshot in the worker agent.
+
+  - name: idekube_gateway_xds_version
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: []
+    description: Monotonic Envoy xDS snapshot version published by the worker agent.
+
+  - name: idekube_gateway_xds_resources
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/gateway
+    labels: [type]
+    description: Active Envoy xDS resources managed by the worker agent by type (cds, rds).
+
+  - name: idekube_workspace_authorizations_total
+    type: counter
+    pillar: audit
+    scope: instance
+    cardinality: low
+    owner: modules/access
+    labels: [outcome]
+    description: Control-plane workspace access authorization decisions by outcome.
+
+  # --- Workspace Lifecycle, Startup SLO, Billing Meters, GC & Idle Reaper ---
+  - name: idekube_workspace_startup_phase_duration_seconds
+    type: histogram
+    pillar: metrics
+    scope: instance
+    cardinality: low
+    owner: modules/workspace
+    labels: [worker, phase]
+    description: Workspace startup latency broken down by lifecycle phase with exemplar support.
+
+  - name: idekube_workspace_start_queue_depth
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/workspace
+    labels: [worker]
+    description: Workspaces currently pending or starting in the reconciliation queue per worker.
+
+  - name: idekube_billing_meter_lag_seconds
+    type: gauge
+    pillar: meters
+    scope: cluster
+    cardinality: low
+    owner: modules/team
+    labels: []
+    description: Maximum age in seconds since last billing settlement across active teams.
+
+  - name: idekube_gc_last_success_timestamp_seconds
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/workspace
+    labels: [job]
+    description: Unix timestamp of the last successful garbage-collection or cleanup job run.
+
+  - name: idekube_idle_reaper_actions_total
+    type: counter
+    pillar: meters
+    scope: instance
+    cardinality: low
+    owner: modules/workspace
+    labels: [action, reason, result]
+    description: Workspace idle and policy reaper actions by action, reason, and result.
+
+  # --- Leader-Only Cluster Observability Aggregates (modules/observability) ---
+  - name: idekube_worker_workspaces
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total running workspaces freshly measured on a worker.
+
+  - name: idekube_worker_cpu_cores
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total CPU cores used by measured workspaces on a worker.
+
+  - name: idekube_worker_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total memory bytes used by measured workspaces on a worker.
+
+  - name: idekube_worker_network_receive_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total workspace network receive rate on a worker.
+
+  - name: idekube_worker_network_transmit_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total workspace network transmit rate on a worker.
+
+  - name: idekube_worker_gpu_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total workspace GPU memory bytes used on a worker.
+
+  - name: idekube_workspaces_by_activity_tier
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker, tier]
+    description: Running workspaces classified by fused gateway, network, and compute activity tier.
+
+  - name: idekube_workspace_idle_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker]
+    description: Total memory bytes held by running workspaces in idle_connected or idle_zombie tiers.
+
+  - name: idekube_storage_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker, storage_class, kind]
+    description: Storage bytes by worker, storage class, and accounting kind (nominal_requested, mounted_requested, unmounted_requested, physical_used, physical_capacity).
+
+  - name: idekube_state_drift_objects
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: low
+    owner: modules/observability
+    labels: [worker, kind]
+    description: Control-plane vs worker-cluster state drift counts by worker and drift kind.
+
+  # --- Bounded Top-K Team Aggregates (capped at 50 + __personal__ + __other__) ---
+  - name: idekube_team_workspaces
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Running workspaces measured per bounded Top-K team (__personal__ and __other__ folded).
+
+  - name: idekube_team_cpu_cores
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: CPU cores used per bounded Top-K team on a worker.
+
+  - name: idekube_team_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Memory bytes used per bounded Top-K team on a worker.
+
+  - name: idekube_team_network_receive_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Network receive rate per bounded Top-K team on a worker.
+
+  - name: idekube_team_network_transmit_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Network transmit rate per bounded Top-K team on a worker.
+
+  - name: idekube_team_gpu_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: GPU memory bytes used per bounded Top-K team on a worker.
+
+  - name: idekube_team_volume_used_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Deduplicated measured volume bytes used per bounded Top-K team on a worker.
+
+  - name: idekube_team_volume_capacity_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, team]
+    description: Deduplicated measured volume capacity bytes per bounded Top-K team on a worker.
+
+  # --- Node Metrics (capped per worker) ---
+  - name: idekube_node_cpu_cores
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: CPU cores currently used on a worker node.
+
+  - name: idekube_node_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Memory bytes currently used on a worker node.
+
+  - name: idekube_node_allocatable_cpu_cores
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Allocatable CPU cores on a worker node.
+
+  - name: idekube_node_allocatable_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Allocatable memory bytes on a worker node.
+
+  - name: idekube_node_fs_used_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Root filesystem bytes used on a worker node.
+
+  - name: idekube_node_fs_capacity_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Root filesystem capacity in bytes on a worker node.
+
+  - name: idekube_node_gpu_count
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Total allocatable GPUs on a worker node.
+
+  - name: idekube_node_gpu_used
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: GPUs currently allocated or active on a worker node.
+
+  - name: idekube_node_gpu_busy_percent
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Average GPU utilization percentage on a worker node.
+
+  - name: idekube_node_gpu_memory_used_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: GPU memory bytes currently used on a worker node.
+
+  - name: idekube_node_gpu_memory_total_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: medium
+    owner: modules/observability
+    labels: [worker, node]
+    description: Total GPU memory bytes on a worker node.
+
+  # --- Opt-In Capped Per-Workspace / Per-Volume Diagnostics (workspace_metrics: true, hard cap 500) ---
+  - name: idekube_workspace_cpu_cores
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace CPU core usage.
+
+  - name: idekube_workspace_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace working-set memory bytes.
+
+  - name: idekube_workspace_network_receive_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace network receive rate.
+
+  - name: idekube_workspace_network_transmit_bytes_per_second
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace network transmit rate.
+
+  - name: idekube_workspace_gpu_busy_percent
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace average GPU utilization percent.
+
+  - name: idekube_workspace_gpu_memory_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, workspace, team]
+    description: Opt-in capped per-workspace GPU memory bytes.
+
+  - name: idekube_volume_used_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, volume, team]
+    description: Opt-in capped per-volume measured bytes used while mounted.
+
+  - name: idekube_volume_capacity_bytes
+    type: gauge
+    pillar: metrics
+    scope: cluster
+    cardinality: opt_in_high
+    owner: modules/observability
+    labels: [worker, volume, team]
+    description: Opt-in capped per-volume measured capacity bytes.

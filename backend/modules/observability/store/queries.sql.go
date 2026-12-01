@@ -13,6 +13,31 @@ import (
 	"github.com/google/uuid"
 )
 
+const acquireLease = `-- name: AcquireLease :one
+INSERT INTO observability_leases (name, owner, lease_until)
+VALUES ($1, $2, now() + make_interval(secs => $3::double precision))
+ON CONFLICT (name) DO UPDATE
+    SET owner = excluded.owner, lease_until = excluded.lease_until
+WHERE observability_leases.owner = excluded.owner
+   OR observability_leases.lease_until <= now()
+RETURNING owner
+`
+
+type AcquireLeaseParams struct {
+	Name  string
+	Owner string
+	TtlS  float64
+}
+
+// Acquires or renews a transactional lease row (PgBouncer transaction-pool safe).
+// Returns no rows when another owner holds a non-expired lease.
+func (q *Queries) AcquireLease(ctx context.Context, arg AcquireLeaseParams) (string, error) {
+	row := q.db.QueryRow(ctx, acquireLease, arg.Name, arg.Owner, arg.TtlS)
+	var owner string
+	err := row.Scan(&owner)
+	return owner, err
+}
+
 const clearAlerted = `-- name: ClearAlerted :exec
 UPDATE observability_volumes SET alerted = false
 WHERE worker_id = $1 AND alerted AND used_mb * 100 < capacity_mb * $2::bigint
@@ -27,6 +52,45 @@ type ClearAlertedParams struct {
 func (q *Queries) ClearAlerted(ctx context.Context, arg ClearAlertedParams) error {
 	_, err := q.db.Exec(ctx, clearAlerted, arg.WorkerID, arg.BelowPercent)
 	return err
+}
+
+const countFreshNodes = `-- name: CountFreshNodes :one
+SELECT count(*)::bigint
+FROM observability_nodes
+WHERE at > now() - make_interval(secs => $1::double precision)
+`
+
+func (q *Queries) CountFreshNodes(ctx context.Context, freshS float64) (int64, error) {
+	row := q.db.QueryRow(ctx, countFreshNodes, freshS)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countFreshVolumes = `-- name: CountFreshVolumes :one
+SELECT count(*)::bigint
+FROM observability_volumes
+WHERE at > now() - make_interval(secs => $1::double precision)
+`
+
+func (q *Queries) CountFreshVolumes(ctx context.Context, freshS float64) (int64, error) {
+	row := q.db.QueryRow(ctx, countFreshVolumes, freshS)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countFreshWorkspaces = `-- name: CountFreshWorkspaces :one
+SELECT count(*)::bigint
+FROM observability_workspaces
+WHERE at > now() - make_interval(secs => $1::double precision)
+`
+
+func (q *Queries) CountFreshWorkspaces(ctx context.Context, freshS float64) (int64, error) {
+	row := q.db.QueryRow(ctx, countFreshWorkspaces, freshS)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const filling = `-- name: Filling :many
@@ -93,6 +157,20 @@ func (q *Queries) ForgetNodes(ctx context.Context, arg ForgetNodesParams) error 
 	return err
 }
 
+const forgetStorageClasses = `-- name: ForgetStorageClasses :exec
+DELETE FROM observability_storage_classes WHERE worker_id = $1 AND at < $2
+`
+
+type ForgetStorageClassesParams struct {
+	WorkerID uuid.UUID
+	At       time.Time
+}
+
+func (q *Queries) ForgetStorageClasses(ctx context.Context, arg ForgetStorageClassesParams) error {
+	_, err := q.db.Exec(ctx, forgetStorageClasses, arg.WorkerID, arg.At)
+	return err
+}
+
 const forgetWorkspaces = `-- name: ForgetWorkspaces :exec
 DELETE FROM observability_workspaces WHERE worker_id = $1 AND at < $2
 `
@@ -108,69 +186,189 @@ func (q *Queries) ForgetWorkspaces(ctx context.Context, arg ForgetWorkspacesPara
 	return err
 }
 
-const fresh = `-- name: Fresh :many
-SELECT 'workspace'::text AS kind, o.workspace_id AS id, k.name AS worker, w.team_id::text AS team,
-    o.cpu_m AS a, o.memory_mb AS b, o.rx_bps AS c, o.tx_bps AS d,
-    o.gpu_busy_percent::bigint AS e, o.gpu_memory_mb AS f, 0::bigint AS g, 0::bigint AS h,
-    0::bigint AS i, 0::bigint AS j, 0::bigint AS k
-FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id JOIN workers k ON k.id = o.worker_id
-WHERE o.at > now() - make_interval(secs => $1::double precision)
-UNION ALL
-SELECT 'volume', o.volume_id, k.name, v.team_id::text, o.used_mb, o.capacity_mb, 0, 0, 0, 0, 0, 0, 0, 0, 0
-FROM observability_volumes o JOIN volumes v ON v.id = o.volume_id JOIN workers k ON k.id = o.worker_id
-WHERE o.at > now() - make_interval(secs => $1::double precision)
-UNION ALL
-SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb,
-    n.fs_used_mb, n.fs_capacity_mb, n.gpu_count::bigint, n.gpu_used::bigint, n.gpu_busy_percent::bigint,
-    n.gpu_memory_used_mb, n.gpu_memory_total_mb
-FROM observability_nodes n JOIN workers k ON k.id = n.worker_id
+const freshNodesCapped = `-- name: FreshNodesCapped :many
+SELECT n.worker_id, n.name, n.at, n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb, n.fs_used_mb, n.fs_capacity_mb, n.gpu_count, n.gpu_used, n.gpu_busy_percent, n.gpu_memory_used_mb, n.gpu_memory_total_mb, k.name AS worker_name
+FROM observability_nodes n
+JOIN workers k ON k.id = n.worker_id
 WHERE n.at > now() - make_interval(secs => $1::double precision)
+ORDER BY k.name, n.name
+LIMIT $2
 `
 
-type FreshRow struct {
-	Kind   string
-	ID     string
-	Worker string
-	Team   string
-	A      int64
-	B      int64
-	C      int64
-	D      int64
-	E      int64
-	F      int64
-	G      int64
-	H      int64
-	I      int64
-	J      int64
-	K      int64
+type FreshNodesCappedParams struct {
+	FreshS float64
+	Lim    int32
 }
 
-// Everything measured lately, for the metrics.
-func (q *Queries) Fresh(ctx context.Context, freshS float64) ([]FreshRow, error) {
-	rows, err := q.db.Query(ctx, fresh, freshS)
+type FreshNodesCappedRow struct {
+	WorkerID            uuid.UUID
+	Name                string
+	At                  time.Time
+	CPUm                int64
+	MemoryMB            int64
+	AllocatableCpuM     int64
+	AllocatableMemoryMb int64
+	FsUsedMb            int64
+	FsCapacityMb        int64
+	GpuCount            int32
+	GpuUsed             int32
+	GpuBusyPercent      int32
+	GpuMemoryUsedMb     int64
+	GpuMemoryTotalMb    int64
+	WorkerName          string
+}
+
+func (q *Queries) FreshNodesCapped(ctx context.Context, arg FreshNodesCappedParams) ([]FreshNodesCappedRow, error) {
+	rows, err := q.db.Query(ctx, freshNodesCapped, arg.FreshS, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []FreshRow
+	var items []FreshNodesCappedRow
 	for rows.Next() {
-		var i FreshRow
+		var i FreshNodesCappedRow
 		if err := rows.Scan(
-			&i.Kind,
-			&i.ID,
+			&i.WorkerID,
+			&i.Name,
+			&i.At,
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.AllocatableCpuM,
+			&i.AllocatableMemoryMb,
+			&i.FsUsedMb,
+			&i.FsCapacityMb,
+			&i.GpuCount,
+			&i.GpuUsed,
+			&i.GpuBusyPercent,
+			&i.GpuMemoryUsedMb,
+			&i.GpuMemoryTotalMb,
+			&i.WorkerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const freshVolumesCapped = `-- name: FreshVolumesCapped :many
+SELECT o.volume_id, k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    o.used_mb, o.capacity_mb
+FROM observability_volumes o
+JOIN volumes v ON v.id = o.volume_id
+JOIN teams t ON t.id = v.team_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => $1::double precision)
+ORDER BY o.used_mb DESC, o.volume_id
+LIMIT $2
+`
+
+type FreshVolumesCappedParams struct {
+	FreshS float64
+	Lim    int32
+}
+
+type FreshVolumesCappedRow struct {
+	VolumeID   string
+	Worker     string
+	TeamKey    string
+	TeamName   string
+	Personal   bool
+	UsedMb     int64
+	CapacityMb int64
+}
+
+// Opt-in high-cardinality per-volume rows, strictly capped by LIMIT.
+func (q *Queries) FreshVolumesCapped(ctx context.Context, arg FreshVolumesCappedParams) ([]FreshVolumesCappedRow, error) {
+	rows, err := q.db.Query(ctx, freshVolumesCapped, arg.FreshS, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FreshVolumesCappedRow
+	for rows.Next() {
+		var i FreshVolumesCappedRow
+		if err := rows.Scan(
+			&i.VolumeID,
 			&i.Worker,
-			&i.Team,
-			&i.A,
-			&i.B,
-			&i.C,
-			&i.D,
-			&i.E,
-			&i.F,
-			&i.G,
-			&i.H,
-			&i.I,
-			&i.J,
-			&i.K,
+			&i.TeamKey,
+			&i.TeamName,
+			&i.Personal,
+			&i.UsedMb,
+			&i.CapacityMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const freshWorkspacesCapped = `-- name: FreshWorkspacesCapped :many
+SELECT o.workspace_id, k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    o.cpu_m, o.memory_mb, o.rx_bps, o.tx_bps, o.gpu_busy_percent, o.gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN teams t ON t.id = w.team_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => $1::double precision)
+ORDER BY o.cpu_m DESC, o.memory_mb DESC, o.workspace_id
+LIMIT $2
+`
+
+type FreshWorkspacesCappedParams struct {
+	FreshS float64
+	Lim    int32
+}
+
+type FreshWorkspacesCappedRow struct {
+	WorkspaceID    string
+	Worker         string
+	TeamKey        string
+	TeamName       string
+	Personal       bool
+	CPUm           int64
+	MemoryMB       int64
+	RxBps          int64
+	TxBps          int64
+	GpuBusyPercent int32
+	GpuMemoryMb    int64
+}
+
+// Opt-in high-cardinality per-workspace rows, strictly capped by LIMIT.
+func (q *Queries) FreshWorkspacesCapped(ctx context.Context, arg FreshWorkspacesCappedParams) ([]FreshWorkspacesCappedRow, error) {
+	rows, err := q.db.Query(ctx, freshWorkspacesCapped, arg.FreshS, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FreshWorkspacesCappedRow
+	for rows.Next() {
+		var i FreshWorkspacesCappedRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Worker,
+			&i.TeamKey,
+			&i.TeamName,
+			&i.Personal,
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.RxBps,
+			&i.TxBps,
+			&i.GpuBusyPercent,
+			&i.GpuMemoryMb,
 		); err != nil {
 			return nil, err
 		}
@@ -183,7 +381,7 @@ func (q *Queries) Fresh(ctx context.Context, freshS float64) ([]FreshRow, error)
 }
 
 const fullVolumes = `-- name: FullVolumes :many
-SELECT o.volume_id, o.worker_id, o.at, o.used_mb, o.capacity_mb, o.alerted, v.name, v.team_id, t.name AS team_name, k.name AS worker_name
+SELECT o.volume_id, o.worker_id, o.at, o.used_mb, o.capacity_mb, o.alerted, o.storage_class, o.shared, v.name, v.team_id, t.name AS team_name, k.name AS worker_name
 FROM observability_volumes o
 JOIN volumes v ON v.id = o.volume_id
 JOIN teams t ON t.id = v.team_id
@@ -199,16 +397,18 @@ type FullVolumesParams struct {
 }
 
 type FullVolumesRow struct {
-	VolumeID   string
-	WorkerID   uuid.UUID
-	At         time.Time
-	UsedMb     int64
-	CapacityMb int64
-	Alerted    bool
-	Name       string
-	TeamID     uuid.UUID
-	TeamName   string
-	WorkerName string
+	VolumeID     string
+	WorkerID     uuid.UUID
+	At           time.Time
+	UsedMb       int64
+	CapacityMb   int64
+	Alerted      bool
+	StorageClass string
+	Shared       bool
+	Name         string
+	TeamID       uuid.UUID
+	TeamName     string
+	WorkerName   string
 }
 
 func (q *Queries) FullVolumes(ctx context.Context, arg FullVolumesParams) ([]FullVolumesRow, error) {
@@ -227,6 +427,8 @@ func (q *Queries) FullVolumes(ctx context.Context, arg FullVolumesParams) ([]Ful
 			&i.UsedMb,
 			&i.CapacityMb,
 			&i.Alerted,
+			&i.StorageClass,
+			&i.Shared,
 			&i.Name,
 			&i.TeamID,
 			&i.TeamName,
@@ -333,23 +535,87 @@ func (q *Queries) RecordNodes(ctx context.Context, arg RecordNodesParams) error 
 	return err
 }
 
+const recordStorageClasses = `-- name: RecordStorageClasses :exec
+INSERT INTO observability_storage_classes (worker_id, storage_class, shared, at, physical_used_mb, physical_capacity_mb)
+SELECT $1, u.storage_class, u.shared, $2, u.physical_used_mb, u.physical_capacity_mb
+FROM jsonb_to_recordset($3::jsonb)
+    AS u(storage_class text, shared boolean, physical_used_mb bigint, physical_capacity_mb bigint)
+WHERE u.storage_class <> ''
+ON CONFLICT (worker_id, storage_class) DO UPDATE SET
+    shared = excluded.shared,
+    at = excluded.at,
+    physical_used_mb = excluded.physical_used_mb,
+    physical_capacity_mb = excluded.physical_capacity_mb
+WHERE observability_storage_classes.at <= excluded.at
+`
+
+type RecordStorageClassesParams struct {
+	WorkerID uuid.UUID
+	At       time.Time
+	Rows     json.RawMessage
+}
+
+func (q *Queries) RecordStorageClasses(ctx context.Context, arg RecordStorageClassesParams) error {
+	_, err := q.db.Exec(ctx, recordStorageClasses, arg.WorkerID, arg.At, arg.Rows)
+	return err
+}
+
 const recordVolumes = `-- name: RecordVolumes :exec
-INSERT INTO observability_volumes (volume_id, worker_id, at, used_mb, capacity_mb)
-SELECT v.id, v.worker_id, $1, u.used_mb, u.capacity_mb
-FROM jsonb_to_recordset($2::jsonb) AS u(id text, used_mb bigint, capacity_mb bigint)
+INSERT INTO observability_volumes (volume_id, worker_id, at, used_mb, capacity_mb, storage_class, shared)
+SELECT v.id, v.worker_id, $1, u.used_mb, u.capacity_mb,
+    CASE WHEN u.storage_class <> '' THEN u.storage_class ELSE v.class END,
+    (u.shared OR v.shared)
+FROM jsonb_to_recordset($2::jsonb)
+    AS u(id text, used_mb bigint, capacity_mb bigint, storage_class text, shared boolean)
 JOIN volumes v ON v.id = u.id AND v.worker_id = $3
-ON CONFLICT (volume_id) DO UPDATE SET at = excluded.at, used_mb = excluded.used_mb, capacity_mb = excluded.capacity_mb
+ON CONFLICT (volume_id) DO UPDATE SET
+    at = excluded.at,
+    used_mb = excluded.used_mb,
+    capacity_mb = excluded.capacity_mb,
+    storage_class = excluded.storage_class,
+    shared = excluded.shared
 WHERE observability_volumes.at <= excluded.at
+  AND (
+      observability_volumes.at < excluded.at - interval '4 minutes'
+      OR observability_volumes.capacity_mb <> excluded.capacity_mb
+      OR observability_volumes.storage_class <> excluded.storage_class
+      OR observability_volumes.shared <> excluded.shared
+      OR (
+          observability_volumes.used_mb <> excluded.used_mb
+          AND (
+              (observability_volumes.used_mb - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
+              OR (excluded.used_mb - observability_volumes.used_mb) * 100 >= observability_volumes.capacity_mb
+          )
+      )
+      OR (
+          $4::bigint > 0
+          AND (
+              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 >= excluded.capacity_mb * $4::bigint)
+              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 < excluded.capacity_mb * $5::bigint)
+          )
+      )
+  )
 `
 
 type RecordVolumesParams struct {
-	At       time.Time
-	Rows     json.RawMessage
-	WorkerID *uuid.UUID
+	At                time.Time
+	Rows              json.RawMessage
+	WorkerID          *uuid.UUID
+	AlertPercent      int64
+	AlertClearPercent int64
 }
 
+// Change-filtered upsert: skips writes when used_mb changed < 1% within 4m
+// (leaving a 1m safety margin below the 5m fresh window) and no metadata or
+// volume-full alert threshold crossing occurred.
 func (q *Queries) RecordVolumes(ctx context.Context, arg RecordVolumesParams) error {
-	_, err := q.db.Exec(ctx, recordVolumes, arg.At, arg.Rows, arg.WorkerID)
+	_, err := q.db.Exec(ctx, recordVolumes,
+		arg.At,
+		arg.Rows,
+		arg.WorkerID,
+		arg.AlertPercent,
+		arg.AlertClearPercent,
+	)
 	return err
 }
 
@@ -378,6 +644,20 @@ func (q *Queries) RecordWorkspaces(ctx context.Context, arg RecordWorkspacesPara
 	return err
 }
 
+const releaseLease = `-- name: ReleaseLease :exec
+DELETE FROM observability_leases WHERE name = $1 AND owner = $2
+`
+
+type ReleaseLeaseParams struct {
+	Name  string
+	Owner string
+}
+
+func (q *Queries) ReleaseLease(ctx context.Context, arg ReleaseLeaseParams) error {
+	_, err := q.db.Exec(ctx, releaseLease, arg.Name, arg.Owner)
+	return err
+}
+
 const setAlerted = `-- name: SetAlerted :exec
 UPDATE observability_volumes SET alerted = true WHERE volume_id = $1
 `
@@ -385,6 +665,202 @@ UPDATE observability_volumes SET alerted = true WHERE volume_id = $1
 func (q *Queries) SetAlerted(ctx context.Context, volumeID string) error {
 	_, err := q.db.Exec(ctx, setAlerted, volumeID)
 	return err
+}
+
+const stateDriftCounts = `-- name: StateDriftCounts :many
+WITH workers_reporting AS (
+    SELECT DISTINCT worker_id FROM observability_nodes
+    WHERE at > now() - make_interval(secs => $1::double precision)
+    UNION
+    SELECT DISTINCT worker_id FROM observability_workspaces
+    WHERE at > now() - make_interval(secs => $1::double precision)
+)
+SELECT k.name AS worker, 'db_running_k8s_missing'::text AS kind, count(*)::bigint AS n
+FROM workspaces w
+JOIN workers k ON k.id = w.worker_id
+JOIN workers_reporting r ON r.worker_id = k.id
+LEFT JOIN observability_workspaces o
+    ON o.workspace_id = w.id
+   AND o.at > now() - make_interval(secs => $1::double precision)
+WHERE w.deleted_at IS NULL
+  AND w.phase = 'running'
+  AND w.started_at IS NOT NULL
+  AND w.started_at < now() - interval '3 minutes'
+  AND worker_online(k.seen_at)
+  AND o.workspace_id IS NULL
+GROUP BY k.name
+UNION ALL
+SELECT k.name AS worker, 'k8s_running_db_missing'::text AS kind,
+    (coalesce((SELECT sum((e->>'objects')::bigint) FROM jsonb_array_elements(k.strangers) e), 0) + (
+        SELECT count(*) FROM observability_workspaces o
+        JOIN workspaces w ON w.id = o.workspace_id
+        WHERE o.worker_id = k.id
+          AND o.at > now() - make_interval(secs => $1::double precision)
+          AND w.phase NOT IN ('running', 'starting', 'stopping')
+    ))::bigint AS n
+FROM workers k
+UNION ALL
+SELECT k.name AS worker, 'orphan_unmounted_pvc'::text AS kind, count(*)::bigint AS n
+FROM volumes v
+JOIN workers k ON k.id = v.worker_id
+WHERE v.deleted_at IS NULL
+  AND v.phase IN ('ready', 'lost')
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
+GROUP BY k.name
+UNION ALL
+SELECT k.name AS worker, 'soft_deleted_non_terminal'::text AS kind,
+    ((
+        SELECT count(*) FROM workspaces w
+        WHERE w.worker_id = k.id AND w.deleted_at IS NOT NULL
+          AND w.deleted_at < now() - interval '15 minutes'
+    ) + (
+        SELECT count(*) FROM volumes v
+        WHERE v.worker_id = k.id AND v.deleted_at IS NOT NULL
+          AND v.deleted_at < now() - interval '15 minutes'
+    ))::bigint AS n
+FROM workers k
+`
+
+type StateDriftCountsRow struct {
+	Worker string
+	Kind   string
+	N      int64
+}
+
+// Control-plane vs worker-cluster state drift counts across tables below observability.
+func (q *Queries) StateDriftCounts(ctx context.Context, freshS float64) ([]StateDriftCountsRow, error) {
+	rows, err := q.db.Query(ctx, stateDriftCounts, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StateDriftCountsRow
+	for rows.Next() {
+		var i StateDriftCountsRow
+		if err := rows.Scan(&i.Worker, &i.Kind, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const storageClassNominal = `-- name: StorageClassNominal :many
+SELECT k.name AS worker,
+    coalesce(NULLIF(v.class, ''), 'default')::text AS storage_class,
+    coalesce(sum(v.size_mb), 0)::bigint AS nominal_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS mounted_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS unmounted_mb
+FROM volumes v
+JOIN workers k ON k.id = v.worker_id
+WHERE v.deleted_at IS NULL AND v.phase <> 'archived'
+GROUP BY k.name, coalesce(NULLIF(v.class, ''), 'default')
+`
+
+type StorageClassNominalRow struct {
+	Worker       string
+	StorageClass string
+	NominalMb    int64
+	MountedMb    int64
+	UnmountedMb  int64
+}
+
+// Nominal requested storage bytes split into mounted and unmounted PVCs per (worker, storage_class).
+func (q *Queries) StorageClassNominal(ctx context.Context) ([]StorageClassNominalRow, error) {
+	rows, err := q.db.Query(ctx, storageClassNominal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StorageClassNominalRow
+	for rows.Next() {
+		var i StorageClassNominalRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.StorageClass,
+			&i.NominalMb,
+			&i.MountedMb,
+			&i.UnmountedMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const storageClassPhysical = `-- name: StorageClassPhysical :many
+WITH direct AS (
+    SELECT k.name AS worker,
+        coalesce(NULLIF(s.storage_class, ''), 'default')::text AS storage_class,
+        s.shared,
+        s.physical_used_mb,
+        s.physical_capacity_mb
+    FROM observability_storage_classes s
+    JOIN workers k ON k.id = s.worker_id
+    WHERE s.at > now() - make_interval(secs => $1::double precision)
+),
+fallback AS (
+    SELECT k.name AS worker,
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
+        bool_or(o.shared OR v.shared)::boolean AS shared,
+        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS physical_used_mb,
+        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS physical_capacity_mb
+    FROM observability_volumes o
+    JOIN volumes v ON v.id = o.volume_id
+    JOIN workers k ON k.id = o.worker_id
+    WHERE o.at > now() - make_interval(secs => $1::double precision)
+    GROUP BY k.name, coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')
+)
+SELECT worker, storage_class::text AS storage_class, shared, physical_used_mb, physical_capacity_mb FROM direct
+UNION ALL
+SELECT f.worker, f.storage_class::text AS storage_class, f.shared, f.physical_used_mb, f.physical_capacity_mb
+FROM fallback f
+WHERE NOT EXISTS (
+    SELECT 1 FROM direct d WHERE d.worker = f.worker AND d.storage_class = f.storage_class
+)
+`
+
+type StorageClassPhysicalRow struct {
+	Worker             string
+	StorageClass       string
+	Shared             bool
+	PhysicalUsedMb     int64
+	PhysicalCapacityMb int64
+}
+
+// Physical storage backend totals per (worker, storage_class), preferring direct
+// deduplicated agent reports and falling back to deduplicated volume samples.
+func (q *Queries) StorageClassPhysical(ctx context.Context, freshS float64) ([]StorageClassPhysicalRow, error) {
+	rows, err := q.db.Query(ctx, storageClassPhysical, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StorageClassPhysicalRow
+	for rows.Next() {
+		var i StorageClassPhysicalRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.StorageClass,
+			&i.Shared,
+			&i.PhysicalUsedMb,
+			&i.PhysicalCapacityMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const teamTraffic = `-- name: TeamTraffic :one
@@ -404,6 +880,140 @@ func (q *Queries) TeamTraffic(ctx context.Context, arg TeamTrafficParams) (int64
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const teamVolumeAggregates = `-- name: TeamVolumeAggregates :many
+WITH per_class AS (
+    SELECT k.name AS worker,
+        (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+        (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+        (t.personal_user_id IS NOT NULL)::boolean AS personal,
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
+        (o.shared OR v.shared) AS is_shared,
+        CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS used_mb,
+        CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS capacity_mb
+    FROM observability_volumes o
+    JOIN volumes v ON v.id = o.volume_id
+    JOIN teams t ON t.id = v.team_id
+    JOIN workers k ON k.id = o.worker_id
+    WHERE o.at > now() - make_interval(secs => $1::double precision)
+    GROUP BY k.name,
+        CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END,
+        CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END,
+        (t.personal_user_id IS NOT NULL),
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default'),
+        (o.shared OR v.shared)
+)
+SELECT worker, team_key::text AS team_key, team_name::text AS team_name, personal,
+    coalesce(sum(used_mb), 0)::bigint AS used_mb,
+    coalesce(sum(capacity_mb), 0)::bigint AS capacity_mb
+FROM per_class
+GROUP BY worker, team_key, team_name, personal
+`
+
+type TeamVolumeAggregatesRow struct {
+	Worker     string
+	TeamKey    string
+	TeamName   string
+	Personal   bool
+	UsedMb     int64
+	CapacityMb int64
+}
+
+// Shared RWX/NFS volumes are deduplicated by max per (worker, team, storage_class)
+// while dedicated RWO volumes are summed, preventing N-times shared filesystem inflation.
+func (q *Queries) TeamVolumeAggregates(ctx context.Context, freshS float64) ([]TeamVolumeAggregatesRow, error) {
+	rows, err := q.db.Query(ctx, teamVolumeAggregates, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TeamVolumeAggregatesRow
+	for rows.Next() {
+		var i TeamVolumeAggregatesRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.TeamKey,
+			&i.TeamName,
+			&i.Personal,
+			&i.UsedMb,
+			&i.CapacityMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const teamWorkspaceAggregates = `-- name: TeamWorkspaceAggregates :many
+SELECT k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
+    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
+    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
+    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
+    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN teams t ON t.id = w.team_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => $1::double precision)
+GROUP BY k.name,
+    CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END,
+    CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END,
+    (t.personal_user_id IS NOT NULL)
+`
+
+type TeamWorkspaceAggregatesRow struct {
+	Worker      string
+	TeamKey     string
+	TeamName    string
+	Personal    bool
+	Workspaces  int64
+	CPUm        int64
+	MemoryMB    int64
+	RxBps       int64
+	TxBps       int64
+	GpuMemoryMb int64
+}
+
+// Personal teams collapse into __personal__ in SQL before crossing the wire.
+func (q *Queries) TeamWorkspaceAggregates(ctx context.Context, freshS float64) ([]TeamWorkspaceAggregatesRow, error) {
+	rows, err := q.db.Query(ctx, teamWorkspaceAggregates, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TeamWorkspaceAggregatesRow
+	for rows.Next() {
+		var i TeamWorkspaceAggregatesRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.TeamKey,
+			&i.TeamName,
+			&i.Personal,
+			&i.Workspaces,
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.RxBps,
+			&i.TxBps,
+			&i.GpuMemoryMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const topWorkspaces = `-- name: TopWorkspaces :many
@@ -486,7 +1096,7 @@ func (q *Queries) TopWorkspaces(ctx context.Context, arg TopWorkspacesParams) ([
 }
 
 const volumeUsages = `-- name: VolumeUsages :many
-SELECT volume_id, worker_id, at, used_mb, capacity_mb, alerted FROM observability_volumes WHERE volume_id = ANY($1::text[])
+SELECT volume_id, worker_id, at, used_mb, capacity_mb, alerted, storage_class, shared FROM observability_volumes WHERE volume_id = ANY($1::text[])
 `
 
 func (q *Queries) VolumeUsages(ctx context.Context, ids []string) ([]ObservabilityVolume, error) {
@@ -505,7 +1115,190 @@ func (q *Queries) VolumeUsages(ctx context.Context, ids []string) ([]Observabili
 			&i.UsedMb,
 			&i.CapacityMb,
 			&i.Alerted,
+			&i.StorageClass,
+			&i.Shared,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workerWorkspaceAggregates = `-- name: WorkerWorkspaceAggregates :many
+SELECT k.name AS worker,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
+    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
+    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
+    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
+    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => $1::double precision)
+GROUP BY k.name
+`
+
+type WorkerWorkspaceAggregatesRow struct {
+	Worker      string
+	Workspaces  int64
+	CPUm        int64
+	MemoryMB    int64
+	RxBps       int64
+	TxBps       int64
+	GpuMemoryMb int64
+}
+
+// Worker-level workspace resource totals computed in PostgreSQL.
+func (q *Queries) WorkerWorkspaceAggregates(ctx context.Context, freshS float64) ([]WorkerWorkspaceAggregatesRow, error) {
+	rows, err := q.db.Query(ctx, workerWorkspaceAggregates, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerWorkspaceAggregatesRow
+	for rows.Next() {
+		var i WorkerWorkspaceAggregatesRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.Workspaces,
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.RxBps,
+			&i.TxBps,
+			&i.GpuMemoryMb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workersOverview = `-- name: WorkersOverview :many
+SELECT name, state, worker_online(seen_at)::boolean AS online
+FROM workers
+ORDER BY name
+`
+
+type WorkersOverviewRow struct {
+	Name   string
+	State  string
+	Online bool
+}
+
+func (q *Queries) WorkersOverview(ctx context.Context) ([]WorkersOverviewRow, error) {
+	rows, err := q.db.Query(ctx, workersOverview)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkersOverviewRow
+	for rows.Next() {
+		var i WorkersOverviewRow
+		if err := rows.Scan(&i.Name, &i.State, &i.Online); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workspaceActivityTiers = `-- name: WorkspaceActivityTiers :many
+WITH classified AS (
+    SELECT k.name AS worker,
+        CASE
+            WHEN w.last_active_at > now() - interval '5 minutes'
+                AND (w.disconnected_at IS NULL OR w.disconnected_at < w.last_active_at)
+                THEN 'interactive_active'
+            WHEN coalesce(o.rx_bps, 0) + coalesce(o.tx_bps, 0) >= 1024
+                THEN 'agent_outbound_active'
+            WHEN coalesce(o.cpu_m, 0) >= 50 OR coalesce(o.gpu_busy_percent, 0) >= 5
+                THEN 'compute_active'
+            WHEN w.disconnected_at IS NULL
+                THEN 'idle_connected'
+            ELSE 'idle_zombie'
+        END AS tier,
+        coalesce(o.memory_mb, w.memory_mb)::bigint AS mem_mb
+    FROM workspaces w
+    JOIN workers k ON k.id = w.worker_id
+    LEFT JOIN observability_workspaces o
+        ON o.workspace_id = w.id
+       AND o.at > now() - make_interval(secs => $1::double precision)
+    WHERE w.deleted_at IS NULL AND w.phase = 'running'
+)
+SELECT worker, tier::text AS tier,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(mem_mb), 0)::bigint AS memory_mb
+FROM classified
+GROUP BY worker, tier
+`
+
+type WorkspaceActivityTiersRow struct {
+	Worker     string
+	Tier       string
+	Workspaces int64
+	MemoryMB   int64
+}
+
+// Classifies running workspaces by fusing gateway activity, pod network I/O, and CPU/GPU usage.
+func (q *Queries) WorkspaceActivityTiers(ctx context.Context, freshS float64) ([]WorkspaceActivityTiersRow, error) {
+	rows, err := q.db.Query(ctx, workspaceActivityTiers, freshS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspaceActivityTiersRow
+	for rows.Next() {
+		var i WorkspaceActivityTiersRow
+		if err := rows.Scan(
+			&i.Worker,
+			&i.Tier,
+			&i.Workspaces,
+			&i.MemoryMB,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workspacePhaseCounts = `-- name: WorkspacePhaseCounts :many
+SELECT phase, count(*)::bigint AS n
+FROM workspaces
+WHERE deleted_at IS NULL
+GROUP BY phase
+`
+
+type WorkspacePhaseCountsRow struct {
+	Phase string
+	N     int64
+}
+
+func (q *Queries) WorkspacePhaseCounts(ctx context.Context) ([]WorkspacePhaseCountsRow, error) {
+	rows, err := q.db.Query(ctx, workspacePhaseCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkspacePhaseCountsRow
+	for rows.Next() {
+		var i WorkspacePhaseCountsRow
+		if err := rows.Scan(&i.Phase, &i.N); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

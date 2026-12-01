@@ -103,17 +103,21 @@ type UsageSeries struct {
 }
 
 // The series administrators may ask Prometheus for, by name: they choose
-// what is plotted, never the query. Low-cardinality team aggregates are tried
-// first, falling back to legacy per-workspace/volume series across upgrades.
+// what is plotted, never the query. Low-cardinality worker and deduplicated
+// storage aggregates are tried first, falling back to legacy team and
+// per-workspace/volume series across upgrades.
 var queries = map[string]string{
 	"cpu":    `sum by (worker) (max by (worker, node) (idekube_node_cpu_cores))`,
 	"memory": `sum by (worker) (max by (worker, node) (idekube_node_memory_bytes))`,
-	"workspaces": `sum by (worker) (max by (worker, team) (idekube_team_workspaces))` +
+	"workspaces": `max by (worker) (idekube_worker_workspaces)` +
+		` or sum by (worker) (max by (worker, team) (idekube_team_workspaces))` +
 		` or count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores))`,
-	"network": `sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second))` +
+	"network": `(max by (worker) (idekube_worker_network_receive_bytes_per_second) + max by (worker) (idekube_worker_network_transmit_bytes_per_second))` +
+		` or sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second))` +
 		` or sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second)` +
 		` + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second))`,
-	"storage": `sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes))` +
+	"storage": `sum by (worker) (max by (worker, storage_class) (idekube_storage_bytes{kind="physical_used"}))` +
+		` or sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes))` +
 		` or sum by (worker) (max by (worker, team) (idekube_team_volume_used_bytes))` +
 		` or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes))`,
 	"gpu": `avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent))` +
@@ -170,11 +174,12 @@ func historyQuery(of, workerName, nodeName string) (string, error) {
 	case "memory":
 		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_memory_bytes%s))`, sel), nil
 	case "workspaces":
-		return fmt.Sprintf(`sum by (worker) (max by (worker, team) (idekube_team_workspaces%s)) or count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores%s))`, sel, sel), nil
+		return fmt.Sprintf(`max by (worker) (idekube_worker_workspaces%s) or sum by (worker) (max by (worker, team) (idekube_team_workspaces%s)) or count by (worker) (max by (worker, workspace) (idekube_workspace_cpu_cores%s))`, sel, sel, sel), nil
 	case "network":
-		return fmt.Sprintf(`sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second%s) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second%s)) or sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second%s) + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second%s))`, sel, sel, sel, sel), nil
+		return fmt.Sprintf(`(max by (worker) (idekube_worker_network_receive_bytes_per_second%s) + max by (worker) (idekube_worker_network_transmit_bytes_per_second%s)) or sum by (worker) (max by (worker, team) (idekube_team_network_receive_bytes_per_second%s) + max by (worker, team) (idekube_team_network_transmit_bytes_per_second%s)) or sum by (worker) (max by (worker, workspace) (idekube_workspace_network_receive_bytes_per_second%s) + max by (worker, workspace) (idekube_workspace_network_transmit_bytes_per_second%s))`, sel, sel, sel, sel, sel, sel), nil
 	case "storage":
-		return fmt.Sprintf(`sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes%s)) or sum by (worker) (max by (worker, team) (idekube_team_volume_used_bytes%s)) or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes%s))`, sel, sel, sel), nil
+		storageSel := fmt.Sprintf(`{worker=%q,kind="physical_used"}`, workerName)
+		return fmt.Sprintf(`sum by (worker) (max by (worker, storage_class) (idekube_storage_bytes%s)) or sum by (worker) (max by (worker, node) (idekube_node_fs_used_bytes%s)) or sum by (worker) (max by (worker, team) (idekube_team_volume_used_bytes%s)) or sum by (worker) (max by (worker, volume) (idekube_volume_used_bytes%s))`, storageSel, sel, sel, sel), nil
 	case "gpu":
 		return fmt.Sprintf(`avg by (worker) (max by (worker, node) (idekube_node_gpu_busy_percent%s)) or avg by (worker) (max by (worker, gpu, Hostname) (DCGM_FI_DEV_GPU_UTIL%s))`, sel, sel), nil
 	}

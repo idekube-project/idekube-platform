@@ -242,6 +242,12 @@ type NotificationUserWebhook struct {
 	UpdatedAt time.Time
 }
 
+type ObservabilityLease struct {
+	Name       string
+	Owner      string
+	LeaseUntil time.Time
+}
+
 type ObservabilityNode struct {
 	WorkerID            uuid.UUID
 	Name                string
@@ -259,13 +265,24 @@ type ObservabilityNode struct {
 	GpuMemoryTotalMb    int64
 }
 
+type ObservabilityStorageClass struct {
+	WorkerID           uuid.UUID
+	StorageClass       string
+	Shared             bool
+	At                 time.Time
+	PhysicalUsedMb     int64
+	PhysicalCapacityMb int64
+}
+
 type ObservabilityVolume struct {
-	VolumeID   string
-	WorkerID   uuid.UUID
-	At         time.Time
-	UsedMb     int64
-	CapacityMb int64
-	Alerted    bool
+	VolumeID     string
+	WorkerID     uuid.UUID
+	At           time.Time
+	UsedMb       int64
+	CapacityMb   int64
+	Alerted      bool
+	StorageClass string
+	Shared       bool
 }
 
 type ObservabilityWorkspace struct {

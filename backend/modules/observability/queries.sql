@@ -1,3 +1,17 @@
+-- name: AcquireLease :one
+-- Acquires or renews a transactional lease row (PgBouncer transaction-pool safe).
+-- Returns no rows when another owner holds a non-expired lease.
+INSERT INTO observability_leases (name, owner, lease_until)
+VALUES (@name, @owner, now() + make_interval(secs => @ttl_s::double precision))
+ON CONFLICT (name) DO UPDATE
+    SET owner = excluded.owner, lease_until = excluded.lease_until
+WHERE observability_leases.owner = excluded.owner
+   OR observability_leases.lease_until <= now()
+RETURNING owner;
+
+-- name: ReleaseLease :exec
+DELETE FROM observability_leases WHERE name = @name AND owner = @owner;
+
 -- name: RecordWorkspaces :exec
 -- What a worker's agent said its running workspaces use; a workspace of
 -- another worker, or gone, is left out.
@@ -12,12 +26,56 @@ ON CONFLICT (workspace_id) DO UPDATE SET worker_id = excluded.worker_id, at = ex
 WHERE observability_workspaces.at <= excluded.at;
 
 -- name: RecordVolumes :exec
-INSERT INTO observability_volumes (volume_id, worker_id, at, used_mb, capacity_mb)
-SELECT v.id, v.worker_id, @at, u.used_mb, u.capacity_mb
-FROM jsonb_to_recordset(@rows::jsonb) AS u(id text, used_mb bigint, capacity_mb bigint)
+-- Change-filtered upsert: skips writes when used_mb changed < 1% within 4m
+-- (leaving a 1m safety margin below the 5m fresh window) and no metadata or
+-- volume-full alert threshold crossing occurred.
+INSERT INTO observability_volumes (volume_id, worker_id, at, used_mb, capacity_mb, storage_class, shared)
+SELECT v.id, v.worker_id, @at, u.used_mb, u.capacity_mb,
+    CASE WHEN u.storage_class <> '' THEN u.storage_class ELSE v.class END,
+    (u.shared OR v.shared)
+FROM jsonb_to_recordset(@rows::jsonb)
+    AS u(id text, used_mb bigint, capacity_mb bigint, storage_class text, shared boolean)
 JOIN volumes v ON v.id = u.id AND v.worker_id = @worker_id
-ON CONFLICT (volume_id) DO UPDATE SET at = excluded.at, used_mb = excluded.used_mb, capacity_mb = excluded.capacity_mb
-WHERE observability_volumes.at <= excluded.at;
+ON CONFLICT (volume_id) DO UPDATE SET
+    at = excluded.at,
+    used_mb = excluded.used_mb,
+    capacity_mb = excluded.capacity_mb,
+    storage_class = excluded.storage_class,
+    shared = excluded.shared
+WHERE observability_volumes.at <= excluded.at
+  AND (
+      observability_volumes.at < excluded.at - interval '4 minutes'
+      OR observability_volumes.capacity_mb <> excluded.capacity_mb
+      OR observability_volumes.storage_class <> excluded.storage_class
+      OR observability_volumes.shared <> excluded.shared
+      OR (
+          observability_volumes.used_mb <> excluded.used_mb
+          AND (
+              (observability_volumes.used_mb - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
+              OR (excluded.used_mb - observability_volumes.used_mb) * 100 >= observability_volumes.capacity_mb
+          )
+      )
+      OR (
+          @alert_percent::bigint > 0
+          AND (
+              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 >= excluded.capacity_mb * @alert_percent::bigint)
+              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 < excluded.capacity_mb * @alert_clear_percent::bigint)
+          )
+      )
+  );
+
+-- name: RecordStorageClasses :exec
+INSERT INTO observability_storage_classes (worker_id, storage_class, shared, at, physical_used_mb, physical_capacity_mb)
+SELECT @worker_id, u.storage_class, u.shared, @at, u.physical_used_mb, u.physical_capacity_mb
+FROM jsonb_to_recordset(@rows::jsonb)
+    AS u(storage_class text, shared boolean, physical_used_mb bigint, physical_capacity_mb bigint)
+WHERE u.storage_class <> ''
+ON CONFLICT (worker_id, storage_class) DO UPDATE SET
+    shared = excluded.shared,
+    at = excluded.at,
+    physical_used_mb = excluded.physical_used_mb,
+    physical_capacity_mb = excluded.physical_capacity_mb
+WHERE observability_storage_classes.at <= excluded.at;
 
 -- name: RecordNodes :exec
 INSERT INTO observability_nodes (worker_id, name, at, cpu_m, memory_mb, allocatable_cpu_m, allocatable_memory_mb,
@@ -41,6 +99,9 @@ DELETE FROM observability_workspaces WHERE worker_id = @worker_id AND at < @at;
 
 -- name: ForgetNodes :exec
 DELETE FROM observability_nodes WHERE worker_id = @worker_id AND at < @at;
+
+-- name: ForgetStorageClasses :exec
+DELETE FROM observability_storage_classes WHERE worker_id = @worker_id AND at < @at;
 
 -- name: Filling :many
 -- The volumes of a worker at least this full whose people were not told.
@@ -94,24 +155,265 @@ WHERE w.id = $1;
 -- name: VolumeUsages :many
 SELECT * FROM observability_volumes WHERE volume_id = ANY(@ids::text[]);
 
--- name: Fresh :many
--- Everything measured lately, for the metrics.
-SELECT 'workspace'::text AS kind, o.workspace_id AS id, k.name AS worker, w.team_id::text AS team,
-    o.cpu_m AS a, o.memory_mb AS b, o.rx_bps AS c, o.tx_bps AS d,
-    o.gpu_busy_percent::bigint AS e, o.gpu_memory_mb AS f, 0::bigint AS g, 0::bigint AS h,
-    0::bigint AS i, 0::bigint AS j, 0::bigint AS k
-FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id JOIN workers k ON k.id = o.worker_id
+-- name: WorkerWorkspaceAggregates :many
+-- Worker-level workspace resource totals computed in PostgreSQL.
+SELECT k.name AS worker,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
+    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
+    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
+    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
+    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN workers k ON k.id = o.worker_id
 WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
-UNION ALL
-SELECT 'volume', o.volume_id, k.name, v.team_id::text, o.used_mb, o.capacity_mb, 0, 0, 0, 0, 0, 0, 0, 0, 0
-FROM observability_volumes o JOIN volumes v ON v.id = o.volume_id JOIN workers k ON k.id = o.worker_id
+GROUP BY k.name;
+
+-- name: TeamWorkspaceAggregates :many
+-- Personal teams collapse into __personal__ in SQL before crossing the wire.
+SELECT k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
+    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
+    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
+    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
+    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN teams t ON t.id = w.team_id
+JOIN workers k ON k.id = o.worker_id
 WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
+GROUP BY k.name,
+    CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END,
+    CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END,
+    (t.personal_user_id IS NOT NULL);
+
+-- name: TeamVolumeAggregates :many
+-- Shared RWX/NFS volumes are deduplicated by max per (worker, team, storage_class)
+-- while dedicated RWO volumes are summed, preventing N-times shared filesystem inflation.
+WITH per_class AS (
+    SELECT k.name AS worker,
+        (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+        (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+        (t.personal_user_id IS NOT NULL)::boolean AS personal,
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
+        (o.shared OR v.shared) AS is_shared,
+        CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS used_mb,
+        CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS capacity_mb
+    FROM observability_volumes o
+    JOIN volumes v ON v.id = o.volume_id
+    JOIN teams t ON t.id = v.team_id
+    JOIN workers k ON k.id = o.worker_id
+    WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
+    GROUP BY k.name,
+        CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END,
+        CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END,
+        (t.personal_user_id IS NOT NULL),
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default'),
+        (o.shared OR v.shared)
+)
+SELECT worker, team_key::text AS team_key, team_name::text AS team_name, personal,
+    coalesce(sum(used_mb), 0)::bigint AS used_mb,
+    coalesce(sum(capacity_mb), 0)::bigint AS capacity_mb
+FROM per_class
+GROUP BY worker, team_key, team_name, personal;
+
+-- name: StorageClassNominal :many
+-- Nominal requested storage bytes split into mounted and unmounted PVCs per (worker, storage_class).
+SELECT k.name AS worker,
+    coalesce(NULLIF(v.class, ''), 'default')::text AS storage_class,
+    coalesce(sum(v.size_mb), 0)::bigint AS nominal_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS mounted_mb,
+    coalesce(sum(v.size_mb) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS unmounted_mb
+FROM volumes v
+JOIN workers k ON k.id = v.worker_id
+WHERE v.deleted_at IS NULL AND v.phase <> 'archived'
+GROUP BY k.name, coalesce(NULLIF(v.class, ''), 'default');
+
+-- name: StorageClassPhysical :many
+-- Physical storage backend totals per (worker, storage_class), preferring direct
+-- deduplicated agent reports and falling back to deduplicated volume samples.
+WITH direct AS (
+    SELECT k.name AS worker,
+        coalesce(NULLIF(s.storage_class, ''), 'default')::text AS storage_class,
+        s.shared,
+        s.physical_used_mb,
+        s.physical_capacity_mb
+    FROM observability_storage_classes s
+    JOIN workers k ON k.id = s.worker_id
+    WHERE s.at > now() - make_interval(secs => @fresh_s::double precision)
+),
+fallback AS (
+    SELECT k.name AS worker,
+        coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
+        bool_or(o.shared OR v.shared)::boolean AS shared,
+        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS physical_used_mb,
+        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS physical_capacity_mb
+    FROM observability_volumes o
+    JOIN volumes v ON v.id = o.volume_id
+    JOIN workers k ON k.id = o.worker_id
+    WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
+    GROUP BY k.name, coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')
+)
+SELECT worker, storage_class::text AS storage_class, shared, physical_used_mb, physical_capacity_mb FROM direct
 UNION ALL
-SELECT 'node', n.name, k.name, '', n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb,
-    n.fs_used_mb, n.fs_capacity_mb, n.gpu_count::bigint, n.gpu_used::bigint, n.gpu_busy_percent::bigint,
-    n.gpu_memory_used_mb, n.gpu_memory_total_mb
-FROM observability_nodes n JOIN workers k ON k.id = n.worker_id
-WHERE n.at > now() - make_interval(secs => @fresh_s::double precision);
+SELECT f.worker, f.storage_class::text AS storage_class, f.shared, f.physical_used_mb, f.physical_capacity_mb
+FROM fallback f
+WHERE NOT EXISTS (
+    SELECT 1 FROM direct d WHERE d.worker = f.worker AND d.storage_class = f.storage_class
+);
+
+-- name: WorkspaceActivityTiers :many
+-- Classifies running workspaces by fusing gateway activity, pod network I/O, and CPU/GPU usage.
+WITH classified AS (
+    SELECT k.name AS worker,
+        CASE
+            WHEN w.last_active_at > now() - interval '5 minutes'
+                AND (w.disconnected_at IS NULL OR w.disconnected_at < w.last_active_at)
+                THEN 'interactive_active'
+            WHEN coalesce(o.rx_bps, 0) + coalesce(o.tx_bps, 0) >= 1024
+                THEN 'agent_outbound_active'
+            WHEN coalesce(o.cpu_m, 0) >= 50 OR coalesce(o.gpu_busy_percent, 0) >= 5
+                THEN 'compute_active'
+            WHEN w.disconnected_at IS NULL
+                THEN 'idle_connected'
+            ELSE 'idle_zombie'
+        END AS tier,
+        coalesce(o.memory_mb, w.memory_mb)::bigint AS mem_mb
+    FROM workspaces w
+    JOIN workers k ON k.id = w.worker_id
+    LEFT JOIN observability_workspaces o
+        ON o.workspace_id = w.id
+       AND o.at > now() - make_interval(secs => @fresh_s::double precision)
+    WHERE w.deleted_at IS NULL AND w.phase = 'running'
+)
+SELECT worker, tier::text AS tier,
+    count(*)::bigint AS workspaces,
+    coalesce(sum(mem_mb), 0)::bigint AS memory_mb
+FROM classified
+GROUP BY worker, tier;
+
+-- name: StateDriftCounts :many
+-- Control-plane vs worker-cluster state drift counts across tables below observability.
+WITH workers_reporting AS (
+    SELECT DISTINCT worker_id FROM observability_nodes
+    WHERE at > now() - make_interval(secs => @fresh_s::double precision)
+    UNION
+    SELECT DISTINCT worker_id FROM observability_workspaces
+    WHERE at > now() - make_interval(secs => @fresh_s::double precision)
+)
+SELECT k.name AS worker, 'db_running_k8s_missing'::text AS kind, count(*)::bigint AS n
+FROM workspaces w
+JOIN workers k ON k.id = w.worker_id
+JOIN workers_reporting r ON r.worker_id = k.id
+LEFT JOIN observability_workspaces o
+    ON o.workspace_id = w.id
+   AND o.at > now() - make_interval(secs => @fresh_s::double precision)
+WHERE w.deleted_at IS NULL
+  AND w.phase = 'running'
+  AND w.started_at IS NOT NULL
+  AND w.started_at < now() - interval '3 minutes'
+  AND worker_online(k.seen_at)
+  AND o.workspace_id IS NULL
+GROUP BY k.name
+UNION ALL
+SELECT k.name AS worker, 'k8s_running_db_missing'::text AS kind,
+    (coalesce((SELECT sum((e->>'objects')::bigint) FROM jsonb_array_elements(k.strangers) e), 0) + (
+        SELECT count(*) FROM observability_workspaces o
+        JOIN workspaces w ON w.id = o.workspace_id
+        WHERE o.worker_id = k.id
+          AND o.at > now() - make_interval(secs => @fresh_s::double precision)
+          AND w.phase NOT IN ('running', 'starting', 'stopping')
+    ))::bigint AS n
+FROM workers k
+UNION ALL
+SELECT k.name AS worker, 'orphan_unmounted_pvc'::text AS kind, count(*)::bigint AS n
+FROM volumes v
+JOIN workers k ON k.id = v.worker_id
+WHERE v.deleted_at IS NULL
+  AND v.phase IN ('ready', 'lost')
+  AND NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
+GROUP BY k.name
+UNION ALL
+SELECT k.name AS worker, 'soft_deleted_non_terminal'::text AS kind,
+    ((
+        SELECT count(*) FROM workspaces w
+        WHERE w.worker_id = k.id AND w.deleted_at IS NOT NULL
+          AND w.deleted_at < now() - interval '15 minutes'
+    ) + (
+        SELECT count(*) FROM volumes v
+        WHERE v.worker_id = k.id AND v.deleted_at IS NOT NULL
+          AND v.deleted_at < now() - interval '15 minutes'
+    ))::bigint AS n
+FROM workers k;
+
+-- name: FreshNodesCapped :many
+SELECT n.*, k.name AS worker_name
+FROM observability_nodes n
+JOIN workers k ON k.id = n.worker_id
+WHERE n.at > now() - make_interval(secs => @fresh_s::double precision)
+ORDER BY k.name, n.name
+LIMIT @lim;
+
+-- name: CountFreshNodes :one
+SELECT count(*)::bigint
+FROM observability_nodes
+WHERE at > now() - make_interval(secs => @fresh_s::double precision);
+
+-- name: FreshWorkspacesCapped :many
+-- Opt-in high-cardinality per-workspace rows, strictly capped by LIMIT.
+SELECT o.workspace_id, k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    o.cpu_m, o.memory_mb, o.rx_bps, o.tx_bps, o.gpu_busy_percent, o.gpu_memory_mb
+FROM observability_workspaces o
+JOIN workspaces w ON w.id = o.workspace_id
+JOIN teams t ON t.id = w.team_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
+ORDER BY o.cpu_m DESC, o.memory_mb DESC, o.workspace_id
+LIMIT @lim;
+
+-- name: CountFreshWorkspaces :one
+SELECT count(*)::bigint
+FROM observability_workspaces
+WHERE at > now() - make_interval(secs => @fresh_s::double precision);
+
+-- name: FreshVolumesCapped :many
+-- Opt-in high-cardinality per-volume rows, strictly capped by LIMIT.
+SELECT o.volume_id, k.name AS worker,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.id::text END)::text AS team_key,
+    (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
+    (t.personal_user_id IS NOT NULL)::boolean AS personal,
+    o.used_mb, o.capacity_mb
+FROM observability_volumes o
+JOIN volumes v ON v.id = o.volume_id
+JOIN teams t ON t.id = v.team_id
+JOIN workers k ON k.id = o.worker_id
+WHERE o.at > now() - make_interval(secs => @fresh_s::double precision)
+ORDER BY o.used_mb DESC, o.volume_id
+LIMIT @lim;
+
+-- name: CountFreshVolumes :one
+SELECT count(*)::bigint
+FROM observability_volumes
+WHERE at > now() - make_interval(secs => @fresh_s::double precision);
+
+-- name: WorkersOverview :many
+SELECT name, state, worker_online(seen_at)::boolean AS online
+FROM workers
+ORDER BY name;
+
+-- name: WorkspacePhaseCounts :many
+SELECT phase, count(*)::bigint AS n
+FROM workspaces
+WHERE deleted_at IS NULL
+GROUP BY phase;
 
 -- name: TeamTraffic :one
 -- What a team's workspaces send and receive a second, by their fresh samples.

@@ -427,8 +427,20 @@ func TestObservabilityHistoryUnset(t *testing.T) {
 
 func TestHistoryQueryBuilderAndValidation(t *testing.T) {
 	q, err := historyQuery("storage", "", "")
-	if err != nil || !strings.Contains(q, "idekube_node_fs_used_bytes") || !strings.Contains(q, "idekube_volume_used_bytes") {
+	if err != nil || !strings.Contains(q, `idekube_storage_bytes{kind="physical_used"}`) || !strings.Contains(q, "idekube_node_fs_used_bytes") || !strings.Contains(q, "idekube_volume_used_bytes") {
 		t.Fatalf("storage query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("storage", "gpu-lab", "")
+	if err != nil || !strings.Contains(q, `idekube_storage_bytes{worker="gpu-lab",kind="physical_used"}`) {
+		t.Fatalf("worker storage query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("workspaces", "", "")
+	if err != nil || !strings.Contains(q, "idekube_worker_workspaces") {
+		t.Fatalf("workspaces query: %q, err=%v", q, err)
+	}
+	q, err = historyQuery("network", "gpu-lab", "")
+	if err != nil || !strings.Contains(q, `idekube_worker_network_receive_bytes_per_second{worker="gpu-lab"}`) {
+		t.Fatalf("worker network query: %q, err=%v", q, err)
 	}
 	q, err = historyQuery("gpu", "", "")
 	if err != nil || !strings.Contains(q, "idekube_node_gpu_busy_percent") || !strings.Contains(q, "DCGM_FI_DEV_GPU_UTIL") {
