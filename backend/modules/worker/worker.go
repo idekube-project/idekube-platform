@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
@@ -833,14 +834,26 @@ func cloneLoadsMap(m map[string]map[uuid.UUID]Load) map[string]map[uuid.UUID]Loa
 }
 
 // loadSrc returns the DBTX to query on placement load cache miss and whether
-// it is a separate pool detached from q's transaction. Never acquires a second
-// connection from w.d.Pool while q already holds an active transaction on it
-// (which would self-deadlock when active_txs >= pool_max_conns).
+// it is a goroutine-safe pool detached from q's transaction. Never acquires a
+// second connection from w.d.Pool while q already holds an active transaction
+// on it (which would self-deadlock when active_txs >= pool_max_conns).
 func (w *Workers) loadSrc(q db.DBTX) (db.DBTX, bool) {
 	if a := w.api.Load(); a != nil {
 		if rp := a.ReadPool(); rp != nil && (w.d == nil || rp != w.d.Pool) {
 			return rp, true
 		}
+	}
+	if tx, ok := q.(*db.Tx); ok {
+		if tx != nil && tx.Active() {
+			return tx, false
+		}
+		if w.d != nil && w.d.Pool != nil {
+			return w.d.Pool, true
+		}
+		return q, false
+	}
+	if pool, ok := q.(*pgxpool.Pool); ok && pool != nil {
+		return pool, true
 	}
 	if q != nil {
 		return q, false
@@ -861,7 +874,7 @@ func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map
 	w.loadMu.Unlock()
 
 	src, detached := w.loadSrc(q)
-	ch := w.loadGroup.DoChan("all", func() (any, error) {
+	run := func() (any, error) {
 		w.loadMu.Lock()
 		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
 			out := cloneLoadsMap(w.loadSnap)
@@ -890,23 +903,36 @@ func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map
 		}
 		w.loadMu.Unlock()
 		return cloneLoadsMap(fetched), nil
-	})
-	select {
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			if !detached && ctx.Err() == nil && errors.Is(res.Err, context.Canceled) {
-				fetched, err := w.loads(ctx, q)
-				if err != nil {
-					return nil, false, err
-				}
-				return fetched, false, nil
-			}
-			return nil, false, res.Err
-		}
-		return cloneLoadsMap(res.Val.(map[string]map[uuid.UUID]Load)), false, nil
 	}
+
+	var (
+		val any
+		err error
+	)
+	if detached {
+		ch := w.loadGroup.DoChan("all", run)
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case res := <-ch:
+			val, err = res.Val, res.Err
+		}
+	} else {
+		// Synchronous Do keeps non-goroutine-safe DBTX (active *db.Tx) on the
+		// caller's goroutine so fn always completes before defer tx.Rollback.
+		val, err, _ = w.loadGroup.Do("all", run)
+	}
+	if err != nil {
+		if ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			fetched, ferr := w.loads(ctx, src)
+			if ferr != nil {
+				return nil, false, ferr
+			}
+			return fetched, false, nil
+		}
+		return nil, false, err
+	}
+	return cloneLoadsMap(val.(map[string]map[uuid.UUID]Load)), false, nil
 }
 
 func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, id uuid.UUID) (Load, bool, error) {
@@ -925,7 +951,7 @@ func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, i
 	w.loadMu.Unlock()
 
 	src, detached := w.loadSrc(q)
-	ch := w.loadGroup.DoChan(kind+":"+id.String(), func() (any, error) {
+	run := func() (any, error) {
 		w.loadMu.Lock()
 		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
 			out := cloneLoad(w.loadSnap[kind][id])
@@ -960,23 +986,36 @@ func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, i
 		}
 		w.loadMu.Unlock()
 		return cloneLoad(fetched), nil
-	})
-	select {
-	case <-ctx.Done():
-		return Load{}, false, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			if !detached && ctx.Err() == nil && errors.Is(res.Err, context.Canceled) {
-				fetched, err := w.loadOf(ctx, q, kind, id)
-				if err != nil {
-					return Load{}, false, err
-				}
-				return fetched, false, nil
-			}
-			return Load{}, false, res.Err
-		}
-		return cloneLoad(res.Val.(Load)), false, nil
 	}
+
+	var (
+		val any
+		err error
+	)
+	if detached {
+		ch := w.loadGroup.DoChan(kind+":"+id.String(), run)
+		select {
+		case <-ctx.Done():
+			return Load{}, false, ctx.Err()
+		case res := <-ch:
+			val, err = res.Val, res.Err
+		}
+	} else {
+		// Synchronous Do keeps non-goroutine-safe DBTX (active *db.Tx) on the
+		// caller's goroutine so fn always completes before defer tx.Rollback.
+		val, err, _ = w.loadGroup.Do(kind+":"+id.String(), run)
+	}
+	if err != nil {
+		if ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			fetched, ferr := w.loadOf(ctx, src, kind, id)
+			if ferr != nil {
+				return Load{}, false, ferr
+			}
+			return fetched, false, nil
+		}
+		return Load{}, false, err
+	}
+	return cloneLoad(val.(Load)), false, nil
 }
 
 func (w *Workers) refreshLoads(ctx context.Context, q db.DBTX) (map[string]map[uuid.UUID]Load, error) {

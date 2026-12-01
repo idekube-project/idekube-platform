@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -562,6 +564,94 @@ func TestMeterExhaustionSuspendAndConcurrentWorkspaceStopsNoDeadlock(t *testing.
 	}
 	if openSessions != 0 {
 		t.Fatalf("open usage sessions after concurrent suspend+stop = %d, want 0", openSessions)
+	}
+}
+
+func TestWorkspaceRunningEventPropagatesEndUserSubject(t *testing.T) {
+	pool, s, _ := setupWorkspaceLockDB(t)
+	ctx := t.Context()
+
+	runner := jobs.New(pool, s.d.Settings, nil, "test")
+	ev := events.New(runner)
+	if err := ev.Declare("workspace", nil, []string{"workspace.running", "workspace.failed"}); err != nil {
+		t.Fatal(err)
+	}
+	gotByTarget := map[string]events.Event{}
+	kind := ev.Subscribe("capture", events.Handler{
+		On: "workspace.running",
+		Run: func(_ context.Context, e events.Event) error {
+			gotByTarget[e.Target] = e
+			return nil
+		},
+	})
+	runner.Register(kind)
+	s.d.Events = ev
+
+	userID, teamID, workerID := uuid.New(), uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username) VALUES ($1, 'lms-svc')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, name) VALUES ($1, 'course-101')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workers (id, name, seen_at) VALUES ($1, 'w1', now())`, workerID); err != nil {
+		t.Fatal(err)
+	}
+
+	specJSON := `{"name":"base","image":"ubuntu:24.04","resources":{"cpu_m":1000,"memory_mb":1024}}`
+	started := time.Now().UTC().Truncate(time.Microsecond)
+	for _, row := range []struct {
+		id      string
+		subject string
+	}{
+		{id: "ws-subj-1", subject: "stu-42"},
+		{id: "ws-subj-empty", subject: ""},
+	} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO workspaces (id, team_id, created_by, name, worker_id, spec, cpu_m, memory_mb, desired, phase, started_at, last_active_at, end_user_subject)
+			VALUES ($1, $2, $3, $1, $4, $5::jsonb, 1000, 1024, 'running', 'running', $6, $6, $7)
+		`, row.id, teamID, userID, workerID, specJSON, started, row.subject); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.In(ctx, pool, func(tx *db.Tx) error {
+			return s.changed(ctx, tx, row.id, "starting", "running")
+		}); err != nil {
+			t.Fatalf("changed(%s): %v", row.id, err)
+		}
+	}
+
+	rows, err := pool.Query(ctx, `SELECT payload FROM jobs WHERE kind = $1 ORDER BY id`, kind.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := kind.Run(ctx, &jobs.Job{Payload: payload}); err != nil {
+			t.Fatalf("dispatch %s: %v", kind.Name, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	delegated, ok := gotByTarget["ws-subj-1"]
+	if !ok {
+		t.Fatal("missing workspace.running event for ws-subj-1")
+	}
+	if got, _ := delegated.Detail["subject"].(string); got != "stu-42" {
+		t.Fatalf("delegated workspace.running event detail = %+v, want subject=stu-42", delegated.Detail)
+	}
+
+	plain, ok := gotByTarget["ws-subj-empty"]
+	if !ok {
+		t.Fatal("missing workspace.running event for ws-subj-empty")
+	}
+	if _, hasSubject := plain.Detail["subject"]; hasSubject {
+		t.Fatalf("non-delegated workspace.running event unexpectedly included subject: %+v", plain.Detail)
 	}
 }
 

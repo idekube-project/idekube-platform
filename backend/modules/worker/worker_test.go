@@ -984,3 +984,150 @@ func TestCompareExternalVolumesNeverOrphanOrAhead(t *testing.T) {
 		t.Fatalf("Orphans = %v, want [managed-orphan] (external volume must never be orphaned)", compared.Orphans)
 	}
 }
+
+type fakeNonThreadSafeTx struct {
+	db.DBTX
+	done bool
+}
+
+func (f *fakeNonThreadSafeTx) use() error {
+	if f.done {
+		return db.ErrFinished
+	}
+	f.done = false
+	return nil
+}
+
+func (f *fakeNonThreadSafeTx) rollback() {
+	f.done = true
+}
+
+func TestPlacementLoadNonDetachedCancelNoTxRace(t *testing.T) {
+	workerID := uuid.New()
+
+	t.Run("placementLoads", func(t *testing.T) {
+		leaderTx := &fakeNonThreadSafeTx{}
+		followerTx := &fakeNonThreadSafeTx{}
+		leaderEntered := make(chan struct{})
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			Load: func(ctx context.Context, q db.DBTX) (map[uuid.UUID]Load, error) {
+				tx := q.(*fakeNonThreadSafeTx)
+				if tx == leaderTx {
+					close(leaderEntered)
+					<-ctx.Done()
+					time.Sleep(2 * time.Millisecond)
+					_ = tx.use()
+					return nil, ctx.Err()
+				}
+				if err := tx.use(); err != nil {
+					return nil, err
+				}
+				return map[uuid.UUID]Load{workerID: {CPUm: 2000, MemoryMB: 4096}}, nil
+			},
+		})
+
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		leaderErr := make(chan error, 1)
+		wg.Go(func() {
+			_, _, err := w.placementLoads(leaderCtx, leaderTx)
+			// Mirrors api.Register's defer r.Tx.Rollback() immediately on return.
+			leaderTx.rollback()
+			leaderErr <- err
+		})
+
+		<-leaderEntered
+		followerRes := make(chan Load, 1)
+		followerErr := make(chan error, 1)
+		wg.Go(func() {
+			loads, _, err := w.placementLoads(t.Context(), followerTx)
+			followerTx.rollback()
+			if err != nil {
+				followerErr <- err
+				return
+			}
+			followerRes <- loads[worker.Workspace][workerID]
+		})
+
+		// Let the follower join the leader's in-flight singleflight call.
+		time.Sleep(10 * time.Millisecond)
+		cancelLeader()
+		wg.Wait()
+
+		if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader err = %v, want context.Canceled", err)
+		}
+		select {
+		case err := <-followerErr:
+			t.Fatalf("follower err = %v, want retry success", err)
+		case got := <-followerRes:
+			if got.CPUm != 2000 || got.MemoryMB != 4096 {
+				t.Fatalf("follower load = %+v, want CPUm=2000 MemoryMB=4096", got)
+			}
+		}
+	})
+
+	t.Run("placementLoadOf", func(t *testing.T) {
+		leaderTx := &fakeNonThreadSafeTx{}
+		followerTx := &fakeNonThreadSafeTx{}
+		leaderEntered := make(chan struct{})
+		w := &Workers{}
+		w.Resource(Resource{
+			Kind: worker.Workspace,
+			LoadOne: func(ctx context.Context, q db.DBTX, _ uuid.UUID) (Load, error) {
+				tx := q.(*fakeNonThreadSafeTx)
+				if tx == leaderTx {
+					close(leaderEntered)
+					<-ctx.Done()
+					time.Sleep(2 * time.Millisecond)
+					_ = tx.use()
+					return Load{}, ctx.Err()
+				}
+				if err := tx.use(); err != nil {
+					return Load{}, err
+				}
+				return Load{CPUm: 3000, MemoryMB: 6144}, nil
+			},
+		})
+
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		leaderErr := make(chan error, 1)
+		wg.Go(func() {
+			_, _, err := w.placementLoadOf(leaderCtx, leaderTx, worker.Workspace, workerID)
+			leaderTx.rollback()
+			leaderErr <- err
+		})
+
+		<-leaderEntered
+		followerRes := make(chan Load, 1)
+		followerErr := make(chan error, 1)
+		wg.Go(func() {
+			got, _, err := w.placementLoadOf(t.Context(), followerTx, worker.Workspace, workerID)
+			followerTx.rollback()
+			if err != nil {
+				followerErr <- err
+				return
+			}
+			followerRes <- got
+		})
+
+		time.Sleep(10 * time.Millisecond)
+		cancelLeader()
+		wg.Wait()
+
+		if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader err = %v, want context.Canceled", err)
+		}
+		select {
+		case err := <-followerErr:
+			t.Fatalf("follower err = %v, want retry success", err)
+		case got := <-followerRes:
+			if got.CPUm != 3000 || got.MemoryMB != 6144 {
+				t.Fatalf("follower load = %+v, want CPUm=3000 MemoryMB=6144", got)
+			}
+		}
+	})
+}

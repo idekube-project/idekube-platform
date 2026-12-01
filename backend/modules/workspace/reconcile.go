@@ -297,6 +297,9 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 	if w.CreatedBy != nil {
 		detail["creator"] = *w.CreatedBy
 	}
+	if w.EndUserSubject != "" {
+		detail["subject"] = w.EndUserSubject
+	}
 	return s.d.Events.Publish(ctx, tx, events.Event{
 		ID: fmt.Sprintf("workspace.%s:%s:%d", to, w.ID, started), Type: "workspace." + to, Target: w.ID, Detail: detail,
 	})
