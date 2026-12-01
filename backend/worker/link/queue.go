@@ -29,27 +29,44 @@ func (busy) Public() (code, message string) { return slow{}.Public() }
 // frames, replies and cancels, are taken before the others; both lanes are
 // bounded by max bytes so a stalled peer cannot exhaust memory.
 type fifo struct {
-	mu     sync.Mutex
-	urgent lane
-	rest   lane
-	max    int
-	ready  chan struct{}
+	mu      sync.Mutex
+	closed  bool
+	urgent  lane
+	rest    lane
+	max     int
+	ready   chan struct{}
+	onDepth func(urgent bool, delta int)
 }
 
 func newFIFO(max int) *fifo { return &fifo{max: max, ready: make(chan struct{}, 1)} }
 
+func newObservedFIFO(max int, onDepth func(urgent bool, delta int)) *fifo {
+	return &fifo{max: max, ready: make(chan struct{}, 1), onDepth: onDepth}
+}
+
 // push adds a frame, or merges a notice into one still waiting; ErrBusy
-// when there is no room for it.
+// when there is no room for it, ErrClosed once closed.
 func (q *fifo) push(frame *workerv1.Frame, urgent bool) error {
 	q.mu.Lock()
-	var err error
-	if urgent {
-		err = q.urgent.add(frame, q.max)
-	} else {
-		err = q.rest.add(frame, q.max)
+	if q.closed {
+		q.mu.Unlock()
+		return ErrClosed
 	}
+	var (
+		added bool
+		err   error
+	)
+	if urgent {
+		added, err = q.urgent.add(frame, q.max)
+	} else {
+		added, err = q.rest.add(frame, q.max)
+	}
+	onDepth := q.onDepth
 	q.mu.Unlock()
 	if err == nil {
+		if added && onDepth != nil {
+			onDepth(urgent, 1)
+		}
 		select {
 		case q.ready <- struct{}{}:
 		default:
@@ -58,16 +75,43 @@ func (q *fifo) push(frame *workerv1.Frame, urgent bool) error {
 	return err
 }
 
+// close rejects further pushes, drops all queued entries, and reports the
+// negative depth deltas so queue depth gauges return to zero when a link ends.
+func (q *fifo) close() {
+	q.mu.Lock()
+	q.closed = true
+	urgentN := len(q.urgent.entries)
+	restN := len(q.rest.entries)
+	q.urgent.entries, q.urgent.bytes = nil, 0
+	q.rest.entries, q.rest.bytes = nil, 0
+	onDepth := q.onDepth
+	q.mu.Unlock()
+	if onDepth != nil {
+		if urgentN > 0 {
+			onDepth(true, -urgentN)
+		}
+		if restN > 0 {
+			onDepth(false, -restN)
+		}
+	}
+}
+
 // each hands every frame to f, urgent ones first, until ctx ends.
 func (q *fifo) each(ctx context.Context, f func(*workerv1.Frame)) {
 	for {
 		q.mu.Lock()
+		urgent := true
 		frame, ok := q.urgent.take()
 		if !ok {
+			urgent = false
 			frame, ok = q.rest.take()
 		}
+		onDepth := q.onDepth
 		q.mu.Unlock()
 		if ok {
+			if onDepth != nil {
+				onDepth(urgent, -1)
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -102,7 +146,7 @@ func (l *lane) frameLimit() int {
 	return MaxFrame
 }
 
-func (l *lane) add(frame *workerv1.Frame, max int) error {
+func (l *lane) add(frame *workerv1.Frame, max int) (bool, error) {
 	size := proto.Size(frame)
 	if notice(frame) {
 		k := kind(frame)
@@ -111,17 +155,17 @@ func (l *lane) add(frame *workerv1.Frame, max int) error {
 				continue
 			}
 			if l.mergeAt(i, frame, size, max) {
-				return nil
+				return false, nil
 			}
 			break
 		}
 	}
 	if max > 0 && l.bytes+size > max {
-		return ErrBusy
+		return false, ErrBusy
 	}
 	l.entries = append(l.entries, entry{frame: frame, size: size})
 	l.bytes += size
-	return nil
+	return true, nil
 }
 
 func (l *lane) take() (*workerv1.Frame, bool) {
@@ -189,13 +233,17 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 			dst = maps.Clone(earlier.Bytes)
 			wsDst = maps.Clone(earlier.WsBytes)
 			connDst = maps.Clone(earlier.ActiveConnections)
-			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
+			tp := earlierTraceparent(e.frame, next)
+			e.frame = &workerv1.Frame{Traceparent: tp, Body: &workerv1.Frame_Activity{Activity: &workerv1.Activity{
 				Bytes: dst, WsBytes: wsDst, ActiveConnections: connDst,
 			}}}
 			earlier = e.frame.GetActivity()
 			e.owned = true
 		} else {
 			dst, wsDst, connDst = earlier.Bytes, earlier.WsBytes, earlier.ActiveConnections
+			if next.Traceparent != "" {
+				e.frame.Traceparent = next.Traceparent
+			}
 		}
 		if len(body.Activity.Bytes) > 0 {
 			if dst == nil {
@@ -239,7 +287,7 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 			lines := make([]*workerv1.LogLine, len(earlier.Lines), len(earlier.Lines)+len(body.Logs.Lines))
 			copy(lines, earlier.Lines)
 			lines = append(lines, body.Logs.Lines...)
-			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
+			e.frame = &workerv1.Frame{Traceparent: earlierTraceparent(e.frame, next), Body: &workerv1.Frame_Logs{Logs: &workerv1.Logs{
 				Lines: lines, Dropped: earlier.Dropped + body.Logs.Dropped,
 			}}}
 			e.owned = true
@@ -294,7 +342,7 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 			for k := range addedSeen {
 				seen[k] = struct{}{}
 			}
-			e.frame = &workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}
+			e.frame = &workerv1.Frame{Traceparent: earlierTraceparent(e.frame, next), Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{Objects: objects}}}
 			e.owned = true
 			e.seen = seen
 			size := proto.Size(e.frame)
@@ -311,4 +359,11 @@ func (l *lane) mergeAt(i int, next *workerv1.Frame, nextSize, max int) bool {
 		return true
 	}
 	return false
+}
+
+func earlierTraceparent(earlier, next *workerv1.Frame) string {
+	if next.Traceparent != "" {
+		return next.Traceparent
+	}
+	return earlier.Traceparent
 }

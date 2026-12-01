@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -77,14 +78,29 @@ type Workers struct {
 	handlers map[protoreflect.FullName]handler
 	tellers  []teller
 	// What agents ask of this replica at once, split into a high-priority
-	// lane for gateway Authorize calls (never starved by background traffic)
-	// and a bounded lane for Usage/Activity/Sidecar/Blob/TransferTarget.
-	authAsking chan struct{}
-	bgAsking   chan struct{}
+	// lane for gateway Authorize calls, a dedicated lane for latency-sensitive
+	// Sidecar config pushes, and a bounded lane for Usage/Activity/MeterReport/
+	// Blob/TransferTarget background traffic.
+	authAsking    chan struct{}
+	sidecarAsking chan struct{}
+	bgAsking      chan struct{}
+	askInFlight   *prometheus.GaugeVec
+	askRejected   *prometheus.CounterVec
+	// Optional overrides for session.tellCh debounce windows (used by tests).
+	tellQuiet time.Duration
+	tellMax   time.Duration
 	// Cached worker_state row to avoid querying it on every agent heartbeat.
 	stateMu    sync.Mutex
 	stateCache store.StateRow
 	stateAt    time.Time
+	// Short-TTL placement load cache (populated via primary/read pool outside
+	// active write transactions, kept fresh on this replica via commit deltas).
+	loadMu    sync.Mutex
+	loadSnap  map[string]map[uuid.UUID]Load
+	loadAt    time.Time
+	loadGen   uint64
+	loadOne   map[loadOneKey]cachedLoadOne
+	loadGroup singleflight.Group
 	// In-memory worker CA and per-workspace sidecar certificate cache to avoid
 	// repeated DB loads, key opens, and ECDSA signing on every reconcile tick.
 	pkiMu        sync.Mutex
@@ -95,9 +111,21 @@ type Workers struct {
 	onDelete []func(uuid.UUID)
 }
 
+type loadOneKey struct {
+	kind string
+	id   uuid.UUID
+}
+
+type cachedLoadOne struct {
+	load Load
+	at   time.Time
+}
+
 const (
-	stateTTL      = 10 * time.Second
-	minAuthAskers = 64
+	stateTTL         = 10 * time.Second
+	minAuthAskers    = 64
+	minSidecarAskers = 48
+	placementLoadTTL = 5 * time.Second
 )
 
 func New(d *module.Deps) *Workers {
@@ -108,13 +136,21 @@ func New(d *module.Deps) *Workers {
 	refused := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "idekube_worker_agents_refused_total", Help: "Agents refused: with an unknown token, or at hello",
 	}, []string{"reason"})
-	d.Metrics.MustRegister(agents, refused)
+	askInFlight := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_worker_ask_in_flight", Help: "Agent requests currently served by this replica, by lane",
+	}, []string{"lane"})
+	askRejected := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_worker_ask_rejected_total", Help: "Agent requests rejected busy due to ask lane saturation, by lane",
+	}, []string{"lane"})
+	d.Metrics.MustRegister(agents, refused, askInFlight, askRejected)
 	w := &Workers{
 		d: d, Registry: worker.NewRegistry(), ctx: ctx, stop: stop, sessions: map[*session]struct{}{},
 		handlers: map[protoreflect.FullName]handler{},
-		observe:  link.Instrument(d.Metrics), agents: agents, refused: refused, log: logging.For("worker"),
-		authAsking: make(chan struct{}, authAskers(d)),
-		bgAsking:   make(chan struct{}, bgAskers(d)),
+		observe:  link.Instrument(d.Metrics), agents: agents, refused: refused,
+		askInFlight: askInFlight, askRejected: askRejected, log: logging.For("worker"),
+		authAsking:    make(chan struct{}, authAskers(d)),
+		sidecarAsking: make(chan struct{}, sidecarAskers(d)),
+		bgAsking:      make(chan struct{}, bgAskers(d)),
 	}
 	if d.Bus != nil {
 		d.Bus.Subscribe(topic, w.recheck)
@@ -139,6 +175,7 @@ func (w *Workers) OnDelete(fn func(uuid.UUID)) {
 }
 
 func (w *Workers) fireDeleted(id uuid.UUID) {
+	w.invalidateLoadCache(id)
 	for _, fn := range w.onDelete {
 		fn(id)
 	}
@@ -202,8 +239,17 @@ func authAskers(d *module.Deps) int32 {
 	return max(d.Pool.Config().MaxConns*2, minAuthAskers)
 }
 
-// bgAskers is how many non-auth requests of agents a replica serves at once:
-// half its database connections, leaving the rest to the API.
+// sidecarAskers sizes the dedicated Sidecar config lane so concurrent agent
+// pushers (>= 48) are never starved by slower background Usage/Activity bursts.
+func sidecarAskers(d *module.Deps) int32 {
+	if d == nil || d.Pool == nil {
+		return minSidecarAskers
+	}
+	return max(d.Pool.Config().MaxConns*2, minSidecarAskers)
+}
+
+// bgAskers is how many non-auth, non-sidecar requests of agents a replica
+// serves at once: half its database connections, leaving the rest to the API.
 func bgAskers(d *module.Deps) int32 {
 	if d == nil || d.Pool == nil {
 		return 1
@@ -211,11 +257,16 @@ func bgAskers(d *module.Deps) int32 {
 	return max(d.Pool.Config().MaxConns/2, 1)
 }
 
-func (w *Workers) askLane(msg proto.Message) chan struct{} {
-	if _, ok := msg.(*workerv1.Authorize); ok {
-		return w.authAsking
+func (w *Workers) askLane(msg proto.Message) (chan struct{}, string) {
+	switch msg.(type) {
+	case *workerv1.Authorize:
+		return w.authAsking, "auth"
+	case *workerv1.Sidecar:
+		if w.sidecarAsking != nil {
+			return w.sidecarAsking, "sidecar"
+		}
 	}
-	return w.bgAsking
+	return w.bgAsking, "bg"
 }
 
 // Effective is a worker's settings: the defaults with its overrides.
@@ -610,19 +661,30 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 		}
 	}
 	if need.Volume {
+		w.notePlaced(q, id, need)
 		return cfg, nil
 	}
 	inv, err := InventoryOf(row.Inventory)
 	if err != nil {
 		return cfg, err
 	}
-	running, err := w.loadOf(ctx, q, worker.Workspace, id)
+	running, cached, err := w.placementLoadOf(ctx, q, worker.Workspace, id)
 	if err != nil {
 		return cfg, err
 	}
 	if lacks := need.room(cfg, inv, running); lacks != "" {
-		return cfg, apierr.Conflict("worker_full", "the worker has no %s now", lacks)
+		if cached {
+			running, err = w.refreshLoadOf(ctx, q, worker.Workspace, id)
+			if err != nil {
+				return cfg, err
+			}
+			lacks = need.room(cfg, inv, running)
+		}
+		if lacks != "" {
+			return cfg, apierr.Conflict("worker_full", "the worker has no %s now", lacks)
+		}
 	}
+	w.notePlaced(q, id, need)
 	return cfg, nil
 }
 
@@ -644,7 +706,7 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
 	}
-	loads, err := w.loads(ctx, q)
+	loads, cached, err := w.placementLoads(ctx, q)
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
 	}
@@ -652,12 +714,54 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 	if err != nil {
 		return uuid.Nil, worker.Config{}, err
 	}
+	candidates, unmet, err := w.rankCandidates(rows, loads, features, need)
+	if err != nil {
+		return uuid.Nil, worker.Config{}, err
+	}
+	if len(candidates) == 0 && cached {
+		// Re-check live once before rejecting so freed capacity is never hidden
+		// by the short placement cache.
+		loads, err = w.refreshLoads(ctx, q)
+		if err != nil {
+			return uuid.Nil, worker.Config{}, err
+		}
+		candidates, unmet, err = w.rankCandidates(rows, loads, features, need)
+		if err != nil {
+			return uuid.Nil, worker.Config{}, err
+		}
+	}
+	if len(candidates) == 0 {
+		if unmet == "" {
+			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no compute environment is available for new workspaces")
+		}
+		if unmet == worker.AcceleratorConflict {
+			return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
+		}
+		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
+			"no available environment offers %s", unmet)
+	}
+	best := slices.MinFunc(candidates, func(a, b candidate) int {
+		if a.online != b.online {
+			if a.online {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.score, b.score), strings.Compare(a.name, b.name))
+	})
+	w.notePlaced(q, best.id, need)
+	return best.id, best.cfg, nil
+}
+
+func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]map[uuid.UUID]Load,
+	features map[uuid.UUID][]string, need Need,
+) ([]candidate, string, error) {
 	var candidates []candidate
 	unmet := ""
 	for _, row := range rows {
 		cfg, err := w.Effective(row.Worker.Overrides)
 		if err != nil {
-			return uuid.Nil, cfg, err
+			return nil, "", err
 		}
 		if why := need.unmet(cfg); why != "" {
 			unmet = cmp.Or(unmet, why)
@@ -669,7 +773,7 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		}
 		inv, err := InventoryOf(row.Worker.Inventory)
 		if err != nil {
-			return uuid.Nil, cfg, err
+			return nil, "", err
 		}
 		running := loads[worker.Workspace][row.Worker.ID]
 		if lacks := need.room(cfg, inv, running); lacks != "" {
@@ -702,26 +806,280 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, online: row.Online, score: score,
 		})
 	}
-	if len(candidates) == 0 {
-		if unmet == "" {
-			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no compute environment is available for new workspaces")
-		}
-		if unmet == worker.AcceleratorConflict {
-			return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
-		}
-		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
-			"no available environment offers %s", unmet)
+	return candidates, unmet, nil
+}
+
+func cloneLoad(l Load) Load {
+	if l.Devices != nil {
+		l.Devices = maps.Clone(l.Devices)
 	}
-	best := slices.MinFunc(candidates, func(a, b candidate) int {
-		if a.online != b.online {
-			if a.online {
-				return -1
-			}
-			return 1
+	return l
+}
+
+func cloneLoadsMap(m map[string]map[uuid.UUID]Load) map[string]map[uuid.UUID]Load {
+	out := make(map[string]map[uuid.UUID]Load, len(m))
+	for kind, byWorker := range m {
+		copied := make(map[uuid.UUID]Load, len(byWorker))
+		for id, l := range byWorker {
+			copied[id] = cloneLoad(l)
 		}
-		return cmp.Or(cmp.Compare(a.score, b.score), strings.Compare(a.name, b.name))
+		out[kind] = copied
+	}
+	return out
+}
+
+func (w *Workers) loadSrc(q db.DBTX) db.DBTX {
+	if w.d != nil && w.d.Pool != nil {
+		return w.d.Pool
+	}
+	return q
+}
+
+func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map[uuid.UUID]Load, bool, error) {
+	w.loadMu.Lock()
+	if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
+		out := cloneLoadsMap(w.loadSnap)
+		w.loadMu.Unlock()
+		return out, true, nil
+	}
+	w.loadMu.Unlock()
+
+	src := w.loadSrc(q)
+	ch := w.loadGroup.DoChan("all", func() (any, error) {
+		w.loadMu.Lock()
+		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
+			out := cloneLoadsMap(w.loadSnap)
+			w.loadMu.Unlock()
+			return out, nil
+		}
+		gen := w.loadGen
+		w.loadMu.Unlock()
+
+		fetchCtx := ctx
+		var cancel context.CancelFunc
+		if w.d != nil && w.d.Pool != nil {
+			fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+		}
+		fetched, err := w.loads(fetchCtx, src)
+		if err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		w.loadMu.Lock()
+		if w.loadGen == gen {
+			w.loadSnap = fetched
+			w.loadAt = now
+			w.loadOne = nil
+		}
+		w.loadMu.Unlock()
+		return cloneLoadsMap(fetched), nil
 	})
-	return best.id, best.cfg, nil
+	select {
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, false, res.Err
+		}
+		return cloneLoadsMap(res.Val.(map[string]map[uuid.UUID]Load)), false, nil
+	}
+}
+
+func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, id uuid.UUID) (Load, bool, error) {
+	key := loadOneKey{kind: kind, id: id}
+	w.loadMu.Lock()
+	if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
+		out := cloneLoad(w.loadSnap[kind][id])
+		w.loadMu.Unlock()
+		return out, true, nil
+	}
+	if e, ok := w.loadOne[key]; ok && time.Since(e.at) < placementLoadTTL {
+		out := cloneLoad(e.load)
+		w.loadMu.Unlock()
+		return out, true, nil
+	}
+	w.loadMu.Unlock()
+
+	src := w.loadSrc(q)
+	ch := w.loadGroup.DoChan(kind+":"+id.String(), func() (any, error) {
+		w.loadMu.Lock()
+		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
+			out := cloneLoad(w.loadSnap[kind][id])
+			w.loadMu.Unlock()
+			return out, nil
+		}
+		if e, ok := w.loadOne[key]; ok && time.Since(e.at) < placementLoadTTL {
+			out := cloneLoad(e.load)
+			w.loadMu.Unlock()
+			return out, nil
+		}
+		gen := w.loadGen
+		w.loadMu.Unlock()
+
+		fetchCtx := ctx
+		var cancel context.CancelFunc
+		if w.d != nil && w.d.Pool != nil {
+			fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+		}
+		fetched, err := w.loadOf(fetchCtx, src, kind, id)
+		if err != nil {
+			return Load{}, err
+		}
+		now := time.Now()
+		w.loadMu.Lock()
+		if w.loadGen == gen {
+			if w.loadOne == nil {
+				w.loadOne = map[loadOneKey]cachedLoadOne{}
+			}
+			w.loadOne[key] = cachedLoadOne{load: cloneLoad(fetched), at: now}
+		}
+		w.loadMu.Unlock()
+		return cloneLoad(fetched), nil
+	})
+	select {
+	case <-ctx.Done():
+		return Load{}, false, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return Load{}, false, res.Err
+		}
+		return cloneLoad(res.Val.(Load)), false, nil
+	}
+}
+
+func (w *Workers) refreshLoads(ctx context.Context, q db.DBTX) (map[string]map[uuid.UUID]Load, error) {
+	fetched, err := w.loads(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	w.loadMu.Lock()
+	if tx, ok := q.(*db.Tx); ok && tx.Active() {
+		w.loadAt = time.Time{}
+		w.loadOne = nil
+	} else {
+		w.loadSnap = cloneLoadsMap(fetched)
+		w.loadAt = time.Now()
+		w.loadOne = nil
+	}
+	w.loadMu.Unlock()
+	return fetched, nil
+}
+
+func (w *Workers) refreshLoadOf(ctx context.Context, q db.DBTX, kind string, id uuid.UUID) (Load, error) {
+	fetched, err := w.loadOf(ctx, q, kind, id)
+	if err != nil {
+		return Load{}, err
+	}
+	key := loadOneKey{kind: kind, id: id}
+	w.loadMu.Lock()
+	if tx, ok := q.(*db.Tx); ok && tx.Active() {
+		delete(w.loadOne, key)
+		w.loadAt = time.Time{}
+	} else {
+		if w.loadOne == nil {
+			w.loadOne = map[loadOneKey]cachedLoadOne{}
+		}
+		w.loadOne[key] = cachedLoadOne{load: cloneLoad(fetched), at: time.Now()}
+		if !w.loadAt.IsZero() && w.loadSnap[kind] != nil {
+			w.loadSnap[kind][id] = cloneLoad(fetched)
+		}
+	}
+	w.loadMu.Unlock()
+	return fetched, nil
+}
+
+func (w *Workers) invalidateLoadCache(id uuid.UUID) {
+	w.loadMu.Lock()
+	defer w.loadMu.Unlock()
+	w.loadGen++
+	if id == uuid.Nil {
+		w.loadAt = time.Time{}
+		w.loadSnap = nil
+		w.loadOne = nil
+		return
+	}
+	w.loadAt = time.Time{}
+	for _, byWorker := range w.loadSnap {
+		delete(byWorker, id)
+	}
+	for k := range w.loadOne {
+		if k.id == id {
+			delete(w.loadOne, k)
+		}
+	}
+}
+
+func (w *Workers) notePlaced(q db.DBTX, id uuid.UUID, need Need) {
+	apply := func() {
+		if !need.Volume && need.Count > 1 {
+			// Multi-node/gang creates call Place/Offers/Fits/Start multiple times
+			// in one transaction; invalidate on commit so the next read refreshes
+			// exact cluster load without double-counting.
+			w.invalidateLoadCache(id)
+			return
+		}
+		w.applyPlacedDelta(id, need)
+	}
+	if tx, ok := q.(*db.Tx); ok && tx != nil {
+		tx.OnCommit(func(context.Context) { apply() })
+		return
+	}
+	apply()
+}
+
+func (w *Workers) applyPlacedDelta(id uuid.UUID, need Need) {
+	if !need.Volume && need.Count <= 0 {
+		return
+	}
+	kind := worker.Workspace
+	if need.Volume {
+		kind = worker.Volume
+	}
+	update := func(l *Load) {
+		if need.Volume {
+			l.Count++
+			return
+		}
+		if need.Held.CPUm == 0 && need.Held.MemoryMB == 0 && len(need.Held.Devices) == 0 {
+			l.Count++
+			l.Running++
+		}
+		l.CPUm = max(int64(0), l.CPUm+need.CPUm-need.Held.CPUm)
+		l.MemoryMB = max(int64(0), l.MemoryMB+need.MemoryMB-need.Held.MemoryMB)
+		devs := need.devices()
+		if len(devs) > 0 || len(need.Held.Devices) > 0 {
+			if l.Devices == nil {
+				l.Devices = map[string]int64{}
+			}
+			for cls, n := range need.Held.Devices {
+				l.Devices[cls] = max(int64(0), l.Devices[cls]-n)
+			}
+			for cls, n := range devs {
+				l.Devices[cls] += n
+			}
+		}
+	}
+
+	w.loadMu.Lock()
+	defer w.loadMu.Unlock()
+	w.loadGen++
+	if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
+		if w.loadSnap[kind] == nil {
+			w.loadSnap[kind] = map[uuid.UUID]Load{}
+		}
+		cur := cloneLoad(w.loadSnap[kind][id])
+		update(&cur)
+		w.loadSnap[kind][id] = cur
+	}
+	key := loadOneKey{kind: kind, id: id}
+	if e, ok := w.loadOne[key]; ok && time.Since(e.at) < placementLoadTTL {
+		cur := cloneLoad(e.load)
+		update(&cur)
+		e.load = cur
+		w.loadOne[key] = e
+	}
 }
 
 // setup gives the local worker the token its agent was installed with.

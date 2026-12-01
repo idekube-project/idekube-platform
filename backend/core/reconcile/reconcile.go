@@ -31,14 +31,20 @@ package reconcile
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -46,18 +52,23 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/core/work"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 const (
 	Topic = "reconcile"
 	Lease = 60 * time.Second
 	Retry = 10 * time.Second
-	Batch = 32
+	Batch = 64
 
 	// How long a handler may run, whatever its lease.
 	timeout      = 2 * time.Minute
 	firstBackoff = 5 * time.Second
 	maxBackoff   = 5 * time.Minute
+	// Short jittered retry window for transient worker link busy responses so
+	// burst reconciliation does not stall on the 5s general failure backoff.
+	busyRetryMin = 250 * time.Millisecond
+	busyRetryMax = time.Second
 )
 
 // Outcome is what a handler observed. A zero Requeue parks the row until its
@@ -100,12 +111,16 @@ type Reconciler struct {
 	// is recorded, with the phase it left the row in: what was observed is
 	// of the spec the row asks for now.
 	Recorded func(ctx context.Context, tx *db.Tx, id, phase string) error
+	// Concurrency overrides the default Batch slot count when non-nil and
+	// returning a positive value; read dynamically as slots are filled.
+	Concurrency func() int
 
-	pool     *pgxpool.Pool
-	readPool atomic.Pointer[pgxpool.Pool]
-	errors   *apierr.Errors
-	loop     *work.Loop[*Claimed]
-	log      *slog.Logger
+	pool       *pgxpool.Pool
+	readPool   atomic.Pointer[pgxpool.Pool]
+	errors     *apierr.Errors
+	loop       *work.Loop[*Claimed]
+	log        *slog.Logger
+	busyJitter func() time.Duration
 }
 
 // Bind gives the reconciler its database and what errors mean; called once
@@ -114,8 +129,23 @@ func (r *Reconciler) Bind(pool *pgxpool.Pool, errs *apierr.Errors) {
 	r.pool, r.errors = pool, errs
 	r.readPool.Store(pool)
 	r.log = logging.For("reconcile." + r.Table)
-	r.loop = work.New("reconcile."+r.Table, work.Queue[*Claimed](r), func() int { return Batch }, Lease,
+	r.loop = work.New("reconcile."+r.Table, work.Queue[*Claimed](r), r.slots, Lease,
 		func(*Claimed) time.Duration { return timeout })
+}
+
+// SetConcurrency configures a dynamic batch concurrency function. Passing nil
+// restores the default Batch concurrency.
+func (r *Reconciler) SetConcurrency(fn func() int) {
+	r.Concurrency = fn
+}
+
+func (r *Reconciler) slots() int {
+	if r.Concurrency != nil {
+		if n := r.Concurrency(); n > 0 {
+			return n
+		}
+	}
+	return Batch
 }
 
 // SetReadPool configures the pool read-only queries such as Count read from.
@@ -158,6 +188,20 @@ func Nudge(ctx context.Context, q db.DBTX, table string, worker uuid.UUID, ids [
 // Wake makes Run look for due rows now instead of at the next poll.
 func (r *Reconciler) Wake(ctx context.Context) error { return r.loop.Wake(ctx) }
 
+func claimQuery(table string) string {
+	sanitized := pgx.Identifier{table}.Sanitize()
+	return fmt.Sprintf(`
+		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $2), claims = claims + 1, reconcile_at = NULL
+		WHERE id IN (
+			SELECT id FROM %[1]s
+			WHERE worker_id = ANY($3)
+			  AND (lease_until IS NOT NULL OR reconcile_at IS NOT NULL)
+			  AND (lease_until IS NULL AND reconcile_at <= now() OR lease_until < now())
+			ORDER BY coalesce(lease_until, reconcile_at) LIMIT $1 FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, generation, phase, claims`, sanitized)
+}
+
 // Claim takes the lease on up to n due rows of the workers this replica
 // holds, or rows whose lease ran out.
 func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
@@ -165,15 +209,7 @@ func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
 	if len(held) == 0 {
 		return nil, nil
 	}
-	table := pgx.Identifier{r.Table}.Sanitize()
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $2), claims = claims + 1, reconcile_at = NULL
-		WHERE id IN (
-			SELECT id FROM %[1]s
-			WHERE worker_id = ANY($3) AND (lease_until IS NULL AND reconcile_at <= now() OR lease_until < now())
-			ORDER BY coalesce(lease_until, reconcile_at) LIMIT $1 FOR UPDATE SKIP LOCKED
-		)
-		RETURNING id, generation, phase, claims`, table), n, Lease.Seconds(), held)
+	rows, err := r.pool.Query(ctx, claimQuery(r.Table), n, Lease.Seconds(), held)
 	if err != nil {
 		return nil, err
 	}
@@ -236,8 +272,31 @@ func (r *Reconciler) Release(ctx context.Context, rows []*Claimed) error {
 
 func (r *Reconciler) Key(c *Claimed) string { return c.ID }
 
-// Do runs the handler.
+// Do runs the handler inside an OpenTelemetry span so worker link calls inherit
+// the reconcile trace context.
 func (r *Reconciler) Do(ctx context.Context, c *Claimed) (err error) {
+	name := "reconcile"
+	if r.Kind != "" {
+		name += "." + r.Kind
+	}
+	ctx, span := otel.Tracer("idekube").Start(ctx, name,
+		trace.WithAttributes(
+			attribute.String("reconcile.table", r.Table),
+			attribute.String("reconcile.kind", r.Kind),
+			attribute.String("reconcile.id", c.ID),
+			attribute.Int("reconcile.generation", int(c.Generation)),
+			attribute.String("reconcile.phase", c.Phase),
+		),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		} else if c.outcome.Phase != "" {
+			span.SetAttributes(attribute.String("reconcile.outcome_phase", c.outcome.Phase))
+		}
+		span.End()
+	}()
 	c.outcome, err = r.Handle(ctx, *c)
 	return err
 }
@@ -245,6 +304,21 @@ func (r *Reconciler) Do(ctx context.Context, c *Claimed) (err error) {
 // Backoff is how long a row that failed failures times in a row waits.
 func Backoff(failures int32) time.Duration {
 	return min(firstBackoff<<min(max(failures-1, 0), 16), maxBackoff)
+}
+
+func defaultBusyRetry() time.Duration {
+	span := int64(busyRetryMax - busyRetryMin + 1)
+	return busyRetryMin + time.Duration(rand.Int64N(span))
+}
+
+func (r *Reconciler) retryDelay(failures int32, retryAfter int, err error) time.Duration {
+	if errors.Is(err, link.ErrBusy) {
+		if r.busyJitter != nil {
+			return r.busyJitter()
+		}
+		return defaultBusyRetry()
+	}
+	return max(Backoff(failures+1), time.Duration(retryAfter)*time.Second)
 }
 
 // Record keeps what the handler observed, or why it failed, while the row
@@ -313,7 +387,7 @@ func (r *Reconciler) failed(ctx context.Context, tx *db.Tx, claimed *Claimed, fa
 	f := r.errors.Classify(err)
 	var wait *float64
 	if !f.Permanent {
-		seconds := max(Backoff(failures+1), time.Duration(f.RetryAfter)*time.Second).Seconds()
+		seconds := r.retryDelay(failures, f.RetryAfter, err).Seconds()
 		wait = &seconds
 	}
 	if f.Fault {

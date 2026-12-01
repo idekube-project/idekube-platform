@@ -19,10 +19,19 @@ type Observer interface {
 	Frame(direction, kind string, bytes int)
 }
 
+// QueueObserver is an optional extension of Observer reporting bounded link
+// queue depth and dropped or rejected frames with low-cardinality labels.
+type QueueObserver interface {
+	QueueDepth(queue string, delta int)
+	Drop(queue, reason string)
+}
+
 type instruments struct {
 	requests       *prometheus.CounterVec
 	duration       *prometheus.HistogramVec
 	frames, octets *prometheus.CounterVec
+	queueDepth     *prometheus.GaugeVec
+	drops          *prometheus.CounterVec
 }
 
 func (i instruments) Request(direction, kind string, took time.Duration, err error) {
@@ -39,10 +48,22 @@ func (i instruments) Frame(direction, kind string, bytes int) {
 	i.octets.WithLabelValues(direction, kind).Add(float64(bytes))
 }
 
+func (i instruments) QueueDepth(queue string, delta int) {
+	if delta != 0 {
+		i.queueDepth.WithLabelValues(queue).Add(float64(delta))
+	}
+}
+
+func (i instruments) Drop(queue, reason string) {
+	i.drops.WithLabelValues(queue, reason).Inc()
+}
+
 type unobserved struct{}
 
 func (unobserved) Request(string, string, time.Duration, error) {}
 func (unobserved) Frame(string, string, int)                    {}
+func (unobserved) QueueDepth(string, int)                       {}
+func (unobserved) Drop(string, string)                          {}
 
 // Instrument registers the metrics of the links of a process, and returns
 // what feeds them.
@@ -60,12 +81,21 @@ func Instrument(registry prometheus.Registerer) Observer {
 	octets := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "idekube_link_frame_bytes_total", Help: "Bytes of the frames links wrote and read, before compression",
 	}, []string{"direction", "kind"})
-	registry.MustRegister(requests, duration, frames, octets)
-	return instruments{requests: requests, duration: duration, frames: frames, octets: octets}
+	queueDepth := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "idekube_link_queue_depth", Help: "Frames currently queued on links between the control plane and agents",
+	}, []string{"queue"})
+	drops := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "idekube_link_drops_total", Help: "Frames dropped or rejected on links due to queue caps, size limits, or saturation",
+	}, []string{"queue", "reason"})
+	registry.MustRegister(requests, duration, frames, octets, queueDepth, drops)
+	return instruments{
+		requests: requests, duration: duration, frames: frames, octets: octets,
+		queueDepth: queueDepth, drops: drops,
+	}
 }
 
-// kind names what a frame carries, and for a command what it does, e.g.
-// "command.apply_workspace".
+// kind names what a frame carries (including meter_report and other body
+// oneof fields), and for a command what it does, e.g. "command.apply.workspace".
 func kind(frame *workerv1.Frame) string {
 	message := frame.ProtoReflect()
 	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("body"))

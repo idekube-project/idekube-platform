@@ -13,6 +13,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -264,6 +271,9 @@ func TestARequestBeyondWhatIsServedIsAnsweredBusy(t *testing.T) {
 	_, err := client.Call(t.Context(), command("one more"))
 	if remote, ok := errors.AsType[RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_BUSY {
 		t.Fatalf("got %v, want busy", err)
+	}
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("RemoteError(ERROR_CODE_BUSY) should satisfy errors.Is(_, ErrBusy): %v", err)
 	}
 	close(release)
 	busy.Wait()
@@ -671,6 +681,236 @@ func TestHandshakeDeadlineClosesSilentOrStallingPeer(t *testing.T) {
 		default:
 		}
 	})
+}
+
+func TestMeterReportBackgroundNoticeAndKind(t *testing.T) {
+	if inFlight != 256 {
+		t.Fatalf("inFlight = %d, want 256", inFlight)
+	}
+	frame := &workerv1.Frame{Body: &workerv1.Frame_MeterReport{MeterReport: &workerv1.MeterReport{Sequence: 1}}}
+	if got := kind(frame); got != "meter_report" {
+		t.Fatalf("kind(MeterReport) = %q, want meter_report", got)
+	}
+	if !isBackgroundNotice(frame) {
+		t.Fatal("MeterReport must be classified as a background notice")
+	}
+
+	pageStarted := make(chan struct{})
+	releasePage := make(chan struct{})
+	changedDone := make(chan struct{})
+	lastDone := make(chan struct{})
+	var mu sync.Mutex
+	var order []string
+
+	handler := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		switch b := in.GetBody().(type) {
+		case *workerv1.Frame_MeterReport:
+			if !b.MeterReport.Last {
+				close(pageStarted)
+				select {
+				case <-releasePage:
+				case <-ctx.Done():
+				}
+				mu.Lock()
+				order = append(order, "page")
+				mu.Unlock()
+			} else {
+				mu.Lock()
+				order = append(order, "last")
+				mu.Unlock()
+				close(lastDone)
+			}
+		case *workerv1.Frame_Changed:
+			close(changedDone)
+		}
+		return nil, nil
+	}
+
+	server, _ := pair(t, handler, handler)
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_MeterReport{MeterReport: &workerv1.MeterReport{Sequence: 1, Last: false}}}); err != nil {
+		t.Fatal(err)
+	}
+	<-pageStarted
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_MeterReport{MeterReport: &workerv1.MeterReport{Sequence: 1, Last: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Notify(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "ws-meter"}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changedDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Changed notice stalled behind blocked MeterReport notice")
+	}
+	select {
+	case <-lastDone:
+		t.Fatal("MeterReport(Last=true) ran before earlier MeterReport page completed")
+	default:
+	}
+	close(releasePage)
+	select {
+	case <-lastDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MeterReport(Last=true) never completed after release")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	expectEqual(t, order, []string{"page", "last"})
+}
+
+func TestTraceparentRoundTripAcrossLink(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTracerProvider(tp)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+		_ = tp.Shutdown(context.Background())
+	})
+
+	callTraceCh := make(chan trace.TraceID, 1)
+	callTPCh := make(chan string, 1)
+	noticeTraceCh := make(chan trace.TraceID, 1)
+
+	handler := func(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {
+		sc := trace.SpanFromContext(ctx).SpanContext()
+		switch in.GetBody().(type) {
+		case *workerv1.Frame_Command:
+			callTraceCh <- sc.TraceID()
+			callTPCh <- in.GetTraceparent()
+			return observe(workerv1.Phase_PHASE_READY), nil
+		case *workerv1.Frame_MeterReport:
+			noticeTraceCh <- sc.TraceID()
+			return nil, nil
+		}
+		return nil, nil
+	}
+
+	server, _ := pair(t, handler, handler)
+	rootCtx, rootSpan := otel.Tracer("idekube").Start(t.Context(), "test.root")
+	wantTraceID := rootSpan.SpanContext().TraceID()
+	if _, err := server.Call(rootCtx, command("traced")); err != nil {
+		rootSpan.End()
+		t.Fatalf("Call: %v", err)
+	}
+	if err := server.NotifyContext(rootCtx, &workerv1.Frame{
+		Body: &workerv1.Frame_MeterReport{MeterReport: &workerv1.MeterReport{Sequence: 7, Last: true}},
+	}); err != nil {
+		rootSpan.End()
+		t.Fatalf("NotifyContext: %v", err)
+	}
+	rootSpan.End()
+
+	gotCallTrace := <-callTraceCh
+	gotCallTP := <-callTPCh
+	if gotCallTrace != wantTraceID {
+		t.Fatalf("served Call traceID = %s, want %s (traceparent=%q)", gotCallTrace, wantTraceID, gotCallTP)
+	}
+	if !strings.Contains(gotCallTP, wantTraceID.String()) {
+		t.Fatalf("wire traceparent = %q, missing traceID %s", gotCallTP, wantTraceID)
+	}
+	select {
+	case gotNoticeTrace := <-noticeTraceCh:
+		if gotNoticeTrace != wantTraceID {
+			t.Fatalf("served NotifyContext traceID = %s, want %s", gotNoticeTrace, wantTraceID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for traced MeterReport notice")
+	}
+}
+
+func metricValue(t *testing.T, reg *prometheus.Registry, name string, want map[string]string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, fam := range families {
+		if fam.GetName() != name {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			if labelsMatch(m.GetLabel(), want) {
+				if g := m.GetGauge(); g != nil {
+					return g.GetValue()
+				}
+				if c := m.GetCounter(); c != nil {
+					return c.GetValue()
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func labelsMatch(pairs []*dto.LabelPair, want map[string]string) bool {
+	if len(pairs) != len(want) {
+		return false
+	}
+	for _, p := range pairs {
+		if want[p.GetName()] != p.GetValue() {
+			return false
+		}
+	}
+	return true
+}
+
+func TestLinkQueueDepthAndDropsMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	obs := Instrument(reg)
+
+	// Verify queue depth increments on push, stays unchanged on merge, decrements on drain.
+	q := newObservedFIFO(MaxQueued, func(urgent bool, delta int) {
+		if urgent {
+			obs.(QueueObserver).QueueDepth("out_urgent", delta)
+			return
+		}
+		obs.(QueueObserver).QueueDepth("out", delta)
+	})
+	if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "a"}},
+	}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "b"}},
+	}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := metricValue(t, reg, "idekube_link_queue_depth", map[string]string{"queue": "out"}); got != 1 {
+		t.Fatalf("merged queue depth = %v, want 1", got)
+	}
+	q.close()
+	if got := metricValue(t, reg, "idekube_link_queue_depth", map[string]string{"queue": "out"}); got != 0 {
+		t.Fatalf("closed queue depth = %v, want 0", got)
+	}
+	if err := q.push(&workerv1.Frame{Body: &workerv1.Frame_Changed{Changed: &workerv1.Changed{
+		Objects: []*workerv1.Object{{Kind: "workspace", Id: "c"}},
+	}}}, false); !errors.Is(err, ErrClosed) {
+		t.Fatalf("push after close err = %v, want ErrClosed", err)
+	}
+	if got := metricValue(t, reg, "idekube_link_queue_depth", map[string]string{"queue": "out"}); got != 0 {
+		t.Fatalf("queue depth after rejected closed push = %v, want 0", got)
+	}
+
+	// Verify oversized frame increments drop counter with reason="oversized".
+	large := func(_ context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+		return &workerv1.Frame{Body: &workerv1.Frame_Observation{Observation: &workerv1.Observation{
+			Message: strings.Repeat("x", MaxFrame),
+		}}}, nil
+	}
+	_, client := observed(t, large, large, obs, obs)
+	if _, err := client.Call(t.Context(), command("huge")); err == nil {
+		t.Fatal("expected oversized reply error")
+	}
+	if got := metricValue(t, reg, "idekube_link_drops_total", map[string]string{"queue": "out", "reason": "oversized"}); got < 1 {
+		t.Fatalf("oversized drop counter = %v, want >= 1", got)
+	}
 }
 
 func expectEqual(t *testing.T, got, want []string) {

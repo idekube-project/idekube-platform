@@ -14,6 +14,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -54,13 +60,14 @@ const (
 	PriorityHigh     = 10
 	PriorityCritical = 20
 
-	pruneInterval   = time.Minute
-	pruneBatch      = 5000
-	defaultAttempts = 5
-	defaultTimeout  = 10 * time.Minute
-	firstBackoff    = 10 * time.Second
-	maxBackoff      = time.Hour
-	maxError        = 4000
+	pruneInterval         = time.Minute
+	pruneBatch            = 5000
+	defaultAttempts       = 5
+	defaultTimeout        = 10 * time.Minute
+	firstBackoff          = 10 * time.Second
+	maxBackoff            = time.Hour
+	maxError              = 4000
+	traceparentPayloadKey = "_traceparent"
 )
 
 // Kind is one sort of job and how to run it.
@@ -102,6 +109,8 @@ type Job struct {
 	Kind    string
 	Payload json.RawMessage
 	Attempt int32
+	// W3C traceparent captured at enqueue time, stripped from Payload before Run.
+	Traceparent string
 	// Set by Run to describe what it did; shown with the job.
 	Result any
 }
@@ -122,7 +131,7 @@ type Settings struct {
 }
 
 var Section = settings.New("jobs", "Background jobs", func() Settings {
-	return Settings{Concurrency: 4, RetentionDays: 14}
+	return Settings{Concurrency: 12, RetentionDays: 14}
 })
 
 // Options of a job being enqueued.
@@ -262,6 +271,9 @@ func (r *Runner) Enqueue(ctx context.Context, tx *db.Tx, kind string, payload an
 	}
 	if payload == nil {
 		raw = []byte("{}")
+	}
+	if tp := injectTraceparent(ctx); tp != "" {
+		raw = embedPayloadTraceparent(raw, tp)
 	}
 	var key *string
 	if opts.Key != "" {
@@ -413,7 +425,11 @@ func (r *Runner) Claim(ctx context.Context, n int) ([]claim, error) {
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
 		c := claim{Job: &Job{}}
-		return c, row.Scan(&c.ID, &c.Kind, &c.Payload, &c.Attempt, &c.maxAttempts)
+		if err := row.Scan(&c.ID, &c.Kind, &c.Payload, &c.Attempt, &c.maxAttempts); err != nil {
+			return c, err
+		}
+		c.Payload, c.Traceparent = extractPayloadTraceparent(c.Payload)
+		return c, nil
 	})
 }
 
@@ -483,13 +499,111 @@ func backoff(attempt int32) time.Duration {
 	return min(delay, maxBackoff)
 }
 
-// Do runs a claimed job's kind.
-func (r *Runner) Do(ctx context.Context, c claim) error {
+// Do runs a claimed job's kind inside an OpenTelemetry span linked to its
+// enqueue trace context when present.
+func (r *Runner) Do(ctx context.Context, c claim) (err error) {
+	opts := []trace.SpanStartOption{
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("job.kind", c.Kind),
+			attribute.Int64("job.id", c.ID),
+			attribute.Int("job.attempt", int(c.Attempt)),
+		),
+	}
+	if c.Traceparent != "" {
+		parentCtx := extractTraceparent(ctx, c.Traceparent)
+		if sc := trace.SpanContextFromContext(parentCtx); sc.IsValid() {
+			ctx = parentCtx
+			opts = append(opts, trace.WithLinks(trace.Link{SpanContext: sc}))
+		}
+	}
+	ctx, span := otel.Tracer("idekube").Start(ctx, "job."+c.Kind, opts...)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		}
+		span.End()
+	}()
 	if c.Attempt > c.maxAttempts {
 		// Every attempt died with its replica.
 		return apierr.Permanent(errors.New("abandoned: the job never finished within its attempts"))
 	}
 	return r.kinds[c.Kind].Run(ctx, c.Job)
+}
+
+func injectTraceparent(ctx context.Context) string {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return ""
+	}
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	if tp := carrier.Get("traceparent"); tp != "" {
+		return tp
+	}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	return carrier.Get("traceparent")
+}
+
+func extractTraceparent(ctx context.Context, tp string) context.Context {
+	carrier := propagation.MapCarrier{"traceparent": tp}
+	extracted := otel.GetTextMapPropagator().Extract(ctx, carrier)
+	if trace.SpanContextFromContext(extracted).IsValid() {
+		return extracted
+	}
+	return propagation.TraceContext{}.Extract(ctx, carrier)
+}
+
+func embedPayloadTraceparent(raw []byte, tp string) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if tp == "" || len(trimmed) == 0 || trimmed[0] != '{' {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return raw
+	}
+	if _, exists := obj[traceparentPayloadKey]; exists {
+		return raw
+	}
+	encoded, err := json.Marshal(tp)
+	if err != nil {
+		return raw
+	}
+	obj[traceparentPayloadKey] = encoded
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func extractPayloadTraceparent(raw json.RawMessage) (json.RawMessage, string) {
+	if !bytes.Contains(raw, []byte(traceparentPayloadKey)) {
+		return raw, ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return raw, ""
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return raw, ""
+	}
+	val, exists := obj[traceparentPayloadKey]
+	if !exists {
+		return raw, ""
+	}
+	var tp string
+	if err := json.Unmarshal(val, &tp); err != nil {
+		return raw, ""
+	}
+	delete(obj, traceparentPayloadKey)
+	clean, err := json.Marshal(obj)
+	if err != nil {
+		return raw, tp
+	}
+	return clean, tp
 }
 
 // Record keeps a job's outcome: done, failed for good, or queued for another
@@ -598,18 +712,21 @@ func (r *Runner) Count(ctx context.Context) (map[string]int64, error) {
 	return counts, err
 }
 
+const pruneSQL = `
+	DELETE FROM jobs WHERE id IN (
+		SELECT id FROM jobs
+		WHERE finished_at IS NOT NULL
+		  AND finished_at < now() - make_interval(days => $1)
+		ORDER BY id
+		LIMIT $2
+	)`
+
 // Prune deletes finished jobs past retention in bounded batches; it is itself a scheduled job.
 func (r *Runner) Prune(ctx context.Context, job *Job) error {
 	days := Section.Of(r.store).RetentionDays
 	var total int64
 	for {
-		tag, err := r.pool.Exec(ctx, `
-			DELETE FROM jobs WHERE id IN (
-				SELECT id FROM jobs
-				WHERE finished_at < now() - make_interval(days => $1)
-				ORDER BY id
-				LIMIT $2
-			)`, days, pruneBatch)
+		tag, err := r.pool.Exec(ctx, pruneSQL, days, pruneBatch)
 		total += tag.RowsAffected()
 		job.Result = map[string]int64{"deleted": total}
 		if err != nil || tag.RowsAffected() < pruneBatch {

@@ -44,7 +44,25 @@ const (
 	heartbeat      = 30 * time.Second
 	// Fallback poll for revised sidecar configurations in case a bus hint is lost.
 	revisionsEach = 30 * time.Second
+	// Adaptive debounce windows for session.tellCh so revision nudge bursts
+	// coalesce into bounded DB reads while keeping latency <= tellDebounceMax.
+	tellDebounceQuiet = 250 * time.Millisecond
+	tellDebounceMax   = time.Second
 )
+
+func (w *Workers) tellQuietWindow() time.Duration {
+	if w != nil && w.tellQuiet > 0 {
+		return w.tellQuiet
+	}
+	return tellDebounceQuiet
+}
+
+func (w *Workers) tellMaxWindow() time.Duration {
+	if w != nil && w.tellMax > 0 {
+		return w.tellMax
+	}
+	return tellDebounceMax
+}
 
 // session is one agent's link to this replica.
 type session struct {
@@ -57,6 +75,7 @@ type session struct {
 	instance string
 	digest   []byte
 	check    chan struct{}
+	tellNow  chan struct{}
 	tellCh   chan struct{}
 	log      *slog.Logger
 	mu       sync.Mutex
@@ -138,7 +157,7 @@ func (w *Workers) connect(rw http.ResponseWriter, r *http.Request) {
 	}
 	s := &session{
 		workers: w, worker: row.ID, name: row.Name, digest: security.Digest(token),
-		check: make(chan struct{}, 1), tellCh: make(chan struct{}, 1), id: uuid.New(),
+		check: make(chan struct{}, 1), tellNow: make(chan struct{}, 1), tellCh: make(chan struct{}, 1), id: uuid.New(),
 		told: map[int]proto.Message{},
 		log:  logging.For("worker").With("worker", row.Name, "client", r.RemoteAddr),
 	}
@@ -193,22 +212,67 @@ func (s *session) watch() {
 	defer ticker.Stop()
 	revisions := time.NewTicker(revisionsEach)
 	defer revisions.Stop()
+	s.watchLoop(s.conn.Done(), ticker.C, revisions.C, s.beat, s.tell)
+}
+
+func (s *session) watchLoop(done <-chan struct{}, beatC, revC <-chan time.Time, beat, tell func(context.Context) error) {
+	quietWindow := s.workers.tellQuietWindow()
+	maxWindow := s.workers.tellMaxWindow()
+	var (
+		quietTimer *time.Timer
+		maxTimer   *time.Timer
+		quietCh    <-chan time.Time
+		maxCh      <-chan time.Time
+	)
+	stopTellTimers := func() {
+		if quietTimer != nil {
+			quietTimer.Stop()
+			quietTimer, quietCh = nil, nil
+		}
+		if maxTimer != nil {
+			maxTimer.Stop()
+			maxTimer, maxCh = nil, nil
+		}
+	}
+	defer stopTellTimers()
 	for {
 		var err error
 		select {
-		case <-s.conn.Done():
+		case <-done:
 			return
-		case <-ticker.C:
-			err = s.whenGreeted(s.beat)
+		case <-beatC:
+			err = s.whenGreeted(beat)
 		case <-s.check:
-			err = s.whenGreeted(s.beat)
+			err = s.whenGreeted(beat)
+		case <-s.tellNow:
+			stopTellTimers()
+			err = s.whenGreeted(tell)
 		case <-s.tellCh:
-			err = s.whenGreeted(s.tell)
-		case <-revisions.C:
-			err = s.whenGreeted(s.tell)
+			if quietTimer == nil {
+				quietTimer = time.NewTimer(quietWindow)
+				quietCh = quietTimer.C
+				maxTimer = time.NewTimer(maxWindow)
+				maxCh = maxTimer.C
+			} else {
+				quietTimer.Stop()
+				quietTimer = time.NewTimer(quietWindow)
+				quietCh = quietTimer.C
+			}
+			continue
+		case <-quietCh:
+			stopTellTimers()
+			err = s.whenGreeted(tell)
+		case <-maxCh:
+			stopTellTimers()
+			err = s.whenGreeted(tell)
+		case <-revC:
+			stopTellTimers()
+			err = s.whenGreeted(tell)
 		}
-		if err != nil && s.conn.Context().Err() == nil {
-			s.log.Warn("checking the worker failed", "error", err)
+		if err != nil && (s.conn == nil || s.conn.Context().Err() == nil) {
+			if s.log != nil {
+				s.log.Warn("checking the worker failed", "error", err)
+			}
 		}
 	}
 }
@@ -217,7 +281,11 @@ func (s *session) whenGreeted(f func(context.Context) error) error {
 	if !s.hasGreeted() {
 		return nil
 	}
-	return f(s.conn.Context())
+	ctx := context.Background()
+	if s.conn != nil {
+		ctx = s.conn.Context()
+	}
+	return f(ctx)
 }
 
 // tell sends the agent what the modules tell it, when it changed since it
@@ -434,14 +502,13 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 	if !s.hasGreeted() {
 		return nil, errors.New("say hello first")
 	}
-	q := store.New(s.workers.d.Pool)
 	switch body := in.Body.(type) {
 	case *workerv1.Frame_Inventory:
 		raw, err := json.Marshal(inventoryOf(body.Inventory))
 		if err != nil {
 			return nil, err
 		}
-		if err := q.ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw}); err != nil {
+		if err := store.New(s.workers.d.Pool).ReportInventory(ctx, store.ReportInventoryParams{ID: s.worker, Inventory: raw}); err != nil {
 			return nil, err
 		}
 		return nil, s.workers.assess(ctx, s.worker)
@@ -463,7 +530,7 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			synced = &at
 		}
 		s.workers.Registry.Leave(s.worker, s.instance, body.Health.Leaving)
-		return nil, q.ReportHealth(ctx, store.ReportHealthParams{
+		return nil, store.New(s.workers.d.Pool).ReportHealth(ctx, store.ReportHealthParams{
 			WorkerID: s.worker, Instance: s.instance, Session: s.id, Unready: body.Health.Unready, SyncedAt: synced,
 			Leads: body.Health.Leading, Leaving: body.Health.Leaving,
 		})
@@ -490,11 +557,14 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 	}
 	// A request beyond what this replica serves at once is answered busy, for
 	// the agent to ask again; a notice, served one at a time per link, waits.
-	lane := s.workers.askLane(asked)
+	lane, laneName := s.workers.askLane(asked)
 	if in.Id != 0 {
 		select {
 		case lane <- struct{}{}:
 		default:
+			if s.workers.askRejected != nil {
+				s.workers.askRejected.WithLabelValues(laneName).Inc()
+			}
 			return nil, link.ErrBusy
 		}
 	} else {
@@ -504,7 +574,15 @@ func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Fra
 			return nil, ctx.Err()
 		}
 	}
-	defer func() { <-lane }()
+	if s.workers.askInFlight != nil {
+		s.workers.askInFlight.WithLabelValues(laneName).Inc()
+	}
+	defer func() {
+		if s.workers.askInFlight != nil {
+			s.workers.askInFlight.WithLabelValues(laneName).Dec()
+		}
+		<-lane
+	}()
 	reply, err := serve(ctx, s.worker, asked)
 	if err != nil {
 		return nil, err
@@ -621,7 +699,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
 	s.replace(ctx)
 	select {
-	case s.tellCh <- struct{}{}:
+	case s.tellNow <- struct{}{}:
 	default:
 	}
 	s.log.Info("agent connected", "version", hello.Version, "domain", domain)

@@ -13,6 +13,11 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -39,8 +44,8 @@ const (
 	pingEvery        = 20 * time.Second
 	pingTimeout      = 10 * time.Second
 	// Requests served at once; beyond that, they are answered busy.
-	inFlight = 64
-	// Slow background notices (e.g. Usage) dispatched off the serial notice lane.
+	inFlight = 256
+	// Slow background notices (e.g. Usage, MeterReport) dispatched off the serial notice lane.
 	bgNoticeSlots = 4
 )
 
@@ -69,6 +74,12 @@ type RemoteError struct {
 }
 
 func (e RemoteError) Error() string { return e.Message }
+
+// Is treats a peer's ERROR_CODE_BUSY reply as ErrBusy so callers such as the
+// reconciler apply transient busy backoff uniformly for local and remote busy.
+func (e RemoteError) Is(target error) bool {
+	return e.Code == workerv1.ErrorCode_ERROR_CODE_BUSY && target == ErrBusy
+}
 
 // Permanent says whether asking again cannot help.
 func (e RemoteError) Permanent() bool {
@@ -135,20 +146,21 @@ func (slow) Public() (code, message string) {
 }
 
 type Conn struct {
-	ws      *websocket.Conn
-	handle  Handler
-	observe Observer
-	log     *slog.Logger
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	next    atomic.Uint64
+	ws       *websocket.Conn
+	handle   Handler
+	observe  Observer
+	queueObs QueueObserver
+	log      *slog.Logger
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	next     atomic.Uint64
 	// Frames to write, by one writer, with the link's context: a caller that
 	// gives up must not end the link.
 	out *fifo
 	// Notices, served one at a time in the order they came.
 	notices *fifo
-	// Slow background notices (e.g. Usage) dispatched off the serial notice
-	// lane with bounded concurrency so DB writes never stall Changed or Health.
+	// Slow background notices (e.g. Usage, MeterReport) dispatched off the serial
+	// notice lane with bounded concurrency so DB writes never stall Changed or Health.
 	bgNotices *fifo
 	bgSlots   chan struct{}
 	// Requests served at once; one more is answered busy.
@@ -172,12 +184,29 @@ func New(ctx context.Context, ws *websocket.Conn, handle Handler, observe Observ
 	if observe == nil {
 		observe = unobserved{}
 	}
-	return &Conn{
-		ws: ws, handle: handle, observe: observe, log: log, ctx: ctx, cancel: cancel,
-		out: newFIFO(MaxQueued), notices: newFIFO(MaxQueued), bgNotices: newFIFO(MaxQueued),
+	queueObs, ok := observe.(QueueObserver)
+	if !ok {
+		queueObs = unobserved{}
+	}
+	c := &Conn{
+		ws: ws, handle: handle, observe: observe, queueObs: queueObs, log: log, ctx: ctx, cancel: cancel,
 		bgSlots: make(chan struct{}, bgNoticeSlots), slots: make(chan struct{}, inFlight),
 		pending: map[uint64]chan *workerv1.Frame{}, serving: map[uint64]context.CancelFunc{},
 	}
+	c.out = newObservedFIFO(MaxQueued, func(urgent bool, delta int) {
+		if urgent {
+			c.queueObs.QueueDepth("out_urgent", delta)
+			return
+		}
+		c.queueObs.QueueDepth("out", delta)
+	})
+	c.notices = newObservedFIFO(MaxQueued, func(_ bool, delta int) {
+		c.queueObs.QueueDepth("notices", delta)
+	})
+	c.bgNotices = newObservedFIFO(MaxQueued, func(_ bool, delta int) {
+		c.queueObs.QueueDepth("bg_notices", delta)
+	})
+	return c
 }
 
 // Done is closed when the link has ended.
@@ -216,7 +245,8 @@ func (c *Conn) closeNow() {
 // pushUrgent queues a reply or cancel frame, closing the link immediately if
 // the peer is not draining replies fast enough to stay within the urgent queue cap.
 func (c *Conn) pushUrgent(frame *workerv1.Frame) {
-	if err := c.out.push(frame, true); err != nil {
+	if err := c.out.push(frame, true); err != nil && !errors.Is(err, ErrClosed) {
+		c.queueObs.Drop("out_urgent", "full")
 		c.closeNow()
 	}
 }
@@ -224,7 +254,12 @@ func (c *Conn) pushUrgent(frame *workerv1.Frame) {
 // Run serves the link until it ends, then waits for what serves it to stop,
 // and returns why it ended.
 func (c *Conn) Run() error {
-	defer c.running.Wait()
+	defer func() {
+		c.running.Wait()
+		c.out.close()
+		c.notices.close()
+		c.bgNotices.close()
+	}()
 	defer c.fail()
 	if c.handshakeTimeout > 0 && c.handshakeDone != nil {
 		c.running.Go(func() {
@@ -265,11 +300,12 @@ func (c *Conn) Run() error {
 			}
 			c.mu.Unlock()
 		case frame.Id == 0:
-			target := c.notices
+			target, qName := c.notices, "notices"
 			if isBackgroundNotice(frame) {
-				target = c.bgNotices
+				target, qName = c.bgNotices, "bg_notices"
 			}
 			if err := target.push(frame, false); err != nil {
+				c.queueObs.Drop(qName, "full")
 				c.Close(websocket.StatusPolicyViolation, "notices arrive faster than they are served")
 				return err
 			}
@@ -280,17 +316,31 @@ func (c *Conn) Run() error {
 }
 
 func isBackgroundNotice(frame *workerv1.Frame) bool {
-	_, ok := frame.Body.(*workerv1.Frame_Usage)
-	return ok
+	switch frame.Body.(type) {
+	case *workerv1.Frame_Usage, *workerv1.Frame_MeterReport:
+		return true
+	default:
+		return false
+	}
+}
+
+func isLastBackgroundNotice(frame *workerv1.Frame) bool {
+	if u := frame.GetUsage(); u != nil && u.Last {
+		return true
+	}
+	if m := frame.GetMeterReport(); m != nil && m.Last {
+		return true
+	}
+	return false
 }
 
 func (c *Conn) serveBackgroundNotices() {
 	var inFlightWG sync.WaitGroup
 	defer inFlightWG.Wait()
 	c.bgNotices.each(c.ctx, func(in *workerv1.Frame) {
-		if u := in.GetUsage(); u != nil && u.Last {
-			// Ensure earlier pages of the same usage sample finish before the
-			// final page triggers stale-row pruning.
+		if isLastBackgroundNotice(in) {
+			// Ensure earlier pages of the same usage or meter sample finish
+			// before the final page triggers completion/pruning logic.
 			inFlightWG.Wait()
 			select {
 			case c.bgSlots <- struct{}{}:
@@ -319,6 +369,7 @@ func (c *Conn) request(in *workerv1.Frame) {
 	select {
 	case c.slots <- struct{}{}:
 	default:
+		c.queueObs.Drop("requests", "busy")
 		c.pushUrgent(&workerv1.Frame{ReplyTo: in.Id, Error: "too many requests at once", ErrorCode: workerv1.ErrorCode_ERROR_CODE_BUSY})
 		return
 	}
@@ -360,11 +411,26 @@ func (c *Conn) notice(in *workerv1.Frame) {
 
 func (c *Conn) serve(ctx context.Context, in *workerv1.Frame) (out *workerv1.Frame, err error) {
 	started := time.Now()
+	k := kind(in)
+	if in.Traceparent != "" {
+		ctx = extractTraceparent(ctx, in.Traceparent)
+	}
+	ctx, span := otel.Tracer("idekube").Start(ctx, "link.serve."+k,
+		trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(attribute.String("link.kind", k)),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		}
+		span.End()
+	}()
 	err = safe.Do("link", func() (err error) {
 		out, err = c.handle(ctx, in)
 		return err
 	})
-	c.observe.Request("served", kind(in), time.Since(started), err)
+	c.observe.Request("served", k, time.Since(started), err)
 	return out, err
 }
 
@@ -484,6 +550,7 @@ func (c *Conn) write(frame *workerv1.Frame) {
 // oversized fails what a frame too large to send was: a reply becomes an
 // error reply, a request fails its call, a notice is dropped.
 func (c *Conn) oversized(frame *workerv1.Frame, size int) {
+	c.queueObs.Drop("out", "oversized")
 	refusal := fmt.Sprintf("a frame of %d bytes is larger than the %d a link carries", size, MaxFrame)
 	c.log.Warn("an oversized frame was not sent", "frame", fmt.Sprintf("%T", frame.GetBody()), "bytes", size)
 	switch {
@@ -498,7 +565,19 @@ func (c *Conn) oversized(frame *workerv1.Frame, size int) {
 // The peer is told how long the caller waits, and when it gives up.
 func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *workerv1.Frame, err error) {
 	started := time.Now()
-	defer func() { c.observe.Request("sent", kind(request), time.Since(started), err) }()
+	k := kind(request)
+	ctx, span := otel.Tracer("idekube").Start(ctx, "link.call."+k,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("link.kind", k)),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(otelcodes.Error, err.Error())
+		}
+		span.End()
+		c.observe.Request("sent", k, time.Since(started), err)
+	}()
 	id := c.next.Add(1)
 	waiting := make(chan *workerv1.Frame, 1)
 	c.mu.Lock()
@@ -508,11 +587,18 @@ func (c *Conn) Call(ctx context.Context, request *workerv1.Frame) (reply *worker
 	}
 	c.pending[id] = waiting
 	c.mu.Unlock()
-	frame := &workerv1.Frame{Id: id, Body: request.Body}
+	tp := request.Traceparent
+	if tp == "" {
+		tp = injectTraceparent(ctx)
+	}
+	frame := &workerv1.Frame{Id: id, Body: request.Body, Traceparent: tp}
 	if deadline, ok := ctx.Deadline(); ok {
 		frame.TimeoutMs = uint32(max(time.Until(deadline).Milliseconds(), 1))
 	}
 	if err := c.out.push(frame, false); err != nil {
+		if !errors.Is(err, ErrClosed) {
+			c.queueObs.Drop("out", "full")
+		}
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -548,5 +634,48 @@ func (c *Conn) Notify(notice *workerv1.Frame) error {
 	if c.ctx.Err() != nil {
 		return ErrClosed
 	}
-	return c.out.push(&workerv1.Frame{Body: notice.Body}, false)
+	err := c.out.push(&workerv1.Frame{Body: notice.Body, Traceparent: notice.Traceparent}, false)
+	if err != nil && !errors.Is(err, ErrClosed) {
+		c.queueObs.Drop("out", "full")
+	}
+	return err
+}
+
+// NotifyContext sends a notice carrying W3C traceparent from ctx when the
+// notice does not already specify one.
+func (c *Conn) NotifyContext(ctx context.Context, notice *workerv1.Frame) error {
+	if c.ctx.Err() != nil {
+		return ErrClosed
+	}
+	tp := notice.Traceparent
+	if tp == "" {
+		tp = injectTraceparent(ctx)
+	}
+	err := c.out.push(&workerv1.Frame{Body: notice.Body, Traceparent: tp}, false)
+	if err != nil && !errors.Is(err, ErrClosed) {
+		c.queueObs.Drop("out", "full")
+	}
+	return err
+}
+
+func injectTraceparent(ctx context.Context) string {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return ""
+	}
+	carrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	if tp := carrier.Get("traceparent"); tp != "" {
+		return tp
+	}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	return carrier.Get("traceparent")
+}
+
+func extractTraceparent(ctx context.Context, tp string) context.Context {
+	carrier := propagation.MapCarrier{"traceparent": tp}
+	extracted := otel.GetTextMapPropagator().Extract(ctx, carrier)
+	if trace.SpanContextFromContext(extracted).IsValid() {
+		return extracted
+	}
+	return propagation.TraceContext{}.Extract(ctx, carrier)
 }

@@ -391,7 +391,7 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			loads, err := w.loads(ctx, r.Tx)
+			loads, _, err := w.placementLoads(ctx, r.Tx)
 			if err != nil {
 				return nil, err
 			}

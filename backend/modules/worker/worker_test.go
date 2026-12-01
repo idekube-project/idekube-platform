@@ -7,10 +7,15 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -19,6 +24,7 @@ import (
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/worker/store"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/link"
 )
 
 func TestNudgeRevisionsWakesSessionsNonBlocking(t *testing.T) {
@@ -426,29 +432,362 @@ func TestParseAgentEpoch(t *testing.T) {
 	}
 }
 
-func TestAskLaneSeparatesAuthorizeFromBackground(t *testing.T) {
+func TestAskLaneSeparatesAuthorizeSidecarAndBackground(t *testing.T) {
 	w := &Workers{
-		authAsking: make(chan struct{}, 64),
-		bgAsking:   make(chan struct{}, 4),
+		authAsking:    make(chan struct{}, 64),
+		sidecarAsking: make(chan struct{}, 48),
+		bgAsking:      make(chan struct{}, 4),
 	}
-	if lane := w.askLane(&workerv1.Authorize{}); lane != w.authAsking {
-		t.Fatal("Authorize must use dedicated authAsking lane")
+	if lane, name := w.askLane(&workerv1.Authorize{}); lane != w.authAsking || name != "auth" {
+		t.Fatalf("Authorize lane = (%v, %q), want authAsking/auth", lane, name)
 	}
-	for _, msg := range []any{&workerv1.Usage{}, &workerv1.Activity{}, &workerv1.Sidecar{}} {
-		switch m := msg.(type) {
-		case *workerv1.Usage:
-			if w.askLane(m) != w.bgAsking {
-				t.Fatal("Usage must use bgAsking lane")
-			}
-		case *workerv1.Activity:
-			if w.askLane(m) != w.bgAsking {
-				t.Fatal("Activity must use bgAsking lane")
-			}
-		case *workerv1.Sidecar:
-			if w.askLane(m) != w.bgAsking {
-				t.Fatal("Sidecar must use bgAsking lane")
+	if lane, name := w.askLane(&workerv1.Sidecar{}); lane != w.sidecarAsking || name != "sidecar" {
+		t.Fatalf("Sidecar lane = (%v, %q), want sidecarAsking/sidecar", lane, name)
+	}
+	for _, msg := range []proto.Message{&workerv1.Usage{}, &workerv1.Activity{}, &workerv1.MeterReport{}} {
+		if lane, name := w.askLane(msg); lane != w.bgAsking || name != "bg" {
+			t.Fatalf("%T lane = (%v, %q), want bgAsking/bg", msg, lane, name)
+		}
+	}
+	if got := sidecarAskers(nil); got < 48 {
+		t.Fatalf("sidecarAskers(nil) = %d, want >= 48", got)
+	}
+}
+
+func workerMetricValue(t *testing.T, reg *prometheus.Registry, name, lane string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, fam := range families {
+		if fam.GetName() != name {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			for _, p := range m.GetLabel() {
+				if p.GetName() == "lane" && p.GetValue() == lane {
+					if g := m.GetGauge(); g != nil {
+						return g.GetValue()
+					}
+					if c := m.GetCounter(); c != nil {
+						return c.GetValue()
+					}
+				}
 			}
 		}
+	}
+	return 0
+}
+
+func TestSidecarLaneSurvivesSaturatedBackgroundAndExportsMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	inFlight := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "idekube_worker_ask_in_flight"}, []string{"lane"})
+	rejected := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "idekube_worker_ask_rejected_total"}, []string{"lane"})
+	reg.MustRegister(inFlight, rejected)
+
+	w := &Workers{
+		handlers:      map[protoreflect.FullName]handler{},
+		authAsking:    make(chan struct{}, 64),
+		sidecarAsking: make(chan struct{}, 48),
+		bgAsking:      make(chan struct{}, 2),
+		askInFlight:   inFlight,
+		askRejected:   rejected,
+	}
+
+	bgStarted := make(chan struct{}, 2)
+	bgRelease := make(chan struct{})
+	Serve(w, func(ctx context.Context, _ uuid.UUID, _ *workerv1.Usage) (proto.Message, error) {
+		bgStarted <- struct{}{}
+		select {
+		case <-bgRelease:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	})
+
+	sidecarEntered := make(chan struct{}, 48)
+	sidecarRelease := make(chan struct{})
+	Serve(w, func(ctx context.Context, _ uuid.UUID, req *workerv1.Sidecar) (*workerv1.SidecarConfig, error) {
+		sidecarEntered <- struct{}{}
+		select {
+		case <-sidecarRelease:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &workerv1.SidecarConfig{Revision: 1}, nil
+	})
+
+	s := &session{workers: w, worker: uuid.New(), greeted: true}
+
+	// Saturate all 2 bgAsking slots with blocking Usage requests.
+	var bgWG sync.WaitGroup
+	for i := range 2 {
+		bgWG.Go(func() {
+			_, _ = s.handle(t.Context(), &workerv1.Frame{Id: uint64(i + 1), Body: &workerv1.Frame_Usage{Usage: &workerv1.Usage{}}})
+		})
+	}
+	<-bgStarted
+	<-bgStarted
+
+	// A 3rd bg request must be rejected busy and increment the bg rejection counter.
+	if _, err := s.handle(t.Context(), &workerv1.Frame{Id: 99, Body: &workerv1.Frame_Usage{Usage: &workerv1.Usage{}}}); !errors.Is(err, link.ErrBusy) {
+		t.Fatalf("3rd bg request err = %v, want link.ErrBusy", err)
+	}
+	if got := workerMetricValue(t, reg, "idekube_worker_ask_rejected_total", "bg"); got != 1 {
+		t.Fatalf("bg rejected counter = %v, want 1", got)
+	}
+
+	// All 48 concurrent Sidecar requests must proceed simultaneously despite saturated bg lane.
+	var scWG sync.WaitGroup
+	errs := make(chan error, 48)
+	for i := range 48 {
+		scWG.Go(func() {
+			reply, err := s.handle(t.Context(), &workerv1.Frame{
+				Id:   uint64(100 + i),
+				Body: &workerv1.Frame_Sidecar{Sidecar: &workerv1.Sidecar{Workspace: fmt.Sprintf("ws-%d", i)}},
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if reply.GetSidecarConfig().GetRevision() != 1 {
+				errs <- fmt.Errorf("unexpected reply: %v", reply)
+			}
+		})
+	}
+	for range 48 {
+		select {
+		case <-sidecarEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("48 concurrent Sidecar asks did not all enter sidecarAsking lane")
+		}
+	}
+	if got := workerMetricValue(t, reg, "idekube_worker_ask_in_flight", "sidecar"); got != 48 {
+		t.Fatalf("sidecar in-flight gauge = %v, want 48", got)
+	}
+	close(sidecarRelease)
+	scWG.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("sidecar ask failed: %v", err)
+	}
+	if got := workerMetricValue(t, reg, "idekube_worker_ask_in_flight", "sidecar"); got != 0 {
+		t.Fatalf("sidecar in-flight gauge after drain = %v, want 0", got)
+	}
+	if got := workerMetricValue(t, reg, "idekube_worker_ask_rejected_total", "sidecar"); got != 0 {
+		t.Fatalf("sidecar rejected counter = %v, want 0", got)
+	}
+
+	close(bgRelease)
+	bgWG.Wait()
+	if got := workerMetricValue(t, reg, "idekube_worker_ask_in_flight", "bg"); got != 0 {
+		t.Fatalf("bg in-flight gauge after drain = %v, want 0", got)
+	}
+}
+
+func TestMeterReportPlumbingBodyFrameOfAndServe(t *testing.T) {
+	report := &workerv1.MeterReport{
+		At:       123456,
+		Boot:     "boot-1",
+		Sequence: 42,
+		Last:     true,
+		Workspaces: []*workerv1.WorkspaceMeter{{
+			Id:                  "ws-1",
+			PodUid:              "pod-uid-1",
+			NetworkRxBytesTotal: 100,
+			NetworkTxBytesTotal: 200,
+			CpuUsageMsTotal:     300,
+		}},
+	}
+	frame, err := frameOf(report)
+	if err != nil {
+		t.Fatalf("frameOf(MeterReport): %v", err)
+	}
+	if frame.GetMeterReport() != report {
+		t.Fatalf("frameOf did not attach MeterReport: %v", frame)
+	}
+	if got := body(frame); got != report {
+		t.Fatalf("body(frame) = %T, want MeterReport", got)
+	}
+
+	w := &Workers{
+		handlers: map[protoreflect.FullName]handler{},
+		bgAsking: make(chan struct{}, 2),
+	}
+	var received *workerv1.MeterReport
+	Serve(w, func(_ context.Context, _ uuid.UUID, m *workerv1.MeterReport) (proto.Message, error) {
+		received = m
+		return nil, nil
+	})
+	s := &session{workers: w, worker: uuid.New(), greeted: true}
+	reply, err := s.handle(t.Context(), frame)
+	if err != nil {
+		t.Fatalf("handle(MeterReport): %v", err)
+	}
+	if reply == nil || received == nil || received.Sequence != 42 {
+		t.Fatalf("received = %+v, reply = %v", received, reply)
+	}
+}
+
+func TestTellChDebounceCoalescesBursts(t *testing.T) {
+	w := &Workers{
+		tellQuiet: 30 * time.Millisecond,
+		tellMax:   120 * time.Millisecond,
+	}
+	s := &session{
+		workers: w,
+		greeted: true,
+		check:   make(chan struct{}, 1),
+		tellNow: make(chan struct{}, 1),
+		tellCh:  make(chan struct{}, 1),
+	}
+	done := make(chan struct{})
+	var tellCalls atomic.Int32
+	var beatCalls atomic.Int32
+	beatDone := make(chan struct{}, 1)
+	tellDone := make(chan struct{}, 10)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		s.watchLoop(done, nil, nil,
+			func(context.Context) error {
+				beatCalls.Add(1)
+				select {
+				case beatDone <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+			func(context.Context) error {
+				tellCalls.Add(1)
+				select {
+				case tellDone <- struct{}{}:
+				default:
+				}
+				return nil
+			},
+		)
+	})
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+
+	// Initial connect tell (tellNow) fires immediately without debounce delay.
+	s.tellNow <- struct{}{}
+	select {
+	case <-tellDone:
+	case <-time.After(time.Second):
+		t.Fatal("initial tellNow did not fire immediately")
+	}
+	tellCalls.Store(0)
+
+	// Burst 1: 15 nudges inside 10ms must coalesce into exactly 1 tell after quietWindow.
+	for range 15 {
+		select {
+		case s.tellCh <- struct{}{}:
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Check beat remains responsive while tellCh is coalescing.
+	s.check <- struct{}{}
+	select {
+	case <-beatDone:
+	case <-time.After(time.Second):
+		t.Fatal("beat stalled while tellCh was coalescing")
+	}
+	select {
+	case <-tellDone:
+	case <-time.After(time.Second):
+		t.Fatal("debounced tell did not fire after quiet window")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := tellCalls.Load(); got != 1 {
+		t.Fatalf("burst 1 tell calls = %d, want 1", got)
+	}
+
+	// Burst 2: continuous nudges every 10ms for 260ms must flush via maxWindow (<= 4 calls, not 26).
+	tellCalls.Store(0)
+	stopBurst := time.Now().Add(260 * time.Millisecond)
+	for time.Now().Before(stopBurst) {
+		select {
+		case s.tellCh <- struct{}{}:
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if got := tellCalls.Load(); got < 2 || got > 5 {
+		t.Fatalf("sustained burst tell calls = %d, want 2..5 (bounded by maxWindow)", got)
+	}
+}
+
+func TestPlacementLoadCacheCommitDeltaAndLiveFallback(t *testing.T) {
+	workerID := uuid.New()
+	var loadCalls, loadOneCalls atomic.Int32
+	liveLoad := Load{CPUm: 1000, MemoryMB: 1024, Devices: map[string]int64{"t4": 1}}
+
+	w := &Workers{}
+	w.Resource(Resource{
+		Kind: worker.Workspace,
+		Load: func(context.Context, db.DBTX) (map[uuid.UUID]Load, error) {
+			loadCalls.Add(1)
+			return map[uuid.UUID]Load{workerID: cloneLoad(liveLoad)}, nil
+		},
+		LoadOne: func(context.Context, db.DBTX, uuid.UUID) (Load, error) {
+			loadOneCalls.Add(1)
+			return cloneLoad(liveLoad), nil
+		},
+	})
+	w.Resource(Resource{
+		Kind: worker.Volume,
+		Load: func(context.Context, db.DBTX) (map[uuid.UUID]Load, error) {
+			return map[uuid.UUID]Load{workerID: {Count: 10}}, nil
+		},
+	})
+
+	// First placementLoadOf misses and loads once; subsequent calls hit cache.
+	got1, cached1, err := w.placementLoadOf(t.Context(), nil, worker.Workspace, workerID)
+	if err != nil || cached1 || got1.CPUm != 1000 {
+		t.Fatalf("first placementLoadOf = (%+v, cached=%v, err=%v)", got1, cached1, err)
+	}
+	got2, cached2, err := w.placementLoadOf(t.Context(), nil, worker.Workspace, workerID)
+	if err != nil || !cached2 || got2.CPUm != 1000 {
+		t.Fatalf("second placementLoadOf = (%+v, cached=%v, err=%v)", got2, cached2, err)
+	}
+	if loadOneCalls.Load() != 1 || loadCalls.Load() != 0 {
+		t.Fatalf("calls = (loadOne=%d, load=%d), want (1, 0)", loadOneCalls.Load(), loadCalls.Load())
+	}
+
+	// Single-node placement delta updates cache immediately without re-querying DB.
+	w.notePlaced(nil, workerID, Need{CPUm: 2000, MemoryMB: 2048, Accelerator: "t4", Devices: 1, Count: 1})
+	got3, cached3, err := w.placementLoadOf(t.Context(), nil, worker.Workspace, workerID)
+	if err != nil || !cached3 || got3.CPUm != 3000 || got3.MemoryMB != 3072 || got3.Devices["t4"] != 2 {
+		t.Fatalf("after delta placementLoadOf = (%+v, cached=%v, err=%v)", got3, cached3, err)
+	}
+	if loadOneCalls.Load() != 1 {
+		t.Fatalf("delta should not trigger DB reload: loadOne=%d", loadOneCalls.Load())
+	}
+
+	// Multi-node gang placement invalidates cache so next read refreshes exact DB state.
+	liveLoad = Load{CPUm: 5000, MemoryMB: 8192, Devices: map[string]int64{"t4": 4}}
+	w.notePlaced(nil, workerID, Need{CPUm: 1000, MemoryMB: 1024, Count: 4})
+	got4, cached4, err := w.placementLoadOf(t.Context(), nil, worker.Workspace, workerID)
+	if err != nil || cached4 || got4.CPUm != 5000 || got4.Devices["t4"] != 4 {
+		t.Fatalf("after gang invalidation = (%+v, cached=%v, err=%v)", got4, cached4, err)
+	}
+	if loadOneCalls.Load() != 2 {
+		t.Fatalf("expected 1 reload after gang invalidation: loadOne=%d", loadOneCalls.Load())
+	}
+
+	// Live refresh reflects freed capacity immediately.
+	liveLoad = Load{CPUm: 0, MemoryMB: 0}
+	fresh, err := w.refreshLoadOf(t.Context(), nil, worker.Workspace, workerID)
+	if err != nil || fresh.CPUm != 0 {
+		t.Fatalf("refreshLoadOf = (%+v, %v), want CPUm=0", fresh, err)
 	}
 }
 
