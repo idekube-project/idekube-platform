@@ -39,32 +39,6 @@ func TeamOf(ctx context.Context) (uuid.UUID, bool) {
 	return id, ok && id != uuid.Nil
 }
 
-func detailUUID(detail Detail, keys ...string) *uuid.UUID {
-	for _, k := range keys {
-		raw, ok := detail[k]
-		if !ok || raw == nil {
-			continue
-		}
-		switch v := raw.(type) {
-		case uuid.UUID:
-			if v != uuid.Nil {
-				cp := v
-				return &cp
-			}
-		case *uuid.UUID:
-			if v != nil && *v != uuid.Nil {
-				cp := *v
-				return &cp
-			}
-		case string:
-			if parsed, err := uuid.Parse(v); err == nil && parsed != uuid.Nil {
-				return &parsed
-			}
-		}
-	}
-	return nil
-}
-
 // Detail is free-form context of a record, e.g. the fields that changed.
 type Detail = map[string]any
 
@@ -139,8 +113,6 @@ func (r *Recorder) Record(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	var teamID *uuid.UUID
 	if id, ok := TeamOf(ctx); ok {
 		teamID = &id
-	} else {
-		teamID = detailUUID(detail, "team_id", "team")
 	}
 	var id int64
 	var at time.Time

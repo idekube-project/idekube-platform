@@ -412,6 +412,20 @@ func TestTeams_AuditPropagationAndTenantIsolation(t *testing.T) {
 	volB := e.POST("/v1/volumes", bob, map[string]any{"name": "data-b", "team_id": teamB, "size_mb": 1024})
 	expect(t, volB.status, http.StatusCreated, volB.body)
 
+	// Global auditor exporting teamA's logs puts team_id in detail, but audit.export must stay
+	// team_id IS NULL so the auditor's investigation never leaks into teamA's tenant audit feed.
+	expReq, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/v1/audit/export?team_id="+teamA+"&q=secret-investigation", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expReq.Header.Set("Authorization", root["Authorization"])
+	expResp, err := e.client.Do(expReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = expResp.Body.Close()
+	expect(t, expResp.StatusCode, http.StatusOK)
+
 	// Team A owner (without global audit:read) sees every teamA action and zero cross-tenant or global rows.
 	teamAAudit := e.GET("/v1/teams/"+teamA+"/audit?limit=100", alice)
 	expect(t, teamAAudit.status, http.StatusOK, teamAAudit.body)
@@ -430,7 +444,7 @@ func TestTeams_AuditPropagationAndTenantIsolation(t *testing.T) {
 			t.Fatalf("GET /v1/teams/%s/audit missing action %q (got %v)", teamA, want, seenA)
 		}
 	}
-	for _, forbidden := range []string{"user.create", "team.plan_create", "user.token_create"} {
+	for _, forbidden := range []string{"user.create", "team.plan_create", "user.token_create", "audit.export"} {
 		if seenA[forbidden] {
 			t.Fatalf("GET /v1/teams/%s/audit leaked global action %q", teamA, forbidden)
 		}

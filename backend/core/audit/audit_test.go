@@ -109,12 +109,14 @@ func TestRecordPopulatesEnrichedColumnsAndPropagatesSubject(t *testing.T) {
 		t.Fatalf("Record 1: %v", err)
 	}
 
-	// 2. Fallback team_id from detail["team_id"], non-delegated actor must leave client/subject empty.
+	// 2. Without WithTeam(ctx), detail["team_id"]/detail["team"] must NEVER populate team_id
+	// (fail-closed so global actions like audit.export?team_id=... never leak into team feeds),
+	// and a non-delegated actor must leave client/subject empty.
 	plain := authz.NewPrincipal(uuid.New(), "alice", []string{authz.Default}, nil)
 	plain.ClientID = "should-not-record"
 	plain.Subject = "should-not-record"
 	if err := db.In(ctx, pool, func(tx *db.Tx) error {
-		return rec.Record(ctx, tx, plain, "workspace.start", "ws-2", Detail{"team_id": teamB.String()})
+		return rec.Record(ctx, tx, plain, "workspace.start", "ws-2", Detail{"team_id": teamB.String(), "team": teamB.String()})
 	}); err != nil {
 		t.Fatalf("Record 2: %v", err)
 	}
@@ -148,7 +150,7 @@ func TestRecordPopulatesEnrichedColumnsAndPropagatesSubject(t *testing.T) {
 	}
 
 	r2 := readRow("ws-2")
-	if r2.teamID == nil || *r2.teamID != teamB || r2.clientID != "" || r2.subject != "" {
-		t.Fatalf("row 2 = %+v, want team=%s empty client/subject", r2, teamB)
+	if r2.teamID != nil || r2.clientID != "" || r2.subject != "" {
+		t.Fatalf("row 2 = %+v, want nil team_id and empty client/subject", r2)
 	}
 }
