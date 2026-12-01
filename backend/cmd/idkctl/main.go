@@ -10,11 +10,20 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 )
+
+// Installed with go install, idkctl is built without -ldflags: it is of the
+// release its module was taken at.
+func init() {
+	if info, ok := debug.ReadBuildInfo(); ok && config.Version == "dev" && strings.HasPrefix(info.Main.Version, "v") {
+		config.Version = info.Main.Version
+	}
+}
 
 const rootUsage = `idkctl — IDEKube Platform CLI
 
