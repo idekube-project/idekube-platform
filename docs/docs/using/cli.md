@@ -6,7 +6,55 @@ title: Command line
 
 ## Install
 
-Each release attaches `idkctl` to its [GitHub release](https://github.com/idekube-project/idekube-platform/releases) for Linux, macOS and Windows on amd64 and arm64, as `idkctl_<version>_<os>_<arch>` (`.exe` on Windows), with their SHA-256 sums in `checksums.txt`. Rename yours to `idkctl`, make it executable and put it on your `PATH`. From a checkout, `make cli` builds it into `bin/idkctl`.
+Each release attaches `idkctl` to its [GitHub release](https://github.com/idekube-project/idekube-platform/releases) for Linux, macOS and Windows on amd64 and arm64, as `idkctl_<version>_<os>_<arch>` (`.exe` on Windows), with their SHA-256 sums in `checksums.txt`. While IDEKube is at `0.x` its API may change between minor releases, so take the release of the installation you sign in to.
+
+### Linux and macOS
+
+```shell
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+version=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/idekube-project/idekube-platform/releases/latest | sed 's|.*/||')
+file=idkctl_${version}_${os}_${arch}
+curl -fsSLO "https://github.com/idekube-project/idekube-platform/releases/download/$version/$file"
+curl -fsSLO "https://github.com/idekube-project/idekube-platform/releases/download/$version/checksums.txt"
+grep " $file\$" checksums.txt | shasum -a 256 -c    # or sha256sum -c
+sudo install -m 0755 "$file" /usr/local/bin/idkctl
+idkctl version
+```
+
+The third line finds the latest release; set `version` to a tag, such as `v0.1.0`, for another. Without `sudo`, install it into another directory on your `PATH`, such as `~/.local/bin`. macOS refuses to run a file downloaded with a browser, which it quarantines; `curl` does not, and `xattr -d com.apple.quarantine idkctl` lifts it.
+
+### Windows
+
+Download `idkctl_<version>_windows_amd64.exe`, or `_arm64.exe` on ARM, rename it to `idkctl.exe` and put it in a folder on your `PATH`. In PowerShell, `Get-FileHash idkctl.exe` prints its SHA-256 sum, to compare with the file's line in `checksums.txt`.
+
+### With Go, or from a checkout
+
+```shell
+go install github.com/idekube-project/idekube-platform/backend/cmd/idkctl@latest
+```
+
+installs the latest release into `$(go env GOPATH)/bin`, with the Go of `backend/go.mod` or a newer one; `@v0.1.0` installs that release. From a checkout of the repository, `make cli` builds it into `bin/idkctl`.
+
+### Provenance
+
+The release workflow attests every binary it builds. [GitHub's CLI](https://cli.github.com) checks that yours was built from this repository:
+
+```shell
+gh attestation verify "$file" --repo idekube-project/idekube-platform
+```
+
+### Shell completion
+
+`idkctl completion bash`, `zsh` or `fish` prints a script that completes its commands. Load it from your shell's startup file:
+
+| Shell | Line |
+|---|---|
+| bash, in `~/.bashrc` | `source <(idkctl completion bash)` |
+| zsh, in `~/.zshrc` after `compinit` | `source <(idkctl completion zsh)` |
+| fish, in `~/.config/fish/config.fish` | `idkctl completion fish \| source` |
+
+To upgrade, install it again the same way.
 
 ## Sign in
 
