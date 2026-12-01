@@ -4,9 +4,17 @@
       "APIToken": {
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "Client identifier bound to a delegated service token.",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "delegated_subject": {
+            "description": "Whether this service token may propagate X-Idekube-Subject and X-Idekube-Group headers.",
+            "type": "boolean"
           },
           "expires_at": {
             "format": "date-time",
@@ -44,6 +52,8 @@
           "name",
           "prefix",
           "scopes",
+          "delegated_subject",
+          "client_id",
           "expires_at",
           "last_used_at",
           "created_at"
@@ -53,6 +63,16 @@
       "APITokenCreate": {
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "Client identifier bound to a delegated service token.",
+            "maxLength": 64,
+            "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$",
+            "type": "string"
+          },
+          "delegated_subject": {
+            "description": "Allow this service token to propagate X-Idekube-Subject and X-Idekube-Group headers; requires user:write.",
+            "type": "boolean"
+          },
           "expires_in_days": {
             "description": "Days until it expires; null never expires.",
             "format": "int64",
@@ -85,9 +105,17 @@
       "APITokenCreated": {
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "Client identifier bound to a delegated service token.",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "delegated_subject": {
+            "description": "Whether this service token may propagate X-Idekube-Subject and X-Idekube-Group headers.",
+            "type": "boolean"
           },
           "expires_at": {
             "format": "date-time",
@@ -130,6 +158,8 @@
           "name",
           "prefix",
           "scopes",
+          "delegated_subject",
+          "client_id",
           "expires_at",
           "last_used_at",
           "created_at"
@@ -911,6 +941,9 @@
           "action": {
             "$ref": "#/components/schemas/AuditAction"
           },
+          "actor_client_id": {
+            "type": "string"
+          },
           "actor_id": {
             "type": [
               "string",
@@ -928,6 +961,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "end_user_subject": {
+            "type": "string"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -944,7 +980,16 @@
           "ip": {
             "type": "string"
           },
+          "request_id": {
+            "type": "string"
+          },
           "target": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "trace_id": {
             "type": "string"
           }
         },
@@ -7834,7 +7879,7 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 500,
+            "maxItems": 50,
             "minItems": 1,
             "type": "array"
           },
@@ -8618,7 +8663,7 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 500,
+            "maxItems": 50,
             "minItems": 1,
             "type": "array"
           }
@@ -9035,6 +9080,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "end_user_subject": {
+            "description": "Delegated end-user subject recorded when created via a delegated service token.",
+            "type": "string"
+          },
           "endpoints": {
             "description": "Paths worth opening directly, from the template.",
             "items": {
@@ -9049,6 +9098,10 @@
           "gpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "group_slug": {
+            "description": "Delegated group or course slug recorded when created via a delegated service token.",
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -9818,6 +9871,36 @@
             }
           },
           {
+            "description": "Exact target identifier filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "target",
+            "schema": {
+              "description": "Exact target identifier filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact delegated end-user subject filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "subject",
+            "schema": {
+              "description": "Exact delegated end-user subject filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact team UUID filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "team_id",
+            "schema": {
+              "description": "Exact team UUID filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
             "explode": false,
             "in": "query",
             "name": "since",
@@ -9915,6 +9998,36 @@
             "in": "query",
             "name": "action",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact target identifier filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "target",
+            "schema": {
+              "description": "Exact target identifier filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact delegated end-user subject filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "subject",
+            "schema": {
+              "description": "Exact delegated end-user subject filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact team UUID filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "team_id",
+            "schema": {
+              "description": "Exact team UUID filter (indexed).",
               "type": "string"
             }
           },
@@ -16057,6 +16170,135 @@
         },
         "tags": [
           "teams"
+        ]
+      }
+    },
+    "/v1/teams/{team_id}/audit": {
+      "get": {
+        "description": "Audit records scoped strictly to one team, for team admins/owners and auditors.",
+        "operationId": "list_team_audit_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "team_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int32",
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact target identifier filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "target",
+            "schema": {
+              "description": "Exact target identifier filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact delegated end-user subject filter (indexed).",
+            "explode": false,
+            "in": "query",
+            "name": "subject",
+            "schema": {
+              "description": "Exact delegated end-user subject filter (indexed).",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "until",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAuditLogOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "audit"
         ]
       }
     },

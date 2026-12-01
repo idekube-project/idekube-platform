@@ -62,6 +62,7 @@ export default {
       clonePath:
         '须为主目录下的相对路径（如 projects/app）或挂载卷下的绝对路径（如 /data/app），由字母、数字和 . _ - 组成。',
       httpHeader: '须为 HTTP 请求头名称，由字母、数字和连字符组成，例如 X-Client-IP。',
+      clientId: '只能包含字母、数字和 . _ -，以字母或数字开头，最多 64 个字符。',
       other: '格式不符合要求。',
     },
     basics: '基本信息',
@@ -1336,6 +1337,7 @@ export default {
         address_failures: '每个地址允许失败次数',
         address_requests_per_minute: '每个地址每分钟请求数',
         credential_requests_per_minute: '每个令牌每分钟请求数',
+        delegated_credential_requests_per_minute: '每个委托令牌每分钟请求数',
         failure_window_s: '失败计数窗口',
         captcha: '人机验证',
         Captcha: {
@@ -1518,6 +1520,8 @@ export default {
         address_failures: '超过后该地址需要等待。',
         address_requests_per_minute: '0 表示不限制。',
         credential_requests_per_minute: '0 表示不限制。',
+        delegated_credential_requests_per_minute:
+          '用于委托服务令牌（如 LMS 后端）；0 表示回退到普通令牌限额。',
         captcha: '为密码登录、找回密码和设备登录提供人机验证保护。',
       },
       access: {

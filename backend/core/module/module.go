@@ -29,6 +29,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
+	"github.com/idekube-project/idekube-platform/backend/core/ops"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
@@ -61,11 +62,18 @@ type Module struct {
 	// Runs in `idekube reseal` inside a transaction to re-encrypt rows sealed
 	// with a previous secret key under the current key, returning the count updated.
 	Reseal func(ctx context.Context, tx *db.Tx) (int, error)
+	// Called once settings are loaded and the replica begins running background
+	// work; must return promptly after starting any goroutines.
+	Start func(ctx context.Context)
 	// Called once the replica serves no more requests and runs no more
 	// work, to end what the module holds beyond them, e.g. the links of
 	// agents; it returns once that has ended, or ctx has.
 	Stop func(ctx context.Context)
-	Jobs []jobs.Kind
+	// Dependency probes registered on the internal ops server's /healthz/dependencies.
+	HealthChecks []ops.DependencyCheck
+	// Optional JSON payload callback served on /internal/v1/telemetry/summary.
+	TelemetrySummary func(ctx context.Context) (any, error)
+	Jobs             []jobs.Kind
 	// The actions it audits, e.g. workspace.stop: each is published as an
 	// event of its type too, and listed for the audit log's filter.
 	Actions []string

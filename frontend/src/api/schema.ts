@@ -1583,6 +1583,23 @@ export interface paths {
         patch: operations["update_team"];
         trace?: never;
     };
+    "/v1/teams/{team_id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Audit records scoped strictly to one team, for team admins/owners and auditors. */
+        get: operations["list_team_audit_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/teams/{team_id}/candidates": {
         parameters: {
             query?: never;
@@ -3131,8 +3148,12 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         APIToken: {
+            /** @description Client identifier bound to a delegated service token. */
+            client_id: string;
             /** Format: date-time */
             created_at: string;
+            /** @description Whether this service token may propagate X-Idekube-Subject and X-Idekube-Group headers. */
+            delegated_subject: boolean;
             /** Format: date-time */
             expires_at: string | null;
             id: string;
@@ -3144,6 +3165,10 @@ export interface components {
             scopes: string[];
         };
         APITokenCreate: {
+            /** @description Client identifier bound to a delegated service token. */
+            client_id?: string;
+            /** @description Allow this service token to propagate X-Idekube-Subject and X-Idekube-Group headers; requires user:write. */
+            delegated_subject?: boolean;
             /**
              * Format: int64
              * @description Days until it expires; null never expires.
@@ -3154,8 +3179,12 @@ export interface components {
             scopes?: components["schemas"]["TokenScope"][];
         };
         APITokenCreated: {
+            /** @description Client identifier bound to a delegated service token. */
+            client_id: string;
             /** Format: date-time */
             created_at: string;
+            /** @description Whether this service token may propagate X-Idekube-Subject and X-Idekube-Group headers. */
+            delegated_subject: boolean;
             /** Format: date-time */
             expires_at: string | null;
             id: string;
@@ -3369,6 +3398,7 @@ export interface components {
         AuditAction: "analysis.export" | "audit.export" | "auth.confirm" | "auth.device_authorize" | "auth.impersonate" | "auth.login" | "auth.login_failed" | "auth.mfa_failed" | "backup.download" | "backup.take" | "branding.image_delete" | "branding.image_set" | "canvas.connect" | "canvas.course" | "canvas.disconnect" | "canvas.place" | "canvas.register" | "canvas.unregister" | "canvas.update" | "cluster.create" | "cluster.delete" | "cluster.start" | "cluster.stop" | "cluster.update" | "git.connect" | "git.disconnect" | "git.repositories_update" | "job.cancel" | "job.create" | "job.retry" | "job.run" | "job.schedule" | "network.update" | "network.worker" | "notification.announce" | "notification.webhook_delete" | "notification.webhook_set" | "plugin.disable" | "plugin.enable" | "role.create" | "role.delete" | "role.update" | "settings.update" | "team.create" | "team.credit" | "team.delete" | "team.invitation_accept" | "team.invitation_decline" | "team.invitation_withdraw" | "team.invite" | "team.member_add" | "team.member_quota" | "team.member_remove" | "team.member_update" | "team.plan_assign" | "team.plan_create" | "team.plan_delete" | "team.plan_override_revoke" | "team.plan_override_set" | "team.plan_update" | "team.quota_override_revoke" | "team.quota_override_set" | "team.request" | "team.request_approve" | "team.request_reject" | "team.request_withdraw" | "team.update" | "template.approve" | "template.create" | "template.delete" | "template.move" | "template.reject" | "template.submit" | "template.update" | "template.withdraw" | "user.create" | "user.delete" | "user.identity_link" | "user.identity_unlink" | "user.mfa_add" | "user.mfa_recovery_renew" | "user.mfa_remove" | "user.mfa_reset" | "user.password_change" | "user.password_reset" | "user.sessions_revoke" | "user.ssh_key_add" | "user.ssh_key_delete" | "user.token_create" | "user.token_delete" | "user.unblock" | "user.update" | "user.variable_delete" | "user.variable_set" | "volume.archive" | "volume.archive_cancel" | "volume.clone" | "volume.create" | "volume.delete" | "volume.forget" | "volume.recreate" | "volume.restore" | "volume.share" | "volume.unshare" | "volume.update" | "worker.create" | "worker.delete" | "worker.drain" | "worker.resume" | "worker.rotate_ca" | "worker.rotate_token" | "worker.update" | "workspace.attach" | "workspace.create" | "workspace.delete" | "workspace.detach" | "workspace.forget" | "workspace.require_revision" | "workspace.restart" | "workspace.set_idle_limits" | "workspace.start" | "workspace.stop" | "workspace.update" | "workspace.variable_delete" | "workspace.variable_set";
         AuditLogOut: {
             action: components["schemas"]["AuditAction"];
+            actor_client_id?: string;
             actor_id: string | null;
             actor_name: string;
             /** Format: date-time */
@@ -3376,12 +3406,16 @@ export interface components {
             detail: {
                 [key: string]: unknown;
             };
+            end_user_subject?: string;
             /** Format: int64 */
             id: number;
             impersonator_id: string | null;
             impersonator_name: string;
             ip: string;
+            request_id?: string;
             target: string;
+            team_id?: string;
+            trace_id?: string;
         };
         AuthorizeOutBody: {
             /** @description Where to open a window in which the teacher allows the platform to read their files. */
@@ -5944,12 +5978,16 @@ export interface components {
              * @description Hard continuous runtime cap in seconds from its team policy; 0 is no limit.
              */
             effective_max_runtime_s: number;
+            /** @description Delegated end-user subject recorded when created via a delegated service token. */
+            end_user_subject?: string;
             /** @description Paths worth opening directly, from the template. */
             endpoints: components["schemas"]["EndpointOut"][];
             /** @description What plugins that are on tell about it, by their keys. */
             extensions: components["schemas"]["WorkspaceExtensions"];
             /** Format: int64 */
             gpu: number;
+            /** @description Delegated group or course slug recorded when created via a delegated service token. */
+            group_slug?: string;
             id: string;
             /**
              * Format: date-time
@@ -6280,6 +6318,12 @@ export interface operations {
                 offset?: number;
                 q?: string;
                 action?: string;
+                /** @description Exact target identifier filter (indexed). */
+                target?: string;
+                /** @description Exact delegated end-user subject filter (indexed). */
+                subject?: string;
+                /** @description Exact team UUID filter (indexed). */
+                team_id?: string;
                 since?: string;
                 until?: string;
             };
@@ -6325,6 +6369,12 @@ export interface operations {
                 offset?: number;
                 q?: string;
                 action?: string;
+                /** @description Exact target identifier filter (indexed). */
+                target?: string;
+                /** @description Exact delegated end-user subject filter (indexed). */
+                subject?: string;
+                /** @description Exact team UUID filter (indexed). */
+                team_id?: string;
                 since?: string;
                 until?: string;
             };
@@ -11048,6 +11098,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamDetail"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_team_audit_logs: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                q?: string;
+                action?: string;
+                /** @description Exact target identifier filter (indexed). */
+                target?: string;
+                /** @description Exact delegated end-user subject filter (indexed). */
+                subject?: string;
+                since?: string;
+                until?: string;
+            };
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageAuditLogOut"];
                 };
             };
             /** @description The request cannot be served as it stands; code says why. */

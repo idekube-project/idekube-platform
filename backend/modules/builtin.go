@@ -25,15 +25,16 @@ import (
 
 // Platform is the built-in modules and the services plugins build on.
 type Platform struct {
-	Auth       *auth.Auth
-	Users      *user.Users
-	Teams      *team.Teams
-	Workers    *worker.Workers
-	Templates  *template.Templates
-	Workspaces *workspace.Workspaces
-	Volumes    *storage.Volumes
-	Network    *network.Network
-	Modules    []*module.Module
+	Auth          *auth.Auth
+	Users         *user.Users
+	Teams         *team.Teams
+	Workers       *worker.Workers
+	Templates     *template.Templates
+	Workspaces    *workspace.Workspaces
+	Volumes       *storage.Volumes
+	Network       *network.Network
+	Observability *observability.Observability
+	Modules       []*module.Module
 }
 
 // Builtin builds the built-in modules around the workers the workspaces run
@@ -48,6 +49,10 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 	p.Auth = auth.New(d, p.Users)
 	p.Network = network.New(d, p.Workspaces)
 	variables := variable.New(d, p.Workspaces)
+	obs, obsMod := observability.NewService(d, workers)
+	p.Observability = obs
+	obs.OnUsage(p.Workspaces.RecordUsageTraffic)
+	obs.SetOrphanSessionCounter(p.Workspaces.OrphanUsageSessions)
 	p.Modules = []*module.Module{
 		workers.Module(),
 		p.Users.Module(),
@@ -61,7 +66,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		notification.New(d),
 		p.Network.Module(),
 		cluster.New(d, p.Teams, p.Workspaces, p.Network, variables),
-		observability.New(d, workers),
+		obsMod,
 		backup.New(d),
 		audit.New(d),
 		job.New(d).Module(),

@@ -334,7 +334,12 @@ func setupTestInfra(t *testing.T, maxConns int) testInfra {
 			ip varchar(64) DEFAULT '' NOT NULL,
 			detail jsonb DEFAULT '{}' NOT NULL,
 			impersonator_id uuid,
-			impersonator_name varchar(128) DEFAULT '' NOT NULL
+			impersonator_name varchar(128) DEFAULT '' NOT NULL,
+			request_id text NOT NULL DEFAULT '',
+			trace_id text NOT NULL DEFAULT '',
+			team_id uuid,
+			actor_client_id text NOT NULL DEFAULT '',
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 		CREATE TABLE events (
 			id varchar(256) PRIMARY KEY,

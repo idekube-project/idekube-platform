@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -22,8 +23,12 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/guard"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/logging"
+	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/ops"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
@@ -485,5 +490,112 @@ func TestAppResealIncludesSettingsStore(t *testing.T) {
 	}
 	if got := sec.Of(onlyNewApp.Deps.Settings).Token; got != "my-api-secret" {
 		t.Fatalf("reloaded secret after App.Reseal = %q, want my-api-secret", got)
+	}
+}
+
+func TestOpsPlaneIsolationSettlementAndMetricsWiring(t *testing.T) {
+	var settledTeam uuid.UUID
+	a, err := Assemble(config.Config{Host: "127.0.0.1", Port: 0}, nil, nil, func(*module.Deps) []*module.Module {
+		return []*module.Module{{
+			Name: "probe",
+			Settle: func(_ context.Context, _ *db.Tx, team uuid.UUID, _ time.Time) (map[string]float64, error) {
+				settledTeam = team
+				return map[string]float64{"cpu_m": 2.5}, nil
+			},
+			HealthChecks: []ops.DependencyCheck{
+				{Name: "workers", Check: func(context.Context) error { return nil }},
+			},
+			TelemetrySummary: func(context.Context) (any, error) {
+				return map[string]string{"source": "probe"}, nil
+			},
+		}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ownership.Settle invokes module Settle hooks registered during Assemble.
+	teamID := uuid.New()
+	gotSettled, err := a.Deps.Ownership.Settle(t.Context(), nil, teamID, time.Now())
+	if err != nil {
+		t.Fatalf("Ownership.Settle: %v", err)
+	}
+	if settledTeam != teamID || gotSettled["cpu_m"] != 2.5 {
+		t.Fatalf("Settle = (%v, %+v), want (%v, cpu_m=2.5)", settledTeam, gotSettled, teamID)
+	}
+
+	// Business handler must return 404 on /metrics and record __unmatched__ via ObserveContext.
+	bizRec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(bizRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if bizRec.Code != http.StatusNotFound {
+		t.Fatalf("business GET /metrics = %d, want 404", bizRec.Code)
+	}
+
+	// Ops plane enforces startup/readiness gates and serves dependencies, summary, and OpenMetrics /metrics.
+	opsH := a.OpsHandler()
+	if rec := httptest.NewRecorder(); func() int {
+		opsH.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz/startup", nil))
+		return rec.Code
+	}() != http.StatusServiceUnavailable {
+		t.Fatal("expected /healthz/startup 503 before MarkStarted")
+	}
+	a.Ops().MarkStarted()
+	if rec := httptest.NewRecorder(); func() int {
+		opsH.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz/startup", nil))
+		return rec.Code
+	}() != http.StatusOK {
+		t.Fatal("expected /healthz/startup 200 after MarkStarted")
+	}
+	if rec := httptest.NewRecorder(); func() int {
+		opsH.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz/readiness", nil))
+		return rec.Code
+	}() != http.StatusServiceUnavailable {
+		t.Fatal("expected /healthz/readiness 503 before SetReady(true)")
+	}
+	a.Ops().SetReady(true)
+	if rec := httptest.NewRecorder(); func() int {
+		opsH.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz/readiness", nil))
+		return rec.Code
+	}() != http.StatusOK {
+		t.Fatal("expected /healthz/readiness 200 after SetReady(true)")
+	}
+
+	sumRec := httptest.NewRecorder()
+	opsH.ServeHTTP(sumRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/telemetry/summary", nil))
+	if sumRec.Code != http.StatusOK || !strings.Contains(sumRec.Body.String(), `"source":"probe"`) {
+		t.Fatalf("summary = (%d, %q)", sumRec.Code, sumRec.Body.String())
+	}
+
+	depRec := httptest.NewRecorder()
+	opsH.ServeHTTP(depRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz/dependencies", nil))
+	if depRec.Code != http.StatusOK || !strings.Contains(depRec.Body.String(), `"workers"`) {
+		t.Fatalf("dependencies = (%d, %q)", depRec.Code, depRec.Body.String())
+	}
+
+	// Trigger guard and logging counters, set cached objects, and verify /metrics exports them all.
+	guard.RateLimited.WithLabelValues(guard.ScopeAddress, guard.ReasonRateLimit).Add(0)
+	logging.RateLimited.WithLabelValues("warn", logging.StreamApp).Add(0)
+	a.Metrics().SetObjects([]metrics.Count{{Kind: "workspace", Phase: "running", N: 4}}, false)
+	mRec := httptest.NewRecorder()
+	opsH.ServeHTTP(mRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("ops GET /metrics = %d, want 200", mRec.Code)
+	}
+	body := mRec.Body.String()
+	for _, want := range []string{
+		`idekube_http_requests_total{method="GET",route="__unmatched__",status="404"} 1`,
+		`idekube_admission_rate_limited_total{reason="rate_limit",scope="address"}`,
+		`idekube_observability_log_rate_limited_total{level="warn",stream="app"}`,
+		`idekube_objects{kind="workspace",phase="running"} 4`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ops /metrics missing %q", want)
+		}
+	}
+	a.ClearObjects()
+	mRec2 := httptest.NewRecorder()
+	opsH.ServeHTTP(mRec2, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if strings.Contains(mRec2.Body.String(), `idekube_objects{`) {
+		t.Fatal("expected ClearObjects to remove idekube_objects from /metrics")
 	}
 }

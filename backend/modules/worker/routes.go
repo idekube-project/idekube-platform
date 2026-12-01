@@ -355,6 +355,7 @@ func newToken() (string, []byte, string) {
 }
 
 func (w *Workers) routes(a *api.API) {
+	w.api.Store(a)
 	a.Mux.HandleFunc("GET /v1/workers/connect", w.connect)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workers") }
 

@@ -12,15 +12,17 @@ import (
 )
 
 type ApiToken struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	Name       string
-	TokenHash  []byte
-	Prefix     string
-	ExpiresAt  *time.Time
-	LastUsedAt *time.Time
-	CreatedAt  time.Time
-	Scopes     []string
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	Name             string
+	TokenHash        []byte
+	Prefix           string
+	ExpiresAt        *time.Time
+	LastUsedAt       *time.Time
+	CreatedAt        time.Time
+	Scopes           []string
+	DelegatedSubject bool
+	ClientID         string
 }
 
 type AuditLog struct {
@@ -34,6 +36,11 @@ type AuditLog struct {
 	Detail           json.RawMessage
 	ImpersonatorID   *uuid.UUID
 	ImpersonatorName string
+	RequestID        string
+	TraceID          string
+	TeamID           *uuid.UUID
+	ActorClientID    string
+	EndUserSubject   string
 }
 
 type Avatar struct {
@@ -165,6 +172,7 @@ type Team struct {
 	BalanceMillis  int64
 	MaxOwnedTeams  *int32
 	MeteredIdle    bool
+	SettledAt      *time.Time
 }
 
 type TeamInvitation struct {

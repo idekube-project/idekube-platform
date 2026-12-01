@@ -333,7 +333,7 @@ metrics:
     scope: instance
     cardinality: low
     owner: worker/link
-    labels: [direction, kind, outcome]
+    labels: [direction, kind, result]
     description: Requests and notices over control plane <-> agent WebSocket links.
 
   - name: idekube_link_request_duration_seconds
@@ -414,8 +414,8 @@ metrics:
     scope: agent
     cardinality: low
     owner: worker/gateway
-    labels: [outcome]
-    description: Envoy ext_authz workspace authorization checks by outcome.
+    labels: [outcome, cached]
+    description: Envoy ext_authz workspace authorization checks by outcome and cache hit status.
 
   - name: idekube_gateway_xds_pushes_total
     type: counter
@@ -477,8 +477,8 @@ metrics:
     scope: instance
     cardinality: low
     owner: modules/access
-    labels: [outcome]
-    description: Control-plane workspace access authorization decisions by outcome.
+    labels: [result]
+    description: Control-plane workspace access authorization decisions by result.
 
   # --- Workspace Lifecycle, Startup SLO, Billing Meters, GC & Idle Reaper ---
   - name: idekube_workspace_startup_phase_duration_seconds

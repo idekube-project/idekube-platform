@@ -110,14 +110,15 @@ func (q *Queries) ByTemplate(ctx context.Context, arg ByTemplateParams) ([]ByTem
 }
 
 const count = `-- name: Count :exec
-INSERT INTO analysis_minutes (day, workspace_id, user_id, team_id, template_id, running_minutes, active_minutes)
-SELECT $1, w.id, w.created_by, w.team_id, w.template_id, $2::integer,
+INSERT INTO analysis_minutes (day, workspace_id, user_id, team_id, template_id, subject, running_minutes, active_minutes)
+SELECT $1, w.id, w.created_by, w.team_id, w.template_id, w.end_user_subject, $2::integer,
     CASE WHEN w.last_active_at > $3 THEN $2::integer ELSE 0 END
 FROM workspaces w WHERE w.phase = 'running'
 ON CONFLICT (day, workspace_id) DO UPDATE SET
     running_minutes = analysis_minutes.running_minutes + excluded.running_minutes,
     active_minutes = analysis_minutes.active_minutes + excluded.active_minutes,
-    user_id = excluded.user_id, team_id = excluded.team_id, template_id = excluded.template_id
+    user_id = excluded.user_id, team_id = excluded.team_id, template_id = excluded.template_id,
+    subject = excluded.subject
 `
 
 type CountParams struct {

@@ -33,9 +33,11 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
+	"github.com/idekube-project/idekube-platform/backend/core/ops"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/safe"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/migrations"
@@ -43,6 +45,8 @@ import (
 
 const (
 	settingsRefresh = 30 * time.Second
+	objectsRefresh  = 30 * time.Second
+	objectsTimeout  = 5 * time.Second
 	// How long a replica that stops still serves while load balancers
 	// notice that it is not ready.
 	settle       = 10 * time.Second
@@ -55,18 +59,21 @@ const (
 )
 
 type App struct {
-	Config          config.Config
-	Deps            *module.Deps
-	ReadPool        *pgxpool.Pool
-	Modules         []*module.Module
-	API             *api.API
-	Reconcilers     []*reconcile.Reconciler
-	Jobs            *jobs.Runner
-	metrics         *metrics.Metrics
-	ready           atomic.Bool
-	log             *slog.Logger
-	metaCache       *metaCache
-	settingsChanged atomic.Bool
+	Config               config.Config
+	Deps                 *module.Deps
+	ReadPool             *pgxpool.Pool
+	Modules              []*module.Module
+	API                  *api.API
+	Reconcilers          []*reconcile.Reconciler
+	Jobs                 *jobs.Runner
+	metrics              *metrics.Metrics
+	ops                  *ops.Server
+	moduleChecks         []ops.DependencyCheck
+	objectsLeaderManaged atomic.Bool
+	ready                atomic.Bool
+	log                  *slog.Logger
+	metaCache            *metaCache
+	settingsChanged      atomic.Bool
 }
 
 // Connect opens the database pool and the Valkey client.
@@ -90,6 +97,15 @@ func Connect(ctx context.Context, cfg config.Config) (*pgxpool.Pool, *bus.Bus, e
 // I/O, so it also serves to describe the API without any backing service.
 func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*module.Deps) []*module.Module) (*App, error) {
 	app := &App{Config: cfg, ReadPool: pool, metrics: metrics.New(), log: logging.For("app")}
+	app.metrics.Registerer().MustRegister(guard.Metrics...)
+	if err := db.RegisterPoolMetrics(app.metrics.Registerer(), "primary", pool); err != nil {
+		return nil, fmt.Errorf("register primary db pool metrics: %w", err)
+	}
+	if b != nil {
+		if err := bus.RegisterMetrics(app.metrics.Registerer()); err != nil {
+			return nil, fmt.Errorf("register bus metrics: %w", err)
+		}
+	}
 	store := settings.NewStore(pool, cfg.SettingsFile)
 	signer := security.NewSigner(cfg.SecretKey, cfg.PreviousSecretKeys...)
 	store.SetSigner(signer)
@@ -152,6 +168,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	// The plugin each job kind belongs to; built-in kinds belong to none.
 	owners := map[string]string{}
 	var granted []string
+	var summaryFn func(context.Context) (any, error)
 	for _, m := range app.Modules {
 		if m.Plugin != nil {
 			if err := ownsItsNames(m); err != nil {
@@ -189,6 +206,13 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 			granted = append(granted, permissions...)
 		}
 		app.Deps.Ownership.Add(m.Usage, m.Billable, m.Release, m.Suspend)
+		app.Deps.Ownership.AddSettlement(m.Settle)
+		if len(m.HealthChecks) > 0 {
+			app.moduleChecks = append(app.moduleChecks, m.HealthChecks...)
+		}
+		if m.TelemetrySummary != nil {
+			summaryFn = m.TelemetrySummary
+		}
 		for _, r := range m.Reconcilers {
 			r.Bind(pool, errs)
 			app.Reconcilers = append(app.Reconcilers, r)
@@ -223,6 +247,7 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	}
 	app.API = api.New(pool, store, errs, config.Version)
 	app.API.SetBus(b)
+	app.API.SetContextObserver(app.metrics.ObserveContext)
 	app.API.AfterCommit(func(context.Context) {
 		if app.settingsChanged.Swap(false) {
 			app.invalidateMeta()
@@ -283,6 +308,14 @@ func Assemble(cfg config.Config, pool *pgxpool.Pool, b *bus.Bus, build func(*mod
 	tokenScopes = slices.Compact(tokenScopes)
 	app.API.Enum("TokenScope", "A capability an API token may restrict itself to.", tokenScopes)
 	app.probes()
+	app.ops = ops.New(ops.Options{
+		Addr:         cfg.OpsAddr(),
+		Metrics:      metrics.OpenMetricsHandler(app.metrics.Gatherer()),
+		Readiness:    app.readinessCheck,
+		Dependencies: app.dependencyChecks(),
+		Summary:      summaryFn,
+		PprofEnabled: cfg.PprofEnabled,
+	})
 	app.meta()
 	for _, permission := range append(granted, app.API.Required()...) {
 		if !authz.Known(permission) {
@@ -376,11 +409,111 @@ func (app *App) probes() {
 		}
 		ok(w)
 	})
-	metricsHandler := app.metrics.Handler(app.count)
-	app.API.Mux.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer boundRawHandler(w)()
-		metricsHandler.ServeHTTP(w, r)
-	}))
+}
+
+// Metrics returns the process metrics registry and collectors.
+func (app *App) Metrics() *metrics.Metrics { return app.metrics }
+
+// Ops returns the isolated internal operations HTTP server.
+func (app *App) Ops() *ops.Server { return app.ops }
+
+// OpsHandler returns the HTTP handler of the isolated ops plane (/metrics,
+// /healthz/*, /internal/v1/telemetry/summary, and opt-in /debug/pprof/*).
+func (app *App) OpsHandler() http.Handler { return app.ops.Handler() }
+
+// SetObjectsLeaderManaged indicates that an external cluster-metrics leader loop
+// drives RefreshObjects/ClearObjects, disabling App.Serve's fallback loop.
+func (app *App) SetObjectsLeaderManaged(managed bool) { app.objectsLeaderManaged.Store(managed) }
+
+// RefreshObjects updates cached idekube_objects counts asynchronously so
+// /metrics scrapes never execute database queries.
+func (app *App) RefreshObjects(ctx context.Context) {
+	if app.Deps.Pool == nil {
+		return
+	}
+	start := time.Now()
+	rctx, cancel := context.WithTimeout(ctx, objectsTimeout)
+	defer cancel()
+	counts, err := app.count(rctx)
+	took := time.Since(start)
+	if err != nil {
+		app.metrics.RecordCollector("objects", true, took)
+		if ctx.Err() == nil {
+			app.log.Warn("counting objects failed, serving stale metrics", "error", err)
+		}
+		return
+	}
+	app.metrics.SetObjects(counts, false)
+	app.metrics.RecordCollector("objects", false, took)
+}
+
+// ClearObjects clears cached idekube_objects when this replica steps down from
+// cluster-metrics leadership so followers do not duplicate cluster gauges.
+func (app *App) ClearObjects() {
+	app.metrics.ClearObjects()
+}
+
+func (app *App) refreshObjectsLoop(ctx context.Context) {
+	run := func() {
+		_ = safe.Do("app.objects", func() error {
+			app.RefreshObjects(ctx)
+			return nil
+		})
+	}
+	run()
+	ticker := time.NewTicker(objectsRefresh)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
+}
+
+func (app *App) readinessCheck(ctx context.Context) error {
+	if app.Deps.Pool == nil {
+		return nil
+	}
+	return app.Deps.Pool.Ping(ctx)
+}
+
+func (app *App) dependencyChecks() []ops.DependencyCheck {
+	var checks []ops.DependencyCheck
+	if app.Deps.Pool != nil {
+		checks = append(checks, ops.DependencyCheck{
+			Name:  "postgres_primary",
+			Check: func(ctx context.Context) error { return app.Deps.Pool.Ping(ctx) },
+		})
+	}
+	if app.ReadPool != nil && app.ReadPool != app.Deps.Pool {
+		readPool := app.ReadPool
+		checks = append(checks, ops.DependencyCheck{
+			Name:  "postgres_read",
+			Check: func(ctx context.Context) error { return readPool.Ping(ctx) },
+		})
+	}
+	if app.Deps.Bus != nil {
+		checks = append(checks, ops.DependencyCheck{
+			Name:  "valkey",
+			Check: func(ctx context.Context) error { return app.Deps.Bus.Ping(ctx) },
+		})
+	}
+	if app.Deps.Objects != nil {
+		checks = append(checks, ops.DependencyCheck{
+			Name: "object_store",
+			Check: func(ctx context.Context) error {
+				if objectstore.Section.Of(app.Deps.Settings).Endpoint == "" {
+					return nil
+				}
+				return app.Deps.Objects.Check(ctx)
+			},
+		})
+	}
+	checks = append(checks, app.moduleChecks...)
+	return checks
 }
 
 func (app *App) count(ctx context.Context) ([]metrics.Count, error) {
@@ -414,30 +547,47 @@ func (app *App) httpServer() *http.Server {
 	}
 }
 
-// Handler serves the API, the probes and the metrics.
+// Handler serves the API and legacy business-port probes (/healthz, /readyz).
 func (app *App) Handler() http.Handler {
 	app.ready.Store(true)
 	return app.API.Handler(app.metrics.Observe, app.Deps.Guard)
 }
 
-// Serve runs the API and the background work until ctx ends. It then
-// reports not ready and goes on serving while load balancers notice; drains
-// the requests while the work loops hand back what they run; has the
-// modules end what they hold, e.g. agents' links, which the work needed
-// until then; and last stops listening to the bus.
+// Serve runs the API, internal ops plane, and background work until ctx ends.
+// It then reports not ready and goes on serving while load balancers notice;
+// drains requests while work loops hand back what they run; has modules end
+// what they hold, e.g. agents' links and leader leases; stops listening to the
+// bus; and last shuts down the ops server.
 func (app *App) Serve(ctx context.Context) error {
 	if err := app.Config.ValidateSecretKey(); err != nil {
 		return err
+	}
+	if app.ops != nil && app.Config.OpsAddr() != "" {
+		if err := app.ops.Start(ctx); err != nil {
+			return fmt.Errorf("start ops server: %w", err)
+		}
+		defer func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := app.ops.Shutdown(shutCtx); err != nil {
+				app.log.Warn("ops server shutdown failed", "error", err)
+			}
+		}()
 	}
 	store, b := app.Deps.Settings, app.Deps.Bus
 	logging.Follow(func() string { return api.Logging.Of(store).Level })
 	if err := store.Reload(ctx); err != nil {
 		return err
 	}
+	if app.ops != nil {
+		app.ops.MarkStarted()
+	}
 
 	background, stopListening := context.WithCancel(context.WithoutCancel(ctx))
 	var listening sync.WaitGroup
-	listening.Go(func() { b.Listen(background) })
+	if b != nil {
+		listening.Go(func() { b.Listen(background) })
+	}
 	listening.Go(func() { app.refresh(background) })
 	working, stopWorking := context.WithCancel(background)
 	var work sync.WaitGroup
@@ -445,22 +595,45 @@ func (app *App) Serve(ctx context.Context) error {
 	for _, r := range app.Reconcilers {
 		work.Go(func() { r.Run(working) })
 	}
+	for _, m := range app.Modules {
+		if m.Start != nil {
+			m.Start(working)
+		}
+	}
+	if !app.objectsLeaderManaged.Load() {
+		work.Go(func() { app.refreshObjectsLoop(working) })
+	}
 
 	server := app.httpServer()
-	failed := make(chan error, 1)
-	go func() { failed <- server.ListenAndServe() }()
-	app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", server.Addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", server.Addr)
+	if err == nil {
+		failed := make(chan error, 1)
+		go func() { failed <- server.Serve(ln) }()
+		if app.ops != nil {
+			app.ops.SetReady(true)
+		}
+		app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", ln.Addr().String())
 
-	var err error
-	select {
-	case err = <-failed:
-	case <-ctx.Done():
+		select {
+		case err = <-failed:
+			app.ready.Store(false)
+			if app.ops != nil {
+				app.ops.SetReady(false)
+			}
+		case <-ctx.Done():
+			app.ready.Store(false)
+			if app.ops != nil {
+				app.ops.SetReady(false)
+			}
+			time.Sleep(settle)
+			stopWorking()
+			drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
+			err = server.Shutdown(drain)
+			cancel()
+		}
+	} else {
 		app.ready.Store(false)
-		time.Sleep(settle)
-		stopWorking()
-		drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
-		err = server.Shutdown(drain)
-		cancel()
 	}
 	stopWorking()
 	work.Wait()
@@ -506,6 +679,14 @@ func (app *App) WithReadPool(pool *pgxpool.Pool) *App {
 	app.Jobs.SetReadPool(pool)
 	for _, r := range app.Reconcilers {
 		r.SetReadPool(pool)
+	}
+	if pool != nil && pool != app.Deps.Pool {
+		if err := db.RegisterPoolMetrics(app.metrics.Registerer(), "read", pool); err != nil {
+			app.log.Warn("register read db pool metrics failed", "error", err)
+		}
+	}
+	if app.ops != nil {
+		app.ops.SetDependencies(app.dependencyChecks()...)
 	}
 	return app
 }

@@ -22,6 +22,11 @@ type AuditLog struct {
 	Detail           json.RawMessage
 	ImpersonatorID   *uuid.UUID
 	ImpersonatorName string
+	RequestID        string
+	TraceID          string
+	TeamID           *uuid.UUID
+	ActorClientID    string
+	EndUserSubject   string
 }
 
 type BackupRun struct {

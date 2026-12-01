@@ -1450,6 +1450,41 @@ func (q *Queries) OpenUsageSession(ctx context.Context, arg OpenUsageSessionPara
 	return err
 }
 
+const orphanUsageSessionCounts = `-- name: OrphanUsageSessionCounts :many
+SELECT coalesce(k.name, 'unknown')::text AS worker, count(*)::bigint AS n
+FROM workspace_usage_sessions s
+LEFT JOIN workspaces w ON w.id = s.workspace_id
+LEFT JOIN workers k ON k.id = w.worker_id
+WHERE s.stopped_at IS NULL
+  AND (w.id IS NULL OR w.deleted_at IS NOT NULL OR w.phase <> 'running')
+GROUP BY coalesce(k.name, 'unknown')
+`
+
+type OrphanUsageSessionCountsRow struct {
+	Worker string
+	N      int64
+}
+
+func (q *Queries) OrphanUsageSessionCounts(ctx context.Context) ([]OrphanUsageSessionCountsRow, error) {
+	rows, err := q.db.Query(ctx, orphanUsageSessionCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OrphanUsageSessionCountsRow
+	for rows.Next() {
+		var i OrphanUsageSessionCountsRow
+		if err := rows.Scan(&i.Worker, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordActivities = `-- name: RecordActivities :exec
 UPDATE workspaces w
 SET last_active_at = greatest(w.last_active_at, to_timestamp(a.seen))

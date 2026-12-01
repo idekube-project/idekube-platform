@@ -863,25 +863,6 @@ func (q *Queries) StorageClassPhysical(ctx context.Context, freshS float64) ([]S
 	return items, nil
 }
 
-const teamTraffic = `-- name: TeamTraffic :one
-SELECT coalesce(sum(o.rx_bps + o.tx_bps), 0)::bigint
-FROM observability_workspaces o JOIN workspaces w ON w.id = o.workspace_id
-WHERE w.team_id = $1 AND o.at > now() - make_interval(secs => $2::double precision)
-`
-
-type TeamTrafficParams struct {
-	TeamID uuid.UUID
-	Within float64
-}
-
-// What a team's workspaces send and receive a second, by their fresh samples.
-func (q *Queries) TeamTraffic(ctx context.Context, arg TeamTrafficParams) (int64, error) {
-	row := q.db.QueryRow(ctx, teamTraffic, arg.TeamID, arg.Within)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const teamVolumeAggregates = `-- name: TeamVolumeAggregates :many
 WITH per_class AS (
     SELECT k.name AS worker,

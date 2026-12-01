@@ -27,7 +27,7 @@
   },
   "title": "Background jobs",
   "value": {
-    "concurrency": 4,
+    "concurrency": 12,
     "retention_days": 14
   }
 }

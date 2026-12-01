@@ -9,6 +9,7 @@ import (
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
 func (e *env) billing(b team.Billing) {
@@ -25,10 +26,11 @@ func (e *env) billing(b team.Billing) {
 	e.configure("billing", b)
 }
 
-// meter charges every team as if an hour had passed since it was last metered.
+// meter charges every team as if 15 minutes had passed since it was last metered.
 func (e *env) meter() {
 	e.t.Helper()
 	e.exec("UPDATE teams SET metered_at = now() - interval '15 minutes'")
+	e.exec("UPDATE workspace_usage_sessions SET started_at = least(started_at, now() - interval '15 minutes'), checkpoint_at = now() - interval '15 minutes' WHERE stopped_at IS NULL")
 	e.run("team.meter")
 }
 
@@ -53,8 +55,9 @@ func TestTeams_UsageChargedPerDayAndDimension(t *testing.T) {
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "-2.52")
 }
 
-// What a team's workspaces send and receive is charged by the GiB, at the
-// rate their worker last measured; a sample gone stale counts no more.
+// What a team's workspaces send and receive is charged by the GiB from durable
+// monotonic meter.v1 checkpoints (never double-charged, independent of diagnostic
+// observability tables), with legacy Usage fallback for pre-meter.v1 agents.
 func TestTeams_TrafficChargedByTheGiB(t *testing.T) {
 	extended(t)
 	e := setup(t)
@@ -63,16 +66,61 @@ func TestTeams_TrafficChargedByTheGiB(t *testing.T) {
 	personal := e.personal(alice)
 	id := e.workspace(alice, e.template(), nil)["id"].(string)
 	e.reconcile()
-	// Half a MiB a second each way, for 15 minutes: 0.879 GiB at 2 credits a GiB.
+
+	// Diagnostic observability_workspaces rows alone do not bill traffic.
 	e.exec(`INSERT INTO observability_workspaces (workspace_id, worker_id, at, cpu_m, memory_mb, rx_bps, tx_bps)
 		SELECT id, worker_id, now(), 0, 0, 524288, 524288 FROM workspaces WHERE id = $1`, id)
 	e.meter()
+	expect(t, num(e.GET("/v1/teams/"+personal+"/ledger", alice).get("total")), 0)
+
+	// Durable meter.v1 checkpoint: 512 MiB rx + 512 MiB tx = 1 GiB at 2 credits/GiB.
+	if _, err := e.fleet.Ask(e.ctx, e.local, &workerv1.MeterReport{
+		Boot:     "boot-1",
+		Sequence: 1,
+		Last:     true,
+		Workspaces: []*workerv1.WorkspaceMeter{{
+			Id:                  id,
+			PodUid:              "pod-1",
+			NetworkRxBytesTotal: 512 << 20,
+			NetworkTxBytesTotal: 512 << 20,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.meter()
 	ledger := e.GET("/v1/teams/"+personal+"/ledger", alice)
-	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "1.758")
-	e.exec(`UPDATE observability_workspaces SET at = now() - interval '1 hour'`)
+	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "2")
+
+	// Re-metering without new bytes charges nothing more.
 	e.meter()
 	ledger = e.GET("/v1/teams/"+personal+"/ledger", alice)
-	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "1.758")
+	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "2")
+
+	// Rolling-upgrade fallback: a legacy agent without meter.v1 bridges Usage traffic via obs.OnUsage.
+	legacyFeatures := make([]worker.Feature, 0, len(features))
+	for _, f := range features {
+		if f != worker.Meter {
+			legacyFeatures = append(legacyFeatures, f)
+		}
+	}
+	e.fleet.Registry.Attach(e.local, "local", e.driver, []string{worker.Workspace, worker.Volume}, legacyFeatures)
+	if _, err := e.fleet.Ask(e.ctx, e.local, &workerv1.Usage{
+		At:      time.Now().Unix(),
+		WindowS: 60,
+		Workspaces: []*workerv1.WorkspaceUsage{{
+			Id:             id,
+			CpuM:           100,
+			MemoryMb:       256,
+			NetworkRxBytes: 256 << 20,
+			NetworkTxBytes: 256 << 20,
+		}},
+		Last: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.meter()
+	ledger = e.GET("/v1/teams/"+personal+"/ledger", alice)
+	expect(t, dig(ledger.get("items", 0), "detail", "network_bps").(json.Number).String(), "3")
 }
 
 func TestTeams_WithoutCreditCannotRunCompute(t *testing.T) {

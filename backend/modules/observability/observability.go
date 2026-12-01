@@ -73,10 +73,6 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// A workspace's traffic is charged at the rate its worker said for as long
-// as a sample could be this late: the agents tell every minute.
-const trafficFresh = 5 * time.Minute
-
 var Section = settings.New(Name, "Observability", func() Settings { return Settings{VolumeFull: 90} })
 
 // UsageHook observes raw worker Usage frames after they are recorded.
@@ -143,9 +139,10 @@ type Observability struct {
 
 	refreshMu sync.Mutex
 
-	hooksMu        sync.RWMutex
-	usageHooks     []UsageHook
-	orphanSessions OrphanSessionCounter
+	hooksMu         sync.RWMutex
+	usageHooks      []UsageHook
+	orphanSessions  OrphanSessionCounter
+	leadershipHooks []func(ctx context.Context, leading bool)
 
 	loopMu      sync.Mutex
 	loopCancel  context.CancelFunc
@@ -232,8 +229,11 @@ func NewService(d *module.Deps, workers *worker.Workers) (*Observability, *modul
 		Events:     []string{volumeFull},
 		Notices:    notices,
 		Routes:     o.routes,
-		Billable:   o.traffic,
+		Start:      o.Start,
 		Stop:       o.Stop,
+		TelemetrySummary: func(ctx context.Context) (any, error) {
+			return o.Summary(ctx)
+		},
 	}
 	return o, mod
 }
@@ -256,6 +256,30 @@ func (o *Observability) SetOrphanSessionCounter(fn OrphanSessionCounter) {
 	o.hooksMu.Lock()
 	o.orphanSessions = fn
 	o.hooksMu.Unlock()
+}
+
+// OnLeadershipRefresh registers a callback invoked on each refresh cycle with
+// whether this replica holds the cluster_metrics leader lease, and with
+// leading=false when Stop releases leadership.
+func (o *Observability) OnLeadershipRefresh(fn func(ctx context.Context, leading bool)) {
+	if fn == nil {
+		return
+	}
+	o.hooksMu.Lock()
+	o.leadershipHooks = append(o.leadershipHooks, fn)
+	o.hooksMu.Unlock()
+}
+
+func (o *Observability) notifyLeadership(ctx context.Context, leading bool) {
+	o.hooksMu.RLock()
+	hooks := slices.Clone(o.leadershipHooks)
+	o.hooksMu.RUnlock()
+	for _, fn := range hooks {
+		_ = safe.Do("observability.leadership", func() error {
+			fn(ctx, leading)
+			return nil
+		})
+	}
 }
 
 // SetDetailedCap configures the hard runtime cap applied when workspace_metrics is enabled.
@@ -372,6 +396,7 @@ func (o *Observability) Stop(ctx context.Context) {
 		})
 	}
 	o.collector.SetFollower()
+	o.notifyLeadership(ctx, false)
 }
 
 // Refresh acquires or renews the transactional leader lease and, when leading,
@@ -399,6 +424,7 @@ func (o *Observability) refreshWithDetailed(ctx context.Context, detailed bool) 
 	})
 	if db.IsNotFound(err) {
 		o.collector.SetFollower()
+		o.notifyLeadership(ctx, false)
 		o.recordRefresh(false, time.Since(start))
 		return nil
 	}
@@ -410,10 +436,12 @@ func (o *Observability) refreshWithDetailed(ctx context.Context, detailed bool) 
 	snap, err := o.querySnapshot(ctx, detailed)
 	if err != nil {
 		o.recordRefresh(true, time.Since(start))
+		o.notifyLeadership(ctx, true)
 		return err
 	}
 	o.recordRefresh(false, time.Since(start))
 	o.collector.SetLeaderSnapshot(snap)
+	o.notifyLeadership(ctx, true)
 	return nil
 }
 
@@ -794,17 +822,6 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 	}
 	out.DroppedSeries = snap.DroppedSeries
 	return out
-}
-
-// traffic is what a team's running workspaces send and receive, as their
-// workers measured it last: charged as a rate, like what they hold. A
-// sample too old to be told of any longer counts no more.
-func (o *Observability) traffic(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (map[string]int64, error) {
-	bps, err := store.New(tx).TeamTraffic(ctx, store.TeamTrafficParams{TeamID: teamID, Within: trafficFresh.Seconds()})
-	if err != nil || bps == 0 {
-		return nil, err
-	}
-	return map[string]int64{team.Traffic: bps}, nil
 }
 
 // usage keeps what an agent says its worker uses. A sample comes in pages;

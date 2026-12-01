@@ -92,7 +92,8 @@ func openTemplateTestDB(t *testing.T) *pgxpool.Pool {
 			plan_id uuid,
 			balance_millis bigint NOT NULL DEFAULT 0,
 			max_owned_teams integer,
-			metered_idle boolean NOT NULL DEFAULT false
+			metered_idle boolean NOT NULL DEFAULT false,
+			settled_at timestamptz
 		);
 		CREATE TABLE team_members (
 			team_id uuid NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
@@ -112,7 +113,12 @@ func openTemplateTestDB(t *testing.T) *pgxpool.Pool {
 			ip varchar(64) NOT NULL DEFAULT '',
 			detail jsonb NOT NULL DEFAULT '{}'::jsonb,
 			impersonator_id uuid,
-			impersonator_name varchar(128) NOT NULL DEFAULT ''
+			impersonator_name varchar(128) NOT NULL DEFAULT '',
+			request_id text NOT NULL DEFAULT '',
+			trace_id text NOT NULL DEFAULT '',
+			team_id uuid,
+			actor_client_id text NOT NULL DEFAULT '',
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 		CREATE TABLE events (
 			id varchar(256) PRIMARY KEY,

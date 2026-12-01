@@ -61,9 +61,21 @@ func TestOps_WorkerUsageShownAndExposed(t *testing.T) {
 	e.work()
 	expect(t, num(e.GET("/v1/notifications", alice).get("total")), 1)
 
-	// Exposed for Prometheus, until the workspace no longer runs.
+	// Business API port must not expose /metrics (404); ops plane serves /metrics and probes.
+	bizReq, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bizResp, err := e.client.Do(bizReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = bizResp.Body.Close()
+	expect(t, bizResp.StatusCode, http.StatusNotFound)
+
+	// Exposed for Prometheus on the isolated ops server, until the workspace no longer runs.
 	metrics := func() string {
-		req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/metrics", nil)
+		req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.ops.URL+"/metrics", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,16 +84,54 @@ func TestOps_WorkerUsageShownAndExposed(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = r.Body.Close() }()
+		expect(t, r.StatusCode, http.StatusOK)
 		raw, _ := io.ReadAll(r.Body)
 		return string(raw)
 	}
 	exposed := metrics()
-	expect(t, strings.Contains(exposed, `idekube_node_allocatable_cpu_cores{node="n1",worker="local"} 4`), true)
+	expect(t, strings.Contains(exposed, `idekube_node_allocatable_cpu_cores{node="n1",worker="local"} 4`), true, exposed)
+	expect(t, strings.Contains(exposed, `idekube_objects{`), true, exposed)
+	expect(t, strings.Contains(exposed, `idekube_db_pool_acquired{pool="primary"}`), true, exposed)
+	expect(t, strings.Contains(exposed, `idekube_bus_publish_pending`), true, exposed)
 	// By default workspace_metrics is off: aggregate team/node series are emitted, per-UUID series are omitted.
 	expect(t, strings.Contains(exposed, `idekube_team_volume_used_bytes{team=`), true, exposed)
 	expect(t, strings.Contains(exposed, `idekube_volume_used_bytes{`), false, exposed)
 	expect(t, strings.Contains(exposed, `idekube_workspace_cpu_cores`), false, exposed)
 	expect(t, e.GET("/v1/workspaces/"+id+"/usage", alice).get("measured"), any(false))
+
+	// Ops probes and telemetry summary are wired on the isolated ops server.
+	for _, path := range []string{"/healthz/liveness", "/healthz/startup", "/healthz/readiness", "/internal/v1/telemetry/summary"} {
+		req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.ops.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		expect(t, resp.StatusCode, http.StatusOK, path+": "+string(raw))
+		if path == "/internal/v1/telemetry/summary" {
+			expect(t, strings.Contains(string(raw), `"workspaces_by_phase"`), true, string(raw))
+		}
+	}
+	// Mark local worker online so /healthz/dependencies reports all dependencies ok.
+	e.exec("UPDATE workers SET seen_at = now() WHERE name = 'local'")
+	depReq, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.ops.URL+"/healthz/dependencies", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depResp, err := e.client.Do(depReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depRaw, _ := io.ReadAll(depResp.Body)
+	_ = depResp.Body.Close()
+	expect(t, depResp.StatusCode, http.StatusOK, string(depRaw))
+	for _, dep := range []string{`"postgres_primary"`, `"valkey"`, `"object_store"`, `"workers"`} {
+		expect(t, strings.Contains(string(depRaw), dep), true, string(depRaw))
+	}
 
 	// Enabling workspace_metrics opts into per-UUID workspace/volume series on /metrics.
 	expect(t, e.PATCH("/v1/settings/observability", admin, map[string]any{"workspace_metrics": true}).status, http.StatusOK)

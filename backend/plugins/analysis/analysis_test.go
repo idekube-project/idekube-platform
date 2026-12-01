@@ -86,7 +86,8 @@ func setupAnalysisInfra(t *testing.T) (*pgxpool.Pool, *bus.Bus) {
 			team_id uuid,
 			template_id uuid,
 			phase varchar(32) NOT NULL DEFAULT 'stopped',
-			last_active_at timestamptz
+			last_active_at timestamptz,
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 	`); err != nil {
 		t.Fatal(err)
@@ -490,5 +491,27 @@ func TestAnalysisDistinctDelegatedSubjects(t *testing.T) {
 	byTpl, err := store.New(pool).ByTemplate(t.Context(), store.ByTemplateParams{Since: date(now), Until: date(now), Lim: 10})
 	if err != nil || len(byTpl) != 1 || byTpl[0].Users != 2 {
 		t.Fatalf("ByTemplate = (%+v, %v), want 1 template with 2 distinct subjects", byTpl, err)
+	}
+
+	// Count populates analysis_minutes.subject from workspaces.end_user_subject.
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO workspaces (id, created_by, team_id, template_id, phase, last_active_at, end_user_subject)
+		VALUES ('ws-count', $1, $2, $3, 'running', now(), 'stu-5')
+	`, svcID, teamID, tplID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.New(pool).Count(t.Context(), store.CountParams{
+		Day:   date(now),
+		Step:  5,
+		Since: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("Count: %v", err)
+	}
+	var countedSubject string
+	if err := pool.QueryRow(t.Context(), `SELECT subject FROM analysis_minutes WHERE workspace_id = 'ws-count'`).Scan(&countedSubject); err != nil {
+		t.Fatal(err)
+	}
+	if countedSubject != "stu-5" {
+		t.Fatalf("analysis_minutes.subject = %q, want stu-5", countedSubject)
 	}
 }

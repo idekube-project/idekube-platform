@@ -187,6 +187,12 @@ func (m *Metrics) Registerer() prometheus.Registerer { return m.registry }
 // Gatherer returns the underlying Prometheus gatherer for /metrics handlers.
 func (m *Metrics) Gatherer() prometheus.Gatherer { return m.registry }
 
+// CollectorStale returns the shared collector staleness gauge vector.
+func (m *Metrics) CollectorStale() *prometheus.GaugeVec { return m.collectorStale }
+
+// CollectorDuration returns the shared collector refresh duration histogram vector.
+func (m *Metrics) CollectorDuration() *prometheus.HistogramVec { return m.collectorDuration }
+
 // NormalizeMethod maps method to a bounded allowlist so arbitrary HTTP method
 // tokens cannot cause unbounded Prometheus label cardinality.
 func NormalizeMethod(method string) string {

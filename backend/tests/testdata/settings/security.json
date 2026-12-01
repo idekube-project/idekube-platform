@@ -123,6 +123,13 @@
         "type": "integer",
         "x-advanced": true
       },
+      "delegated_credential_requests_per_minute": {
+        "description": "Requests one delegated service token (e.g. an LMS backend) may make per minute; 0 falls back to credential_requests_per_minute.",
+        "minimum": 0,
+        "title": "Delegated Credential Requests Per Minute",
+        "type": "integer",
+        "x-advanced": true
+      },
       "failure_window_s": {
         "description": "Failures count for this long; afterwards one more attempt is allowed every window divided by the limit.",
         "minimum": 60,
@@ -156,6 +163,7 @@
       "trusted_proxy_hops",
       "address_requests_per_minute",
       "credential_requests_per_minute",
+      "delegated_credential_requests_per_minute",
       "account_failures",
       "address_failures",
       "failure_window_s",
@@ -166,7 +174,7 @@
   "value": {
     "account_failures": 5,
     "address_failures": 30,
-    "address_requests_per_minute": 3000,
+    "address_requests_per_minute": 6000,
     "captcha": {
       "mode": "failures",
       "provider": "off",
@@ -177,7 +185,8 @@
     },
     "client_ip_header": "",
     "client_ip_source": "x_forwarded_for",
-    "credential_requests_per_minute": 600,
+    "credential_requests_per_minute": 1200,
+    "delegated_credential_requests_per_minute": 6000,
     "failure_window_s": 900,
     "trusted_proxies": [
       "127.0.0.0/8",

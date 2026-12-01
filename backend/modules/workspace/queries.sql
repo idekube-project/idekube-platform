@@ -516,3 +516,12 @@ FROM advanced;
 SELECT * FROM workspace_usage_sessions
 WHERE workspace_id = $1
 ORDER BY started_at DESC, id DESC;
+
+-- name: OrphanUsageSessionCounts :many
+SELECT coalesce(k.name, 'unknown')::text AS worker, count(*)::bigint AS n
+FROM workspace_usage_sessions s
+LEFT JOIN workspaces w ON w.id = s.workspace_id
+LEFT JOIN workers k ON k.id = w.worker_id
+WHERE s.stopped_at IS NULL
+  AND (w.id IS NULL OR w.deleted_at IS NOT NULL OR w.phase <> 'running')
+GROUP BY coalesce(k.name, 'unknown');

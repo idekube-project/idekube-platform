@@ -13,7 +13,6 @@ import (
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
-	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace/store"
 )
 
@@ -203,18 +202,11 @@ func TestForgetWorkerEvictsCaches(t *testing.T) {
 		read: map[uuid.UUID]revisionsRead{
 			workerID: {at: time.Now()},
 		},
-		loadMap: map[uuid.UUID]workers.Load{
-			workerID: {Count: 1, Running: 1, CPUm: 1000, MemoryMB: 2048, Devices: map[string]int64{"gpu": 1}},
-		},
-		loadAt: time.Now(),
 	}
 
 	s.forgetWorker(workerID)
 	if _, ok := s.read[workerID]; ok {
 		t.Fatal("expected worker evicted from revisions read map")
-	}
-	if _, ok := s.loadMap[workerID]; ok {
-		t.Fatal("expected worker evicted from placement load cache")
 	}
 }
 
@@ -271,10 +263,6 @@ func TestLoadsBypassCacheInActiveTx(t *testing.T) {
 	workerID := uuid.New()
 	s := &Workspaces{
 		d: &module.Deps{Pool: pool},
-		loadMap: map[uuid.UUID]workers.Load{
-			workerID: {Count: 99, Running: 99, CPUm: 99000, MemoryMB: 99000, Devices: map[string]int64{"a100": 99}},
-		},
-		loadAt: time.Now(),
 	}
 
 	tx := db.Begin(pool)
@@ -286,7 +274,7 @@ func TestLoadsBypassCacheInActiveTx(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Active tx must bypass the warm loadMap and see the uncommitted row via both loads and loadOne.
+	// Active tx must see the uncommitted row via both loads and loadOne.
 	all, err := s.loads(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("loads(tx): %v", err)
@@ -304,19 +292,8 @@ func TestLoadsBypassCacheInActiveTx(t *testing.T) {
 		t.Fatalf("loadOne(tx) = %+v, want Count=1 Running=1 CPUm=2000 MemoryMB=4096 a100=2", one)
 	}
 
-	// Shared cache must NOT have been mutated by the active tx read.
-	s.loadMu.Lock()
-	cached := s.loadMap[workerID]
-	s.loadMu.Unlock()
-	if cached.Count != 99 || cached.Devices["a100"] != 99 {
-		t.Fatalf("active tx mutated shared loadMap: %+v", cached)
-	}
-
-	// Rolling back leaves DB empty; non-tx BeginRead refreshes shared cache without seeing rolled-back row.
+	// Rolling back leaves DB empty; non-tx BeginRead sees no rolled-back row.
 	tx.Rollback(t.Context())
-	s.loadMu.Lock()
-	s.loadAt = time.Time{}
-	s.loadMu.Unlock()
 
 	readTx := db.BeginRead(pool, pool)
 	defer readTx.Rollback(t.Context())

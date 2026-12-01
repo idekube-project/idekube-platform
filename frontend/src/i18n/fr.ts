@@ -67,6 +67,7 @@ export default {
         'Un chemin relatif sous le répertoire personnel (p. ex. projects/app) ou absolu sous un volume monté (p. ex. /data/app), composé de lettres, chiffres et . _ -.',
       httpHeader:
         'Un nom d’en-tête HTTP composé de lettres, chiffres et tirets, p. ex. X-Client-IP.',
+      clientId: 'Lettres, chiffres et . _ -, commençant par une lettre ou un chiffre ; 64 au plus.',
       other: 'Pas dans la forme attendue.',
     },
     basics: 'Général',
@@ -1434,6 +1435,7 @@ export default {
         address_failures: 'Échecs par adresse',
         address_requests_per_minute: 'Requêtes par adresse et minute',
         credential_requests_per_minute: 'Requêtes par jeton et minute',
+        delegated_credential_requests_per_minute: 'Requêtes par jeton délégué et minute',
         failure_window_s: 'Compter les échecs pendant',
         captcha: 'Vérification humaine',
         Captcha: {
@@ -1619,6 +1621,8 @@ export default {
         address_failures: 'Ensuite l’adresse attend.',
         address_requests_per_minute: '0 ne limite pas.',
         credential_requests_per_minute: '0 ne limite pas.',
+        delegated_credential_requests_per_minute:
+          'Pour les jetons de service délégués (p. ex. un LMS) ; 0 reprend la limite des jetons.',
         captcha:
           'Protège la connexion par mot de passe, la réinitialisation du mot de passe et la connexion d’appareil.',
       },

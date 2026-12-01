@@ -4,27 +4,28 @@
 package worker
 
 import (
-	"embed"
-	"log/slog"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"golang.org/x/sync/singleflight"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-
 	"cmp"
 	"context"
+	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/singleflight"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
@@ -32,6 +33,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/logging"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
+	"github.com/idekube-project/idekube-platform/backend/core/ops"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -93,8 +95,10 @@ type Workers struct {
 	stateMu    sync.Mutex
 	stateCache store.StateRow
 	stateAt    time.Time
-	// Short-TTL placement load cache (populated via primary/read pool outside
-	// active write transactions, kept fresh on this replica via commit deltas).
+	// Short-TTL placement load cache (uses a dedicated read replica when
+	// configured, or reuses q inside active transactions to prevent pool
+	// starvation deadlocks; kept fresh on this replica via commit deltas).
+	api       atomic.Pointer[api.API]
 	loadMu    sync.Mutex
 	loadSnap  map[string]map[uuid.UUID]Load
 	loadAt    time.Time
@@ -828,11 +832,23 @@ func cloneLoadsMap(m map[string]map[uuid.UUID]Load) map[string]map[uuid.UUID]Loa
 	return out
 }
 
-func (w *Workers) loadSrc(q db.DBTX) db.DBTX {
-	if w.d != nil && w.d.Pool != nil {
-		return w.d.Pool
+// loadSrc returns the DBTX to query on placement load cache miss and whether
+// it is a separate pool detached from q's transaction. Never acquires a second
+// connection from w.d.Pool while q already holds an active transaction on it
+// (which would self-deadlock when active_txs >= pool_max_conns).
+func (w *Workers) loadSrc(q db.DBTX) (db.DBTX, bool) {
+	if a := w.api.Load(); a != nil {
+		if rp := a.ReadPool(); rp != nil && (w.d == nil || rp != w.d.Pool) {
+			return rp, true
+		}
 	}
-	return q
+	if q != nil {
+		return q, false
+	}
+	if w.d != nil && w.d.Pool != nil {
+		return w.d.Pool, true
+	}
+	return q, false
 }
 
 func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map[uuid.UUID]Load, bool, error) {
@@ -844,7 +860,7 @@ func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map
 	}
 	w.loadMu.Unlock()
 
-	src := w.loadSrc(q)
+	src, detached := w.loadSrc(q)
 	ch := w.loadGroup.DoChan("all", func() (any, error) {
 		w.loadMu.Lock()
 		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
@@ -857,7 +873,7 @@ func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map
 
 		fetchCtx := ctx
 		var cancel context.CancelFunc
-		if w.d != nil && w.d.Pool != nil {
+		if detached {
 			fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 		}
@@ -880,6 +896,13 @@ func (w *Workers) placementLoads(ctx context.Context, q db.DBTX) (map[string]map
 		return nil, false, ctx.Err()
 	case res := <-ch:
 		if res.Err != nil {
+			if !detached && ctx.Err() == nil && errors.Is(res.Err, context.Canceled) {
+				fetched, err := w.loads(ctx, q)
+				if err != nil {
+					return nil, false, err
+				}
+				return fetched, false, nil
+			}
 			return nil, false, res.Err
 		}
 		return cloneLoadsMap(res.Val.(map[string]map[uuid.UUID]Load)), false, nil
@@ -901,7 +924,7 @@ func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, i
 	}
 	w.loadMu.Unlock()
 
-	src := w.loadSrc(q)
+	src, detached := w.loadSrc(q)
 	ch := w.loadGroup.DoChan(kind+":"+id.String(), func() (any, error) {
 		w.loadMu.Lock()
 		if !w.loadAt.IsZero() && time.Since(w.loadAt) < placementLoadTTL {
@@ -919,7 +942,7 @@ func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, i
 
 		fetchCtx := ctx
 		var cancel context.CancelFunc
-		if w.d != nil && w.d.Pool != nil {
+		if detached {
 			fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 		}
@@ -943,6 +966,13 @@ func (w *Workers) placementLoadOf(ctx context.Context, q db.DBTX, kind string, i
 		return Load{}, false, ctx.Err()
 	case res := <-ch:
 		if res.Err != nil {
+			if !detached && ctx.Err() == nil && errors.Is(res.Err, context.Canceled) {
+				fetched, err := w.loadOf(ctx, q, kind, id)
+				if err != nil {
+					return Load{}, false, err
+				}
+				return fetched, false, nil
+			}
 			return Load{}, false, res.Err
 		}
 		return cloneLoad(res.Val.(Load)), false, nil
@@ -1145,7 +1175,31 @@ func (w *Workers) Module() *module.Module {
 		Setup:  w.setup,
 		Stop:   w.close,
 		Reseal: w.reseal,
+		HealthChecks: []ops.DependencyCheck{
+			{Name: "workers", Check: w.HealthCheck},
+		},
 	}
+}
+
+// HealthCheck verifies that at least one active worker is online when active
+// workers are registered (or succeeds when none are enrolled yet).
+func (w *Workers) HealthCheck(ctx context.Context) error {
+	if w.d == nil || w.d.Pool == nil {
+		return nil
+	}
+	rows, err := store.New(w.d.Pool).Candidates(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	for _, r := range rows {
+		if r.Online {
+			return nil
+		}
+	}
+	return fmt.Errorf("0 of %d active workers online", len(rows))
 }
 
 func (w *Workers) trimLogs(ctx context.Context, _ *jobs.Job) error {

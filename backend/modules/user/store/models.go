@@ -172,6 +172,7 @@ type Team struct {
 	BalanceMillis  int64
 	MaxOwnedTeams  *int32
 	MeteredIdle    bool
+	SettledAt      *time.Time
 }
 
 type TeamInvitation struct {

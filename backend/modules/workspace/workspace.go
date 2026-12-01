@@ -6,14 +6,12 @@ import (
 	"context"
 	"embed"
 	"fmt"
-	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -109,15 +107,7 @@ type Workspaces struct {
 	mu            sync.Mutex
 	// The revisions of each worker's running workspaces as last read.
 	read map[uuid.UUID]revisionsRead
-	// Short-TTL cache of per-worker loads for read-only callers; active
-	// transactions bypass it and query their tx directly.
-	loadMu    sync.Mutex
-	loadGroup singleflight.Group
-	loadMap   map[uuid.UUID]workers.Load
-	loadAt    time.Time
 }
-
-const placementCacheTTL = 5 * time.Second
 
 func (s *Workspaces) readPool() *pgxpool.Pool {
 	if a := s.api.Load(); a != nil {
@@ -249,22 +239,6 @@ type Public struct {
 	BandwidthMbps int32 `json:"bandwidth_mbps" doc:"What a new workspace may send and receive each way unless it asks for less; 0 limits none."`
 }
 
-func cloneLoad(l workers.Load) workers.Load {
-	l.Devices = maps.Clone(l.Devices)
-	if l.Devices == nil {
-		l.Devices = map[string]int64{}
-	}
-	return l
-}
-
-func cloneLoadMap(src map[uuid.UUID]workers.Load) map[uuid.UUID]workers.Load {
-	out := make(map[uuid.UUID]workers.Load, len(src))
-	for id, l := range src {
-		out[id] = cloneLoad(l)
-	}
-	return out
-}
-
 func fetchWorkerLoads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
 	q2 := store.New(q)
 	rows, err := q2.WorkerLoads(ctx)
@@ -305,53 +279,16 @@ func fetchWorkerLoadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.L
 	return load, err
 }
 
-// loads is what the workspaces of each worker hold. Active transactions bypass
-// the cache so placement and admission see uncommitted in-tx rows and never
-// leak or double-count them; non-tx read callers share a short-TTL read-pool cache.
+// loads is what the workspaces of each worker hold. Placement caching and
+// post-commit delta invalidation live in modules/worker so refreshes always
+// read authoritative counts from q.
 func (s *Workspaces) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Load, error) {
-	if tx, ok := q.(*db.Tx); ok && tx.Active() {
-		return fetchWorkerLoads(ctx, tx)
-	}
-	s.loadMu.Lock()
-	if !s.loadAt.IsZero() && time.Since(s.loadAt) < placementCacheTTL {
-		out := cloneLoadMap(s.loadMap)
-		s.loadMu.Unlock()
-		return out, nil
-	}
-	s.loadMu.Unlock()
-
-	src := q
-	if pool := s.readPool(); pool != nil {
-		src = pool
-	}
-	v, err, _ := s.loadGroup.Do("loads", func() (any, error) {
-		s.loadMu.Lock()
-		if !s.loadAt.IsZero() && time.Since(s.loadAt) < placementCacheTTL {
-			out := cloneLoadMap(s.loadMap)
-			s.loadMu.Unlock()
-			return out, nil
-		}
-		s.loadMu.Unlock()
-
-		fetched, err := fetchWorkerLoads(ctx, src)
-		if err != nil {
-			return nil, err
-		}
-		s.loadMu.Lock()
-		s.loadMap = fetched
-		s.loadAt = time.Now()
-		s.loadMu.Unlock()
-		return cloneLoadMap(fetched), nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return cloneLoadMap(v.(map[uuid.UUID]workers.Load)), nil
+	return fetchWorkerLoads(ctx, q)
 }
 
 // loadOne is what the workspaces of a single worker hold. It queries q directly
 // using the single-worker queries so active transactions see uncommitted rows
-// without touching the shared cache and GET /v1/workers/{id} reflects live counts.
+// and GET /v1/workers/{id} reflects live counts.
 func (s *Workspaces) loadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
 	return fetchWorkerLoadOne(ctx, q, id)
 }
@@ -360,7 +297,4 @@ func (s *Workspaces) forgetWorker(id uuid.UUID) {
 	s.mu.Lock()
 	delete(s.read, id)
 	s.mu.Unlock()
-	s.loadMu.Lock()
-	delete(s.loadMap, id)
-	s.loadMu.Unlock()
 }

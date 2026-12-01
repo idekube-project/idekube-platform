@@ -32,6 +32,7 @@ export const forms: Record<string, string> = {
   '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$': 'relativePath',
   '^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$': 'clonePath',
   '^([A-Za-z0-9-]+)?$': 'httpHeader',
+  '^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$': 'clientId',
 }
 
 function isValidSubPath(value: string): boolean {

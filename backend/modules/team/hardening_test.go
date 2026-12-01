@@ -137,7 +137,12 @@ func TestInvitationSealPayloadAndConcurrentSingleUseRace(t *testing.T) {
 			action varchar(64) NOT NULL,
 			target varchar(128) DEFAULT '' NOT NULL,
 			ip varchar(64) DEFAULT '' NOT NULL,
-			detail jsonb DEFAULT '{}' NOT NULL
+			detail jsonb DEFAULT '{}' NOT NULL,
+			request_id text NOT NULL DEFAULT '',
+			trace_id text NOT NULL DEFAULT '',
+			team_id uuid,
+			actor_client_id text NOT NULL DEFAULT '',
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 	`); err != nil {
 		t.Fatalf("extend test schema: %v", err)
@@ -875,7 +880,12 @@ func TestAdmitReadsPlansOnTxAndDeleteAsRechecksOwnerUnderLock(t *testing.T) {
 			action varchar(64) NOT NULL,
 			target varchar(128) DEFAULT '' NOT NULL,
 			ip varchar(64) DEFAULT '' NOT NULL,
-			detail jsonb DEFAULT '{}' NOT NULL
+			detail jsonb DEFAULT '{}' NOT NULL,
+			request_id text NOT NULL DEFAULT '',
+			trace_id text NOT NULL DEFAULT '',
+			team_id uuid,
+			actor_client_id text NOT NULL DEFAULT '',
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 	`); err != nil {
 		t.Fatal(err)

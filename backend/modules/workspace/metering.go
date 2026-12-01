@@ -272,3 +272,21 @@ func (s *Workspaces) RecordUsageTraffic(ctx context.Context, workerID uuid.UUID,
 	}
 	return s.RecordTraffic(ctx, workerID, u.At, samples)
 }
+
+// OrphanUsageSessions returns per-worker counts of open billing usage sessions
+// whose workspaces are missing, soft-deleted, or no longer running.
+func (s *Workspaces) OrphanUsageSessions(ctx context.Context) (map[string]int64, error) {
+	pool := s.readPool()
+	if pool == nil {
+		return nil, nil
+	}
+	rows, err := store.New(pool).OrphanUsageSessionCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.Worker] = r.N
+	}
+	return out, nil
+}

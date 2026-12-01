@@ -84,7 +84,12 @@ func setupLockingTeamDB(t *testing.T) (*pgxpool.Pool, *Teams, *api.API, map[stri
 			ip varchar(64) NOT NULL DEFAULT '',
 			detail jsonb NOT NULL DEFAULT '{}'::jsonb,
 			impersonator_id uuid,
-			impersonator_name varchar(128) NOT NULL DEFAULT ''
+			impersonator_name varchar(128) NOT NULL DEFAULT '',
+			request_id text NOT NULL DEFAULT '',
+			trace_id text NOT NULL DEFAULT '',
+			team_id uuid,
+			actor_client_id text NOT NULL DEFAULT '',
+			end_user_subject text NOT NULL DEFAULT ''
 		);
 	`); err != nil {
 		t.Fatal(err)

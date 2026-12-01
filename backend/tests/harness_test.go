@@ -35,6 +35,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
+	"github.com/idekube-project/idekube-platform/backend/core/metrics"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
@@ -163,6 +164,7 @@ type env struct {
 	ctx      context.Context
 	app      *app.App
 	server   *httptest.Server
+	ops      *httptest.Server
 	client   *http.Client
 	driver   *FakeDriver
 	settings string
@@ -208,10 +210,13 @@ func on(database string) string {
 
 // build assembles what the tests run: the platform, its plugins, and the
 // probes that exercise the extension points.
-func build(fleet **workers.Workers) func(d *module.Deps) []*module.Module {
+func build(fleet **workers.Workers, plat ...**modules.Platform) func(d *module.Deps) []*module.Module {
 	return func(d *module.Deps) []*module.Module {
 		*fleet = workers.New(d)
 		platform := modules.Builtin(d, *fleet)
+		if len(plat) > 0 && plat[0] != nil {
+			*plat[0] = platform
+		}
 		built := append(platform.Modules, plugins.All(d, platform)...)
 		return append(built, probes(d, platform)...)
 	}
@@ -359,9 +364,22 @@ func setup(t *testing.T) *env {
 	}
 	driver := fakeDriver()
 	var fleet *workers.Workers
-	a, err := app.Assemble(cfg, own, b, build(&fleet))
+	var platform *modules.Platform
+	a, err := app.Assemble(cfg, own, b, build(&fleet, &platform))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if platform != nil && platform.Observability != nil {
+		platform.Observability.SetCollectorRecorder(a.Metrics().RecordCollector)
+		platform.Observability.SetMetaMetrics(metrics.CardinalityDropped, a.Metrics().CollectorStale(), a.Metrics().CollectorDuration())
+		a.SetObjectsLeaderManaged(true)
+		platform.Observability.OnLeadershipRefresh(func(ctx context.Context, leading bool) {
+			if leading {
+				a.RefreshObjects(ctx)
+			} else {
+				a.ClearObjects()
+			}
+		})
 	}
 	a.Deps.Passwords = security.NewPasswords(cheap)
 	var local uuid.UUID
@@ -375,11 +393,15 @@ func setup(t *testing.T) *env {
 	if err := a.Setup(ctx); err != nil {
 		t.Fatal(err)
 	}
+	a.Ops().MarkStarted()
+	a.Ops().SetReady(true)
 	listening, stop := context.WithCancel(context.WithoutCancel(ctx))
 	var listened sync.WaitGroup
 	listened.Go(func() { b.Listen(listening) })
 	server := httptest.NewServer(a.Handler())
+	opsServer := httptest.NewServer(a.OpsHandler())
 	t.Cleanup(func() {
+		opsServer.Close()
 		server.Close()
 		for _, m := range slices.Backward(a.Modules) {
 			if m.Stop != nil {
@@ -393,7 +415,7 @@ func setup(t *testing.T) *env {
 	})
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &env{
-		t: t, ctx: ctx, app: a, server: server, client: client, driver: driver, settings: cfg.SettingsFile,
+		t: t, ctx: ctx, app: a, server: server, ops: opsServer, client: client, driver: driver, settings: cfg.SettingsFile,
 		fleet: fleet, local: local,
 	}
 }

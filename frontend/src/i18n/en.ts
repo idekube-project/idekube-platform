@@ -63,6 +63,7 @@ export default {
       clonePath:
         'A relative path under home (e.g. projects/app) or a safe absolute mount path (e.g. /data/app), using letters, digits and . _ -.',
       httpHeader: 'An HTTP header name of letters, digits and hyphens, e.g. X-Client-IP.',
+      clientId: 'Letters, digits and . _ -, starting with a letter or digit; at most 64.',
       other: 'Not in the form expected.',
     },
     basics: 'Basics',
@@ -1406,6 +1407,7 @@ export default {
         address_failures: 'Failed attempts per address',
         address_requests_per_minute: 'Requests per address and minute',
         credential_requests_per_minute: 'Requests per token and minute',
+        delegated_credential_requests_per_minute: 'Requests per delegated token and minute',
         failure_window_s: 'Count failures for',
         captcha: 'Human verification',
         Captcha: {
@@ -1590,6 +1592,8 @@ export default {
         address_failures: 'Then the address waits.',
         address_requests_per_minute: '0 does not limit.',
         credential_requests_per_minute: '0 does not limit.',
+        delegated_credential_requests_per_minute:
+          'For delegated service tokens (such as an LMS backend); 0 falls back to the token limit.',
         captcha:
           'Protect password sign-in, password reset, and device sign-in against automated attacks.',
       },

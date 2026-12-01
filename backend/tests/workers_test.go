@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,8 @@ type fakeCluster struct {
 	// Simulated unmanaged external PVCs; when non-nil, external Apply/Statuses
 	// evaluate strictly read-only against this map.
 	extPVCs map[string]fakeExternalPVC
+	// Incremented by Inventory(), which runs right after each initial snapshot completes.
+	inventoryReports atomic.Int32
 }
 
 func (f *fakeCluster) Routines() []worker.Routine { return nil }
@@ -312,7 +315,7 @@ func (f *fakeCluster) Features() []worker.Feature {
 }
 
 // What the agents of this release do, as the fakes say.
-var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.ExternalVolumeWatch, worker.AcceleratorSlices, worker.MountSubPath)
+var features = append(slices.Clone(worker.Baseline), worker.ExistingVolumes, worker.VolumeClones, worker.VolumeTransfers, worker.Bandwidth, worker.MultiAccelerator, worker.SidecarMTLS, worker.TaskRoot, worker.ExternalVolumes, worker.ExternalVolumeWatch, worker.AcceleratorSlices, worker.MountSubPath, worker.Meter)
 
 // wipe drops all the fake holds, as a cluster made anew would.
 func (f *fakeCluster) wipe() {
@@ -333,6 +336,7 @@ func (f *fakeCluster) loseVolume(id string) {
 }
 
 func (f *fakeCluster) Inventory(context.Context) (*workerv1.Inventory, error) {
+	f.inventoryReports.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inventory != nil {
@@ -637,7 +641,7 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	}
 
 	// Each replica tells how many agents of each worker it holds, and what went over their links.
-	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.server.URL+"/metrics", nil)
+	request, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.ops.URL+"/metrics", nil)
 	response, err = e.client.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -1159,8 +1163,12 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 
 	// Reconnect a fresh agent session so snapshot comparison runs against an empty cluster PVC list.
 	modern.stop()
+	beforeModern2 := modern.inventoryReports.Load()
 	_, stopModern2 := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", modern.fakeCluster)
 	defer stopModern2()
+	e.eventually("modern2 finishes initial snapshot", func() bool {
+		return modern.inventoryReports.Load() > beforeModern2
+	})
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+extID, root).get("phase"), any("ready"))
 	expect(t, e.worker(modern.id).get("state"), any("active"))
@@ -1168,12 +1176,18 @@ func TestWorkers_ExternalVolumeOutdatedAgentAndSnapshotSync(t *testing.T) {
 	// A v1-only agent (advertising volume.external.v1 without volume.external_watch.v1)
 	// must interoperate cleanly without nudging, losing external volumes, or triggering maintenance.
 	stopModern2()
+	e.eventually("modern2 session detached", func() bool {
+		return !e.fleet.Registry.HasFeature(mustUUID(t, modern.id), worker.Volume, worker.ExternalVolumeWatch)
+	})
 	v1Features := slices.DeleteFunc(slices.Clone(features), func(f worker.Feature) bool {
 		return f == worker.ExternalVolumeWatch
 	})
 	v1Only := &fakeCluster{FakeDriver: fakeDriver(), features: v1Features}
 	_, stopV1 := e.runAgent(modern.token, "modern-ext", "ws.modext.example.org", v1Only)
 	defer stopV1()
+	e.eventually("v1-only agent finishes initial snapshot", func() bool {
+		return v1Only.inventoryReports.Load() > 0
+	})
 	var due bool
 	e.scan(&due, "SELECT reconcile_at IS NOT NULL FROM volumes WHERE id = $1", extID)
 	if due {
