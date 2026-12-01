@@ -1,16 +1,23 @@
 package guard
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/valkey-io/valkey-go/valkeylimiter"
 
+	"github.com/idekube-project/idekube-platform/backend/core/bus"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 )
 
@@ -356,5 +363,103 @@ func TestLimitChecksAddressAndTokenWithTimeout(t *testing.T) {
 	}
 	if len(seen) != 0 {
 		t.Fatalf("expected no limiter calls on exempt path, saw %v", seen)
+	}
+
+	// Limiter errors fail open and increment unavailable metric.
+	beforeUnavail := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeAddress, ReasonUnavailable))
+	g.limiter = &fakeLimiter{
+		allow: func(context.Context, string, ...valkeylimiter.RateLimitOption) (valkeylimiter.Result, error) {
+			return valkeylimiter.Result{}, errors.New("valkey down")
+		},
+	}
+	if apiErr := g.Limit(r, "203.0.113.7"); apiErr != nil {
+		t.Fatalf("expected fail-open on limiter error, got %v", apiErr)
+	}
+	if got := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeAddress, ReasonUnavailable)); got != beforeUnavail+1 {
+		t.Fatalf("unavailable counter = %v, want %v", got, beforeUnavail+1)
+	}
+}
+
+func TestLimitPipelinedValkeyShortCircuitDelegatedAndMetrics(t *testing.T) {
+	valkeyURL := cmp.Or(os.Getenv("IDEKUBE_TEST_VALKEY_URL"), "valkey://127.0.0.1:6379/15")
+	b, err := bus.Open(valkeyURL, "test-guard-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
+	if err != nil {
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	if err := b.Client.Do(t.Context(), b.Client.B().Ping().Build()).Error(); err != nil {
+		b.Close()
+		t.Skipf("valkey unavailable: %v", err)
+	}
+	t.Cleanup(b.Close)
+
+	st := settings.NewStore(nil, "")
+	sec := settings.New(Section.Name(), Section.Title(), func() Settings {
+		s := Section.Defaults()
+		s.AddressRequests = 3
+		s.CredentialRequests = 2
+		s.DelegatedCredentialRequests = 5
+		return s
+	})
+	if err := st.Register(sec); err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(b, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetDelegatedCheck(func(token string) bool { return token == "idk_delegated_svc" })
+
+	// 1. Ordinary token hits CredentialRequests=2 on 3rd request without burning AddressRequests.
+	beforeCred := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeCredential, ReasonRateLimit))
+	reqPlain := func() *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces", nil)
+		r.Header.Set("Authorization", "Bearer idk_ordinary_tok")
+		// Attempt to spoof delegated header with a non-delegated token.
+		r.Header.Set("X-Idekube-Subject", "spoofed-user")
+		return r
+	}
+	if err := g.Limit(reqPlain(), "198.51.100.10"); err != nil {
+		t.Fatalf("req 1 denied: %v", err)
+	}
+	if err := g.Limit(reqPlain(), "198.51.100.10"); err != nil {
+		t.Fatalf("req 2 denied: %v", err)
+	}
+	if err := g.Limit(reqPlain(), "198.51.100.10"); err == nil || err.Status != http.StatusTooManyRequests {
+		t.Fatalf("req 3 should hit credential limit 2, got %v", err)
+	}
+	if got := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeCredential, ReasonRateLimit)); got != beforeCred+1 {
+		t.Fatalf("credential rate_limit metric = %v, want %v", got, beforeCred+1)
+	}
+
+	// 2. Because the denied 3rd call did NOT burn the address bucket, another token from the same IP still has 1 slot left (2+1=3), then 4th hits address limit.
+	beforeAddr := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeAddress, ReasonRateLimit))
+	reqOther := func() *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces", nil)
+		r.Header.Set("Authorization", "Bearer idk_other_tok")
+		return r
+	}
+	if err := g.Limit(reqOther(), "198.51.100.10"); err != nil {
+		t.Fatalf("other token req 1 should pass address budget 3: %v", err)
+	}
+	if err := g.Limit(reqOther(), "198.51.100.10"); err == nil || err.Status != http.StatusTooManyRequests {
+		t.Fatalf("other token req 2 should hit address limit 3, got %v", err)
+	}
+	if got := testutil.ToFloat64(RateLimited.WithLabelValues(ScopeAddress, ReasonRateLimit)); got != beforeAddr+1 {
+		t.Fatalf("address rate_limit metric = %v, want %v", got, beforeAddr+1)
+	}
+
+	// 3. Verified delegated service token gets DelegatedCredentialRequests=5 on both credential and address buckets.
+	reqSvc := func() *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/workspaces", nil)
+		r.Header.Set("Authorization", "Bearer idk_delegated_svc")
+		return r
+	}
+	for i := range 5 {
+		if err := g.Limit(reqSvc(), "198.51.100.20"); err != nil {
+			t.Fatalf("delegated req %d denied: %v", i+1, err)
+		}
+	}
+	if err := g.Limit(reqSvc(), "198.51.100.20"); err == nil || err.Status != http.StatusTooManyRequests {
+		t.Fatalf("delegated req 6 should hit limit 5, got %v", err)
 	}
 }

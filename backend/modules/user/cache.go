@@ -65,6 +65,7 @@ type authCache struct {
 	byUserID      map[uuid.UUID]cachedPrincipal
 	byTokenDigest map[[32]byte]cachedToken
 	userTokens    map[uuid.UUID]map[[32]byte]struct{}
+	tokenTouched  map[uuid.UUID]time.Time
 	userGroup     *singleflight.Group
 	tokenGroup    *singleflight.Group
 }
@@ -77,6 +78,7 @@ func newAuthCache(ttl time.Duration, maxEntries int) *authCache {
 		byUserID:      make(map[uuid.UUID]cachedPrincipal),
 		byTokenDigest: make(map[[32]byte]cachedToken),
 		userTokens:    make(map[uuid.UUID]map[[32]byte]struct{}),
+		tokenTouched:  make(map[uuid.UUID]time.Time),
 		userGroup:     new(singleflight.Group),
 		tokenGroup:    new(singleflight.Group),
 	}
@@ -352,14 +354,69 @@ func (c *authCache) evictTokensLocked(now time.Time) {
 	}
 }
 
-func (c *authCache) markTokenUsed(digest [32]byte, at time.Time) {
+// claimTokenTouch returns true at most once per minute per token across both
+// cached and fresh (loadTokenLive) authentications so mutating bursts do not
+// repeat Valkey HSET/EXPIRE commands while PostgreSQL last_used_at awaits flush.
+func (c *authCache) claimTokenTouch(digest [32]byte, tokenID uuid.UUID, dbUsedAt *time.Time, now time.Time) bool {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	last := dbUsedAt
+	if touched, ok := c.tokenTouched[tokenID]; ok && (last == nil || touched.After(*last)) {
+		cp := touched
+		last = &cp
+	}
+	if entry, ok := c.byTokenDigest[digest]; ok && entry.usedAt != nil && (last == nil || entry.usedAt.After(*last)) {
+		last = entry.usedAt
+	}
+	if last != nil && now.Sub(*last) <= time.Minute {
+		return false
+	}
+	if _, exists := c.tokenTouched[tokenID]; !exists && len(c.tokenTouched) >= c.maxEntries {
+		for id, at := range c.tokenTouched {
+			if now.Sub(at) > 2*time.Minute {
+				delete(c.tokenTouched, id)
+			}
+		}
+		if len(c.tokenTouched) >= c.maxEntries {
+			drop := max(1, c.maxEntries/10)
+			for id := range c.tokenTouched {
+				delete(c.tokenTouched, id)
+				drop--
+				if drop == 0 {
+					break
+				}
+			}
+		}
+	}
+	c.tokenTouched[tokenID] = now
 	if entry, ok := c.byTokenDigest[digest]; ok {
-		cp := at
+		cp := now
 		entry.usedAt = &cp
 		c.byTokenDigest[digest] = entry
 	}
+	return true
+}
+
+func (c *authCache) releaseTokenTouch(tokenID uuid.UUID, at time.Time) {
+	c.mu.Lock()
+	if cur, ok := c.tokenTouched[tokenID]; ok && cur.Equal(at) {
+		delete(c.tokenTouched, tokenID)
+	}
 	c.mu.Unlock()
+}
+
+func (c *authCache) isDelegatedCached(digest [32]byte) bool {
+	c.mu.RLock()
+	entry, ok := c.byTokenDigest[digest]
+	c.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	now := c.now()
+	if !now.Before(entry.until) || (entry.expiresAt != nil && !entry.expiresAt.After(now)) {
+		return false
+	}
+	return entry.principal != nil && entry.principal.DelegatedSubject
 }
 
 func loadTokenLive(ctx context.Context, q db.DBTX, digest [32]byte) (cachedToken, error) {
@@ -378,12 +435,15 @@ func loadTokenLive(ctx context.Context, q db.DBTX, digest [32]byte) (cachedToken
 	for i, row := range rows {
 		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
 	}
+	p := principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes)
+	p.DelegatedSubject = first.TokenDelegatedSubject
+	p.ClientID = first.TokenClientID
 	return cachedToken{
 		tokenID:   first.TokenID,
 		userID:    first.UserID,
 		expiresAt: cloneTimePtr(first.TokenExpiresAt),
 		usedAt:    cloneTimePtr(first.TokenUsedAt),
-		principal: principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes),
+		principal: p,
 	}, nil
 }
 
@@ -435,6 +495,7 @@ func (c *authCache) invalidateAll() {
 	clear(c.byUserID)
 	clear(c.byTokenDigest)
 	clear(c.userTokens)
+	clear(c.tokenTouched)
 	c.userGroup = new(singleflight.Group)
 	c.tokenGroup = new(singleflight.Group)
 	c.mu.Unlock()

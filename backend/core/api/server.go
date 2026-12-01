@@ -12,6 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/guard"
@@ -102,18 +108,83 @@ func (r *recorder) Unwrap() http.ResponseWriter {
 // Observer is told about every finished request.
 type Observer func(method, route string, status int, took time.Duration)
 
+// ContextObserver is a context-aware request observer, e.g. for attaching
+// trace exemplars to HTTP duration histograms.
+type ContextObserver func(ctx context.Context, method, route string, status int, took time.Duration)
+
+// DurationObserver returns the Prometheus observer for one normalized (method, route).
+type DurationObserver func(method, route string) prometheus.Observer
+
+// SetContextObserver registers a context-aware request observer used in place of
+// Handler's Observer when set.
+func (a *API) SetContextObserver(observe ContextObserver) {
+	a.observeCtx = observe
+}
+
+// SetDurationObserver registers a Prometheus observer lookup for HTTP request
+// durations so sampled trace IDs are attached as OpenMetrics exemplars whenever
+// the returned observer implements prometheus.ExemplarObserver.
+func (a *API) SetDurationObserver(fn DurationObserver) {
+	a.observeDuration = fn
+}
+
+// ObserveDurationWithExemplar observes took on obs, attaching the active sampled
+// trace_id as an OpenMetrics exemplar when obs implements prometheus.ExemplarObserver.
+func ObserveDurationWithExemplar(ctx context.Context, obs prometheus.Observer, took time.Duration) {
+	if obs == nil {
+		return
+	}
+	if eo, ok := obs.(prometheus.ExemplarObserver); ok {
+		if sc := trace.SpanFromContext(ctx).SpanContext(); sc.IsValid() && sc.IsSampled() {
+			eo.ObserveWithExemplar(took.Seconds(), prometheus.Labels{"trace_id": sc.TraceID().String()})
+			return
+		}
+	}
+	obs.Observe(took.Seconds())
+}
+
+func textMapPropagator() propagation.TextMapPropagator {
+	p := otel.GetTextMapPropagator()
+	if p == nil || len(p.Fields()) == 0 {
+		return propagation.TraceContext{}
+	}
+	return p
+}
+
 // Handler serves the API: it remembers the client, limits its rate, answers
 // unknown routes with an error body, recovers from panics and reports and
 // logs each request.
 func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
+	tracer := otel.Tracer("idekube")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		client, id := protect.ClientIP(r), requestOf(r)
-		ctx := context.WithValue(r.Context(), clientIPKey{}, client)
+		// Known before the request is refused or served, for its span, log and metrics.
+		handler, pattern := a.Mux.Handler(r)
+		route := "__unmatched__"
+		if _, path, ok := strings.Cut(pattern, " "); ok {
+			route = path
+		}
+		normMethod := metrics.NormalizeMethod(r.Method)
+		prop := textMapPropagator()
+		ctx := prop.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx = context.WithValue(ctx, clientIPKey{}, client)
 		ctx = context.WithValue(ctx, userAgentKey{}, r.UserAgent())
-		r = r.WithContext(logging.WithRequest(ctx, id))
+		ctx = logging.WithRequest(ctx, id)
+		ctx, span := tracer.Start(ctx, normMethod+" "+route,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.request.method", normMethod),
+				attribute.String("http.route", route),
+				attribute.String("idekube.request_id", id),
+			),
+		)
+		r = r.WithContext(ctx)
 		secure(w.Header())
 		w.Header().Set("X-Request-ID", id)
+		if span.SpanContext().IsValid() {
+			prop.Inject(ctx, propagation.HeaderCarrier(w.Header()))
+		}
 		origin := r.Header.Get("Origin")
 		corsAllowed := strings.HasPrefix(r.URL.Path, "/v1/") && platform.AllowsCORSOrigin(a.settings, origin)
 		if corsAllowed {
@@ -125,8 +196,6 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 			h.Set("Access-Control-Max-Age", "600")
 		}
 		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
-		// Known before the request is refused or served, for its log and metrics.
-		handler, pattern := a.Mux.Handler(r)
 		defer func() {
 			recovered := recover()
 			aborted := false
@@ -140,13 +209,26 @@ func (a *API) Handler(observe Observer, protect *guard.Guard) http.Handler {
 					writeError(rec, apierr.Internal())
 				}
 			}
-			route := "unmatched"
-			if _, path, ok := strings.Cut(pattern, " "); ok {
-				route = path
-			}
 			took := time.Since(started)
-			observe(metrics.NormalizeMethod(r.Method), route, rec.status, took)
+			cfg := Logging.Of(a.settings)
+			slow := cfg.SlowRequestMS > 0 && took >= time.Duration(cfg.SlowRequestMS)*time.Millisecond
+			span.SetAttributes(
+				attribute.Int("http.response.status_code", rec.status),
+				attribute.Bool("idekube.slow", slow),
+			)
+			if rec.status >= http.StatusInternalServerError {
+				span.SetStatus(codes.Error, http.StatusText(rec.status))
+			}
+			if a.observeCtx != nil {
+				a.observeCtx(r.Context(), normMethod, route, rec.status, took)
+			} else if observe != nil {
+				observe(normMethod, route, rec.status, took)
+			}
+			if a.observeDuration != nil {
+				ObserveDurationWithExemplar(r.Context(), a.observeDuration(normMethod, route), took)
+			}
 			a.access(r, route, client, rec.status, took)
+			span.End()
 			if aborted {
 				panic(http.ErrAbortHandler)
 			}

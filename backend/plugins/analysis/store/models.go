@@ -13,10 +13,11 @@ import (
 )
 
 type AnalysisEvent struct {
-	ID     string
-	Day    pgtype.Date
-	UserID *uuid.UUID
-	Kind   string
+	ID      string
+	Day     pgtype.Date
+	UserID  *uuid.UUID
+	Kind    string
+	Subject string
 }
 
 type AnalysisMinute struct {
@@ -27,6 +28,7 @@ type AnalysisMinute struct {
 	TemplateID     *uuid.UUID
 	RunningMinutes int32
 	ActiveMinutes  int32
+	Subject        string
 }
 
 type AnalysisSample struct {
@@ -34,15 +36,17 @@ type AnalysisSample struct {
 }
 
 type ApiToken struct {
-	ID         uuid.UUID
-	UserID     uuid.UUID
-	Name       string
-	TokenHash  []byte
-	Prefix     string
-	ExpiresAt  *time.Time
-	LastUsedAt *time.Time
-	CreatedAt  time.Time
-	Scopes     []string
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	Name             string
+	TokenHash        []byte
+	Prefix           string
+	ExpiresAt        *time.Time
+	LastUsedAt       *time.Time
+	CreatedAt        time.Time
+	Scopes           []string
+	DelegatedSubject bool
+	ClientID         string
 }
 
 type AuditLog struct {
@@ -56,6 +60,11 @@ type AuditLog struct {
 	Detail           json.RawMessage
 	ImpersonatorID   *uuid.UUID
 	ImpersonatorName string
+	RequestID        string
+	TraceID          string
+	TeamID           *uuid.UUID
+	ActorClientID    string
+	EndUserSubject   string
 }
 
 type Avatar struct {

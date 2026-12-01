@@ -135,7 +135,8 @@ func (a *Analysis) heard(kind string) func(context.Context, events.Event) error 
 		if creator, err := uuid.Parse(fmt.Sprint(e.Detail["creator"])); err == nil {
 			user = &creator
 		}
-		if err := a.pushStream(ctx, e.ID, date(e.At), user, kind); err == nil {
+		subject, _ := e.Detail["subject"].(string)
+		if err := a.pushStream(ctx, e.ID, date(e.At), user, subject, kind); err == nil {
 			a.armFlush(ctx)
 			return nil
 		} else if errors.Is(err, bus.ErrStreamFull) {
@@ -144,11 +145,11 @@ func (a *Analysis) heard(kind string) func(context.Context, events.Event) error 
 		} else if !errors.Is(err, bus.ErrUnavailable) {
 			slog.WarnContext(ctx, "analysis stream add failed; writing directly", "logger", Name, "error", err)
 		}
-		return store.New(a.d.Pool).Event(ctx, store.EventParams{ID: e.ID, Day: date(e.At), UserID: user, Kind: kind})
+		return store.New(a.d.Pool).Event(ctx, store.EventParams{ID: e.ID, Day: date(e.At), UserID: user, Subject: subject, Kind: kind})
 	}
 }
 
-func (a *Analysis) pushStream(ctx context.Context, id string, dayVal pgtype.Date, user *uuid.UUID, kind string) error {
+func (a *Analysis) pushStream(ctx context.Context, id string, dayVal pgtype.Date, user *uuid.UUID, subject, kind string) error {
 	if a.d == nil || a.d.Bus == nil {
 		return bus.ErrUnavailable
 	}
@@ -160,6 +161,7 @@ func (a *Analysis) pushStream(ctx context.Context, id string, dayVal pgtype.Date
 		"id":      id,
 		"day":     day(dayVal),
 		"user_id": userStr,
+		"subject": subject,
 		"kind":    kind,
 	})
 	return err
@@ -285,6 +287,7 @@ func (a *Analysis) persistEntries(ctx context.Context, entries []bus.StreamEntry
 	ids := make([]string, 0, len(entries))
 	days := make([]pgtype.Date, 0, len(entries))
 	userIDs := make([]string, 0, len(entries))
+	subjects := make([]string, 0, len(entries))
 	kinds := make([]string, 0, len(entries))
 	for _, e := range entries {
 		id := e.Values["id"]
@@ -302,16 +305,18 @@ func (a *Analysis) persistEntries(ctx context.Context, entries []bus.StreamEntry
 		ids = append(ids, id)
 		days = append(days, date(parsedDay))
 		userIDs = append(userIDs, uid)
+		subjects = append(subjects, e.Values["subject"])
 		kinds = append(kinds, kind)
 	}
 	if len(ids) == 0 {
 		return nil
 	}
 	return store.New(a.d.Pool).EventBatch(ctx, store.EventBatchParams{
-		Ids:     ids,
-		Days:    days,
-		UserIds: userIDs,
-		Kinds:   kinds,
+		Ids:      ids,
+		Days:     days,
+		UserIds:  userIDs,
+		Subjects: subjects,
+		Kinds:    kinds,
 	})
 }
 

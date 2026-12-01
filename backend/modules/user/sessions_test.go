@@ -183,3 +183,43 @@ func TestTargetedAuthzInvalidationOnlyEvictsAffectedUser(t *testing.T) {
 	}
 	_ = authz.Default
 }
+
+func TestSessionsVerifySingleLuaRTT(t *testing.T) {
+	b := testValkeyBus(t)
+	signer := security.NewSigner("verify-lua-secret")
+	sessions := NewSessions(b, signer)
+	userID := uuid.New()
+	ctx := t.Context()
+
+	_, sid, err := sessions.Issue(ctx, userID, 1, "", "password", time.Hour)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	v1, v2 := int64(1), int64(2)
+
+	// Matching version passes.
+	if ok, err := sessions.Verify(ctx, userID, sid, 1, &v1, false); err != nil || !ok {
+		t.Fatalf("Verify(live=1, claim=1) = (%v, %v), want (true, nil)", ok, err)
+	}
+	// Wrong liveVersion fails.
+	if ok, err := sessions.Verify(ctx, userID, sid, 2, &v2, false); err != nil || ok {
+		t.Fatalf("Verify(live=2) before Keep = (%v, %v), want (false, nil)", ok, err)
+	}
+	// After Keep(v2), claim=v1 passes ONLY when allowKept=true.
+	if err := sessions.Keep(ctx, userID, sid, 2); err != nil {
+		t.Fatalf("Keep: %v", err)
+	}
+	if ok, err := sessions.Verify(ctx, userID, sid, 2, &v1, false); err != nil || ok {
+		t.Fatalf("Verify(kept, allowKept=false) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := sessions.Verify(ctx, userID, sid, 2, &v1, true); err != nil || !ok {
+		t.Fatalf("Verify(kept, allowKept=true) = (%v, %v), want (true, nil)", ok, err)
+	}
+	// Revoking session fails immediately.
+	if _, err := sessions.Revoke(ctx, userID, sid); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if ok, err := sessions.Verify(ctx, userID, sid, 2, &v2, true); err != nil || ok {
+		t.Fatalf("Verify after Revoke = (%v, %v), want (false, nil)", ok, err)
+	}
+}

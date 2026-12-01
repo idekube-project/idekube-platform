@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,20 +49,26 @@ type TokenScope string
 
 func (TokenScope) Schema(huma.Registry) *huma.Schema { return api.Ref("TokenScope") }
 
+var clientIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 type APIToken struct {
-	ID         uuid.UUID  `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	Scopes     []string   `json:"scopes" doc:"Capabilities this token is limited to; empty means full access as its owner."`
-	ExpiresAt  *time.Time `json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID               uuid.UUID  `json:"id"`
+	Name             string     `json:"name"`
+	Prefix           string     `json:"prefix"`
+	Scopes           []string   `json:"scopes" doc:"Capabilities this token is limited to; empty means full access as its owner."`
+	DelegatedSubject bool       `json:"delegated_subject" doc:"Whether this service token may propagate X-Idekube-Subject and X-Idekube-Group headers."`
+	ClientID         string     `json:"client_id" doc:"Client identifier bound to a delegated service token."`
+	ExpiresAt        *time.Time `json:"expires_at"`
+	LastUsedAt       *time.Time `json:"last_used_at"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 type APITokenCreate struct {
-	Name          string       `json:"name" minLength:"1" maxLength:"128"`
-	Scopes        []TokenScope `json:"scopes,omitempty" required:"false" maxItems:"64" doc:"Capabilities this token is limited to; empty grants full access as the caller."`
-	ExpiresInDays *int         `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
+	Name             string       `json:"name" minLength:"1" maxLength:"128"`
+	Scopes           []TokenScope `json:"scopes,omitempty" required:"false" maxItems:"64" doc:"Capabilities this token is limited to; empty grants full access as the caller."`
+	DelegatedSubject bool         `json:"delegated_subject,omitempty" required:"false" doc:"Allow this service token to propagate X-Idekube-Subject and X-Idekube-Group headers; requires user:write."`
+	ClientID         string       `json:"client_id,omitempty" required:"false" maxLength:"64" pattern:"^([A-Za-z0-9][A-Za-z0-9._-]{0,63})?$" doc:"Client identifier bound to a delegated service token."`
+	ExpiresInDays    *int         `json:"expires_in_days,omitempty" nullable:"true" minimum:"1" maximum:"3650" doc:"Days until it expires; null never expires."`
 }
 
 type APITokenCreated struct {
@@ -76,6 +83,7 @@ func tokenOut(t store.ApiToken) APIToken {
 	}
 	return APIToken{
 		ID: t.ID, Name: t.Name, Prefix: t.Prefix, Scopes: scopes,
+		DelegatedSubject: t.DelegatedSubject, ClientID: t.ClientID,
 		ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, CreatedAt: t.CreatedAt,
 	}
 }
@@ -110,6 +118,16 @@ func (u *Users) IssueToken(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err != nil {
 		return APITokenCreated{}, err
 	}
+	clientID := strings.TrimSpace(in.ClientID)
+	if (in.DelegatedSubject || clientID != "") && !actor.Can(Write) {
+		return APITokenCreated{}, apierr.Forbidden("forbidden", "only administrators may issue delegated service tokens")
+	}
+	if clientID != "" && !clientIDRE.MatchString(clientID) {
+		return APITokenCreated{}, apierr.Invalid("client_id must start with a letter or digit and use only letters, digits, ., _, -")
+	}
+	if !in.DelegatedSubject {
+		clientID = ""
+	}
 	if _, err := Get(ctx, tx, actor.ID, true); err != nil {
 		return APITokenCreated{}, err
 	}
@@ -130,6 +148,7 @@ func (u *Users) IssueToken(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	row, err := q.CreateAPIToken(ctx, store.CreateAPITokenParams{
 		UserID: actor.ID, Name: in.Name, TokenHash: security.Digest(token), Prefix: token[:12],
 		Scopes: scopes, ExpiresAt: expires,
+		DelegatedSubject: in.DelegatedSubject, ClientID: clientID,
 	})
 	if err != nil {
 		return APITokenCreated{}, err
@@ -137,6 +156,12 @@ func (u *Users) IssueToken(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	detail := audit.Detail{"name": row.Name}
 	if len(scopes) > 0 {
 		detail["scopes"] = scopes
+	}
+	if row.DelegatedSubject {
+		detail["delegated_subject"] = true
+		if row.ClientID != "" {
+			detail["client_id"] = row.ClientID
+		}
 	}
 	if err := u.d.Audit.Record(ctx, tx, actor, "user.token_create", actor.ID.String(), detail); err != nil {
 		return APITokenCreated{}, err

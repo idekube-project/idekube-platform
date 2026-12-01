@@ -8,27 +8,74 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const countAuditLogs = `-- name: CountAuditLogs :one
 SELECT count(*) FROM audit_logs
-WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR impersonator_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR action LIKE $2 || '%')
-  AND ($3::timestamptz IS NULL OR at >= $3)
-  AND ($4::timestamptz IS NULL OR at < $4)
+WHERE ($1::uuid IS NULL OR team_id = $1)
+  AND ($2::text = '' OR target = $2)
+  AND ($3::text = '' OR end_user_subject = $3)
+  AND ($4::text = '' OR action LIKE $4 || '%')
+  AND ($5::text = '' OR actor_name ILIKE '%' || $5 || '%' OR impersonator_name ILIKE '%' || $5 || '%' OR target ILIKE '%' || $5 || '%')
+  AND ($6::timestamptz IS NULL OR at >= $6)
+  AND ($7::timestamptz IS NULL OR at < $7)
 `
 
 type CountAuditLogsParams struct {
-	Q      string
-	Action string
-	Since  *time.Time
-	Until  *time.Time
+	TeamID  *uuid.UUID
+	Target  string
+	Subject string
+	Action  string
+	Q       string
+	Since   *time.Time
+	Until   *time.Time
 }
 
 func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countAuditLogs,
-		arg.Q,
+		arg.TeamID,
+		arg.Target,
+		arg.Subject,
 		arg.Action,
+		arg.Q,
+		arg.Since,
+		arg.Until,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTeamAuditLogs = `-- name: CountTeamAuditLogs :one
+SELECT count(*) FROM audit_logs
+WHERE team_id = $1::uuid
+  AND ($2::text = '' OR target = $2)
+  AND ($3::text = '' OR end_user_subject = $3)
+  AND ($4::text = '' OR action LIKE $4 || '%')
+  AND ($5::text = '' OR actor_name ILIKE '%' || $5 || '%' OR impersonator_name ILIKE '%' || $5 || '%' OR target ILIKE '%' || $5 || '%')
+  AND ($6::timestamptz IS NULL OR at >= $6)
+  AND ($7::timestamptz IS NULL OR at < $7)
+`
+
+type CountTeamAuditLogsParams struct {
+	TeamID  uuid.UUID
+	Target  string
+	Subject string
+	Action  string
+	Q       string
+	Since   *time.Time
+	Until   *time.Time
+}
+
+func (q *Queries) CountTeamAuditLogs(ctx context.Context, arg CountTeamAuditLogsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTeamAuditLogs,
+		arg.TeamID,
+		arg.Target,
+		arg.Subject,
+		arg.Action,
+		arg.Q,
 		arg.Since,
 		arg.Until,
 	)
@@ -38,30 +85,39 @@ func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) 
 }
 
 const exportAuditLogs = `-- name: ExportAuditLogs :many
-SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name FROM audit_logs
+SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name, request_id, trace_id, team_id, actor_client_id, end_user_subject FROM audit_logs
 WHERE id > $1
-  AND ($2::text = '' OR actor_name ILIKE '%' || $2 || '%' OR impersonator_name ILIKE '%' || $2 || '%' OR target ILIKE '%' || $2 || '%')
-  AND ($3::text = '' OR action LIKE $3 || '%')
-  AND ($4::timestamptz IS NULL OR at >= $4)
-  AND ($5::timestamptz IS NULL OR at < $5)
+  AND ($2::uuid IS NULL OR team_id = $2)
+  AND ($3::text = '' OR target = $3)
+  AND ($4::text = '' OR end_user_subject = $4)
+  AND ($5::text = '' OR action LIKE $5 || '%')
+  AND ($6::text = '' OR actor_name ILIKE '%' || $6 || '%' OR impersonator_name ILIKE '%' || $6 || '%' OR target ILIKE '%' || $6 || '%')
+  AND ($7::timestamptz IS NULL OR at >= $7)
+  AND ($8::timestamptz IS NULL OR at < $8)
 ORDER BY id
-LIMIT $6
+LIMIT $9
 `
 
 type ExportAuditLogsParams struct {
-	After  int64
-	Q      string
-	Action string
-	Since  *time.Time
-	Until  *time.Time
-	Lim    int32
+	After   int64
+	TeamID  *uuid.UUID
+	Target  string
+	Subject string
+	Action  string
+	Q       string
+	Since   *time.Time
+	Until   *time.Time
+	Lim     int32
 }
 
 func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, exportAuditLogs,
 		arg.After,
-		arg.Q,
+		arg.TeamID,
+		arg.Target,
+		arg.Subject,
 		arg.Action,
+		arg.Q,
 		arg.Since,
 		arg.Until,
 		arg.Lim,
@@ -84,6 +140,11 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 			&i.Detail,
 			&i.ImpersonatorID,
 			&i.ImpersonatorName,
+			&i.RequestID,
+			&i.TraceID,
+			&i.TeamID,
+			&i.ActorClientID,
+			&i.EndUserSubject,
 		); err != nil {
 			return nil, err
 		}
@@ -96,28 +157,37 @@ func (q *Queries) ExportAuditLogs(ctx context.Context, arg ExportAuditLogsParams
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many
-SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name FROM audit_logs
-WHERE ($1::text = '' OR actor_name ILIKE '%' || $1 || '%' OR impersonator_name ILIKE '%' || $1 || '%' OR target ILIKE '%' || $1 || '%')
-  AND ($2::text = '' OR action LIKE $2 || '%')
-  AND ($3::timestamptz IS NULL OR at >= $3)
-  AND ($4::timestamptz IS NULL OR at < $4)
-ORDER BY id DESC
-LIMIT $6 OFFSET $5
+SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name, request_id, trace_id, team_id, actor_client_id, end_user_subject FROM audit_logs
+WHERE ($1::uuid IS NULL OR team_id = $1)
+  AND ($2::text = '' OR target = $2)
+  AND ($3::text = '' OR end_user_subject = $3)
+  AND ($4::text = '' OR action LIKE $4 || '%')
+  AND ($5::text = '' OR actor_name ILIKE '%' || $5 || '%' OR impersonator_name ILIKE '%' || $5 || '%' OR target ILIKE '%' || $5 || '%')
+  AND ($6::timestamptz IS NULL OR at >= $6)
+  AND ($7::timestamptz IS NULL OR at < $7)
+ORDER BY at DESC, id DESC
+LIMIT $9 OFFSET $8
 `
 
 type ListAuditLogsParams struct {
-	Q      string
-	Action string
-	Since  *time.Time
-	Until  *time.Time
-	Off    int32
-	Lim    int32
+	TeamID  *uuid.UUID
+	Target  string
+	Subject string
+	Action  string
+	Q       string
+	Since   *time.Time
+	Until   *time.Time
+	Off     int32
+	Lim     int32
 }
 
 func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, listAuditLogs,
-		arg.Q,
+		arg.TeamID,
+		arg.Target,
+		arg.Subject,
 		arg.Action,
+		arg.Q,
 		arg.Since,
 		arg.Until,
 		arg.Off,
@@ -141,6 +211,82 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 			&i.Detail,
 			&i.ImpersonatorID,
 			&i.ImpersonatorName,
+			&i.RequestID,
+			&i.TraceID,
+			&i.TeamID,
+			&i.ActorClientID,
+			&i.EndUserSubject,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeamAuditLogs = `-- name: ListTeamAuditLogs :many
+SELECT id, at, actor_id, actor_name, action, target, ip, detail, impersonator_id, impersonator_name, request_id, trace_id, team_id, actor_client_id, end_user_subject FROM audit_logs
+WHERE team_id = $1::uuid
+  AND ($2::text = '' OR target = $2)
+  AND ($3::text = '' OR end_user_subject = $3)
+  AND ($4::text = '' OR action LIKE $4 || '%')
+  AND ($5::text = '' OR actor_name ILIKE '%' || $5 || '%' OR impersonator_name ILIKE '%' || $5 || '%' OR target ILIKE '%' || $5 || '%')
+  AND ($6::timestamptz IS NULL OR at >= $6)
+  AND ($7::timestamptz IS NULL OR at < $7)
+ORDER BY at DESC, id DESC
+LIMIT $9 OFFSET $8
+`
+
+type ListTeamAuditLogsParams struct {
+	TeamID  uuid.UUID
+	Target  string
+	Subject string
+	Action  string
+	Q       string
+	Since   *time.Time
+	Until   *time.Time
+	Off     int32
+	Lim     int32
+}
+
+func (q *Queries) ListTeamAuditLogs(ctx context.Context, arg ListTeamAuditLogsParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listTeamAuditLogs,
+		arg.TeamID,
+		arg.Target,
+		arg.Subject,
+		arg.Action,
+		arg.Q,
+		arg.Since,
+		arg.Until,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditLog
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.ActorID,
+			&i.ActorName,
+			&i.Action,
+			&i.Target,
+			&i.IP,
+			&i.Detail,
+			&i.ImpersonatorID,
+			&i.ImpersonatorName,
+			&i.RequestID,
+			&i.TraceID,
+			&i.TeamID,
+			&i.ActorClientID,
+			&i.EndUserSubject,
 		); err != nil {
 			return nil, err
 		}

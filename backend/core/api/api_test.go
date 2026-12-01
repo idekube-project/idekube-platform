@@ -17,6 +17,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -526,10 +531,31 @@ func TestOpenAPIMetadataAndOffsetCap(t *testing.T) {
 func TestStickyWritesHardCap(t *testing.T) {
 	var sw stickyWrites
 	for range maxStickyWrites + 500 {
-		sw.mark(uuid.New(), time.Minute)
+		sw.mark(stickyKey{actor: uuid.New()}, time.Minute)
 	}
 	if got := len(sw.entries); got > maxStickyWrites {
 		t.Fatalf("stickyWrites grew to %d, want <= %d", got, maxStickyWrites)
+	}
+
+	// Per-actor cap evicts only the noisy actor's oldest subjects and preserves other tenants.
+	var sw2 stickyWrites
+	other := stickyKey{actor: uuid.New()}
+	sw2.mark(other, time.Hour)
+	noisyActor := uuid.New()
+	for i := range maxStickyPerActor + 250 {
+		sw2.mark(stickyKey{actor: noisyActor, subject: fmt.Sprintf("stu-%05d", i)}, time.Duration(i+1)*time.Second)
+	}
+	if got := sw2.perActor[noisyActor]; got > maxStickyPerActor {
+		t.Fatalf("noisy actor sticky entries = %d, want <= %d", got, maxStickyPerActor)
+	}
+	if !sw2.has(other) {
+		t.Fatal("noisy service account must not evict another tenant's sticky entry")
+	}
+	if sw2.has(stickyKey{actor: noisyActor, subject: "stu-00000"}) {
+		t.Fatal("oldest subject of noisy actor should have been evicted")
+	}
+	if !sw2.has(stickyKey{actor: noisyActor, subject: fmt.Sprintf("stu-%05d", maxStickyPerActor+249)}) {
+		t.Fatal("newest subject of noisy actor should remain sticky")
 	}
 }
 
@@ -589,13 +615,15 @@ func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
 		t.Fatalf("GET /v1/read-cached calls = %+v, want single non-fresh pool call", calls)
 	}
 
-	// Mutating POST bypasses authCache before body read AND re-validates inside the primary request tx.
+	// Mutating POST uses cached auth before body validation (blocking unauth/403
+	// before schema validation without opening a write tx) AND runs the single
+	// authoritative WithFreshAuth check inside the primary request tx.
 	calls = nil
 	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/mutate", "tok"); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mutate = %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(calls) != 2 || !calls[0].fresh || calls[0].inTx || !calls[1].fresh || !calls[1].inTx {
-		t.Fatalf("POST /v1/mutate calls = %+v, want [fresh pool, fresh tx]", calls)
+	if len(calls) != 2 || calls[0].fresh || calls[0].inTx || !calls[1].fresh || !calls[1].inTx {
+		t.Fatalf("POST /v1/mutate calls = %+v, want [cached pool, fresh tx]", calls)
 	}
 
 	// Personal GET and Fresh GET bypass authCache against the primary pool without opening a write tx.
@@ -815,5 +843,323 @@ func TestReadPoolRoutingAndReadAfterWriteStickiness(t *testing.T) {
 				t.Fatalf("expected initial read on replica before primary promotion, got %v", got)
 			}
 		})
+	}
+}
+
+type fakeExemplarObserver struct {
+	mu          sync.Mutex
+	observed    []float64
+	exemplars   []prometheus.Labels
+	withSupport bool
+}
+
+type plainObserver struct {
+	mu       sync.Mutex
+	observed []float64
+}
+
+func (p *plainObserver) Observe(v float64) {
+	p.mu.Lock()
+	p.observed = append(p.observed, v)
+	p.mu.Unlock()
+}
+
+func (f *fakeExemplarObserver) Observe(v float64) {
+	f.mu.Lock()
+	f.observed = append(f.observed, v)
+	f.mu.Unlock()
+}
+
+func (f *fakeExemplarObserver) ObserveWithExemplar(v float64, labels prometheus.Labels) {
+	f.mu.Lock()
+	f.observed = append(f.observed, v)
+	f.exemplars = append(f.exemplars, labels)
+	f.mu.Unlock()
+}
+
+func TestHandlerUnmatchedRouteOTelTraceparentAndExemplar(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder), sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTracerProvider(tp)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+		_ = tp.Shutdown(context.Background())
+	})
+
+	store := settings.NewStore(nil, "")
+	if err := store.Register(Logging); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Register(guard.Section); err != nil {
+		t.Fatal(err)
+	}
+	protect, err := guard.New(nil, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(nil, store, apierr.NewErrors(), "test")
+	Register(a, Operation(http.MethodGet, "/v1/ping", "ping", "test"), Public,
+		func(context.Context, *Request, *struct{}) (*Body[map[string]bool], error) {
+			return Reply(map[string]bool{"ok": true}), nil
+		})
+
+	var routes []string
+	eo := &fakeExemplarObserver{withSupport: true}
+	a.SetDurationObserver(func(_, _ string) prometheus.Observer { return eo })
+	h := a.Handler(func(_, route string, _ int, _ time.Duration) {
+		routes = append(routes, route)
+	}, protect)
+
+	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/scanner/probe", nil)
+	req.Header.Set("Traceparent", "00-"+incomingTraceID+"-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if !slices.Equal(routes, []string{"__unmatched__"}) {
+		t.Fatalf("observed routes = %v, want [__unmatched__]", routes)
+	}
+	if tpHdr := rec.Header().Get("Traceparent"); !strings.Contains(tpHdr, incomingTraceID) {
+		t.Fatalf("response Traceparent = %q, want trace id %s", tpHdr, incomingTraceID)
+	}
+	if len(eo.exemplars) != 1 || eo.exemplars[0]["trace_id"] != incomingTraceID {
+		t.Fatalf("exemplars = %+v, want trace_id=%s", eo.exemplars, incomingTraceID)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 1 || spans[0].SpanContext().TraceID().String() != incomingTraceID {
+		t.Fatalf("ended spans = %d, want 1 with trace id %s", len(spans), incomingTraceID)
+	}
+
+	// Plain observer without ExemplarObserver still works via Observe.
+	plain := &plainObserver{}
+	a.SetDurationObserver(func(_, _ string) prometheus.Observer { return plain })
+	doReq(t, h, http.MethodGet, "/v1/ping", "")
+	if len(plain.observed) != 1 {
+		t.Fatalf("plain observer len = %d, want 1", len(plain.observed))
+	}
+}
+
+func TestDelegatedSubjectFailClosedAndConcurrentClone(t *testing.T) {
+	store := settings.NewStore(nil, "")
+	a := New(nil, store, apierr.NewErrors(), "test")
+
+	plain := authz.NewPrincipal(uuid.New(), "alice", []string{authz.Default}, nil).WithToken("idk_plain", nil)
+	delegated := authz.NewPrincipal(uuid.New(), "svc-lms", []string{authz.Default}, nil).WithToken("idk_svc", nil)
+	delegated.DelegatedSubject = true
+	delegated.ClientID = "lms-prod"
+
+	a.Authenticate(func(_ context.Context, _ db.DBTX, token string) (*authz.Principal, error) {
+		switch token {
+		case "plain":
+			return plain, nil
+		case "svc":
+			// Intentionally return the shared cached pointer to prove api never mutates it.
+			return delegated, nil
+		default:
+			return nil, apierr.Unauthorized("unauthorized", "bad token")
+		}
+	})
+
+	type echo struct {
+		ClientID string `json:"client_id"`
+		Subject  string `json:"subject"`
+		Group    string `json:"group"`
+	}
+	echoHandler := func(_ context.Context, r *Request, _ *struct{}) (*Body[echo], error) {
+		return Reply(echo{ClientID: r.Actor.ClientID, Subject: r.Actor.Subject, Group: r.Actor.Group}), nil
+	}
+	Register(a, Operation(http.MethodGet, "/v1/echo", "get_echo", "test"), Authenticated, echoHandler)
+	Register(a, Operation(http.MethodPost, "/v1/echo", "post_echo", "test"), Authenticated, echoHandler)
+
+	// Non-delegated token: headers are ignored fail-closed.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/echo", nil)
+	req.Header.Set("Authorization", "Bearer plain")
+	req.Header.Set(HeaderSubject, "spoofed-student")
+	req.Header.Set(HeaderGroup, "cs101")
+	rec := httptest.NewRecorder()
+	a.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got echo
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Subject != "" || got.Group != "" || got.ClientID != "" {
+		t.Fatalf("non-delegated token leaked headers: %+v", got)
+	}
+
+	// Delegated token with malformed subject or group is rejected with 422.
+	for _, tc := range []struct{ subj, grp string }{
+		{subj: "bad subject with space"},
+		{subj: "line1\nline2"},
+		{subj: strings.Repeat("a", 129)},
+		{grp: "-bad-leading-dash"},
+		{grp: strings.Repeat("g", 65)},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/echo", nil)
+		r.Header.Set("Authorization", "Bearer svc")
+		if tc.subj != "" {
+			r.Header.Set(HeaderSubject, tc.subj)
+		}
+		if tc.grp != "" {
+			r.Header.Set(HeaderGroup, tc.grp)
+		}
+		w := httptest.NewRecorder()
+		a.Mux.ServeHTTP(w, r)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("malformed headers %+v status = %d, want 422: %s", tc, w.Code, w.Body.String())
+		}
+	}
+
+	// Concurrent GET and POST requests sharing cached *Principal never race or leak across subjects.
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			method := http.MethodGet
+			if i%2 == 1 {
+				method = http.MethodPost
+			}
+			wantSubj := fmt.Sprintf("student-%02d", i)
+			wantGrp := fmt.Sprintf("course-%02d", i%5)
+			r := httptest.NewRequestWithContext(t.Context(), method, "/v1/echo", nil)
+			r.Header.Set("Authorization", "Bearer svc")
+			r.Header.Set(HeaderSubject, wantSubj)
+			r.Header.Set(HeaderGroup, wantGrp)
+			w := httptest.NewRecorder()
+			a.Mux.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Errorf("concurrent %s status = %d: %s", method, w.Code, w.Body.String())
+				return
+			}
+			var out echo
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Errorf("unmarshal: %v", err)
+				return
+			}
+			if out.ClientID != "lms-prod" || out.Subject != wantSubj || out.Group != wantGrp {
+				t.Errorf("concurrent %s got %+v, want client=lms-prod subject=%s group=%s", method, out, wantSubj, wantGrp)
+			}
+		})
+	}
+	wg.Wait()
+
+	if delegated.Subject != "" || delegated.Group != "" || delegated.ClientID != "lms-prod" {
+		t.Fatalf("shared cached Principal was mutated: %+v", delegated)
+	}
+}
+
+func TestReadPoolDelegatedSubjectStickyPartitioning(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	primary, primaryLog := openTracedPool(t, false)
+	replica, replicaLog := openTracedPool(t, true)
+	b := openTestBus(t)
+	store := settings.NewStore(primary, "")
+	a := New(primary, store, apierr.NewErrors(), "test")
+	a.SetReadPool(replica)
+	a.SetBus(b)
+	a.rawTTL = 200 * time.Millisecond
+
+	svc := authz.NewPrincipal(uuid.New(), "svc-lms", []string{authz.Default}, nil).WithToken("idk_svc", nil)
+	svc.DelegatedSubject = true
+	svc.ClientID = "lms"
+	a.Authenticate(func(_ context.Context, _ db.DBTX, token string) (*authz.Principal, error) {
+		if token == "svc-token" {
+			return svc, nil
+		}
+		return nil, apierr.Unauthorized("unauthorized", "bad")
+	})
+	Register(a, Operation(http.MethodGet, "/v1/read", "get_read", "test"), Authenticated,
+		func(ctx context.Context, r *Request, _ *struct{}) (*Body[map[string]int], error) {
+			var n int
+			if err := r.Tx.QueryRow(ctx, "SELECT 1").Scan(&n); err != nil {
+				return nil, err
+			}
+			return Reply(map[string]int{"n": n}), nil
+		})
+	Register(a, Operation(http.MethodPost, "/v1/write", "post_write", "test"), Authenticated,
+		func(ctx context.Context, r *Request, _ *struct{}) (*Body[map[string]bool], error) {
+			_, err := r.Tx.Exec(ctx, "SELECT 1")
+			return Reply(map[string]bool{"ok": true}), err
+		})
+
+	doSubj := func(method, path, subj string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		r.Header.Set("Authorization", "Bearer svc-token")
+		r.Header.Set(HeaderSubject, subj)
+		w := httptest.NewRecorder()
+		a.Mux.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := doSubj(http.MethodPost, "/v1/write", "stu-1"); w.Code != http.StatusOK {
+		t.Fatalf("POST stu-1 = %d", w.Code)
+	}
+	// Immediate GET for stu-1 stays on primary.
+	primaryLog.reset()
+	replicaLog.reset()
+	if w := doSubj(http.MethodGet, "/v1/read", "stu-1"); w.Code != http.StatusOK {
+		t.Fatalf("GET stu-1 = %d", w.Code)
+	}
+	if len(primaryLog.snapshot()) != 1 || len(replicaLog.snapshot()) != 0 {
+		t.Fatalf("stu-1 sticky GET primary=%v replica=%v", primaryLog.snapshot(), replicaLog.snapshot())
+	}
+	// Immediate GET for stu-2 under the SAME service token hits the read replica!
+	primaryLog.reset()
+	replicaLog.reset()
+	if w := doSubj(http.MethodGet, "/v1/read", "stu-2"); w.Code != http.StatusOK {
+		t.Fatalf("GET stu-2 = %d", w.Code)
+	}
+	if len(primaryLog.snapshot()) != 0 || len(replicaLog.snapshot()) != 1 {
+		t.Fatalf("stu-2 GET should hit read replica: primary=%v replica=%v", primaryLog.snapshot(), replicaLog.snapshot())
+	}
+}
+
+func TestBatchChunkedCommitsPerChunkAndIsolatesClientErrors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool, log := openTracedPool(t, false)
+	ids := make([]int, 0, 62)
+	for i := range 60 {
+		ids = append(ids, i)
+	}
+	ids = append(ids, 0, 1) // duplicates
+
+	log.reset()
+	res, err := BatchChunked(t.Context(), pool, 25, ids, func(id int) string { return fmt.Sprintf("item-%d", id) },
+		func(tx *db.Tx, id int) error {
+			var n int
+			if err := tx.QueryRow(t.Context(), "SELECT $1::int", id).Scan(&n); err != nil {
+				return err
+			}
+			if id == 7 || id == 42 {
+				return apierr.NotFound("not_found", "missing %d", id)
+			}
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("BatchChunked: %v", err)
+	}
+	if len(res.Succeeded) != 58 || len(res.Failed) != 2 {
+		t.Fatalf("result succeeded=%d failed=%d, want 58 and 2", len(res.Succeeded), len(res.Failed))
+	}
+	commits := 0
+	for _, s := range log.snapshot() {
+		if strings.EqualFold(s, "commit") {
+			commits++
+		}
+	}
+	if commits != 3 {
+		t.Fatalf("commits = %d, want 3 chunks (25+25+10)", commits)
 	}
 }

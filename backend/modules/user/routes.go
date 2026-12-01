@@ -220,6 +220,9 @@ type listInput struct {
 
 func (u *Users) routes(a *api.API) {
 	a.Authenticate(u.Authenticate)
+	if u.d != nil && u.d.Guard != nil {
+		u.d.Guard.SetDelegatedCheck(u.IsDelegatedTokenCached)
+	}
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "users") }
 
 	api.Register(a, op(http.MethodGet, "/v1/users/me", "get_me"), api.Authenticated,

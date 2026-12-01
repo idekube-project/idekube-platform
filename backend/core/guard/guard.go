@@ -20,10 +20,12 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeylimiter"
 
@@ -77,8 +79,9 @@ type Settings struct {
 	TrustedProxies   []string `json:"trusted_proxies" doc:"Networks (CIDR) of the proxies in front of the API; client address headers are trusted only when the peer belongs to one."`
 	TrustedProxyHops int      `json:"trusted_proxy_hops" minimum:"0" maximum:"10" doc:"Maximum number of trusted proxy hops to unwrap from X-Forwarded-For (0 follows all consecutive trusted proxies; 1 trusts only the immediate proxy peer)."`
 	// Request rates, per minute; 0 does not limit.
-	AddressRequests    int `json:"address_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
-	CredentialRequests int `json:"credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
+	AddressRequests             int `json:"address_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one client address may make per minute; many people may share an address. 0 does not limit."`
+	CredentialRequests          int `json:"credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one token may make per minute. 0 does not limit."`
+	DelegatedCredentialRequests int `json:"delegated_credential_requests_per_minute" advanced:"true" minimum:"0" doc:"Requests one delegated service token (e.g. an LMS backend) may make per minute; 0 falls back to credential_requests_per_minute."`
 	// Guessing: failed passwords and codes within FailureWindowS.
 	AccountFailures int     `json:"account_failures" minimum:"1" doc:"Failed passwords or codes for one account before it needs a challenge, or with human verification off waits."`
 	AddressFailures int     `json:"address_failures" minimum:"1" doc:"Failed passwords or codes from one address before it waits."`
@@ -220,10 +223,12 @@ var Section = settings.New("security", "Security", func() Settings {
 		ClientIPSource: "x_forwarded_for",
 		// Fail closed: trust only loopback by default; deployments behind an ingress
 		// explicitly configure its proxy CIDR(s) and hop count.
-		TrustedProxies:   []string{"127.0.0.0/8", "::1/128"},
-		TrustedProxyHops: 1,
-		AddressRequests:  3000, CredentialRequests: 600,
-		AccountFailures: 5, AddressFailures: 30, FailureWindowS: 900,
+		TrustedProxies:              []string{"127.0.0.0/8", "::1/128"},
+		TrustedProxyHops:            1,
+		AddressRequests:             6000,
+		CredentialRequests:          1200,
+		DelegatedCredentialRequests: 6000,
+		AccountFailures:             5, AddressFailures: 30, FailureWindowS: 900,
 		Captcha: Captcha{Provider: "off", Mode: "failures"},
 	}
 })
@@ -355,11 +360,67 @@ func (f CaptchaVerifierFunc) Verify(ctx context.Context, cfg Captcha, token, add
 	return f(ctx, cfg, token, address, action)
 }
 
+const (
+	ScopeAddress    = "address"
+	ScopeCredential = "credential"
+
+	ReasonRateLimit   = "rate_limit"
+	ReasonUnavailable = "unavailable"
+)
+
+// RateLimited counts admission rate-limit denials and fail-open bypasses by
+// bounded enum labels: scope in {address, credential}, reason in {rate_limit, unavailable}.
+var RateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "idekube_admission_rate_limited_total",
+	Help: "Admission rate-limiter decisions by scope and reason.",
+}, []string{"scope", "reason"})
+
+// Metrics lists the Prometheus collectors owned by guard.
+var Metrics = []prometheus.Collector{RateLimited}
+
+func recordRateLimit(scope, reason string) {
+	RateLimited.WithLabelValues(scope, reason).Inc()
+}
+
+// limitGCRA evaluates 1 or 2 GCRA rate-limit buckets atomically in a single
+// Valkey round-trip. Denial of any key short-circuits without charging any bucket.
+//
+// KEYS: [key1] or [key1, key2]
+// ARGV: [window_ms, rate1, (rate2)]
+// Returns: {allowed (1|0), denied_idx (0|1|2), retry_after_ms}
+var limitGCRA = valkey.NewLuaScript(`
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local window_ms = tonumber(ARGV[1])
+local new_tats = {}
+for i = 1, #KEYS do
+  local rate = tonumber(ARGV[i + 1])
+  local emission = window_ms / rate
+  local tat = tonumber(redis.call('GET', KEYS[i])) or now_ms
+  if tat < now_ms then
+    tat = now_ms
+  end
+  local new_tat = tat + emission
+  local allow_at = new_tat - window_ms
+  if allow_at > now_ms then
+    return {0, i, math.max(1, math.ceil(allow_at - now_ms))}
+  end
+  new_tats[i] = new_tat
+end
+for i = 1, #KEYS do
+  local ttl_ms = math.max(1, math.ceil(new_tats[i] - now_ms))
+  redis.call('PSETEX', KEYS[i], ttl_ms, string.format('%.3f', new_tats[i]))
+end
+return {1, 0, 0}
+`)
+
 // Guard holds the counters; without Valkey it limits nothing.
 type Guard struct {
+	bus              *bus.Bus
 	limiter          valkeylimiter.RateLimiterClient
 	store            *settings.Store
 	trusted          atomic.Pointer[trustedCache]
+	delegatedCheck   atomic.Pointer[func(token string) bool]
 	captchaProviders map[string]CaptchaVerifier
 	// Where Turnstile tokens are verified; replaced in tests.
 	TurnstileURL string
@@ -369,6 +430,7 @@ type Guard struct {
 
 func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	g := &Guard{
+		bus:          b,
 		store:        store,
 		TurnstileURL: "https://challenges.cloudflare.com/turnstile/v0/siteverify",
 		HTTP:         &http.Client{Timeout: 10 * time.Second, CheckRedirect: outbound.NoRedirect},
@@ -388,6 +450,17 @@ func New(b *bus.Bus, store *settings.Store) (*Guard, error) {
 	})
 	g.limiter = limiter
 	return g, err
+}
+
+// SetDelegatedCheck registers a lock-free/cached predicate reporting whether a
+// bearer token belongs to a verified delegated service client eligible for
+// DelegatedCredentialRequests. Never call the database inside fn.
+func (g *Guard) SetDelegatedCheck(fn func(token string) bool) {
+	if fn == nil {
+		g.delegatedCheck.Store(nil)
+		return
+	}
+	g.delegatedCheck.Store(&fn)
 }
 
 // RegisterCaptcha registers a human-verification provider verifier; called at setup only.
@@ -417,24 +490,43 @@ func exempt(path string) bool {
 // Limit refuses a request over the rate of its address or of its token. A
 // limiter that cannot be reached limits nothing: it must not take the API down.
 func (g *Guard) Limit(r *http.Request, client string) *apierr.Error {
-	if g.limiter == nil || exempt(r.URL.Path) {
+	if (g.limiter == nil && (g.bus == nil || g.bus.Client == nil)) || exempt(r.URL.Path) {
 		return nil
 	}
 	cfg := Section.Of(g.store)
+	token, hasToken := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	hasToken = hasToken && token != ""
+	isDelegated := false
+	if hasToken {
+		if fn := g.delegatedCheck.Load(); fn != nil && (*fn)(token) {
+			isDelegated = true
+		}
+	}
 	var checks [2]struct {
-		key  string
-		rate int
+		scope string
+		key   string
+		rate  int
 	}
 	n := 0
 	if cfg.AddressRequests > 0 {
+		addrRate := cfg.AddressRequests
+		if isDelegated && cfg.DelegatedCredentialRequests > addrRate {
+			addrRate = cfg.DelegatedCredentialRequests
+		}
+		checks[n].scope = ScopeAddress
 		checks[n].key = "address:" + client
-		checks[n].rate = cfg.AddressRequests
+		checks[n].rate = addrRate
 		n++
 	}
-	if cfg.CredentialRequests > 0 {
-		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && token != "" {
+	if hasToken {
+		credRate := cfg.CredentialRequests
+		if isDelegated && cfg.DelegatedCredentialRequests > 0 {
+			credRate = max(credRate, cfg.DelegatedCredentialRequests)
+		}
+		if credRate > 0 {
+			checks[n].scope = ScopeCredential
 			checks[n].key = "token:" + digest(token)
-			checks[n].rate = cfg.CredentialRequests
+			checks[n].rate = credRate
 			n++
 		}
 	}
@@ -444,14 +536,41 @@ func (g *Guard) Limit(r *http.Request, client string) *apierr.Error {
 	// A limiter slower than this is as good as away.
 	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
 	defer cancel()
+	if g.bus != nil && g.bus.Client != nil {
+		keys := make([]string, n)
+		args := make([]string, 1+n)
+		args[0] = strconv.FormatInt(time.Minute.Milliseconds(), 10)
+		for i := range n {
+			keys[i] = g.bus.Key("limit", "gcra", checks[i].key)
+			args[i+1] = strconv.Itoa(checks[i].rate)
+		}
+		vals, err := limitGCRA.Exec(ctx, g.bus.Client, keys, args).AsIntSlice()
+		if err != nil || len(vals) < 3 {
+			recordRateLimit(checks[0].scope, ReasonUnavailable)
+			g.log.ErrorContext(r.Context(), "rate limiter unavailable", "error", err)
+			return nil
+		}
+		if vals[0] == 0 {
+			idx := int(vals[1]) - 1
+			scope := checks[0].scope
+			if idx >= 0 && idx < n {
+				scope = checks[idx].scope
+			}
+			recordRateLimit(scope, ReasonRateLimit)
+			return tooMany("too_many_requests", "too many requests; slow down", time.Duration(vals[2])*time.Millisecond)
+		}
+		return nil
+	}
 	for i := range n {
 		result, err := g.limiter.Allow(ctx, checks[i].key, valkeylimiter.WithCustomRateLimit(checks[i].rate, time.Minute),
 			valkeylimiter.WithAlgorithm(valkeylimiter.AlgorithmGCRA))
 		if err != nil {
+			recordRateLimit(checks[i].scope, ReasonUnavailable)
 			g.log.ErrorContext(r.Context(), "rate limiter unavailable", "error", err)
 			return nil
 		}
 		if !result.Allowed {
+			recordRateLimit(checks[i].scope, ReasonRateLimit)
 			return tooMany("too_many_requests", "too many requests; slow down", result.RetryAfter)
 		}
 	}

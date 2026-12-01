@@ -15,7 +15,7 @@ import (
 
 const byTeam = `-- name: ByTeam :many
 SELECT coalesce(t.name, '') AS name, m.team_id, sum(m.running_minutes)::bigint AS running_minutes,
-    sum(m.active_minutes)::bigint AS active_minutes, count(DISTINCT m.user_id)::bigint AS users
+    sum(m.active_minutes)::bigint AS active_minutes, count(DISTINCT COALESCE(NULLIF(m.subject, ''), m.user_id::text))::bigint AS users
 FROM analysis_minutes m LEFT JOIN teams t ON t.id = m.team_id
 WHERE m.day BETWEEN $1::date AND $2::date
 GROUP BY 1, 2 ORDER BY 3 DESC LIMIT $3
@@ -63,7 +63,7 @@ func (q *Queries) ByTeam(ctx context.Context, arg ByTeamParams) ([]ByTeamRow, er
 
 const byTemplate = `-- name: ByTemplate :many
 SELECT coalesce(t.name, '') AS name, m.template_id, sum(m.running_minutes)::bigint AS running_minutes,
-    sum(m.active_minutes)::bigint AS active_minutes, count(DISTINCT m.user_id)::bigint AS users
+    sum(m.active_minutes)::bigint AS active_minutes, count(DISTINCT COALESCE(NULLIF(m.subject, ''), m.user_id::text))::bigint AS users
 FROM analysis_minutes m LEFT JOIN templates t ON t.id = m.template_id
 WHERE m.day BETWEEN $1::date AND $2::date
 GROUP BY 1, 2 ORDER BY 3 DESC LIMIT $3
@@ -151,13 +151,13 @@ mins AS (
     GROUP BY day
 ),
 active AS (
-    SELECT day, count(DISTINCT user_id)::bigint AS active_users
+    SELECT day, count(DISTINCT COALESCE(NULLIF(subject, ''), user_id::text))::bigint AS active_users
     FROM (
-        SELECT day, user_id FROM analysis_events
-        WHERE day BETWEEN $1::date AND $2::date AND kind = 'login' AND user_id IS NOT NULL
+        SELECT day, user_id, subject FROM analysis_events
+        WHERE day BETWEEN $1::date AND $2::date AND kind = 'login' AND (subject <> '' OR user_id IS NOT NULL)
         UNION
-        SELECT day, user_id FROM analysis_minutes
-        WHERE day BETWEEN $1::date AND $2::date AND active_minutes > 0 AND user_id IS NOT NULL
+        SELECT day, user_id, subject FROM analysis_minutes
+        WHERE day BETWEEN $1::date AND $2::date AND active_minutes > 0 AND (subject <> '' OR user_id IS NOT NULL)
     ) u
     GROUP BY day
 )
@@ -216,14 +216,15 @@ func (q *Queries) Daily(ctx context.Context, arg DailyParams) ([]DailyRow, error
 }
 
 const event = `-- name: Event :exec
-INSERT INTO analysis_events (id, day, user_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING
+INSERT INTO analysis_events (id, day, user_id, subject, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING
 `
 
 type EventParams struct {
-	ID     string
-	Day    pgtype.Date
-	UserID *uuid.UUID
-	Kind   string
+	ID      string
+	Day     pgtype.Date
+	UserID  *uuid.UUID
+	Subject string
+	Kind    string
 }
 
 func (q *Queries) Event(ctx context.Context, arg EventParams) error {
@@ -231,26 +232,29 @@ func (q *Queries) Event(ctx context.Context, arg EventParams) error {
 		arg.ID,
 		arg.Day,
 		arg.UserID,
+		arg.Subject,
 		arg.Kind,
 	)
 	return err
 }
 
 const eventBatch = `-- name: EventBatch :exec
-INSERT INTO analysis_events (id, day, user_id, kind)
-SELECT a.id, b.day, NULLIF(c.user_id, '')::uuid, d.kind
+INSERT INTO analysis_events (id, day, user_id, subject, kind)
+SELECT a.id, b.day, NULLIF(c.user_id, '')::uuid, s.subject, d.kind
 FROM unnest($1::text[]) WITH ORDINALITY AS a(id, ord)
 JOIN unnest($2::date[]) WITH ORDINALITY AS b(day, ord) USING (ord)
 JOIN unnest($3::text[]) WITH ORDINALITY AS c(user_id, ord) USING (ord)
-JOIN unnest($4::text[]) WITH ORDINALITY AS d(kind, ord) USING (ord)
+JOIN unnest($4::text[]) WITH ORDINALITY AS s(subject, ord) USING (ord)
+JOIN unnest($5::text[]) WITH ORDINALITY AS d(kind, ord) USING (ord)
 ON CONFLICT (id) DO NOTHING
 `
 
 type EventBatchParams struct {
-	Ids     []string
-	Days    []pgtype.Date
-	UserIds []string
-	Kinds   []string
+	Ids      []string
+	Days     []pgtype.Date
+	UserIds  []string
+	Subjects []string
+	Kinds    []string
 }
 
 func (q *Queries) EventBatch(ctx context.Context, arg EventBatchParams) error {
@@ -258,6 +262,7 @@ func (q *Queries) EventBatch(ctx context.Context, arg EventBatchParams) error {
 		arg.Ids,
 		arg.Days,
 		arg.UserIds,
+		arg.Subjects,
 		arg.Kinds,
 	)
 	return err
@@ -416,10 +421,10 @@ func (q *Queries) Sample(ctx context.Context, slot time.Time) (int64, error) {
 
 const totals = `-- name: Totals :one
 SELECT
-    (SELECT count(DISTINCT x.user_id) FROM (
-        SELECT e.user_id FROM analysis_events e WHERE e.day BETWEEN $1::date AND $2::date AND e.kind = 'login'
-        UNION SELECT m.user_id FROM analysis_minutes m WHERE m.day BETWEEN $1::date AND $2::date AND m.active_minutes > 0
-    ) x WHERE x.user_id IS NOT NULL)::bigint AS active_users,
+    (SELECT count(DISTINCT COALESCE(NULLIF(x.subject, ''), x.user_id::text)) FROM (
+        SELECT e.user_id, e.subject FROM analysis_events e WHERE e.day BETWEEN $1::date AND $2::date AND e.kind = 'login'
+        UNION SELECT m.user_id, m.subject FROM analysis_minutes m WHERE m.day BETWEEN $1::date AND $2::date AND m.active_minutes > 0
+    ) x WHERE x.subject <> '' OR x.user_id IS NOT NULL)::bigint AS active_users,
     (SELECT count(DISTINCT m.workspace_id) FROM analysis_minutes m WHERE m.day BETWEEN $1::date AND $2::date)::bigint AS workspaces
 `
 

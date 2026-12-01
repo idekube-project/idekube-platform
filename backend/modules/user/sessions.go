@@ -240,20 +240,47 @@ func (s *Sessions) store(ctx context.Context, user uuid.UUID, meta stored, ttl t
 	return token, meta.ID, nil
 }
 
+// verifySession combines HGET + JSON version/expiry validation + EXISTS on the
+// refresh key into a single Valkey round-trip.
+//
+// KEYS: user's sessions hash.
+// ARGV: session_id, refresh_key_prefix, now_unix, check_version ("0"|"1"),
+// live_version, has_claim_version ("0"|"1"), claim_version, allow_kept ("0"|"1").
+var verifySession = valkey.NewLuaScript(`
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then return 0 end
+local ok, meta = pcall(cjson.decode, raw)
+if not ok or type(meta) ~= 'table' then return 0 end
+if ARGV[4] == '1' then
+  local live = tonumber(ARGV[5])
+  if tonumber(meta.version) ~= live then return 0 end
+  if ARGV[6] == '1' then
+    local claim = tonumber(ARGV[7])
+    if claim ~= live then
+      if ARGV[8] ~= '1' or meta.kept_from == nil or tonumber(meta.kept_from) ~= claim then
+        return 0
+      end
+    end
+  end
+end
+local now = tonumber(ARGV[3])
+if meta.expires_at and tonumber(meta.expires_at) > 0 and now >= tonumber(meta.expires_at) then
+  return 0
+end
+if not meta.refresh or meta.refresh == '' then return 0 end
+return redis.call('EXISTS', ARGV[2] .. meta.refresh)
+`)
+
 // Active reports whether sessionID currently belongs to a live, non-expired
 // session of userID.
 func (s *Sessions) Active(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
 	if sessionID == "" {
 		return false, nil
 	}
-	meta, err := s.get(ctx, userID, sessionID)
-	if err != nil || meta == nil {
-		return false, err
-	}
-	if meta.ExpiresAt > 0 && time.Now().Unix() >= meta.ExpiresAt {
-		return false, nil
-	}
-	alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
+	alive, err := verifySession.Exec(ctx, s.client,
+		[]string{s.sessionsKey(userID)},
+		[]string{sessionID, s.refreshKey(""), strconv.FormatInt(time.Now().Unix(), 10), "0", "0", "0", "0", "0"},
+	).AsInt64()
 	return alive > 0, err
 }
 
@@ -265,22 +292,22 @@ func (s *Sessions) Verify(ctx context.Context, userID uuid.UUID, sessionID strin
 	if sessionID == "" {
 		return false, nil
 	}
-	meta, err := s.get(ctx, userID, sessionID)
-	if err != nil || meta == nil {
-		return false, err
+	hasClaim, claimStr := "0", "0"
+	if claimVersion != nil {
+		hasClaim = "1"
+		claimStr = strconv.FormatInt(*claimVersion, 10)
 	}
-	if meta.Version != liveVersion {
-		return false, nil
+	allowKeptStr := "0"
+	if allowKept {
+		allowKeptStr = "1"
 	}
-	if claimVersion != nil && *claimVersion != liveVersion {
-		if !allowKept || meta.KeptFrom == nil || *meta.KeptFrom != *claimVersion {
-			return false, nil
-		}
-	}
-	if meta.ExpiresAt > 0 && time.Now().Unix() >= meta.ExpiresAt {
-		return false, nil
-	}
-	alive, err := s.client.Do(ctx, s.client.B().Exists().Key(s.refreshKey(meta.Refresh)).Build()).AsInt64()
+	alive, err := verifySession.Exec(ctx, s.client,
+		[]string{s.sessionsKey(userID)},
+		[]string{
+			sessionID, s.refreshKey(""), strconv.FormatInt(time.Now().Unix(), 10),
+			"1", strconv.FormatInt(liveVersion, 10), hasClaim, claimStr, allowKeptStr,
+		},
+	).AsInt64()
 	return alive > 0, err
 }
 

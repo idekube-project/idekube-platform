@@ -8,11 +8,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +26,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
@@ -40,6 +45,16 @@ const (
 	// Default bounds on raw HTTP routes registered via API.HandleFunc.
 	defaultRawMaxBodyBytes = 1 << 20
 	defaultRawReadDeadline = 30 * time.Second
+
+	// Delegated LMS / third-party service client headers, honored only when the
+	// authenticated API token explicitly holds DelegatedSubject.
+	HeaderSubject = "X-Idekube-Subject"
+	HeaderGroup   = "X-Idekube-Group"
+)
+
+var (
+	delegatedSubjectRE = regexp.MustCompile(`^[!-~]{1,128}$`)
+	delegatedGroupRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$`)
 )
 
 type freshAuthKey struct{}
@@ -186,12 +201,14 @@ type shared struct {
 	errors   *apierr.Errors
 	// The permissions and token scopes operations declare, for assembly to
 	// check that some module declares each.
-	required     map[string]bool
-	scoped       map[string]bool
-	authenticate Authenticator
-	afterCommit  []func(context.Context)
-	log          *slog.Logger
-	requests     *slog.Logger
+	required        map[string]bool
+	scoped          map[string]bool
+	authenticate    Authenticator
+	afterCommit     []func(context.Context)
+	observeCtx      ContextObserver
+	observeDuration DurationObserver
+	log             *slog.Logger
+	requests        *slog.Logger
 }
 
 func New(pool *pgxpool.Pool, store *settings.Store, errs *apierr.Errors, version string) *API {
@@ -302,8 +319,10 @@ func (a *API) Authenticate(authenticator Authenticator) {
 type requestKey struct{}
 
 type requestState struct {
-	req        *Request
-	authHeader string
+	req           *Request
+	authHeader    string
+	subjectHeader string
+	groupHeader   string
 }
 
 // Register adds an operation whose handler runs inside the request's transaction.
@@ -341,15 +360,21 @@ func Register[I, O any](a *API, op Op, access Access,
 			}
 		}
 		var actor *authz.Principal
-		var authHeader string
+		var authHeader, subjectHeader, groupHeader string
 		if access.authenticated {
 			authHeader = ctx.Header("Authorization")
+			subjectHeader = ctx.Header(HeaderSubject)
+			groupHeader = ctx.Header(HeaderGroup)
 			authCtx := ctx.Context()
-			if needsFresh {
+			// Mutating routes re-validate with WithFreshAuth inside r.Tx below, so the
+			// pre-body middleware check stays cached to block unauthenticated/wrong-scope
+			// callers before schema validation without opening a write transaction or
+			// hitting the primary twice.
+			if isRead && (access.personal || access.fresh) {
 				authCtx = WithFreshAuth(authCtx)
 			}
 			var err error
-			actor, err = a.authorizeRequest(authCtx, a.pool, authHeader, op.Method, op.Path, access)
+			actor, err = a.authorizeRequest(authCtx, a.pool, authHeader, subjectHeader, groupHeader, op.Method, op.Path, access)
 			if err != nil {
 				_ = huma.WriteErr(a, ctx, 0, "", a.fail(ctx.Context(), err))
 				return
@@ -367,13 +392,15 @@ func Register[I, O any](a *API, op Op, access Access,
 		}
 		r := &Request{Tx: tx, Actor: actor}
 		defer r.Tx.Rollback(ctx.Context())
-		next(huma.WithValue(ctx, requestKey{}, &requestState{req: r, authHeader: authHeader}))
+		next(huma.WithValue(ctx, requestKey{}, &requestState{
+			req: r, authHeader: authHeader, subjectHeader: subjectHeader, groupHeader: groupHeader,
+		}))
 	})
 	huma.Register(a.API, op, func(ctx context.Context, in *I) (*O, error) {
 		st := ctx.Value(requestKey{}).(*requestState)
 		r := st.req
 		if access.authenticated && !isRead {
-			actor, err := a.authorizeRequest(WithFreshAuth(ctx), r.Tx, st.authHeader, op.Method, op.Path, access)
+			actor, err := a.authorizeRequest(WithFreshAuth(ctx), r.Tx, st.authHeader, st.subjectHeader, st.groupHeader, op.Method, op.Path, access)
 			if err != nil {
 				return nil, a.fail(ctx, err)
 			}
@@ -388,7 +415,7 @@ func Register[I, O any](a *API, op Op, access Access,
 			return nil, a.fail(ctx, err)
 		}
 		if (!isRead || wrote) && r.Actor != nil {
-			a.markWrite(ctx, r.Actor.ID)
+			a.markWrite(ctx, stickyKeyFor(r.Actor))
 		}
 		if !isRead {
 			for _, fn := range onMutate {
@@ -404,18 +431,41 @@ func Register[I, O any](a *API, op Op, access Access,
 	})
 }
 
+type stickyKey struct {
+	actor   uuid.UUID
+	subject string
+}
+
+func stickyKeyFor(actor *authz.Principal) stickyKey {
+	if actor == nil {
+		return stickyKey{}
+	}
+	if !actor.DelegatedSubject {
+		return stickyKey{actor: actor.ID}
+	}
+	return stickyKey{actor: actor.ID, subject: actor.Subject}
+}
+
+func (a *API) stickyBusKey(k stickyKey) string {
+	if k.subject == "" {
+		return a.bus.Key("raw", k.actor.String())
+	}
+	sum := sha256.Sum256([]byte(k.subject))
+	return a.bus.Key("raw", k.actor.String(), hex.EncodeToString(sum[:8]))
+}
+
 func (a *API) readPoolFor(ctx context.Context, actor *authz.Principal) *pgxpool.Pool {
 	rp := a.ReadPool()
 	if rp == nil || rp == a.pool {
 		return a.pool
 	}
-	if actor != nil && a.recentlyWrote(ctx, actor.ID) {
+	if actor != nil && a.recentlyWrote(ctx, stickyKeyFor(actor)) {
 		return a.pool
 	}
 	return rp
 }
 
-func (a *API) markWrite(ctx context.Context, actorID uuid.UUID) {
+func (a *API) markWrite(ctx context.Context, key stickyKey) {
 	rp := a.ReadPool()
 	if rp == nil || rp == a.pool {
 		return
@@ -424,16 +474,16 @@ func (a *API) markWrite(ctx context.Context, actorID uuid.UUID) {
 	if a.bus != nil {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readAfterWriteTimeout)
 		defer cancel()
-		err := a.bus.Client.Do(wctx, a.bus.Client.B().Set().Key(a.bus.Key("raw", actorID.String())).Value("1").Px(ttl).Build()).Error()
+		err := a.bus.Client.Do(wctx, a.bus.Client.B().Set().Key(a.stickyBusKey(key)).Value("1").Px(ttl).Build()).Error()
 		if err == nil {
 			return
 		}
 	}
-	a.sticky.mark(actorID, ttl)
+	a.sticky.mark(key, ttl)
 }
 
-func (a *API) recentlyWrote(ctx context.Context, actorID uuid.UUID) bool {
-	if a.sticky.has(actorID) {
+func (a *API) recentlyWrote(ctx context.Context, key stickyKey) bool {
+	if a.sticky.has(key) {
 		return true
 	}
 	if a.bus == nil {
@@ -441,7 +491,7 @@ func (a *API) recentlyWrote(ctx context.Context, actorID uuid.UUID) bool {
 	}
 	rctx, cancel := context.WithTimeout(ctx, readAfterWriteTimeout)
 	defer cancel()
-	n, err := a.bus.Client.Do(rctx, a.bus.Client.B().Exists().Key(a.bus.Key("raw", actorID.String())).Build()).AsInt64()
+	n, err := a.bus.Client.Do(rctx, a.bus.Client.B().Exists().Key(a.stickyBusKey(key)).Build()).AsInt64()
 	if err != nil {
 		// Fail safe to primary so replica lag cannot violate read-your-own-writes
 		// while Valkey is unreachable.
@@ -453,53 +503,95 @@ func (a *API) recentlyWrote(ctx context.Context, actorID uuid.UUID) bool {
 const (
 	stickyPruneThreshold = 1024
 	maxStickyWrites      = 10000
+	maxStickyPerActor    = 2048
 	// MaxOffset caps list pagination offsets to prevent deep-offset full-table scans.
 	MaxOffset = 100000
 )
 
 type stickyWrites struct {
 	mu        sync.Mutex
-	entries   map[uuid.UUID]time.Time
+	entries   map[stickyKey]time.Time
+	perActor  map[uuid.UUID]int
 	lastSweep time.Time
 }
 
-func (s *stickyWrites) mark(id uuid.UUID, ttl time.Duration) {
+func (s *stickyWrites) deleteLocked(k stickyKey) {
+	if _, ok := s.entries[k]; !ok {
+		return
+	}
+	delete(s.entries, k)
+	if n := s.perActor[k.actor] - 1; n <= 0 {
+		delete(s.perActor, k.actor)
+	} else {
+		s.perActor[k.actor] = n
+	}
+}
+
+func (s *stickyWrites) sweepLocked(now time.Time) {
+	for k, exp := range s.entries {
+		if !now.Before(exp) {
+			s.deleteLocked(k)
+		}
+	}
+	s.lastSweep = now
+}
+
+func (s *stickyWrites) evictOldestLocked(actor *uuid.UUID) {
+	var (
+		oldestKey stickyKey
+		oldestExp time.Time
+		found     bool
+	)
+	for k, exp := range s.entries {
+		if actor != nil && k.actor != *actor {
+			continue
+		}
+		if !found || exp.Before(oldestExp) {
+			oldestKey, oldestExp, found = k, exp, true
+		}
+	}
+	if found {
+		s.deleteLocked(oldestKey)
+	}
+}
+
+func (s *stickyWrites) mark(key stickyKey, ttl time.Duration) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.entries == nil {
-		s.entries = map[uuid.UUID]time.Time{}
+		s.entries = map[stickyKey]time.Time{}
+		s.perActor = map[uuid.UUID]int{}
 	}
-	if len(s.entries) > stickyPruneThreshold && (now.Sub(s.lastSweep) >= ttl/2 || (len(s.entries) >= maxStickyWrites && s.lastSweep.IsZero())) {
-		for k, exp := range s.entries {
-			if !now.Before(exp) {
-				delete(s.entries, k)
-			}
+	_, exists := s.entries[key]
+	needSweep := len(s.entries) > stickyPruneThreshold && (now.Sub(s.lastSweep) >= ttl/2 || (len(s.entries) >= maxStickyWrites && s.lastSweep.IsZero()))
+	if !exists && (needSweep || s.perActor[key.actor] >= maxStickyPerActor || len(s.entries) >= maxStickyWrites) {
+		s.sweepLocked(now)
+	}
+	if !exists {
+		// Evict the noisy actor's oldest subjects first so one service account
+		// cannot evict other tenants' stickiness during a Valkey outage.
+		for s.perActor[key.actor] >= maxStickyPerActor {
+			s.evictOldestLocked(&key.actor)
 		}
-		s.lastSweep = now
-	}
-	if _, exists := s.entries[id]; !exists && len(s.entries) >= maxStickyWrites {
-		// Hard cap during a Valkey outage so active entries never grow unboundedly.
-		for k := range s.entries {
-			delete(s.entries, k)
-			if len(s.entries) < maxStickyWrites {
-				break
-			}
+		for len(s.entries) >= maxStickyWrites {
+			s.evictOldestLocked(nil)
 		}
+		s.perActor[key.actor]++
 	}
-	s.entries[id] = now.Add(ttl)
+	s.entries[key] = now.Add(ttl)
 }
 
-func (s *stickyWrites) has(id uuid.UUID) bool {
+func (s *stickyWrites) has(key stickyKey) bool {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.entries[id]
+	exp, ok := s.entries[key]
 	if !ok {
 		return false
 	}
 	if !now.Before(exp) {
-		delete(s.entries, id)
+		s.deleteLocked(key)
 		return false
 	}
 	return true
@@ -524,7 +616,7 @@ func (a *API) WriteError(w http.ResponseWriter, ctx context.Context, err error) 
 	writeError(w, a.fail(ctx, err))
 }
 
-func (a *API) authorizeRequest(ctx context.Context, q db.DBTX, header, method, path string, access Access) (*authz.Principal, error) {
+func (a *API) authorizeRequest(ctx context.Context, q db.DBTX, header, subjectHeader, groupHeader, method, path string, access Access) (*authz.Principal, error) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || token == "" {
 		return nil, apierr.Unauthorized("unauthorized", "missing bearer token")
@@ -547,6 +639,29 @@ func (a *API) authorizeRequest(ctx context.Context, q db.DBTX, header, method, p
 	}
 	if !allowed {
 		return nil, apierr.Forbidden("insufficient_scope", "token lacks the scope required for %s %s", method, path)
+	}
+	if actor.DelegatedSubject {
+		subject := strings.TrimSpace(subjectHeader)
+		if subject != "" && !delegatedSubjectRE.MatchString(subject) {
+			return nil, apierr.Invalid("invalid %s header", HeaderSubject)
+		}
+		group := strings.TrimSpace(groupHeader)
+		if group != "" && !delegatedGroupRE.MatchString(group) {
+			return nil, apierr.Invalid("invalid %s header", HeaderGroup)
+		}
+		// Shallow-clone so shared cached principals are never mutated across requests.
+		actor = actor.WithDelegated(actor.ClientID, subject, group)
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			if actor.ClientID != "" {
+				span.SetAttributes(attribute.String("idekube.client_id", actor.ClientID))
+			}
+			if actor.Subject != "" {
+				span.SetAttributes(attribute.String("enduser.id", actor.Subject))
+			}
+			if actor.Group != "" {
+				span.SetAttributes(attribute.String("idekube.group", actor.Group))
+			}
+		}
 	}
 	return actor, nil
 }

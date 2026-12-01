@@ -110,7 +110,8 @@ DELETE FROM roles WHERE name = $1 AND NOT builtin;
 SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id = ANY(@ids::uuid[]);
 
 -- name: CreateAPIToken :one
-INSERT INTO api_tokens (user_id, name, token_hash, prefix, scopes, expires_at) VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO api_tokens (user_id, name, token_hash, prefix, scopes, expires_at, delegated_subject, client_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: APITokenOwner :many
@@ -118,6 +119,7 @@ RETURNING *;
 -- one without a role when it holds none: a request is one round trip.
 SELECT t.id AS token_id, t.prefix AS token_prefix, t.scopes AS token_scopes,
        t.expires_at AS token_expires_at, t.last_used_at AS token_used_at,
+       t.delegated_subject AS token_delegated_subject, t.client_id AS token_client_id,
        u.id AS user_id, u.username, u.status,
        r.name AS role, r.builtin, r.permissions
 FROM api_tokens t JOIN users u ON u.id = t.user_id

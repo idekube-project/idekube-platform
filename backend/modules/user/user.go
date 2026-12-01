@@ -264,6 +264,17 @@ func (u *Users) FlushTokenUsage(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
+// IsDelegatedTokenCached reports from the in-memory token cache (zero DB/Valkey
+// I/O) whether bearer token belongs to an active delegated service token.
+func (u *Users) IsDelegatedTokenCached(token string) bool {
+	if !strings.HasPrefix(token, TokenPrefix) || u.cache == nil {
+		return false
+	}
+	var digest [32]byte
+	copy(digest[:], security.Digest(token))
+	return u.cache.isDelegatedCached(digest)
+}
+
 // Authenticate resolves an access token, or an API token, to an active
 // account. Mutating, personal and fresh requests bypass the in-memory cache and
 // validate live status, credentials_version, session liveness, and impersonator
@@ -288,11 +299,11 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 			return nil, err
 		}
 		now := u.cache.now().UTC()
-		if entry.usedAt == nil || now.Sub(*entry.usedAt) > time.Minute {
+		if u.cache.claimTokenTouch(digest, entry.tokenID, entry.usedAt, now) {
 			if err := u.touchAPIToken(ctx, q, entry.tokenID, now); err != nil {
+				u.cache.releaseTokenTouch(entry.tokenID, now)
 				return nil, err
 			}
-			u.cache.markTokenUsed(digest, now)
 		}
 		return entry.principal, nil
 	}

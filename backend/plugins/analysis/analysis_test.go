@@ -91,7 +91,7 @@ func setupAnalysisInfra(t *testing.T) (*pgxpool.Pool, *bus.Bus) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"migrations/00001_analysis.sql", "migrations/00002_indexes.sql"} {
+	for _, name := range []string{"migrations/00001_analysis.sql", "migrations/00002_indexes.sql", "migrations/00003_subject.sql"} {
 		raw, err := migrations.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -412,5 +412,83 @@ func TestAnalysisStreamFullFallbackPreservesBacklog(t *testing.T) {
 	wantFinal := []string{"after-drain-1", "backlog-1", "backlog-2", "backlog-3", "overflow-1", "overflow-2"}
 	if ids := listIDs(); !slices.Equal(ids, wantFinal) {
 		t.Fatalf("DB rows after second flush = %v, want %v", ids, wantFinal)
+	}
+}
+
+func TestAnalysisDistinctDelegatedSubjects(t *testing.T) {
+	pool, b := setupAnalysisInfra(t)
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	svcID, realUserID := uuid.New(), uuid.New()
+	teamID, tplID := uuid.New(), uuid.New()
+	if _, err := pool.Exec(t.Context(), `INSERT INTO users (id, username) VALUES ($1, 'svc-lms'), ($2, 'bob')`, svcID, realUserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO teams (id, name) VALUES ($1, 'cs101')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO templates (id, name) VALUES ($1, 'python')`, tplID); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &Analysis{d: &module.Deps{Pool: pool, Bus: b, Settings: st}}
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+
+	// One service account logs 3 distinct delegated students (plus 1 duplicate) via Valkey Stream
+	// and 1 non-delegated user directly.
+	for i, subj := range []string{"stu-1", "stu-2", "stu-1", "stu-3"} {
+		if err := a.heard("login")(t.Context(), events.Event{
+			ID: fmt.Sprintf("svc-login-%d", i), Type: "auth.login", At: now, Actor: &svcID,
+			Detail: map[string]any{"subject": subj},
+		}); err != nil {
+			t.Fatalf("heard svc-login-%d: %v", i, err)
+		}
+	}
+	if err := a.flush(t.Context(), &jobs.Job{Kind: eventFlushJob}); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	// Direct fallback with empty subject falls back to user_id::text (realUserID).
+	noBus := &Analysis{d: &module.Deps{Pool: pool, Settings: st}}
+	if err := noBus.heard("login")(t.Context(), events.Event{
+		ID: "bob-login", Type: "auth.login", At: now, Actor: &realUserID,
+	}); err != nil {
+		t.Fatalf("heard bob-login: %v", err)
+	}
+
+	// Also insert analysis_minutes rows owned by the same svcID with 2 subjects (one overlapping stu-1, one new stu-4).
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO analysis_minutes (day, workspace_id, user_id, subject, team_id, template_id, running_minutes, active_minutes)
+		VALUES
+			($1, 'ws-1', $2, 'stu-1', $3, $4, 30, 15),
+			($1, 'ws-2', $2, 'stu-4', $3, $4, 20, 10)
+	`, date(now), svcID, teamID, tplID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Expect 5 distinct active users: stu-1, stu-2, stu-3, stu-4, and realUserID.
+	days, err := store.New(pool).Daily(t.Context(), store.DailyParams{Since: date(now), Until: date(now)})
+	if err != nil || len(days) != 1 {
+		t.Fatalf("Daily = (%+v, %v)", days, err)
+	}
+	if days[0].ActiveUsers != 5 || days[0].Logins != 5 {
+		t.Fatalf("Daily[0] = %+v, want active_users=5 logins=5", days[0])
+	}
+	totals, err := store.New(pool).Totals(t.Context(), store.TotalsParams{Since: date(now), Until: date(now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.ActiveUsers != 5 || totals.Workspaces != 2 {
+		t.Fatalf("Totals = %+v, want active_users=5 workspaces=2", totals)
+	}
+	byTeam, err := store.New(pool).ByTeam(t.Context(), store.ByTeamParams{Since: date(now), Until: date(now), Lim: 10})
+	if err != nil || len(byTeam) != 1 || byTeam[0].Users != 2 {
+		t.Fatalf("ByTeam = (%+v, %v), want 1 team with 2 distinct subjects", byTeam, err)
+	}
+	byTpl, err := store.New(pool).ByTemplate(t.Context(), store.ByTemplateParams{Since: date(now), Until: date(now), Lim: 10})
+	if err != nil || len(byTpl) != 1 || byTpl[0].Users != 2 {
+		t.Fatalf("ByTemplate = (%+v, %v), want 1 template with 2 distinct subjects", byTpl, err)
 	}
 }

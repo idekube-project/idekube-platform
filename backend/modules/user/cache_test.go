@@ -46,6 +46,8 @@ func (r *fakeRows) Scan(dest ...any) error {
 			*d = row[i].(int64)
 		case **string:
 			*d = row[i].(*string)
+		case *bool:
+			*d = row[i].(bool)
 		case **bool:
 			*d = row[i].(*bool)
 		case *[]string:
@@ -220,11 +222,11 @@ func TestAuthCacheTokenExpiryAndPerUserInvalidation(t *testing.T) {
 					return &fakeRows{}, nil
 				}
 				return &fakeRows{rows: [][]any{{
-					tokenA, "idk_aaaaaaaa", []string{"workspaces:read"}, &expA, (*time.Time)(nil), userA, "alice", "active", new("user"), new(true), []string{},
+					tokenA, "idk_aaaaaaaa", []string{"workspaces:read"}, &expA, (*time.Time)(nil), true, "canvas-lms", userA, "alice", "active", new("user"), new(true), []string{},
 				}}}, nil
 			}
 			return &fakeRows{rows: [][]any{{
-				tokenB, "idk_bbbbbbbb", []string{}, (*time.Time)(nil), (*time.Time)(nil), userB, "bob", "active", new("user"), new(true), []string{},
+				tokenB, "idk_bbbbbbbb", []string{}, (*time.Time)(nil), (*time.Time)(nil), false, "", userB, "bob", "active", new("user"), new(true), []string{},
 			}}}, nil
 		},
 	}
@@ -293,5 +295,52 @@ func TestAuthCacheBoundsSize(t *testing.T) {
 	cache.mu.RUnlock()
 	if users > 20 || tokens > 20 {
 		t.Fatalf("cache exceeded bound 20: users=%d tokens=%d", users, tokens)
+	}
+}
+
+func TestLoadTokenLiveThrottlesTouchAndPopulatesDelegatedFlags(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	cache := newAuthCache(15*time.Second, 100)
+	cache.now = func() time.Time { return now }
+
+	userID, tokenID := uuid.New(), uuid.New()
+	var digest [32]byte
+	digest[0] = 9
+	q := &fakeDB{
+		queryFn: func(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+			return &fakeRows{rows: [][]any{{
+				tokenID, "idk_svc12345", []string{"workspaces:write"}, (*time.Time)(nil), (*time.Time)(nil), true, "canvas-lms",
+				userID, "svc", "active", new("user"), new(true), []string{},
+			}}}, nil
+		},
+	}
+
+	entry, err := cache.loadToken(t.Context(), q, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entry.principal.DelegatedSubject || entry.principal.ClientID != "canvas-lms" {
+		t.Fatalf("delegated flags not loaded: %+v", entry.principal)
+	}
+	if !cache.isDelegatedCached(digest) {
+		t.Fatal("expected isDelegatedCached == true after loadToken")
+	}
+
+	// First touch claims; repeated fresh loadTokenLive checks within 1 minute are throttled.
+	if !cache.claimTokenTouch(digest, tokenID, nil, now) {
+		t.Fatal("first claimTokenTouch should succeed")
+	}
+	for range 5 {
+		if cache.claimTokenTouch(digest, tokenID, nil, now.Add(30*time.Second)) {
+			t.Fatal("repeated claimTokenTouch within 1 minute must be throttled even when DB usedAt is nil")
+		}
+	}
+	// After 1 minute passes, touch is allowed once again.
+	if !cache.claimTokenTouch(digest, tokenID, nil, now.Add(61*time.Second)) {
+		t.Fatal("claimTokenTouch after 61s should succeed")
+	}
+	if cache.claimTokenTouch(digest, tokenID, nil, now.Add(62*time.Second)) {
+		t.Fatal("second claimTokenTouch at 62s should be throttled")
 	}
 }
