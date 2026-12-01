@@ -60,8 +60,10 @@ find something on, a form they fill in. It never replaces the words.
   shows up in the next pictures.
 - `e2e/lib/shots.ts` writes what differs between runs and installations as
   one value: hosts as `example.com`, development versions as `dev`, every
-  time as `5 min. ago` or `Jan 15, 2026, 9:00:00 AM`. A picture that is
-  rewritten on every run shows something else that varies: add it there.
+  time as `5 min. ago` or `Jan 15, 2026, 9:00:00 AM`, and leaves out the
+  installation's brand, so that the pictures show IDEKube's own colours and
+  logo. A picture that is rewritten on every run shows something else that
+  varies: add it there.
 - `make docs.shots` retakes them from the `make minikube.up` installation
   (1280×800, light, `en-US`, UTC) and rewrites only those that no longer
   match. `SHOTS=<path>` narrows the run; `UPDATE=all` retakes even what

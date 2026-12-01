@@ -9,7 +9,8 @@
 // same picture. What differs from one run or installation to the next, its
 // hosts, the version it was built as and every time shown, is written as one
 // value instead: a time that ticks reflows a table and would change it all.
-import type { Locator, Page, PageAssertionsToHaveScreenshotOptions } from '@playwright/test'
+// The installation's brand is left out, so that they show IDEKube as it ships.
+import type { Locator, Page, PageAssertionsToHaveScreenshotOptions, Route } from '@playwright/test'
 import { shown } from '../../docs/scripts/pictures.mjs'
 import { account } from './accounts.ts'
 import { baseURL } from './environment'
@@ -120,7 +121,7 @@ export const test = base.extend<Fixtures, { scene: Scene }>({
       // What was unread when the picture was last taken is not what is now.
       await (await scene.client(username)).post('/v1/notifications/read', { all: true })
       const chosen = team ? (await scene.team(team)).id : ''
-      return platform.page(username, account(username).password, {
+      const page = await platform.page(username, account(username).password, {
         storageState: {
           cookies: [],
           origins: [
@@ -134,9 +135,21 @@ export const test = base.extend<Fixtures, { scene: Scene }>({
           ],
         },
       })
+      await page.context().route((url) => url.pathname === '/v1/meta', unbranded)
+      await page.reload()
+      return page
     })
   },
 })
+
+// unbranded answers what /v1/meta answers with every field of the branding
+// plugin's empty, as when nothing is set: the default colours and logo.
+async function unbranded(route: Route) {
+  const response = await route.fetch()
+  const meta = await response.json()
+  if (meta.branding) meta.branding = Object.fromEntries(Object.keys(meta.branding).map((key) => [key, '']))
+  await route.fulfill({ response, json: meta })
+}
 
 // shot declares the picture at path under docs/docs: take brings the page to
 // what it shows and returns the page or the part of it to take.
