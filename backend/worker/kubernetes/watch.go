@@ -681,6 +681,87 @@ func buildRoute(id string, set *appsv1.StatefulSet, pod *corev1.Pod) gateway.Rou
 	return route
 }
 
+var (
+	_ worker.SidecarLookup = (*Driver)(nil)
+
+	sidecarPortStr      = strconv.Itoa(worker.SidecarPort)
+	sidecarAgentPortStr = strconv.Itoa(worker.SidecarAgentPort)
+)
+
+func (d *Driver) ownsLabels(lbls map[string]string) bool {
+	if lbls["app.kubernetes.io/managed-by"] != "idekube" {
+		return false
+	}
+	if instance := d.agent.Labels["app.kubernetes.io/instance"]; instance != "" {
+		return lbls[AgentLabel] == instance
+	}
+	_, hasAgent := lbls[AgentLabel]
+	return !hasAgent
+}
+
+func buildSidecarTarget(id string, set *appsv1.StatefulSet, pod *corev1.Pod) (worker.SidecarTarget, bool) {
+	if id == "" || replicas(set) == 0 || set.Annotations[SidecarTokenAnnotation] == "" {
+		return worker.SidecarTarget{}, false
+	}
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+		return worker.SidecarTarget{}, false
+	}
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name != sidecarDir || status.State.Running == nil {
+			continue
+		}
+		target := worker.SidecarTarget{
+			Workspace:   id,
+			Address:     net.JoinHostPort(pod.Status.PodIP, sidecarPortStr),
+			Token:       set.Annotations[SidecarTokenAnnotation],
+			AccessToken: set.Annotations[TokenAnnotation],
+			Container:   status.ContainerID,
+			Starting:    sidecarStarting(pod, status),
+		}
+		if pod.Annotations[SidecarMTLSAnnotation] == "1" || hasMTLSSidecar(pod) {
+			target.AgentAddress = net.JoinHostPort(pod.Status.PodIP, sidecarAgentPortStr)
+			target.MTLS = true
+		}
+		return target, true
+	}
+	return worker.SidecarTarget{}, false
+}
+
+// Sidecar returns the running sidecar target for one workspace from the synced
+// informers without listing the whole namespace.
+func (d *Driver) Sidecar(workspaceID string) (worker.SidecarTarget, bool, error) {
+	if workspaceID == "" {
+		return worker.SidecarTarget{}, false, nil
+	}
+	v := d.views.Load()
+	if v == nil {
+		return worker.SidecarTarget{}, false, errors.New("the cluster is not watched yet")
+	}
+	setName := WorkspaceName(workspaceID)
+	set, err := v.sets.StatefulSets(d.namespace).Get(setName)
+	if apierrors.IsNotFound(err) {
+		return worker.SidecarTarget{}, false, nil
+	}
+	if err != nil {
+		return worker.SidecarTarget{}, false, err
+	}
+	if set.Labels[WorkspaceLabel] != workspaceID || !d.ownsLabels(set.Labels) {
+		return worker.SidecarTarget{}, false, nil
+	}
+	if replicas(set) == 0 || set.Annotations[SidecarTokenAnnotation] == "" {
+		return worker.SidecarTarget{}, false, nil
+	}
+	pod, err := v.pods.Pods(d.namespace).Get(setName + "-0")
+	if apierrors.IsNotFound(err) {
+		return worker.SidecarTarget{}, false, nil
+	}
+	if err != nil {
+		return worker.SidecarTarget{}, false, err
+	}
+	target, ok := buildSidecarTarget(workspaceID, set, pod)
+	return target, ok, nil
+}
+
 // Sidecars are the sidecars of running workspaces that run, from what the
 // informers know: a sidecar runs before its startup probe passes, which
 // waits for its configuration, so a running one is configured at once.
@@ -689,36 +770,23 @@ func (d *Driver) Sidecars() ([]worker.SidecarTarget, error) {
 	if v == nil {
 		return nil, errors.New("the cluster is not watched yet")
 	}
-	selector := d.owned()
-	sets, err := v.sets.StatefulSets(d.namespace).List(selector)
+	sets, err := v.sets.StatefulSets(d.namespace).List(d.owned())
 	if err != nil {
 		return nil, err
 	}
-	var out []worker.SidecarTarget
+	pods := v.pods.Pods(d.namespace)
+	out := make([]worker.SidecarTarget, 0, len(sets))
 	for _, set := range sets {
 		id := set.Labels[WorkspaceLabel]
 		if id == "" || replicas(set) == 0 || set.Annotations[SidecarTokenAnnotation] == "" {
 			continue
 		}
-		pod, err := v.pods.Pods(d.namespace).Get(set.Name + "-0")
-		if err != nil || pod.DeletionTimestamp != nil || pod.Status.PodIP == "" {
+		pod, err := pods.Get(set.Name + "-0")
+		if err != nil {
 			continue
 		}
-		for _, status := range pod.Status.InitContainerStatuses {
-			if status.Name == sidecarDir && status.State.Running != nil {
-				mtls := pod.Annotations[SidecarMTLSAnnotation] == "1" || hasMTLSSidecar(pod)
-				target := worker.SidecarTarget{
-					Workspace: id, Address: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarPort)),
-					Token: set.Annotations[SidecarTokenAnnotation], AccessToken: set.Annotations[TokenAnnotation],
-					Container: status.ContainerID,
-					Starting:  sidecarStarting(pod, status),
-				}
-				if mtls {
-					target.AgentAddress = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarAgentPort))
-					target.MTLS = true
-				}
-				out = append(out, target)
-			}
+		if target, ok := buildSidecarTarget(id, set, pod); ok {
+			out = append(out, target)
 		}
 	}
 	return out, nil

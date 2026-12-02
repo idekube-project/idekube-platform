@@ -173,6 +173,7 @@ type Agent struct {
 	routines     []routine
 	// What each workspace's sidecar was configured with; under mu.
 	pushed          map[string]configured
+	sidecarDirty    sidecarDirty
 	sidecarHTTP     *http.Client
 	sidecarTLS      *sidecarTLSState
 	sidecarMTLSHTTP *http.Client
@@ -227,10 +228,12 @@ type Agent struct {
 	standing     standing
 	deps         depsCache
 	meterSeq     atomic.Uint64
-	// Optional test overrides for follower snapshot stagger bounds and steady probe timeout.
+	// Optional test overrides for follower snapshot stagger bounds, steady probe
+	// timeout, and full-sweep coalescing window.
 	followerSnapshotMin   time.Duration
 	followerSnapshotMax   time.Duration
 	sidecarBgProbeTimeout time.Duration
+	sidecarFullDebounce   time.Duration
 	// Asks the peers in tests.
 	askPeers func() bool
 }
@@ -243,6 +246,7 @@ func New(o Options) *Agent {
 		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
 		syncExt:         make(chan struct{}, 1),
 		pushed:          map[string]configured{},
+		sidecarDirty:    sidecarDirty{ids: map[string]struct{}{}},
 		sidecarHTTP:     newSidecarHTTPClient(o.SidecarPushers),
 		sidecarTLS:      tlsState,
 		sidecarMTLSHTTP: newSidecarMTLSClient(tlsState, o.SidecarPushers),
@@ -426,8 +430,38 @@ type ref struct{ kind, id string }
 
 // note remembers resources whose objects changed until they are sent.
 func (a *Agent) note(objects ...*workerv1.Object) {
-	if len(objects) == 0 || slices.ContainsFunc(objects, func(o *workerv1.Object) bool { return o.Kind == worker.Workspace }) {
+	if len(objects) == 0 {
 		a.signal()
+		return
+	}
+	if len(objects) == 1 {
+		o := objects[0]
+		if o.Kind == worker.Workspace {
+			a.signalRoutesAndRoutines()
+			if o.Id != "" {
+				a.markDirtySidecar(o.Id)
+			}
+		}
+		a.mu.Lock()
+		a.changed[ref{o.Kind, o.Id}] = true
+		a.mu.Unlock()
+		return
+	}
+	var workspaces []string
+	hasWorkspace := false
+	for _, o := range objects {
+		if o.Kind == worker.Workspace {
+			hasWorkspace = true
+			if o.Id != "" {
+				workspaces = append(workspaces, o.Id)
+			}
+		}
+	}
+	if hasWorkspace {
+		a.signalRoutesAndRoutines()
+		if len(workspaces) > 0 {
+			a.markDirtySidecars(workspaces...)
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -456,25 +490,35 @@ func (a *Agent) tell() {
 }
 
 func (a *Agent) signal() {
-	wake := []chan struct{}{a.reroute, a.residecar}
-	for _, r := range a.routines {
-		wake = append(wake, r.wake)
+	a.signalRoutesAndRoutines()
+	a.signalSidecars()
+}
+
+func (a *Agent) signalRoutesAndRoutines() {
+	select {
+	case a.reroute <- struct{}{}:
+	default:
 	}
-	for _, c := range wake {
+	for _, r := range a.routines {
 		select {
-		case c <- struct{}{}:
+		case r.wake <- struct{}{}:
 		default:
 		}
 	}
 }
 
-// signalSidecars wakes only the sidecar configuration pusher, avoiding
-// unnecessary gateway xDS route rebuilds when only sidecar revisions change.
+// signalSidecars requests a full sidecar sweep, avoiding unnecessary gateway
+// xDS route rebuilds when only sidecar membership or revisions change.
 func (a *Agent) signalSidecars() {
-	select {
-	case a.residecar <- struct{}{}:
-	default:
-	}
+	a.sidecarDirty.markFull(a.residecar)
+}
+
+func (a *Agent) markDirtySidecar(id string) {
+	a.sidecarDirty.markOne(a.residecar, id)
+}
+
+func (a *Agent) markDirtySidecars(ids ...string) {
+	a.sidecarDirty.markMany(a.residecar, ids)
 }
 
 // token is the worker's token as it is now.
@@ -1322,8 +1366,13 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 	case *workerv1.Frame_Resume:
 		return &workerv1.Frame{}, a.resume(ctx, body.Resume.Epoch, body.Resume.RestoreId)
 	case *workerv1.Frame_Revisions:
-		a.revisions.update(body.Revisions.Workspaces)
-		a.signalSidecars()
+		changed, overflow := a.revisions.update(body.Revisions.GetWorkspaces())
+		switch {
+		case overflow:
+			a.signalSidecars()
+		case len(changed) > 0:
+			a.markDirtySidecars(changed...)
+		}
 		return nil, nil
 	case *workerv1.Frame_ExternalVolumesNotice:
 		a.mu.Lock()

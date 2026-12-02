@@ -153,11 +153,17 @@ const (
 	minSidecarPushers     = 1
 	maxSidecarPushers     = 512
 	pushEach              = time.Minute
-	bgProbeTimeout        = 3 * time.Second
-	sidecarCallTimeout    = 5 * time.Second
-	pushTimeout           = 10 * time.Second
-	pushRetryMin          = 2 * time.Second
-	pushRetryMax          = 15 * time.Second
+	// Maximum distinct workspace IDs queued for O(1) incremental lookup before
+	// falling back to a coalesced full namespace sweep.
+	maxDirtySidecars = 512
+	// Coalescing window for back-to-back full sidecar sweeps (peer-ring churn,
+	// leadership transitions, dirty-set overflows) when O(1) lookup is available.
+	fullSweepDebounce  = 150 * time.Millisecond
+	bgProbeTimeout     = 3 * time.Second
+	sidecarCallTimeout = 5 * time.Second
+	pushTimeout        = 10 * time.Second
+	pushRetryMin       = 2 * time.Second
+	pushRetryMax       = 15 * time.Second
 
 	priorityStarting = "starting"
 	prioritySteady   = "steady"
@@ -246,7 +252,7 @@ func (m *sidecarMetrics) setShardPeers(n int) {
 // revisions are the current revisions of what sidecars serve, as the
 // control plane last said.
 type revisions struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	known map[string]int64
 }
 
@@ -254,18 +260,154 @@ func newRevisions() *revisions {
 	return &revisions{known: map[string]int64{}}
 }
 
-// update takes what the control plane said, which is every running
-// workspace of the worker: one it no longer names is forgotten.
-func (r *revisions) update(latest map[string]int64) {
+// update replaces what the control plane said (every running workspace of the
+// worker; one it no longer names is forgotten) and returns the workspace IDs
+// whose revision changed or disappeared, or overflow=true when more than
+// maxDirtySidecars IDs differ.
+func (r *revisions) update(latest map[string]int64) (changed []string, overflow bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	prev := r.known
 	r.known = latest
+	r.mu.Unlock()
+
+	if len(prev) == 0 && len(latest) > maxDirtySidecars {
+		return nil, true
+	}
+	if len(latest) == 0 && len(prev) > maxDirtySidecars {
+		return nil, true
+	}
+	for id, rev := range latest {
+		if old, ok := prev[id]; !ok || old != rev {
+			if len(changed) >= maxDirtySidecars {
+				return nil, true
+			}
+			changed = append(changed, id)
+		}
+	}
+	for id := range prev {
+		if _, ok := latest[id]; !ok {
+			if len(changed) >= maxDirtySidecars {
+				return nil, true
+			}
+			changed = append(changed, id)
+		}
+	}
+	return changed, false
 }
 
 func (r *revisions) of(id string) int64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.known[id]
+}
+
+// sidecarDirty coalesces workspace IDs needing O(1) sidecar reconciliation and
+// full-sweep requests onto the single buffered residecar wakeup channel.
+// enqueued counts tracked sends into ch so concurrent wakes already drained by
+// the previous pass never masquerade as raw direct test sends to a.residecar.
+type sidecarDirty struct {
+	mu       sync.Mutex
+	full     bool
+	ids      map[string]struct{}
+	enqueued int
+}
+
+func (d *sidecarDirty) notifyLocked(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+		d.enqueued++
+	default:
+	}
+}
+
+func (d *sidecarDirty) markFull(ch chan struct{}) {
+	d.mu.Lock()
+	d.full = true
+	clear(d.ids)
+	d.notifyLocked(ch)
+	d.mu.Unlock()
+}
+
+func (d *sidecarDirty) markOne(ch chan struct{}, id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	if !d.full {
+		if d.ids == nil {
+			d.ids = map[string]struct{}{}
+		}
+		if _, exists := d.ids[id]; !exists {
+			if len(d.ids) >= maxDirtySidecars {
+				d.full = true
+				clear(d.ids)
+			} else {
+				d.ids[id] = struct{}{}
+			}
+		}
+	}
+	d.notifyLocked(ch)
+	d.mu.Unlock()
+}
+
+func (d *sidecarDirty) markMany(ch chan struct{}, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	d.mu.Lock()
+	added := d.full
+	if !d.full {
+		if d.ids == nil {
+			d.ids = map[string]struct{}{}
+		}
+		for _, id := range ids {
+			if id == "" {
+				continue
+			}
+			added = true
+			if _, exists := d.ids[id]; exists {
+				continue
+			}
+			if len(d.ids) >= maxDirtySidecars {
+				d.full = true
+				clear(d.ids)
+				break
+			}
+			d.ids[id] = struct{}{}
+		}
+	}
+	if added {
+		d.notifyLocked(ch)
+	}
+	d.mu.Unlock()
+}
+
+func (d *sidecarDirty) drain() (dirty []string, full bool, tracked bool) {
+	d.mu.Lock()
+	if d.enqueued > 0 {
+		d.enqueued--
+		tracked = true
+	}
+	full = d.full
+	d.full = false
+	if !full && len(d.ids) > 0 {
+		dirty = make([]string, 0, len(d.ids))
+		for id := range d.ids {
+			dirty = append(dirty, id)
+		}
+		clear(d.ids)
+	} else if full {
+		clear(d.ids)
+	}
+	d.mu.Unlock()
+	return dirty, full, tracked
+}
+
+func (d *sidecarDirty) clearPending() {
+	d.mu.Lock()
+	d.full = false
+	clear(d.ids)
+	d.mu.Unlock()
 }
 
 // Sidecars serves what workspaces ask of the agent. Their sidecars ask
@@ -480,40 +622,58 @@ func targetChanged(a, b worker.SidecarTarget) bool {
 		a.Starting != b.Starting
 }
 
+func (q *sidecarQueue) upsertLocked(target worker.SidecarTarget, needsPush bool) {
+	id := target.Workspace
+	prevActive, hadActive := q.active[id]
+	q.active[id] = target
+	if !needsPush {
+		delete(q.high, id)
+		delete(q.low, id)
+		delete(q.retry, id)
+		return
+	}
+	// A fresh container resets any prior failure backoff, even while an
+	// earlier push for the replaced container is still in flight.
+	if hadActive && prevActive.Container != "" && prevActive.Container != target.Container {
+		delete(q.retry, id)
+	}
+	dst, other := q.low, q.high
+	if target.Starting {
+		dst, other = q.high, q.low
+	}
+	if prevOther, moved := other[id]; moved {
+		delete(other, id)
+		if prevOther.Container != "" && prevOther.Container != target.Container {
+			delete(q.retry, id)
+		}
+		dst[id] = target
+		return
+	}
+	if prev, ok := dst[id]; !ok || targetChanged(prev, target) {
+		if prev.Container != "" && prev.Container != target.Container {
+			delete(q.retry, id)
+		}
+		dst[id] = target
+	}
+}
+
+func (q *sidecarQueue) removeLocked(id string) {
+	delete(q.active, id)
+	delete(q.high, id)
+	delete(q.low, id)
+	delete(q.retry, id)
+}
+
 func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(worker.SidecarTarget) bool) {
 	q.mu.Lock()
-	running := make(map[string]worker.SidecarTarget, len(targets))
+	running := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
-		id := target.Workspace
-		running[id] = target
-		if !needsPush(target) {
-			delete(q.high, id)
-			delete(q.low, id)
-			delete(q.retry, id)
-			continue
-		}
-		// A fresh container resets any prior failure backoff, even while an
-		// earlier push for the replaced container is still in flight.
-		if prevActive, ok := q.active[id]; ok && prevActive.Container != "" && prevActive.Container != target.Container {
-			delete(q.retry, id)
-		}
-		dst, other := q.low, q.high
-		if target.Starting {
-			dst, other = q.high, q.low
-		}
-		if prevOther, moved := other[id]; moved {
-			delete(other, id)
-			if prevOther.Container != "" && prevOther.Container != target.Container {
-				delete(q.retry, id)
-			}
-			dst[id] = target
-			continue
-		}
-		if prev, ok := dst[id]; !ok || targetChanged(prev, target) {
-			if prev.Container != "" && prev.Container != target.Container {
-				delete(q.retry, id)
-			}
-			dst[id] = target
+		running[target.Workspace] = struct{}{}
+		q.upsertLocked(target, needsPush(target))
+	}
+	for id := range q.active {
+		if _, ok := running[id]; !ok {
+			q.removeLocked(id)
 		}
 	}
 	for id := range q.high {
@@ -531,7 +691,22 @@ func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(wo
 			delete(q.retry, id)
 		}
 	}
-	q.active = running
+	q.recordDepthLocked()
+	want := q.wakeCountLocked()
+	q.mu.Unlock()
+	if want > 0 {
+		q.notify(want)
+	}
+}
+
+func (q *sidecarQueue) applyDelta(upserts []worker.SidecarTarget, removes []string, needsPush func(worker.SidecarTarget) bool) {
+	q.mu.Lock()
+	for _, target := range upserts {
+		q.upsertLocked(target, needsPush(target))
+	}
+	for _, id := range removes {
+		q.removeLocked(id)
+	}
 	q.recordDepthLocked()
 	want := q.wakeCountLocked()
 	q.mu.Unlock()
@@ -642,7 +817,8 @@ func sidecarOwner(workspaceID string, peers []string) string {
 		bestPeer string
 		bestHash [sha256.Size]byte
 		hasBest  bool
-		buf      []byte
+		stack    [128]byte
+		buf      = stack[:0]
 	)
 	for _, peer := range peers {
 		if peer == "" {
@@ -670,6 +846,12 @@ type sidecarOwnership struct {
 	selfOwnsAll bool
 	shardPeers  int
 	peers       []string
+}
+
+func sameOwnership(a, b sidecarOwnership) bool {
+	return a.active == b.active &&
+		a.selfOwnsAll == b.selfOwnsAll &&
+		slices.Equal(a.peers, b.peers)
 }
 
 func (o sidecarOwnership) owns(workspaceID, selfID string) bool {
@@ -735,6 +917,95 @@ func (a *Agent) needsSidecarPush(target worker.SidecarTarget) bool {
 	return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
 }
 
+type sidecarSyncer struct {
+	agent       *Agent
+	q           *sidecarQueue
+	lookup      worker.SidecarLookup
+	canLookup   bool
+	debounce    time.Duration
+	wasActive   bool
+	lastOwn     sidecarOwnership
+	lastFull    time.Time
+	pendingFull bool
+}
+
+func newSidecarSyncer(a *Agent, q *sidecarQueue) *sidecarSyncer {
+	lookup, canLookup := a.Cluster.(worker.SidecarLookup)
+	debounce := a.sidecarFullDebounce
+	if debounce == 0 {
+		debounce = fullSweepDebounce
+	}
+	return &sidecarSyncer{
+		agent:     a,
+		q:         q,
+		lookup:    lookup,
+		canLookup: canLookup,
+		debounce:  debounce,
+	}
+}
+
+func (s *sidecarSyncer) runFullSweep(own sidecarOwnership) bool {
+	s.agent.sidecarDirty.clearPending()
+	targets, err := s.agent.Cluster.Sidecars()
+	if err != nil {
+		return false
+	}
+	capHint := len(targets) / max(own.shardPeers, 1)
+	owned := make([]worker.SidecarTarget, 0, capHint)
+	ownedIDs := make(map[string]struct{}, capHint)
+	for _, target := range targets {
+		if own.owns(target.Workspace, s.agent.Instance) {
+			owned = append(owned, target)
+			ownedIDs[target.Workspace] = struct{}{}
+		}
+	}
+	s.q.enqueue(owned, s.agent.needsSidecarPush)
+	s.agent.mu.Lock()
+	for id := range s.agent.pushed {
+		if _, ok := ownedIDs[id]; !ok {
+			delete(s.agent.pushed, id)
+		}
+	}
+	s.agent.mu.Unlock()
+	s.wasActive = true
+	s.lastOwn = own
+	s.lastOwn.peers = slices.Clone(own.peers)
+	s.lastFull = time.Now()
+	s.pendingFull = false
+	return true
+}
+
+func (s *sidecarSyncer) runIncremental(own sidecarOwnership, dirty []string) {
+	var (
+		upserts []worker.SidecarTarget
+		removes []string
+	)
+	for _, id := range dirty {
+		if !own.owns(id, s.agent.Instance) {
+			continue
+		}
+		target, found, err := s.lookup.Sidecar(id)
+		if err != nil {
+			continue
+		}
+		if found {
+			upserts = append(upserts, target)
+		} else {
+			removes = append(removes, id)
+		}
+	}
+	if len(upserts) > 0 || len(removes) > 0 {
+		s.q.applyDelta(upserts, removes, s.agent.needsSidecarPush)
+	}
+	if len(removes) > 0 {
+		s.agent.mu.Lock()
+		for _, id := range removes {
+			delete(s.agent.pushed, id)
+		}
+		s.agent.mu.Unlock()
+	}
+}
+
 // pushToSidecars configures the sidecars of running workspaces owned by this
 // agent (Rendezvous-sharded across active sharding-capable peers, or leader-only
 // in standalone / fallback mode), whenever one starts, peer membership or what
@@ -797,42 +1068,68 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		a.sidecarMetrics.setShardPeers(0)
 	}()
 
+	syncer := newSidecarSyncer(a, q)
 	tick := time.NewTicker(pushEach)
 	defer tick.Stop()
+	fullTimer := time.NewTimer(0)
+	fullTimer.Stop()
+	defer fullTimer.Stop()
+
 	for {
+		var (
+			full          bool
+			fromFullTimer bool
+			dirty         []string
+		)
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.residecar:
 		case <-tick.C:
+			full = true
+		case <-fullTimer.C:
+			full = true
+			fromFullTimer = true
+			syncer.pendingFull = false
+		case <-a.residecar:
+			var tracked bool
+			dirty, full, tracked = a.sidecarDirty.drain()
+			if !full && len(dirty) == 0 {
+				if tracked {
+					continue
+				}
+				full = true
+			}
 		}
+
 		own := a.sidecarOwnership()
 		a.sidecarMetrics.setShardPeers(own.shardPeers)
 		if !own.active {
+			syncer.pendingFull = false
+			fullTimer.Stop()
+			syncer.wasActive = false
+			syncer.lastOwn = sidecarOwnership{}
+			a.sidecarDirty.clearPending()
 			q.clear()
 			a.clearPushed()
 			continue
 		}
-		targets, err := a.Cluster.Sidecars()
-		if err != nil {
-			continue
-		}
-		owned := make([]worker.SidecarTarget, 0, len(targets))
-		ownedIDs := make(map[string]bool, len(targets))
-		for _, target := range targets {
-			if own.owns(target.Workspace, a.Instance) {
-				owned = append(owned, target)
-				ownedIDs[target.Workspace] = true
+
+		needFull := full || !syncer.wasActive || !sameOwnership(syncer.lastOwn, own) || !syncer.canLookup
+		if needFull {
+			if !syncer.canLookup || !syncer.wasActive || fromFullTimer || syncer.lastFull.IsZero() || syncer.debounce <= 0 || time.Since(syncer.lastFull) >= syncer.debounce {
+				if syncer.runFullSweep(own) {
+					fullTimer.Stop()
+				}
+				continue
+			}
+			if !syncer.pendingFull {
+				syncer.pendingFull = true
+				fullTimer.Reset(syncer.debounce - time.Since(syncer.lastFull))
 			}
 		}
-		q.enqueue(owned, a.needsSidecarPush)
-		a.mu.Lock()
-		for id := range a.pushed {
-			if !ownedIDs[id] {
-				delete(a.pushed, id)
-			}
+		if len(dirty) > 0 {
+			syncer.runIncremental(own, dirty)
 		}
-		a.mu.Unlock()
 	}
 }
 

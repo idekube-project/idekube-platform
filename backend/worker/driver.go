@@ -315,6 +315,13 @@ type SidecarTarget struct {
 	Starting     bool
 }
 
+// SidecarLookup is an optional interface implemented by clusters that can look
+// up a single workspace's running sidecar target in O(1) without scanning every
+// workspace in the namespace.
+type SidecarLookup interface {
+	Sidecar(workspaceID string) (SidecarTarget, bool, error)
+}
+
 // ErrNoSelfUpgrade is returned by an agent its chart did not allow to
 // upgrade itself.
 var ErrNoSelfUpgrade = errors.New("the worker's chart does not let its agents upgrade themselves")
