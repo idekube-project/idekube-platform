@@ -114,6 +114,8 @@ agent:
   # Optional Kubernetes API client rate limits (agent defaults: 200 QPS / 400 burst).
   kubeQPS: ""
   kubeBurst: ""
+  # Concurrent workers configuring workspace sidecars (clamped to 1..512).
+  sidecarPushers: 48
   logLevel: INFO
   resources:
     requests:

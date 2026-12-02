@@ -166,6 +166,10 @@ spec:
             - name: IDEKUBE_KUBE_BURST
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.agent.sidecarPushers }}
+            - name: IDEKUBE_SIDECAR_PUSHERS
+              value: {{ . | quote }}
+            {{- end }}
             {{- if and .Values.agent.selfUpgrade (not .Values.bundled) }}
             - name: IDEKUBE_DEPLOYMENT
               value: {{ $name | quote }}

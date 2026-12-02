@@ -73,6 +73,8 @@ type Config struct {
 	// Kubernetes API client rate limits.
 	KubeQPS   float32 `env:"KUBE_QPS" envDefault:"200"`
 	KubeBurst int     `env:"KUBE_BURST" envDefault:"400"`
+	// Concurrent workers configuring workspace sidecars (clamped to 1..512).
+	SidecarPushers int `env:"SIDECAR_PUSHERS" envDefault:"48"`
 	// Skip TLS verification when scraping kubelet :10250 directly (e.g. for
 	// clusters whose kubelets serve self-signed certificates).
 	KubeletInsecureTLS bool `env:"KUBELET_INSECURE_TLS"`
@@ -154,7 +156,7 @@ func run() error {
 	a := agent.New(agent.Options{
 		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()), Peers: cfg.Peers, Drain: cfg.Drain,
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
-		Journal: journal, PprofEnabled: cfg.PprofEnabled,
+		Journal: journal, PprofEnabled: cfg.PprofEnabled, SidecarPushers: cfg.SidecarPushers, Metrics: registry,
 	})
 	if !cfg.NoGateway {
 		a.Gateway = gateway.New(a.Authorize, cfg.TrustedHops, registry, logging.For("gateway"))

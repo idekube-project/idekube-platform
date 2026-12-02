@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
@@ -89,13 +90,13 @@ func (s *sidecarTLSState) config(serverName string) (*tls.Config, error) {
 	}, nil
 }
 
-func newSidecarHTTPClient() *http.Client {
+func newSidecarHTTPClient(pushers int) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
 			DialContext:           dialer.DialContext,
-			MaxIdleConns:          128,
+			MaxIdleConns:          max(128, pushers*2),
 			MaxIdleConnsPerHost:   4,
 			IdleConnTimeout:       30 * time.Second,
 			ResponseHeaderTimeout: sidecarCallTimeout,
@@ -103,7 +104,7 @@ func newSidecarHTTPClient() *http.Client {
 	}
 }
 
-func newSidecarMTLSClient(state *sidecarTLSState) *http.Client {
+func newSidecarMTLSClient(state *sidecarTLSState, pushers int) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -129,7 +130,7 @@ func newSidecarMTLSClient(state *sidecarTLSState) *http.Client {
 		// Connections are pooled by synthetic (podIP, workspace ServerName) URL
 		// host so keep-alive reuses mTLS sessions for GET /revision + PUT /config
 		// while recycled pod IPs or different workspaces never share a socket.
-		MaxIdleConns:          256,
+		MaxIdleConns:          max(256, pushers*4),
 		MaxIdleConnsPerHost:   2,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   3 * time.Second,
@@ -147,13 +148,86 @@ func sidecarPoolHost(workspace, ip string) string {
 
 const (
 	// Concurrent workers configuring sidecars without a batch barrier.
-	pushers            = 48
-	pushEach           = time.Minute
-	sidecarCallTimeout = 5 * time.Second
-	pushTimeout        = 10 * time.Second
-	pushRetryMin       = 2 * time.Second
-	pushRetryMax       = 15 * time.Second
+	defaultSidecarPushers = 48
+	minSidecarPushers     = 1
+	maxSidecarPushers     = 512
+	pushEach              = time.Minute
+	bgProbeTimeout        = 3 * time.Second
+	sidecarCallTimeout    = 5 * time.Second
+	pushTimeout           = 10 * time.Second
+	pushRetryMin          = 2 * time.Second
+	pushRetryMax          = 15 * time.Second
+
+	priorityStarting = "starting"
+	prioritySteady   = "steady"
 )
+
+func clampSidecarPushers(n int) int {
+	if n <= 0 {
+		return defaultSidecarPushers
+	}
+	return min(max(n, minSidecarPushers), maxSidecarPushers)
+}
+
+// sidecarBgLimit caps concurrent steady-state background pushes so at least
+// 25% (minimum 4 slots, or at least 1 when pushers > 1) stay strictly reserved
+// for starting workspace pods.
+func sidecarBgLimit(pushers int) int {
+	return max(pushers-max(pushers/4, 4), 1)
+}
+
+func sidecarPriority(starting bool) string {
+	if starting {
+		return priorityStarting
+	}
+	return prioritySteady
+}
+
+type sidecarMetrics struct {
+	pushes     *prometheus.CounterVec
+	queueDepth *prometheus.GaugeVec
+}
+
+func newSidecarMetrics(registry prometheus.Registerer) *sidecarMetrics {
+	m := &sidecarMetrics{
+		pushes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "idekube_agent_sidecar_pushes_total",
+			Help: "Sidecar configuration pushes and revision probes executed by the agent, by priority and result",
+		}, []string{"priority", "result"}),
+		queueDepth: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "idekube_agent_sidecar_queue_depth",
+			Help: "Pending workspace sidecars queued for push on the agent, by priority",
+		}, []string{"priority"}),
+	}
+	for _, p := range []string{priorityStarting, prioritySteady} {
+		m.queueDepth.WithLabelValues(p).Set(0)
+		m.pushes.WithLabelValues(p, "ok")
+		m.pushes.WithLabelValues(p, "error")
+	}
+	if registry != nil {
+		registry.MustRegister(m.pushes, m.queueDepth)
+	}
+	return m
+}
+
+func (m *sidecarMetrics) recordPush(starting bool, err error) {
+	if m == nil {
+		return
+	}
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	m.pushes.WithLabelValues(sidecarPriority(starting), result).Inc()
+}
+
+func (m *sidecarMetrics) setQueueDepth(starting, steady int) {
+	if m == nil {
+		return
+	}
+	m.queueDepth.WithLabelValues(priorityStarting).Set(float64(starting))
+	m.queueDepth.WithLabelValues(prioritySteady).Set(float64(steady))
+}
 
 // revisions are the current revisions of what sidecars serve, as the
 // control plane last said.
@@ -329,29 +403,51 @@ type pushBackoff struct {
 }
 
 // sidecarQueue schedules per-workspace sidecar pushes across a fixed pool of
-// concurrent workers without a batch barrier, so one slow or unreachable pod
-// never delays newly starting workspaces.
+// concurrent workers without a batch barrier. Starting pods are always popped
+// before steady-state background probes and have reserved worker slots so slow
+// or unreachable steady pods cannot starve newly starting workspaces.
 type sidecarQueue struct {
-	mu       sync.Mutex
-	active   map[string]worker.SidecarTarget
-	pending  map[string]worker.SidecarTarget
-	inFlight map[string]bool
-	retry    map[string]pushBackoff
-	wake     chan struct{}
+	mu         sync.Mutex
+	pushers    int
+	bgLimit    int
+	bgInFlight int
+	active     map[string]worker.SidecarTarget
+	high       map[string]worker.SidecarTarget
+	low        map[string]worker.SidecarTarget
+	inFlight   map[string]string
+	retry      map[string]pushBackoff
+	wake       chan struct{}
+	metrics    *sidecarMetrics
 }
 
-func newSidecarQueue() *sidecarQueue {
-	return &sidecarQueue{
+func newSidecarQueue(pushers int, metrics *sidecarMetrics) *sidecarQueue {
+	pushers = clampSidecarPushers(pushers)
+	q := &sidecarQueue{
+		pushers:  pushers,
+		bgLimit:  sidecarBgLimit(pushers),
 		active:   map[string]worker.SidecarTarget{},
-		pending:  map[string]worker.SidecarTarget{},
-		inFlight: map[string]bool{},
+		high:     map[string]worker.SidecarTarget{},
+		low:      map[string]worker.SidecarTarget{},
+		inFlight: map[string]string{},
 		retry:    map[string]pushBackoff{},
 		wake:     make(chan struct{}, pushers),
+		metrics:  metrics,
 	}
+	q.recordDepthLocked()
+	return q
+}
+
+func (q *sidecarQueue) recordDepthLocked() {
+	q.metrics.setQueueDepth(len(q.high), len(q.low))
+}
+
+func (q *sidecarQueue) wakeCountLocked() int {
+	availBg := max(q.bgLimit-q.bgInFlight, 0)
+	return len(q.high) + min(len(q.low), availBg)
 }
 
 func (q *sidecarQueue) notify(n int) {
-	for range min(n, pushers) {
+	for range min(n, q.pushers) {
 		select {
 		case q.wake <- struct{}{}:
 		default:
@@ -360,29 +456,60 @@ func (q *sidecarQueue) notify(n int) {
 	}
 }
 
+func targetChanged(a, b worker.SidecarTarget) bool {
+	return a.Container != b.Container ||
+		a.Address != b.Address ||
+		a.AgentAddress != b.AgentAddress ||
+		a.MTLS != b.MTLS ||
+		a.Token != b.Token ||
+		a.AccessToken != b.AccessToken ||
+		a.Starting != b.Starting
+}
+
 func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(worker.SidecarTarget) bool) {
 	q.mu.Lock()
 	running := make(map[string]worker.SidecarTarget, len(targets))
-	added := 0
 	for _, target := range targets {
-		running[target.Workspace] = target
+		id := target.Workspace
+		running[id] = target
 		if !needsPush(target) {
-			delete(q.pending, target.Workspace)
-			delete(q.retry, target.Workspace)
+			delete(q.high, id)
+			delete(q.low, id)
+			delete(q.retry, id)
 			continue
 		}
-		if prev, ok := q.pending[target.Workspace]; !ok || prev.Container != target.Container || prev.Address != target.Address || prev.AgentAddress != target.AgentAddress {
-			// A fresh container or address resets any prior failure backoff.
-			if prev.Container != "" && prev.Container != target.Container {
-				delete(q.retry, target.Workspace)
+		// A fresh container resets any prior failure backoff, even while an
+		// earlier push for the replaced container is still in flight.
+		if prevActive, ok := q.active[id]; ok && prevActive.Container != "" && prevActive.Container != target.Container {
+			delete(q.retry, id)
+		}
+		dst, other := q.low, q.high
+		if target.Starting {
+			dst, other = q.high, q.low
+		}
+		if prevOther, moved := other[id]; moved {
+			delete(other, id)
+			if prevOther.Container != "" && prevOther.Container != target.Container {
+				delete(q.retry, id)
 			}
-			q.pending[target.Workspace] = target
-			added++
+			dst[id] = target
+			continue
+		}
+		if prev, ok := dst[id]; !ok || targetChanged(prev, target) {
+			if prev.Container != "" && prev.Container != target.Container {
+				delete(q.retry, id)
+			}
+			dst[id] = target
 		}
 	}
-	for id := range q.pending {
+	for id := range q.high {
 		if _, ok := running[id]; !ok {
-			delete(q.pending, id)
+			delete(q.high, id)
+		}
+	}
+	for id := range q.low {
+		if _, ok := running[id]; !ok {
+			delete(q.low, id)
 		}
 	}
 	for id := range q.retry {
@@ -391,18 +518,48 @@ func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(wo
 		}
 	}
 	q.active = running
-	ready := len(q.pending)
+	q.recordDepthLocked()
+	want := q.wakeCountLocked()
 	q.mu.Unlock()
-	if added > 0 || ready > 0 {
-		q.notify(max(added, ready))
+	if want > 0 {
+		q.notify(want)
 	}
+}
+
+func (q *sidecarQueue) clear() {
+	q.mu.Lock()
+	clear(q.active)
+	clear(q.high)
+	clear(q.low)
+	clear(q.retry)
+	q.recordDepthLocked()
+	q.mu.Unlock()
 }
 
 func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for id, candidate := range q.pending {
-		if q.inFlight[id] {
+	if target, wait, ok = q.popFromLocked(q.high, priorityStarting, now); ok {
+		q.recordDepthLocked()
+		return target, 0, true
+	}
+	if q.bgInFlight < q.bgLimit {
+		var lowWait time.Duration
+		if target, lowWait, ok = q.popFromLocked(q.low, prioritySteady, now); ok {
+			q.bgInFlight++
+			q.recordDepthLocked()
+			return target, 0, true
+		}
+		if lowWait > 0 && (wait == 0 || lowWait < wait) {
+			wait = lowWait
+		}
+	}
+	return worker.SidecarTarget{}, wait, false
+}
+
+func (q *sidecarQueue) popFromLocked(tier map[string]worker.SidecarTarget, lane string, now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
+	for id, candidate := range tier {
+		if _, busy := q.inFlight[id]; busy {
 			continue
 		}
 		if b, backed := q.retry[id]; backed && now.Before(b.next) {
@@ -412,8 +569,8 @@ func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait tim
 			}
 			continue
 		}
-		delete(q.pending, id)
-		q.inFlight[id] = true
+		delete(tier, id)
+		q.inFlight[id] = lane
 		return candidate, 0, true
 	}
 	return worker.SidecarTarget{}, wait, false
@@ -421,28 +578,47 @@ func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait tim
 
 func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Time) {
 	q.mu.Lock()
-	delete(q.inFlight, target.Workspace)
-	wake := 0
+	if lane, wasInFlight := q.inFlight[target.Workspace]; wasInFlight {
+		delete(q.inFlight, target.Workspace)
+		if lane == prioritySteady {
+			q.bgInFlight--
+		}
+	}
 	if err == nil {
 		delete(q.retry, target.Workspace)
-		if _, again := q.pending[target.Workspace]; again {
-			wake = 1
-		}
 	} else if cur, stillRunning := q.active[target.Workspace]; stillRunning {
-		b := q.retry[target.Workspace]
-		b.attempts++
-		delay := min(pushRetryMin<<min(b.attempts-1, 4), pushRetryMax)
-		b.next = now.Add(delay)
-		q.retry[target.Workspace] = b
-		if _, already := q.pending[target.Workspace]; !already {
-			q.pending[target.Workspace] = cur
+		if cur.Container == target.Container && cur.Address == target.Address && cur.AgentAddress == target.AgentAddress {
+			b := q.retry[target.Workspace]
+			b.attempts++
+			delay := min(pushRetryMin<<min(b.attempts-1, 4), pushRetryMax)
+			b.next = now.Add(delay)
+			q.retry[target.Workspace] = b
+		} else {
+			delete(q.retry, target.Workspace)
 		}
-		wake = 1
+		if _, inHigh := q.high[target.Workspace]; !inHigh {
+			if _, inLow := q.low[target.Workspace]; !inLow {
+				if cur.Starting {
+					q.high[target.Workspace] = cur
+				} else {
+					q.low[target.Workspace] = cur
+				}
+			}
+		}
 	}
+	q.recordDepthLocked()
+	want := q.wakeCountLocked()
 	q.mu.Unlock()
-	if wake > 0 {
-		q.notify(wake)
+	if want > 0 {
+		q.notify(want)
 	}
+}
+
+func (a *Agent) needsSidecarPush(target worker.SidecarTarget) bool {
+	a.mu.Lock()
+	done, ok := a.pushed[target.Workspace]
+	a.mu.Unlock()
+	return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
 }
 
 // pushToSidecars configures the sidecars of running workspaces as the
@@ -450,7 +626,8 @@ func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Tim
 // every minute besides. A sidecar is asked what it holds before it is sent
 // anything, so that a restarted agent sends only what changed.
 func (a *Agent) pushToSidecars(ctx context.Context) {
-	q := newSidecarQueue()
+	pushers := clampSidecarPushers(a.SidecarPushers)
+	q := newSidecarQueue(pushers, a.sidecarMetrics)
 	var workers sync.WaitGroup
 	for range pushers {
 		workers.Go(func() {
@@ -460,11 +637,14 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 				}
 				target, wait, ok := q.pop(time.Now())
 				if ok {
-					if !a.leading.Load() {
+					if !a.leading.Load() || !a.needsSidecarPush(target) {
 						q.done(target, nil, time.Now())
 						continue
 					}
 					err := a.pushTo(ctx, target)
+					if ctx.Err() == nil {
+						a.sidecarMetrics.recordPush(target.Starting, err)
+					}
 					if err != nil && ctx.Err() == nil {
 						a.Log.Warn("configuring a sidecar failed", "workspace", target.Workspace, "error", err)
 					}
@@ -491,7 +671,10 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 			}
 		})
 	}
-	defer workers.Wait()
+	defer func() {
+		workers.Wait()
+		q.clear()
+	}()
 
 	tick := time.NewTicker(pushEach)
 	defer tick.Stop()
@@ -503,6 +686,7 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		case <-tick.C:
 		}
 		if !a.leading.Load() {
+			q.clear()
 			continue
 		}
 		targets, err := a.Cluster.Sidecars()
@@ -513,12 +697,7 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		for _, target := range targets {
 			running[target.Workspace] = true
 		}
-		q.enqueue(targets, func(target worker.SidecarTarget) bool {
-			a.mu.Lock()
-			done, ok := a.pushed[target.Workspace]
-			a.mu.Unlock()
-			return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
-		})
+		q.enqueue(targets, a.needsSidecarPush)
 		a.mu.Lock()
 		for id := range a.pushed {
 			if !running[id] {
@@ -529,13 +708,23 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 	}
 }
 
+func (a *Agent) sidecarProbeTimeout(starting bool) time.Duration {
+	if starting {
+		return sidecarCallTimeout
+	}
+	if a.sidecarBgProbeTimeout > 0 {
+		return a.sidecarBgProbeTimeout
+	}
+	return bgProbeTimeout
+}
+
 // pushTo configures one sidecar, unless it holds what the control plane
 // says already. In maintenance, a sidecar that holds anything keeps it: the
 // state the control plane would send may be a restored database's.
 func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
-	held, err := a.sidecarCall(ctx, target, http.MethodGet, "/revision", nil)
+	held, err := a.sidecarCallWithTimeout(ctx, target, http.MethodGet, "/revision", nil, a.sidecarProbeTimeout(target.Starting))
 	if err != nil {
 		return err
 	}
@@ -551,7 +740,7 @@ func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	if err != nil {
 		return err
 	}
-	held, err = a.sidecarCall(ctx, target, http.MethodPut, "/config", raw)
+	held, err = a.sidecarCallWithTimeout(ctx, target, http.MethodPut, "/config", raw, sidecarCallTimeout)
 	if err != nil {
 		return err
 	}
@@ -570,7 +759,11 @@ func (a *Agent) remember(target worker.SidecarTarget, revision int64) {
 // ServerName verification and keep-alive pooling keyed per (workspace, podIP);
 // only pre-upgrade targets fall back to plain HTTP.
 func (a *Agent) sidecarCall(ctx context.Context, target worker.SidecarTarget, method, path string, body []byte) (int64, error) {
-	callCtx, cancel := context.WithTimeout(ctx, sidecarCallTimeout)
+	return a.sidecarCallWithTimeout(ctx, target, method, path, body, sidecarCallTimeout)
+}
+
+func (a *Agent) sidecarCallWithTimeout(ctx context.Context, target worker.SidecarTarget, method, path string, body []byte, timeout time.Duration) (int64, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	scheme, urlHost, reqHost, client := "http", target.Address, "", a.sidecarHTTP
 	if target.MTLS {

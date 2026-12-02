@@ -606,6 +606,7 @@ func (d *Driver) Sidecars() ([]worker.SidecarTarget, error) {
 					Workspace: id, Address: net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarPort)),
 					Token: set.Annotations[SidecarTokenAnnotation], AccessToken: set.Annotations[TokenAnnotation],
 					Container: status.ContainerID,
+					Starting:  sidecarStarting(pod, status),
 				}
 				if mtls {
 					target.AgentAddress = net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.SidecarAgentPort))
@@ -636,6 +637,21 @@ func podReady(pod *corev1.Pod) bool {
 	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 	})
+}
+
+func sidecarStarting(pod *corev1.Pod, sidecarStatus corev1.ContainerStatus) bool {
+	if !podReady(pod) {
+		return true
+	}
+	if sidecarStatus.Started != nil && !*sidecarStatus.Started {
+		return true
+	}
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.Name == "workspace" && !c.Ready {
+			return true
+		}
+	}
+	return false
 }
 
 // Strangers count the workspaces and volumes of the namespace that this

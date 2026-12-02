@@ -302,7 +302,8 @@ func (r *Registry) HasFeature(worker uuid.UUID, kind string, feature Feature) bo
 // plain HTTP at Address for pre-upgrade pods, always with Token. AccessToken
 // proves to the control plane which workspace it is. Container changes when
 // the sidecar restarts, and has to be configured again only if it lost what
-// it had.
+// it had. Starting is true while the workspace pod is not yet ready, so
+// initial sidecar configuration takes priority over steady-state probes.
 type SidecarTarget struct {
 	Workspace    string
 	Address      string
@@ -311,6 +312,7 @@ type SidecarTarget struct {
 	Token        string
 	AccessToken  string
 	Container    string
+	Starting     bool
 }
 
 // ErrNoSelfUpgrade is returned by an agent its chart did not allow to

@@ -112,6 +112,7 @@ worker:
     # Match kube-apiserver API Priority & Fairness (APF) budgets.
     kubeQPS: "400"
     kubeBurst: "800"
+    sidecarPushers: 96
     tracing:
       enabled: true
       endpoint: "otel-collector.monitoring.svc:4317"

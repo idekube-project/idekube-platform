@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -149,7 +150,12 @@ type Options struct {
 	Journal *Journal
 	// Enables /debug/pprof/* endpoints on the ops HTTP listener.
 	PprofEnabled bool
-	Log          *slog.Logger
+	// Concurrent workers configuring workspace sidecars; 0 defaults to 48,
+	// clamped to [1, 512].
+	SidecarPushers int
+	// Optional Prometheus registerer for bounded agent metrics; nil in tests.
+	Metrics prometheus.Registerer
+	Log     *slog.Logger
 }
 
 type Agent struct {
@@ -170,6 +176,7 @@ type Agent struct {
 	sidecarHTTP     *http.Client
 	sidecarTLS      *sidecarTLSState
 	sidecarMTLSHTTP *http.Client
+	sidecarMetrics  *sidecarMetrics
 	// Drawn when the agent starts, told with each hello.
 	boot        string
 	revisions   *revisions
@@ -219,21 +226,26 @@ type Agent struct {
 	standing     standing
 	deps         depsCache
 	meterSeq     atomic.Uint64
-	// Optional test overrides for follower snapshot stagger bounds.
-	followerSnapshotMin time.Duration
-	followerSnapshotMax time.Duration
+	// Optional test overrides for follower snapshot stagger bounds and steady probe timeout.
+	followerSnapshotMin   time.Duration
+	followerSnapshotMax   time.Duration
+	sidecarBgProbeTimeout time.Duration
 	// Asks the peers in tests.
 	askPeers func() bool
 }
 
 func New(o Options) *Agent {
+	o.SidecarPushers = clampSidecarPushers(o.SidecarPushers)
 	tlsState := &sidecarTLSState{}
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), becameLeader: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
 		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
-		syncExt:     make(chan struct{}, 1),
-		pushed:      map[string]configured{},
-		sidecarHTTP: newSidecarHTTPClient(), sidecarTLS: tlsState, sidecarMTLSHTTP: newSidecarMTLSClient(tlsState)}
+		syncExt:         make(chan struct{}, 1),
+		pushed:          map[string]configured{},
+		sidecarHTTP:     newSidecarHTTPClient(o.SidecarPushers),
+		sidecarTLS:      tlsState,
+		sidecarMTLSHTTP: newSidecarMTLSClient(tlsState, o.SidecarPushers),
+		sidecarMetrics:  newSidecarMetrics(o.Metrics)}
 	for _, r := range o.Cluster.Routines() {
 		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
 	}

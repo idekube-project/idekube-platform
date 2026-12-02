@@ -2488,3 +2488,161 @@ func TestExternalVolumeReadOnlyWatchAndStatuses(t *testing.T) {
 	}
 	assertNoChanged(150 * time.Millisecond)
 }
+
+func TestSidecarsStartingFlagReflectsPodReadiness(t *testing.T) {
+	client := fake.NewClientset()
+	driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+	driver.Identify("w1")
+	ctx := t.Context()
+
+	makeWorkspace := func(id string) *appsv1.StatefulSet {
+		t.Helper()
+		spec := &workerv1.WorkspaceSpec{
+			Id: id, Running: true, Image: "coder", Port: 80, CpuM: 1000, MemoryMb: 1024,
+			AccessToken: "a-" + id, SidecarToken: "s-" + id,
+		}
+		if _, err := driver.ApplyWorkspace(ctx, spec, 1); err != nil {
+			t.Fatal(err)
+		}
+		set, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, WorkspaceName(id), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+
+	boolPtr := func(v bool) *bool { return &v }
+	createPod := func(set *appsv1.StatefulSet, ip string, status corev1.PodStatus) {
+		t.Helper()
+		status.Phase = corev1.PodRunning
+		status.PodIP = ip
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: set.Name + "-0", Namespace: "workspaces",
+				Labels: set.Spec.Template.Labels, Annotations: set.Spec.Template.Annotations,
+			},
+			Spec:   set.Spec.Template.Spec,
+			Status: status,
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Sidecar running while waiting on /healthz startupProbe (PodReady=False).
+	setWaiting := makeWorkspace("start-healthz")
+	createPod(setWaiting, "10.0.2.1", corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}},
+		InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: sidecarDir, ContainerID: "c-1", Started: boolPtr(false), Ready: false,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	})
+
+	// 2. Sidecar started, main workspace container still starting (PodReady=False).
+	setMainStarting := makeWorkspace("start-main")
+	createPod(setMainStarting, "10.0.2.2", corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}},
+		InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: sidecarDir, ContainerID: "c-2", Started: boolPtr(true), Ready: true,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "workspace", Ready: false,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	})
+
+	// 3. Steady-state ready pod (PodReady=True, sidecar & workspace Ready).
+	setReady := makeWorkspace("steady-ready")
+	createPod(setReady, "10.0.2.3", corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: sidecarDir, ContainerID: "c-3", Started: boolPtr(true), Ready: true,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "workspace", Ready: true,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	})
+
+	// 4. Synthetic minimal steady pod (PodReady=True, no ContainerStatuses, Started=nil).
+	setMinimalReady := makeWorkspace("steady-minimal")
+	createPod(setMinimalReady, "10.0.2.4", corev1.PodStatus{
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: sidecarDir, ContainerID: "c-4",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	})
+
+	go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+
+	byID := func() map[string]worker.SidecarTarget {
+		targets, err := driver.Sidecars()
+		if err != nil {
+			return nil
+		}
+		m := make(map[string]worker.SidecarTarget, len(targets))
+		for _, tgt := range targets {
+			m[tgt.Workspace] = tgt
+		}
+		return m
+	}
+
+	eventually(t, "all four sidecar targets synced", func() bool {
+		return len(byID()) == 4
+	})
+
+	got := byID()
+	if !got["start-healthz"].Starting {
+		t.Fatalf("start-healthz Starting = false, want true")
+	}
+	if !got["start-main"].Starting {
+		t.Fatalf("start-main Starting = false, want true")
+	}
+	if got["steady-ready"].Starting {
+		t.Fatalf("steady-ready Starting = true, want false")
+	}
+	if got["steady-minimal"].Starting {
+		t.Fatalf("steady-minimal Starting = true, want false")
+	}
+
+	// Transition start-healthz -> Ready: Starting flips true -> false.
+	pod, err := client.CoreV1().Pods("workspaces").Get(ctx, setWaiting.Name+"-0", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	pod.Status.InitContainerStatuses[0].Started = boolPtr(true)
+	pod.Status.InitContainerStatuses[0].Ready = true
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "workspace", Ready: true,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}
+	if _, err := client.CoreV1().Pods("workspaces").UpdateStatus(ctx, pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "start-healthz becomes steady", func() bool {
+		tgt, ok := byID()["start-healthz"]
+		return ok && !tgt.Starting
+	})
+
+	// Simulate sidecar restart inside steady-ready: PodReady=False -> Starting flips back to true.
+	pod2, err := client.CoreV1().Pods("workspaces").Get(ctx, setReady.Name+"-0", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod2.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+	pod2.Status.InitContainerStatuses[0].ContainerID = "c-3-restarted"
+	pod2.Status.InitContainerStatuses[0].Started = boolPtr(false)
+	pod2.Status.InitContainerStatuses[0].Ready = false
+	if _, err := client.CoreV1().Pods("workspaces").UpdateStatus(ctx, pod2, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "restarted sidecar becomes starting", func() bool {
+		tgt, ok := byID()["steady-ready"]
+		return ok && tgt.Starting && tgt.Container == "c-3-restarted"
+	})
+}

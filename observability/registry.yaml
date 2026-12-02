@@ -408,6 +408,24 @@ metrics:
     labels: []
     description: PersistentVolumeClaims in the worker cluster unknown to the control plane.
 
+  - name: idekube_agent_sidecar_pushes_total
+    type: counter
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/agent
+    labels: [priority, result]
+    description: Sidecar configuration pushes and revision probes executed by the agent, by priority (starting, steady) and result (ok, error).
+
+  - name: idekube_agent_sidecar_queue_depth
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/agent
+    labels: [priority]
+    description: Pending workspace sidecars queued for push on the agent, by priority (starting, steady).
+
   - name: idekube_gateway_checks_total
     type: counter
     pillar: metrics
