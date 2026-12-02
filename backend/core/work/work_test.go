@@ -159,3 +159,79 @@ func TestARenewalLeavesWhatStartedMeanwhile(t *testing.T) {
 		}
 	}
 }
+
+type finishingQueue struct {
+	*queue
+	doGate     chan struct{}
+	recordHold chan struct{}
+	recording  chan struct{}
+	doCalls    int
+}
+
+func (q *finishingQueue) Do(ctx context.Context, _ string) error {
+	q.mu.Lock()
+	q.doCalls++
+	call := q.doCalls
+	q.mu.Unlock()
+	if call == 1 {
+		<-q.doGate
+		return nil
+	}
+	q.started <- struct{}{}
+	<-ctx.Done()
+	q.cause <- context.Cause(ctx)
+	return ctx.Err()
+}
+
+func (q *finishingQueue) Record(_ context.Context, item string, err error) error {
+	q.recording <- struct{}{}
+	<-q.recordHold
+	return q.queue.Record(context.Background(), item, err)
+}
+
+// A finishing goroutine whose key was already re-claimed in a new entry must
+// not delete the newer entry from flight.items when its defer runs.
+func TestFinishingItemDoesNotDeleteReclaimedEntry(t *testing.T) {
+	base := &queue{recorded: map[string]error{}, started: make(chan struct{}, 2), cause: make(chan error, 2)}
+	q := &finishingQueue{
+		queue:      base,
+		doGate:     make(chan struct{}),
+		recordHold: make(chan struct{}),
+		recording:  make(chan struct{}, 1),
+	}
+	l := New("test", Queue[string](q), func() int { return 4 }, time.Minute,
+		func(string) time.Duration { return time.Minute })
+	f := l.flight()
+
+	f.start("a", time.Now())
+	close(q.doGate)
+	<-q.recording
+
+	// Re-claim the same key while the first goroutine is still finishing Record.
+	f.start("a", time.Now())
+	<-q.started
+
+	f.mu.Lock()
+	second := f.items["a"]
+	f.mu.Unlock()
+
+	// Let the first goroutine finish and run its defer.
+	close(q.recordHold)
+	<-f.done
+
+	f.mu.Lock()
+	got := f.items["a"]
+	f.mu.Unlock()
+	if got != second {
+		t.Fatalf("f.items[\"a\"] = %p, want active entry %p", got, second)
+	}
+	if size := f.size(); size != 1 {
+		t.Fatalf("f.size() = %d, want 1", size)
+	}
+
+	second.cancel(ErrShutdown)
+	f.wg.Wait()
+	if cause := <-q.cause; !errors.Is(cause, ErrShutdown) {
+		t.Fatalf("second entry cancelled for %v, want ErrShutdown", cause)
+	}
+}

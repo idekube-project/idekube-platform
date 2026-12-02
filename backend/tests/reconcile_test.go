@@ -227,3 +227,74 @@ func TestWorkers_FailedAttemptKeepsWhatWasRecordedMeanwhile(t *testing.T) {
 	expect(t, seen.get("phase").(string), "unreachable")
 	expect(t, seen.get("status_code").(string), "worker_unreachable")
 }
+
+// A renewal snapshotted before Record clears lease_until must never re-stamp
+// a 60s zombie lease onto a row whose claims counter did not change.
+func TestWorkers_StaleRenewDoesNotResurrectClearedLease(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	r := e.reconciler("workspaces")
+
+	// 1. Pending observation: Record clears lease_until and schedules a 15s requeue.
+	e.driver.set(&workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING}, nil)
+	claimed, err := r.Claim(e.ctx, reconcile.Batch)
+	if err != nil || len(claimed) != 1 {
+		t.Fatal(claimed, err)
+	}
+	if err := r.Process(e.ctx, claimed[0]); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := r.Renew(e.ctx, claimed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(kept), 0)
+	var leaseCleared bool
+	e.scan(&leaseCleared, "SELECT lease_until IS NULL FROM workspaces WHERE id = $1", id)
+	expect(t, leaseCleared, true)
+
+	// An immediate cluster nudge must make the row claimable right away, not wait for Lease.
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", id)
+	e.driver.set(nil, nil)
+	claimed2, err := r.Claim(e.ctx, reconcile.Batch)
+	if err != nil || len(claimed2) != 1 {
+		t.Fatalf("expected immediate claim after nudge, got %v (err=%v)", claimed2, err)
+	}
+
+	// 2. Nudged during reconciliation (case due): Record clears lease_until and keeps reconcile_at.
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", id)
+	if err := r.Process(e.ctx, claimed2[0]); err != nil {
+		t.Fatal(err)
+	}
+	kept, err = r.Renew(e.ctx, claimed2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(kept), 0)
+	e.scan(&leaseCleared, "SELECT lease_until IS NULL FROM workspaces WHERE id = $1", id)
+	expect(t, leaseCleared, true)
+
+	// The row stays immediately claimable and converges to running.
+	claimed3, err := r.Claim(e.ctx, reconcile.Batch)
+	if err != nil || len(claimed3) != 1 {
+		t.Fatalf("expected immediate claim after due Record, got %v (err=%v)", claimed3, err)
+	}
+	if err := r.Process(e.ctx, claimed3[0]); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, e.GET("/v1/workspaces/"+id, alice).get("phase").(string), "running")
+
+	// 3. Parked running row: stale Renew/Release must leave both lease_until and reconcile_at NULL.
+	kept, err = r.Renew(e.ctx, claimed3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(kept), 0)
+	if err := r.Release(e.ctx, claimed3); err != nil {
+		t.Fatal(err)
+	}
+	var parked bool
+	e.scan(&parked, "SELECT lease_until IS NULL AND reconcile_at IS NULL FROM workspaces WHERE id = $1", id)
+	expect(t, parked, true)
+}

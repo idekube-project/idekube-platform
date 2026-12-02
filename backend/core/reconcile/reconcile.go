@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -220,25 +221,46 @@ func (r *Reconciler) Claim(ctx context.Context, n int) ([]*Claimed, error) {
 }
 
 func tokens(rows []*Claimed) (ids []string, claims []int32) {
-	ids, claims = make([]string, len(rows)), make([]int32, len(rows))
-	for i, c := range rows {
+	sorted := slices.Clone(rows)
+	slices.SortFunc(sorted, func(a, b *Claimed) int {
+		if c := cmp.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Claims, b.Claims)
+	})
+	ids, claims = make([]string, len(sorted)), make([]int32, len(sorted))
+	for i, c := range sorted {
 		ids[i], claims[i] = c.ID, c.Claims
 	}
 	return ids, claims
 }
 
-// Renew extends the leases of rows being handled.
+func renewQuery(table string) string {
+	sanitized := pgx.Identifier{table}.Sanitize()
+	return fmt.Sprintf(`
+		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $3)
+		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
+		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims AND %[1]s.lease_until IS NOT NULL
+		RETURNING %[1]s.id`, sanitized)
+}
+
+func releaseQuery(table string) string {
+	sanitized := pgx.Identifier{table}.Sanitize()
+	return fmt.Sprintf(`
+		UPDATE %[1]s SET lease_until = NULL, reconcile_at = coalesce(%[1]s.reconcile_at, now())
+		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
+		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims AND %[1]s.lease_until IS NOT NULL`, sanitized)
+}
+
+// Renew extends the leases of rows being handled. Requiring lease_until IS NOT
+// NULL prevents a concurrent renewal from re-stamping a row whose lease was
+// just cleared by Record or Release while claims stayed unchanged.
 func (r *Reconciler) Renew(ctx context.Context, held []*Claimed) ([]*Claimed, error) {
 	if len(held) == 0 {
 		return nil, nil
 	}
 	ids, claims := tokens(held)
-	table := pgx.Identifier{r.Table}.Sanitize()
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		UPDATE %[1]s SET lease_until = now() + make_interval(secs => $3)
-		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
-		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims
-		RETURNING %[1]s.id`, table), ids, claims, Lease.Seconds())
+	rows, err := r.pool.Query(ctx, renewQuery(r.Table), ids, claims, Lease.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -261,12 +283,11 @@ func (r *Reconciler) Renew(ctx context.Context, held []*Claimed) ([]*Claimed, er
 
 // Release lets rows a stopping replica cut short go, due at once.
 func (r *Reconciler) Release(ctx context.Context, rows []*Claimed) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	ids, claims := tokens(rows)
-	table := pgx.Identifier{r.Table}.Sanitize()
-	_, err := r.pool.Exec(ctx, fmt.Sprintf(`
-		UPDATE %[1]s SET lease_until = NULL, reconcile_at = coalesce(%[1]s.reconcile_at, now())
-		FROM unnest($1::text[], $2::int[]) AS held(id, claims)
-		WHERE %[1]s.id = held.id AND %[1]s.claims = held.claims`, table), ids, claims)
+	_, err := r.pool.Exec(ctx, releaseQuery(r.Table), ids, claims)
 	return err
 }
 

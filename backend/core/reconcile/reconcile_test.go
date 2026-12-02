@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,33 @@ func TestClaimQueryIncludesPartialIndexPredicate(t *testing.T) {
 	}
 	if !strings.Contains(q, "ORDER BY coalesce(lease_until, reconcile_at)") {
 		t.Fatalf("claimQuery missing coalesce order clause:\n%s", q)
+	}
+}
+
+func TestRenewAndReleaseQueriesRequireActiveLease(t *testing.T) {
+	if q := renewQuery("workspaces"); !strings.Contains(q, `AND "workspaces".lease_until IS NOT NULL`) {
+		t.Fatalf("renewQuery missing active-lease guard:\n%s", q)
+	}
+	if q := releaseQuery("workspaces"); !strings.Contains(q, `AND "workspaces".lease_until IS NOT NULL`) {
+		t.Fatalf("releaseQuery missing active-lease guard:\n%s", q)
+	}
+}
+
+func TestTokensSortsByIDWithoutMutatingInput(t *testing.T) {
+	in := []*Claimed{
+		{ID: "ws-c", Claims: 3},
+		{ID: "ws-a", Claims: 1},
+		{ID: "ws-b", Claims: 2},
+	}
+	ids, claims := tokens(in)
+	if !slices.Equal(ids, []string{"ws-a", "ws-b", "ws-c"}) {
+		t.Fatalf("ids = %v, want [ws-a ws-b ws-c]", ids)
+	}
+	if !slices.Equal(claims, []int32{1, 2, 3}) {
+		t.Fatalf("claims = %v, want [1 2 3]", claims)
+	}
+	if in[0].ID != "ws-c" || in[1].ID != "ws-a" || in[2].ID != "ws-b" {
+		t.Fatalf("tokens mutated caller slice: %+v", in)
 	}
 }
 

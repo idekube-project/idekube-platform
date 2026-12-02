@@ -166,14 +166,17 @@ func (f *flight[T]) start(item T, sent time.Time) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	key := f.l.Queue.Key(item)
 	deadline := time.AfterFunc(f.l.left(sent), func() { cancel(ErrLost) })
+	entry := &inFlight[T]{item: item, cancel: cancel, deadline: deadline}
 	f.mu.Lock()
-	f.items[key] = &inFlight[T]{item: item, cancel: cancel, deadline: deadline}
+	f.items[key] = entry
 	f.mu.Unlock()
 	f.wg.Go(func() {
 		defer func() {
 			deadline.Stop()
 			f.mu.Lock()
-			delete(f.items, key)
+			if f.items[key] == entry {
+				delete(f.items, key)
+			}
 			f.mu.Unlock()
 			cancel(nil)
 			signal(f.done)
