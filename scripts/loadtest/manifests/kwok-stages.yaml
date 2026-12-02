@@ -1,9 +1,12 @@
 # KWOK Stages for realistic IDEKube workspace pod lifecycle simulation:
 # - Initializes and heartbeats 50 KWOK virtual nodes (preserving kubelet port 10250 & InternalIPs)
-# - Transitions Pods scheduled onto KWOK nodes to Running + Ready with:
-#     * unique PodIP allocated from KWOK cidr (10.244.0.0/16, routed via AnyIP)
-#     * native sidecar initContainerStatuses ("idekube", restartPolicy=Always) Running + Ready + containerID
-#     * workspace containerStatuses Running + Ready + containerID
+# - Transitions Pods scheduled onto KWOK nodes in two realistic stages:
+#     1. pod-starting: allocates unique PodIP (10.244.0.0/16, routed via AnyIP),
+#        sets native sidecar initContainer ("idekube", restartPolicy=Always)
+#        Running with Ready=False / PodReady=False while main container waits on
+#        PodInitializing (exercising agent sidecarQueue high-priority starting lane)
+#     2. pod-ready: transitions sidecar + workspace containerStatuses to Running +
+#        Ready and PodReady=True while keeping identical PodIP and containerIDs
 # - Cleanly terminates pods on deletionTimestamp so StatefulSet scale-to-zero finishes fast
 ---
 apiVersion: kwok.x-k8s.io/v1alpha1
@@ -87,7 +90,7 @@ spec:
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage
 metadata:
-  name: pod-ready
+  name: pod-starting
 spec:
   resourceRef:
     apiGroup: v1
@@ -99,12 +102,94 @@ spec:
       - key: '.status.podIP'
         operator: 'DoesNotExist'
   delay:
-    durationMilliseconds: 300
-    jitterDurationMilliseconds: 900
+    durationMilliseconds: 200
+    jitterDurationMilliseconds: 400
   next:
     statusTemplate: |
       {{ $now := Now }}
       {{ $podIP := PodIPWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+      conditions:
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "False"
+          type: Initialized
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "False"
+          type: Ready
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "False"
+          type: ContainersReady
+      {{ range .spec.readinessGates }}
+        - lastTransitionTime: {{ $now | Quote }}
+          status: "False"
+          type: {{ .conditionType | Quote }}
+      {{ end }}
+      initContainerStatuses:
+      {{ range .spec.initContainers }}
+        - image: {{ .image | Quote }}
+          imageID: {{ printf "kwok://%s" .image | Quote }}
+          containerID: {{ printf "kwok://%s-%s" $.metadata.uid .name | Quote }}
+          name: {{ .name | Quote }}
+          {{ if eq .restartPolicy "Always" }}
+          ready: false
+          restartCount: 0
+          started: false
+          state:
+            running:
+              startedAt: {{ $now | Quote }}
+          {{ else }}
+          ready: true
+          restartCount: 0
+          state:
+            terminated:
+              exitCode: 0
+              finishedAt: {{ $now | Quote }}
+              reason: Completed
+              startedAt: {{ $now | Quote }}
+          {{ end }}
+      {{ end }}
+      containerStatuses:
+      {{ range .spec.containers }}
+        - image: {{ .image | Quote }}
+          imageID: {{ printf "kwok://%s" .image | Quote }}
+          name: {{ .name | Quote }}
+          ready: false
+          restartCount: 0
+          started: false
+          state:
+            waiting:
+              reason: PodInitializing
+      {{ end }}
+      hostIP: {{ NodeIPWith .spec.nodeName | Quote }}
+      podIP: {{ $podIP | Quote }}
+      podIPs:
+        - ip: {{ $podIP | Quote }}
+      phase: Running
+      startTime: {{ $now | Quote }}
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: pod-ready
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+      - key: '.metadata.deletionTimestamp'
+        operator: 'DoesNotExist'
+      - key: '.status.podIP'
+        operator: 'Exists'
+      - key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+        operator: 'NotIn'
+        values:
+          - "True"
+  delay:
+    durationMilliseconds: 1000
+    jitterDurationMilliseconds: 1800
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
       conditions:
         - lastTransitionTime: {{ $now | Quote }}
           status: "True"
@@ -155,12 +240,12 @@ spec:
             running:
               startedAt: {{ $now | Quote }}
       {{ end }}
-      hostIP: {{ NodeIPWith .spec.nodeName | Quote }}
-      podIP: {{ $podIP | Quote }}
+      hostIP: {{ .status.hostIP | Quote }}
+      podIP: {{ .status.podIP | Quote }}
       podIPs:
-        - ip: {{ $podIP | Quote }}
+        - ip: {{ .status.podIP | Quote }}
       phase: Running
-      startTime: {{ $now | Quote }}
+      startTime: {{ or .status.startTime $now | Quote }}
 ---
 apiVersion: kwok.x-k8s.io/v1alpha1
 kind: Stage

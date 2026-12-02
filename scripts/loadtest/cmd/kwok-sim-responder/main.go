@@ -1,13 +1,14 @@
 // kwok-sim-responder simulates the data-plane endpoints of thousands of KWOK
 // virtual nodes and workspace pods using Linux AnyIP local routes:
-//   1. Instant mock PVC/PV binder for StorageClass "kwok-sfs" (handles 20k+ PVCs)
-//   2. Per-workspace mTLS sidecar API on :7071 (and HTTP fallback on :7070)
-//   3. Workspace HTTP echo server on :8888 and :8080 (for Envoy gateway tests)
-//   4. Mock kubelet /stats/summary HTTPS API on :10250 (for idekube-agent Usage)
-//   5. Self-health & Prometheus metrics on :19090
+//  1. Instant mock PVC/PV binder for StorageClass "kwok-sfs" (handles 20k+ PVCs)
+//  2. Per-workspace mTLS sidecar API on :7071 (and HTTP fallback on :7070)
+//  3. Workspace HTTP echo server on :8888 and :8080 (for Envoy gateway tests)
+//  4. Mock kubelet /stats/summary HTTPS API on :10250 (for idekube-agent Usage)
+//  5. Self-health & Prometheus metrics on :19090
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -205,6 +206,9 @@ func (r *responder) run(ctx context.Context) error {
 		return err
 	}
 	r.podIndexer = podInf.GetIndexer()
+	_, _ = podInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		DeleteFunc: r.onPodDelete,
+	})
 
 	secretInf := factory.Core().V1().Secrets().Informer()
 	_, _ = secretInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -471,6 +475,21 @@ func (r *responder) onSecretDelete(obj any) {
 	if id, ok := workspaceIDFromSecret(sec.Name); ok {
 		r.secrets.Delete(id)
 		r.revisions.Delete(id)
+		r.revisions.Delete("ws-" + id + ".idekube.internal")
+	}
+}
+
+func (r *responder) onPodDelete(obj any) {
+	if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = d.Obj
+	}
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return
+	}
+	if id := pod.Labels["idekube.io/workspace"]; id != "" {
+		r.revisions.Delete(id)
+		r.revisions.Delete("ws-" + id + ".idekube.internal")
 	}
 }
 
@@ -518,19 +537,54 @@ func (r *responder) sidecarMux() *http.ServeMux {
 	mux.HandleFunc("PUT /agent/v1/config", func(w http.ResponseWriter, req *http.Request) {
 		r.stats.sidecarPutCfg.Add(1)
 		body, _ := io.ReadAll(io.LimitReader(req.Body, 2<<20))
-		var parsed struct {
-			Revision int64 `json:"revision"`
+		rev, err := parseSidecarConfigRevision(body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
-		_ = json.Unmarshal(body, &parsed)
-		rev := parsed.Revision
-		if rev <= 0 {
-			rev = 1
+		key := sidecarKey(req)
+		if prev, ok := r.revisions.Load(key); !ok || rev > prev.(int64) {
+			r.revisions.Store(key, rev)
+		} else {
+			rev = prev.(int64)
 		}
-		r.revisions.Store(sidecarKey(req), rev)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]int64{"revision": rev})
 	})
 	return mux
+}
+
+func parseSidecarConfigRevision(body []byte) (int64, error) {
+	var parsed struct {
+		Revision json.RawMessage `json:"revision"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return 0, fmt.Errorf("invalid sidecar config JSON: %w", err)
+	}
+	raw := bytes.TrimSpace(parsed.Revision)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return 0, errors.New("missing sidecar config revision")
+	}
+	var rev int64
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return 0, fmt.Errorf("invalid string revision: %w", err)
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid integer string revision %q: %w", s, err)
+		}
+		rev = n
+	} else {
+		if err := json.Unmarshal(raw, &rev); err != nil {
+			return 0, fmt.Errorf("invalid numeric revision: %w", err)
+		}
+	}
+	if rev <= 0 {
+		return 0, fmt.Errorf("sidecar config revision must be positive, got %d", rev)
+	}
+	return rev, nil
 }
 
 func sidecarKey(req *http.Request) string {
@@ -813,11 +867,11 @@ type kubeletFsStats struct {
 }
 
 type kubeletPodStats struct {
-	PodRef  kubeletPodRef      `json:"podRef"`
-	CPU     *kubeletCPUStats   `json:"cpu"`
+	PodRef  kubeletPodRef       `json:"podRef"`
+	CPU     *kubeletCPUStats    `json:"cpu"`
 	Memory  *kubeletMemoryStats `json:"memory"`
-	Network *kubeletNetStats   `json:"network"`
-	Volume  []kubeletVolStats  `json:"volume,omitempty"`
+	Network *kubeletNetStats    `json:"network"`
+	Volume  []kubeletVolStats   `json:"volume,omitempty"`
 }
 
 type kubeletPodRef struct {
@@ -909,8 +963,8 @@ func (r *responder) handleKubeletSummary(w http.ResponseWriter, req *http.Reques
 	}
 
 	// Base system overhead so node stats are never zero.
-	nodeCPUNano += 250_000_000        // 250m
-	nodeMemBytes += 2 * (1 << 30)     // 2 GiB
+	nodeCPUNano += 250_000_000    // 250m
+	nodeMemBytes += 2 * (1 << 30) // 2 GiB
 	resp := kubeletSummary{
 		Node: kubeletNodeStats{
 			NodeName: nodeName,
