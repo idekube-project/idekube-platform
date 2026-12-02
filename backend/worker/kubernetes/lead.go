@@ -11,10 +11,10 @@ import (
 
 // Lead tells leading, until ctx ends, whether this agent leads its worker's
 // agents in the cluster: the one that does alone removes orphans, checks the
-// network, reports the inventory and configures sidecars, which the others
-// would only repeat. It stands only while eligible, and hands the lease back
-// as soon as it no longer is, e.g. once it lost its link or leaves. Without a
-// lease to hold, e.g. one agent run by hand, it leads.
+// network, reports the inventory, checks sidecar TLS renewals and upgrades the
+// agents, which the others would only repeat. It stands only while eligible,
+// and hands the lease back as soon as it no longer is, e.g. once it lost its
+// link or leaves. Without a lease to hold, e.g. one agent run by hand, it leads.
 func (d *Driver) Lead(ctx context.Context, identity string, eligible func() bool, leading func(bool)) {
 	if d.agent.Lease == "" {
 		leading(true)

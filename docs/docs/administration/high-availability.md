@@ -30,7 +30,7 @@ The frontend is stateless; scale it with `frontend.replicas` or `frontend.autosc
 
 ## Worker agents
 
-Each worker runs two agents by default (`agent.replicas`), both active: either applies commands and serves the worker's Envoy gateway. One of them leads via a Kubernetes Lease and alone performs singleton work (orphan cleanup, kubelet usage sampling, network checks, sidecar configuration, and self-upgrade). An agent that loses its link to the control plane gives way to one that has it, and a stopping agent hands over immediately while draining Envoy so rollouts drop no requests. See [Workers](workers.md#agents).
+Each worker runs two agents by default (`agent.replicas`), both active: either applies commands, serves the worker's Envoy gateway, and pushes configuration to its Rendezvous-hashed shard of running workspace sidecars. Each agent watches its release's own ready, non-terminating, sharding-capable pods (`idekube.io/sidecar-sharding: "v1"`) in the release namespace; starting pods jump ahead of steady-state probes in a two-tier queue with reserved startup slots (`agent.sidecarPushers`, default `48`). When an agent leaves/shuts down or loses its control-plane link while another peer stays connected, it stops pushing and drops out of readiness so peers immediately take over its `1/M` shard on the Watch event without waiting for leader lease expiry. During rolling upgrades, pre-upgrade pods lacking the sharding annotation are excluded from the hash ring so upgraded agents cover 100% until every replica rolls over. One agent leads via a Kubernetes Lease and alone performs singleton work (orphan cleanup, kubelet usage sampling, network checks, sidecar TLS renewal checks, and self-upgrade). See [Workers](workers.md#agents).
 
 ## PostgreSQL and Valkey
 
@@ -83,7 +83,7 @@ The chart ships `deploy/helm/idekube-platform/values-scale.yaml`, sized for **10
 | **API Server** | `1` replica, `100m/512Mi` req (`1/1Gi` lim), `poolMaxConns: 20` | `4` replicas (HPA `4–10`), `2–4 vCPU / 2–4 GiB`, `poolMaxConns: 40`, `jobs.concurrency: 16` |
 | **PostgreSQL** | Bundled single instance (`maxConnections: 200`) | External HA Primary + Streaming Read Replica (`externalDatabase.readUrl`), `8–16 vCPU / 32–64 GiB`, NVMe |
 | **Valkey** | Bundled single instance (`maxmemory 256mb`) | External HA (`1–2 vCPU / 2 GiB`, `maxmemory 1536mb`, `volatile-lru`) |
-| **Worker Agent** | `2` replicas, `50m/128Mi` req (`500m/512Mi` lim), `200` QPS / `400` burst | `3` replicas (`2–4` per worker cluster), `1–2 vCPU / 2–4 GiB`, `kubeQPS: 400`, `kubeBurst: 800` |
+| **Worker Agent** | `2` replicas, `50m/128Mi` req (`500m/512Mi` lim), `200` QPS / `400` burst, `sidecarPushers: 48` | `3` replicas (`2–4` per worker cluster), `1–2 vCPU / 2–4 GiB`, `kubeQPS: 400`, `kubeBurst: 800`, `sidecarPushers: 96` |
 | **Envoy Gateway** | `concurrency: 2`, `100m/128Mi` req (`500m/512Mi` lim), `50,000` conns | `concurrency: 4`, `2–4 vCPU / 2–4 GiB`, `50,000–100,000` conns |
 | **Observability** | Lite (`:9090`/`:9091` + `/internal/v1/telemetry/summary`, OTLP off) | Standard/Scale (`ServiceMonitor`, `PrometheusRule`, OTLP tracing enabled, `networkPolicy.opsFrom`) |
 

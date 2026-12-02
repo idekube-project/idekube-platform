@@ -94,6 +94,13 @@ func (s *standing) linked() bool {
 	return s.up || time.Since(s.lost) < linkGrace
 }
 
+// connected tells whether the agent currently holds an active link.
+func (s *standing) connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.up
+}
+
 // hasLinked tells whether the agent has completed at least one successful
 // control-plane handshake since it started.
 func (s *standing) hasLinked() bool {
@@ -127,6 +134,7 @@ func (a *Agent) Leave() {
 	a.standing.leaving = true
 	a.standing.mu.Unlock()
 	a.Log.Info("leaving")
+	a.signalSidecars()
 	a.tell()
 }
 
@@ -314,12 +322,9 @@ func (a *Agent) HTTPHandlers(metrics http.Handler, separateMetrics bool) (mainHa
 	return mux, nil
 }
 
-// stranded tells whether the agent has had no link for linkGrace while
-// another agent of the worker has one, which may serve and lead instead.
-func (a *Agent) stranded() bool {
-	if a.standing.linked() {
-		return false
-	}
+// hasLinkedPeer tells whether another agent of the worker currently holds a
+// control-plane link, cached briefly so rapid readiness scrapes do not storm peers.
+func (a *Agent) hasLinkedPeer() bool {
 	a.standing.mu.Lock()
 	if time.Since(a.standing.asked) < peersFor {
 		defer a.standing.mu.Unlock()
@@ -331,6 +336,15 @@ func (a *Agent) stranded() bool {
 	defer a.standing.mu.Unlock()
 	a.standing.peerLinked, a.standing.asked = linked, time.Now()
 	return linked
+}
+
+// stranded tells whether the agent has had no link for linkGrace while
+// another agent of the worker has one, which may serve and lead instead.
+func (a *Agent) stranded() bool {
+	if a.standing.linked() {
+		return false
+	}
+	return a.hasLinkedPeer()
 }
 
 // eligible tells whether the agent may lead: not while it leaves, nor while

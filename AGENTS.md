@@ -183,10 +183,12 @@ Rules that keep it correct:
   on every link the agent sends what its cluster holds and the control plane
   nudges only the rows that differ (`Resource.Diff`). No row is re-applied on
   a timer. A worker's agents elect a leader with a Lease: only singleton
-  work (removing orphans, the network check, the inventory, configuring
-  sidecars, self-upgrade) runs on it. A worker in maintenance, by hand or on
-  evidence that the database went back (`worker_state.epoch`), applies and
-  removes nothing until it is resumed.
+  work (removing orphans, the network check, the inventory, sidecar TLS
+  renewal checks, self-upgrade) runs on it; sidecar configuration pushes are
+  Rendezvous-sharded across active sharding-capable agents (falling back to
+  leader-only when standalone or without peer pod watch). A worker in
+  maintenance, by hand or on evidence that the database went back
+  (`worker_state.epoch`), applies and removes nothing until it is resumed.
 - **A workspace's pod is never replaced in place.** It runs as a StatefulSet
   of one replica that the driver changes only through zero, so that no two
   pods ever mount its `ReadWriteOnce` volumes.

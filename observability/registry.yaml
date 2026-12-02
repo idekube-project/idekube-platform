@@ -426,6 +426,15 @@ metrics:
     labels: [priority]
     description: Pending workspace sidecars queued for push on the agent, by priority (starting, steady).
 
+  - name: idekube_agent_sidecar_shard_peers
+    type: gauge
+    pillar: metrics
+    scope: agent
+    cardinality: low
+    owner: worker/agent
+    labels: []
+    description: Active sharding-capable worker agent peers participating in the sidecar Rendezvous hash ring.
+
   - name: idekube_gateway_checks_total
     type: counter
     pillar: metrics

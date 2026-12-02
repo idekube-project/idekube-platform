@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -186,6 +187,7 @@ func sidecarPriority(starting bool) string {
 type sidecarMetrics struct {
 	pushes     *prometheus.CounterVec
 	queueDepth *prometheus.GaugeVec
+	shardPeers prometheus.Gauge
 }
 
 func newSidecarMetrics(registry prometheus.Registerer) *sidecarMetrics {
@@ -198,14 +200,19 @@ func newSidecarMetrics(registry prometheus.Registerer) *sidecarMetrics {
 			Name: "idekube_agent_sidecar_queue_depth",
 			Help: "Pending workspace sidecars queued for push on the agent, by priority",
 		}, []string{"priority"}),
+		shardPeers: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "idekube_agent_sidecar_shard_peers",
+			Help: "Active sharding-capable worker agent peers participating in the sidecar Rendezvous hash ring",
+		}),
 	}
 	for _, p := range []string{priorityStarting, prioritySteady} {
 		m.queueDepth.WithLabelValues(p).Set(0)
 		m.pushes.WithLabelValues(p, "ok")
 		m.pushes.WithLabelValues(p, "error")
 	}
+	m.shardPeers.Set(0)
 	if registry != nil {
-		registry.MustRegister(m.pushes, m.queueDepth)
+		registry.MustRegister(m.pushes, m.queueDepth, m.shardPeers)
 	}
 	return m
 }
@@ -227,6 +234,13 @@ func (m *sidecarMetrics) setQueueDepth(starting, steady int) {
 	}
 	m.queueDepth.WithLabelValues(priorityStarting).Set(float64(starting))
 	m.queueDepth.WithLabelValues(prioritySteady).Set(float64(steady))
+}
+
+func (m *sidecarMetrics) setShardPeers(n int) {
+	if m == nil {
+		return
+	}
+	m.shardPeers.Set(float64(n))
 }
 
 // revisions are the current revisions of what sidecars serve, as the
@@ -614,6 +628,106 @@ func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Tim
 	}
 }
 
+type sidecarPeerSource interface {
+	SidecarPeers() ([]string, bool)
+}
+
+// sidecarOwner picks the deterministic Rendezvous (HRW) owner of workspaceID
+// among peers using sha256(peerID + "\x00" + workspaceID). Returns "" when
+// peers is empty. Comparing the raw digest with a peerID tie-break makes
+// ownership invariant to peer slice ordering and bounds rebalance churn to
+// ~1/M when membership changes.
+func sidecarOwner(workspaceID string, peers []string) string {
+	var (
+		bestPeer string
+		bestHash [sha256.Size]byte
+		hasBest  bool
+		buf      []byte
+	)
+	for _, peer := range peers {
+		if peer == "" {
+			continue
+		}
+		buf = buf[:0]
+		buf = append(buf, peer...)
+		buf = append(buf, 0)
+		buf = append(buf, workspaceID...)
+		sum := sha256.Sum256(buf)
+		if !hasBest {
+			bestPeer, bestHash, hasBest = peer, sum, true
+			continue
+		}
+		cmp := bytes.Compare(sum[:], bestHash[:])
+		if cmp > 0 || (cmp == 0 && peer > bestPeer) {
+			bestPeer, bestHash = peer, sum
+		}
+	}
+	return bestPeer
+}
+
+type sidecarOwnership struct {
+	active      bool
+	selfOwnsAll bool
+	shardPeers  int
+	peers       []string
+}
+
+func (o sidecarOwnership) owns(workspaceID, selfID string) bool {
+	if !o.active {
+		return false
+	}
+	if o.selfOwnsAll {
+		return true
+	}
+	return sidecarOwner(workspaceID, o.peers) == selfID
+}
+
+// sidecarOwnership resolves whether this agent actively pushes sidecars and
+// which Rendezvous peer ring it participates in. When multi-replica peer
+// discovery is active, only online ready sharding-capable peers join the ring;
+// pre-upgrade pods lacking the sharding annotation are excluded so upgraded
+// leaders cover 100% until all replicas roll over. Standalone agents, missing
+// RBAC, or empty peer rings fall back cleanly to leader-only pushing.
+func (a *Agent) sidecarOwnership() sidecarOwnership {
+	if a.Held() != "" || a.standing.left() || a.draining.Load() {
+		return sidecarOwnership{}
+	}
+	if a.Peers != "" {
+		if src, ok := a.Cluster.(sidecarPeerSource); ok {
+			if peers, synced := src.SidecarPeers(); synced {
+				if a.link() == nil {
+					return sidecarOwnership{}
+				}
+				if len(peers) == 0 {
+					if a.leading.Load() {
+						return sidecarOwnership{active: true, selfOwnsAll: true, shardPeers: 1}
+					}
+					return sidecarOwnership{}
+				}
+				if !slices.Contains(peers, a.Instance) {
+					return sidecarOwnership{}
+				}
+				return sidecarOwnership{
+					active:      true,
+					selfOwnsAll: len(peers) == 1,
+					shardPeers:  len(peers),
+					peers:       peers,
+				}
+			}
+		}
+	}
+	if !a.leading.Load() {
+		return sidecarOwnership{}
+	}
+	return sidecarOwnership{active: true, selfOwnsAll: true, shardPeers: 1}
+}
+
+func (a *Agent) clearPushed() {
+	a.mu.Lock()
+	clear(a.pushed)
+	a.mu.Unlock()
+}
+
 func (a *Agent) needsSidecarPush(target worker.SidecarTarget) bool {
 	a.mu.Lock()
 	done, ok := a.pushed[target.Workspace]
@@ -621,10 +735,11 @@ func (a *Agent) needsSidecarPush(target worker.SidecarTarget) bool {
 	return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
 }
 
-// pushToSidecars configures the sidecars of running workspaces as the
-// control plane says, whenever one starts or what it serves changes, and
-// every minute besides. A sidecar is asked what it holds before it is sent
-// anything, so that a restarted agent sends only what changed.
+// pushToSidecars configures the sidecars of running workspaces owned by this
+// agent (Rendezvous-sharded across active sharding-capable peers, or leader-only
+// in standalone / fallback mode), whenever one starts, peer membership or what
+// it serves changes, and every minute besides. A sidecar is asked what it holds
+// before it is sent anything, so that a restarted agent sends only what changed.
 func (a *Agent) pushToSidecars(ctx context.Context) {
 	pushers := clampSidecarPushers(a.SidecarPushers)
 	q := newSidecarQueue(pushers, a.sidecarMetrics)
@@ -637,7 +752,7 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 				}
 				target, wait, ok := q.pop(time.Now())
 				if ok {
-					if !a.leading.Load() || !a.needsSidecarPush(target) {
+					if !a.sidecarOwnership().owns(target.Workspace, a.Instance) || !a.needsSidecarPush(target) {
 						q.done(target, nil, time.Now())
 						continue
 					}
@@ -647,6 +762,11 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 					}
 					if err != nil && ctx.Err() == nil {
 						a.Log.Warn("configuring a sidecar failed", "workspace", target.Workspace, "error", err)
+					}
+					if err == nil && !a.sidecarOwnership().owns(target.Workspace, a.Instance) {
+						a.mu.Lock()
+						delete(a.pushed, target.Workspace)
+						a.mu.Unlock()
 					}
 					q.done(target, err, time.Now())
 					continue
@@ -674,6 +794,7 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 	defer func() {
 		workers.Wait()
 		q.clear()
+		a.sidecarMetrics.setShardPeers(0)
 	}()
 
 	tick := time.NewTicker(pushEach)
@@ -685,22 +806,29 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		case <-a.residecar:
 		case <-tick.C:
 		}
-		if !a.leading.Load() {
+		own := a.sidecarOwnership()
+		a.sidecarMetrics.setShardPeers(own.shardPeers)
+		if !own.active {
 			q.clear()
+			a.clearPushed()
 			continue
 		}
 		targets, err := a.Cluster.Sidecars()
 		if err != nil {
 			continue
 		}
-		running := make(map[string]bool, len(targets))
+		owned := make([]worker.SidecarTarget, 0, len(targets))
+		ownedIDs := make(map[string]bool, len(targets))
 		for _, target := range targets {
-			running[target.Workspace] = true
+			if own.owns(target.Workspace, a.Instance) {
+				owned = append(owned, target)
+				ownedIDs[target.Workspace] = true
+			}
 		}
-		q.enqueue(targets, a.needsSidecarPush)
+		q.enqueue(owned, a.needsSidecarPush)
 		a.mu.Lock()
 		for id := range a.pushed {
-			if !running[id] {
+			if !ownedIDs[id] {
 				delete(a.pushed, id)
 			}
 		}
@@ -719,8 +847,8 @@ func (a *Agent) sidecarProbeTimeout(starting bool) time.Duration {
 }
 
 // pushTo configures one sidecar, unless it holds what the control plane
-// says already. In maintenance, a sidecar that holds anything keeps it: the
-// state the control plane would send may be a restored database's.
+// says already. In maintenance, a sidecar keeps what it has: the state the
+// control plane would send may be a restored database's.
 func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
@@ -728,7 +856,13 @@ func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	if err != nil {
 		return err
 	}
-	if held > 0 && (held >= a.revisions.of(target.Workspace) || a.Held() != "") {
+	if a.Held() != "" {
+		if held > 0 {
+			a.remember(target, held)
+		}
+		return nil
+	}
+	if held > 0 && held >= a.revisions.of(target.Workspace) {
 		a.remember(target, held)
 		return nil
 	}

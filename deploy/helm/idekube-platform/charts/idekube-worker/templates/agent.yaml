@@ -70,6 +70,9 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ $effectiveMetricsPort | quote }}
         prometheus.io/path: /metrics
+        # Advertises Rendezvous-sharded sidecar pushing so upgraded agents
+        # exclude pre-upgrade pods from the hash ring during rolling upgrades.
+        idekube.io/sidecar-sharding: "v1"
         {{- with .Values.agent.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

@@ -95,6 +95,8 @@ type Driver struct {
 	// strictly read-only by Watch and Statuses.
 	extMu      sync.RWMutex
 	extByClaim map[string]worker.ExternalVolume
+	// Notified when ready sharding-capable agent peers change.
+	peersChanged atomic.Pointer[func()]
 }
 
 // SampleUsage has the driver tell what workspaces use: feature usage.

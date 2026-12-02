@@ -125,13 +125,16 @@ Four safeguards keep Prometheus cardinality bounded even at 10,000+ accounts and
 
 An agent answers `/healthz/liveness`, `/healthz/startup`, `/healthz/readiness`, `/healthz/dependencies`, `/standing`, and `/metrics` on port `9091` (`agent.metricsPort`, isolated from sidecar transfers on `:8081`). It becomes ready once its Kubernetes SharedInformers sync and its Envoy gateway is serving. Readiness leaves the control-plane link out when no agent holds one (for example during a control-plane restart), so cached gateway sessions keep working while `idekube_agent_connected` reflects link loss.
 
-Agents maintain local `SharedInformer` caches for Pods, StatefulSets, PVCs (with `app.kubernetes.io/managed-by!=idekube` on the external-volume informer so managed PVCs are never cached twice), Nodes, StorageClasses, and RuntimeClasses, eliminating periodic live `List()` polling against `kube-apiserver`.
+Agents maintain local `SharedInformer` caches for Pods, StatefulSets, PVCs (with `app.kubernetes.io/managed-by!=idekube` on the external-volume informer so managed PVCs are never cached twice), Nodes, StorageClasses, RuntimeClasses, and the release's own agent Pods (for Rendezvous sidecar sharding), eliminating periodic live `List()` polling against `kube-apiserver`.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `idekube_agent_connected` | gauge | | `1` while the link to the control plane is up. |
 | `idekube_agent_leading` | gauge | | `1` while this agent holds the worker's Kubernetes leader Lease. |
 | `idekube_agent_orphan_claims` | gauge | | Orphan PVCs found by the last snapshot. |
+| `idekube_agent_sidecar_pushes_total` | counter | `priority`, `result` | Sidecar configuration pushes and revision probes by priority (`starting`, `steady`) and result (`ok`, `error`). |
+| `idekube_agent_sidecar_queue_depth` | gauge | `priority` | Pending workspace sidecars queued for push by priority (`starting`, `steady`). |
+| `idekube_agent_sidecar_shard_peers` | gauge | | Active sharding-capable agent peers participating in the sidecar Rendezvous hash ring (`0` when standby/paused, `1` when single-pusher/leader-only). |
 | `idekube_link_requests_total`, `..._duration_seconds` | counter, histogram | `direction`, `kind`, `result` | Agent-side Worker Link RPCs and notices. |
 | `idekube_gateway_checks_total` | counter | `outcome`, `cached` | Gateway `ext_authz` decisions (`allowed`, `denied`, `no_credential`, `not_running`, `unknown_host`, `limited`, `unavailable`). |
 | `idekube_gateway_xds_pushes_total`, `..._nacks_total` | counter | `type` | Envoy xDS delta push and NACK counts (`cds`, `rds`, `other`). |

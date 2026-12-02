@@ -208,8 +208,9 @@ type Agent struct {
 	lastConfig []byte
 	release    string
 	// Whether it leads the worker's agents in the cluster: the leader alone
-	// removes orphans, checks the network, reports the inventory and
-	// configures sidecars.
+	// removes orphans, checks the network, reports the inventory, checks
+	// sidecar TLS renewals and runs self-upgrades. Sidecar configuration pushes
+	// are sharded across active agents via Rendezvous hashing.
 	leading atomic.Bool
 	// Whether the worker is being drained: commands run while maintenance
 	// holds for safety remain active, and background pruning/upgrades pause.
@@ -249,6 +250,9 @@ func New(o Options) *Agent {
 	for _, r := range o.Cluster.Routines() {
 		a.routines = append(a.routines, routine{Routine: r, wake: make(chan struct{}, 1)})
 	}
+	if w, ok := o.Cluster.(interface{ OnSidecarPeersChanged(func()) }); ok {
+		w.OnSidecarPeersChanged(a.signalSidecars)
+	}
 	return a
 }
 
@@ -256,7 +260,10 @@ func New(o Options) *Agent {
 // completed at least one control-plane handshake, it knows the cluster's
 // objects and the gateway is served. After the initial handshake, losing the
 // link only fails Ready when another agent holds one, so a control-plane
-// restart keeps existing workspaces serving cached sessions.
+// restart keeps existing workspaces serving cached sessions while a single
+// disconnected agent leaves the active gateway and sidecar sharding ring
+// immediately. Cluster-wide worker draining keeps Ready true so volume-archival
+// transfer jobs can still reach the agent Service on :8081.
 func (a *Agent) Ready() error {
 	if a.standing.left() {
 		return errors.New("the agent is leaving")
@@ -264,11 +271,8 @@ func (a *Agent) Ready() error {
 	if !a.standing.hasLinked() {
 		return errors.New("waiting for initial control plane connection")
 	}
-	// Unless another agent has a link, e.g. a new one whose release the
-	// control plane refuses: a rollout then waits for it rather than
-	// replacing the agents that work.
-	if a.stranded() {
-		return errors.New("standby (another agent holds the active connection)")
+	if !a.standing.connected() && a.hasLinkedPeer() {
+		return errors.New("disconnected (another agent holds the active connection)")
 	}
 	if w, ok := a.Cluster.(interface{ Watched() bool }); ok {
 		if !w.Watched() {
@@ -488,9 +492,10 @@ func (a *Agent) token() string {
 
 func (a *Agent) attach(conn *link.Conn) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.conn = conn
 	a.standing.link(conn != nil)
+	a.mu.Unlock()
+	a.signalSidecars()
 }
 
 func (a *Agent) session(ctx context.Context) error {
@@ -1221,6 +1226,7 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 	} else {
 		a.Log.Info("the worker was resumed", "epoch", next.Epoch)
 	}
+	a.signalSidecars()
 	if conn == nil {
 		return nil
 	}
@@ -1279,7 +1285,9 @@ func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error
 	if err != nil {
 		return err
 	}
-	a.draining.Store(draining)
+	if a.draining.Swap(draining) != draining {
+		a.signalSidecars()
+	}
 	return nil
 }
 

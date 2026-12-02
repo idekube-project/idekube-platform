@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
@@ -2644,5 +2645,181 @@ func TestSidecarsStartingFlagReflectsPodReadiness(t *testing.T) {
 	eventually(t, "restarted sidecar becomes starting", func() bool {
 		tgt, ok := byID()["steady-ready"]
 		return ok && tgt.Starting && tgt.Container == "c-3-restarted"
+	})
+}
+
+func TestSidecarPeersWatchDiscoveryRollingUpgradeAndRBACFallback(t *testing.T) {
+	t.Run("discovers only ready non-terminating sharding-capable agent pods", func(t *testing.T) {
+		client := fake.NewClientset()
+		agentLabels := map[string]string{
+			"app.kubernetes.io/name":      "idekube-worker",
+			"app.kubernetes.io/instance":  "w1",
+			"app.kubernetes.io/component": "agent",
+		}
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{
+			Namespace: "idekube",
+			Labels:    agentLabels,
+		})
+		ctx := t.Context()
+
+		peerEvents := make(chan struct{}, 32)
+		driver.OnSidecarPeersChanged(func() {
+			select {
+			case peerEvents <- struct{}{}:
+			default:
+			}
+		})
+
+		now := metav1.Now()
+		pods := []*corev1.Pod{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "agent-a", Namespace: "idekube", UID: types.UID("uid-a"),
+					Labels:      agentLabels,
+					Annotations: map[string]string{SidecarShardingAnnotation: SidecarShardingVersion},
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			},
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "agent-b", Namespace: "idekube", UID: types.UID("uid-b"),
+					Labels:      agentLabels,
+					Annotations: map[string]string{SidecarShardingAnnotation: SidecarShardingVersion},
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			},
+			{
+				// Pre-upgrade pod without sidecar-sharding annotation: MUST be excluded.
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "agent-old", Namespace: "idekube", UID: types.UID("uid-old"),
+					Labels: agentLabels,
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			},
+			{
+				// Unready sharded pod: MUST be excluded until Ready.
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "agent-unready", Namespace: "idekube", UID: types.UID("uid-unready"),
+					Labels:      agentLabels,
+					Annotations: map[string]string{SidecarShardingAnnotation: SidecarShardingVersion},
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}},
+				},
+			},
+			{
+				// Terminating sharded pod: MUST be excluded immediately.
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "agent-term", Namespace: "idekube", UID: types.UID("uid-term"),
+					Labels:            agentLabels,
+					Annotations:       map[string]string{SidecarShardingAnnotation: SidecarShardingVersion},
+					DeletionTimestamp: &now,
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			},
+			{
+				// Unrelated pod in the same namespace: MUST be ignored.
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "apiserver-0", Namespace: "idekube", UID: types.UID("uid-api"),
+					Labels:      map[string]string{"app.kubernetes.io/component": "apiserver"},
+					Annotations: map[string]string{SidecarShardingAnnotation: SidecarShardingVersion},
+				},
+				Status: corev1.PodStatus{
+					Phase:      corev1.PodRunning,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+				},
+			},
+		}
+		for _, pod := range pods {
+			if _, err := client.CoreV1().Pods("idekube").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+
+		eventually(t, "initial sharding peers synced", func() bool {
+			got, ok := driver.SidecarPeers()
+			return ok && slices.Equal(got, []string{"uid-a", "uid-b"})
+		})
+
+		// Drain initial notifications before testing live Watch transitions.
+		for len(peerEvents) > 0 {
+			<-peerEvents
+		}
+
+		// Marking agent-b unready removes it and triggers peer change wakeup immediately.
+		podB, err := client.CoreV1().Pods("idekube").Get(ctx, "agent-b", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		podB.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		if _, err := client.CoreV1().Pods("idekube").UpdateStatus(ctx, podB, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-peerEvents:
+		case <-time.After(2 * time.Second):
+			t.Fatal("OnSidecarPeersChanged did not fire when agent-b became unready")
+		}
+		eventually(t, "agent-b dropped from sharding ring", func() bool {
+			got, ok := driver.SidecarPeers()
+			return ok && slices.Equal(got, []string{"uid-a"})
+		})
+
+		// Marking agent-unready Ready adds it into the ring immediately.
+		podU, err := client.CoreV1().Pods("idekube").Get(ctx, "agent-unready", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		podU.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		if _, err := client.CoreV1().Pods("idekube").UpdateStatus(ctx, podU, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "agent-unready joined sharding ring", func() bool {
+			got, ok := driver.SidecarPeers()
+			return ok && slices.Equal(got, []string{"uid-a", "uid-unready"})
+		})
+	})
+
+	t.Run("forbidden agent pod watch degrades gracefully to fallback", func(t *testing.T) {
+		client := fake.NewClientset()
+		client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetNamespace() == "idekube" {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("denied"))
+			}
+			return false, nil, nil
+		})
+		client.PrependWatchReactor("pods", func(action k8stesting.Action) (bool, watch.Interface, error) {
+			if action.GetNamespace() == "idekube" {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("denied"))
+			}
+			return false, nil, nil
+		})
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{
+			Namespace: "idekube",
+			Labels:    map[string]string{"app.kubernetes.io/component": "agent"},
+		})
+		ctx := t.Context()
+		go func() { _ = driver.Watch(ctx, func(...*workerv1.Object) {}) }()
+		eventually(t, "watch finishes syncing despite forbidden agent pod RBAC", func() bool {
+			return driver.Watched()
+		})
+		if peers, ok := driver.SidecarPeers(); ok || len(peers) != 0 {
+			t.Fatalf("SidecarPeers() under forbidden RBAC = (%v, %v), want (nil, false)", peers, ok)
+		}
 	})
 }

@@ -54,6 +54,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
+| `agent.sidecarPushers` | `48` | Concurrent workers configuring workspace sidecars per agent (clamped to `1..512`, with at least 25% / min 4 slots reserved for starting pods). |
 | `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from kubelets with least-privilege `nodes/stats` and `nodes/metrics` (get); see [Resource metrics](observability.md#resource-metrics). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
@@ -94,9 +95,9 @@ A worker none of whose agents was heard from for 90 seconds is **offline**. Noth
 
 An agent is stateless: everything it does is level-triggered against the control plane's database and its cluster's objects. Several agents may run for one worker, each with its gateway and connected to whichever control-plane replica the load balancer picks; two, the default, keep the worker's workspaces reachable while one restarts. A gateway keeps routing while its agent restarts, but cannot authorize new sessions until it is back.
 
-Both agents apply commands and serve workspaces. One of them, elected with the Lease `<release>-leader`, **leads**: it alone reports the inventory, checks the network, configures sidecars, lets gangs start, removes orphans and upgrades the agents. The agents ask each other over their headless Service whether they have a link to the control plane:
+All active agents apply commands, serve workspaces, and configure their Rendezvous-hashed shard of running workspace sidecars (falling back to leader-only when standalone or without peer pod watch). One of them, elected with the Lease `<release>-leader`, **leads**: it alone reports the inventory, checks the network, checks sidecar TLS renewals, lets gangs start, removes orphans and upgrades the agents. The agents ask each other over their headless Service whether they have a link to the control plane:
 
-- An agent that has had no link for 20 seconds while another one has one hands the lease back and is not ready, so that its gateway is taken out of the worker's Service until it links again. When no agent has a link, e.g. while the control plane restarts, they all go on serving what was already allowed, and one leads.
+- An agent that loses its link while another one holds one immediately reports unready so Kubernetes removes it from the active gateway and sidecar sharding ring (leaving peers to take over its shard without waiting for Lease expiry), and hands the leader Lease back after 20 seconds. When no agent has a link, e.g. while the control plane restarts, they all stay ready to serve cached gateway sessions, and one leads.
 - A new agent is ready once it linked. A rollout of agents the control plane refuses, e.g. of a protocol it does not speak, therefore stops at the first one, and the agents that work are kept.
 - An agent told to stop hands the lease back at once, is no longer ready and tells the control plane, which sends its commands to the other agent; it goes on answering for what its Envoy still serves for 15 seconds (`IDEKUBE_DRAIN`), then exits.
 

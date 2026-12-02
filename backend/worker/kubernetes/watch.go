@@ -37,7 +37,15 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker/gateway"
 )
 
-const clusterInformerSyncTimeout = 5 * time.Second
+const (
+	clusterInformerSyncTimeout = 5 * time.Second
+	// SidecarShardingAnnotation advertises on an agent pod that it participates
+	// in Rendezvous-hashed sidecar pushing. Pre-upgrade pods lack it and are
+	// excluded from the sharding ring so upgraded agents never leave an old
+	// follower's shard unpushed during rolling upgrades.
+	SidecarShardingAnnotation = "idekube.io/sidecar-sharding"
+	SidecarShardingVersion    = "v1"
+)
 
 // views are what the informers of a running Watch know.
 type views struct {
@@ -57,7 +65,26 @@ type views struct {
 	runtimeClasses          nodelisters.RuntimeClassLister
 	runtimeClassesSynced    cache.InformerSynced
 	runtimeClassesForbidden *atomic.Bool
+	agentPods               corelisters.PodLister
+	agentPodsSynced         cache.InformerSynced
+	agentPodsForbidden      *atomic.Bool
 	changed                 func(...*workerv1.Object)
+}
+
+// OnSidecarPeersChanged registers a callback invoked whenever the set of ready
+// sharding-capable agent peers in the agent namespace changes.
+func (d *Driver) OnSidecarPeersChanged(fn func()) {
+	if fn == nil {
+		d.peersChanged.Store(nil)
+		return
+	}
+	d.peersChanged.Store(&fn)
+}
+
+func (d *Driver) notifyPeersChanged() {
+	if p := d.peersChanged.Load(); p != nil && *p != nil {
+		(*p)()
+	}
 }
 
 // WatchExternalVolumes sets the worker's registered adopted external PVCs
@@ -264,17 +291,88 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	attachOptionalWatchErrorHandler(storageClasses.Informer(), storageClassesForbidden)
 	attachOptionalWatchErrorHandler(runtimeClasses.Informer(), runtimeClassesForbidden)
 
+	// Namespace-scoped read-only Pod informer for this worker's own agent pods
+	// so active agents maintain a live Rendezvous hash ring for sidecar pushes.
+	// If RBAC withholds pod watch in the agent namespace (e.g. before a chart
+	// upgrade), the informer marks itself forbidden and the agent falls back to
+	// leader-only pushing without error loops.
+	var (
+		agentFactory       informers.SharedInformerFactory
+		agentPodsLister    corelisters.PodLister
+		agentPodsSynced    cache.InformerSynced
+		agentPodsForbidden *atomic.Bool
+	)
+	if d.agent.Namespace != "" && len(d.agent.Labels) > 0 {
+		agentSel := labels.SelectorFromSet(d.agent.Labels)
+		agentSelStr := agentSel.String()
+		agentFactory = informers.NewSharedInformerFactoryWithOptions(d.client, 0,
+			informers.WithNamespace(d.agent.Namespace),
+			informers.WithTransform(stripManagedFields),
+			informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = agentSelStr }))
+		agentPods := agentFactory.Core().V1().Pods()
+		agentPodsForbidden = &atomic.Bool{}
+		_ = agentPods.Informer().SetWatchErrorHandlerWithContext(func(wctx context.Context, r *cache.Reflector, err error) {
+			if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+				if !agentPodsForbidden.Swap(true) {
+					d.notifyPeersChanged()
+				}
+				return
+			}
+			cache.DefaultWatchErrorHandler(wctx, r, err)
+		})
+		matchesAgent := func(obj any) bool {
+			if gone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = gone.Obj
+			}
+			pod, ok := obj.(*corev1.Pod)
+			return ok && agentSel.Matches(labels.Set(pod.Labels))
+		}
+		peerHandler := cache.ResourceEventHandlerFuncs{
+			AddFunc: func(obj any) {
+				if matchesAgent(obj) {
+					d.notifyPeersChanged()
+				}
+			},
+			UpdateFunc: func(oldObj, newObj any) {
+				if !matchesAgent(newObj) && !matchesAgent(oldObj) {
+					return
+				}
+				if !agentPeerRelevantUpdate(oldObj, newObj) {
+					return
+				}
+				d.notifyPeersChanged()
+			},
+			DeleteFunc: func(obj any) {
+				if matchesAgent(obj) {
+					d.notifyPeersChanged()
+				}
+			},
+		}
+		if _, err := agentPods.Informer().AddEventHandler(peerHandler); err != nil {
+			return err
+		}
+		agentPodsLister = agentPods.Lister()
+		agentPodsSynced = agentPods.Informer().HasSynced
+	}
+
 	factory.Start(ctx.Done())
 	extFactory.Start(ctx.Done())
 	clusterFactory.Start(ctx.Done())
+	if agentFactory != nil {
+		agentFactory.Start(ctx.Done())
+	}
 	factory.WaitForCacheSync(ctx.Done())
 	extFactory.WaitForCacheSync(ctx.Done())
 	clusterSyncCtx, cancelClusterSync := context.WithTimeout(ctx, clusterInformerSyncTimeout)
-	cache.WaitForCacheSync(clusterSyncCtx.Done(),
+	syncChecks := []cache.InformerSynced{
 		func() bool { return nodes.Informer().HasSynced() || nodesForbidden.Load() },
 		func() bool { return storageClasses.Informer().HasSynced() || storageClassesForbidden.Load() },
 		func() bool { return runtimeClasses.Informer().HasSynced() || runtimeClassesForbidden.Load() },
-	)
+	}
+	if agentPodsSynced != nil {
+		syncChecks = append(syncChecks, func() bool { return agentPodsSynced() || agentPodsForbidden.Load() })
+	}
+	cache.WaitForCacheSync(clusterSyncCtx.Done(), syncChecks...)
 	cancelClusterSync()
 
 	d.views.Store(&views{
@@ -290,15 +388,22 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 		runtimeClasses:          runtimeClasses.Lister(),
 		runtimeClassesSynced:    runtimeClasses.Informer().HasSynced,
 		runtimeClassesForbidden: runtimeClassesForbidden,
+		agentPods:               agentPodsLister,
+		agentPodsSynced:         agentPodsSynced,
+		agentPodsForbidden:      agentPodsForbidden,
 		changed:                 changed,
 	})
 	// Whatever is cached by now is routable.
 	changed()
+	d.notifyPeersChanged()
 	<-ctx.Done()
 	d.views.Store(nil)
 	factory.Shutdown()
 	extFactory.Shutdown()
 	clusterFactory.Shutdown()
+	if agentFactory != nil {
+		agentFactory.Shutdown()
+	}
 	return nil
 }
 
@@ -652,6 +757,53 @@ func sidecarStarting(pod *corev1.Pod, sidecarStatus corev1.ContainerStatus) bool
 		}
 	}
 	return false
+}
+
+func podSupportsSidecarSharding(pod *corev1.Pod) bool {
+	return pod.Annotations[SidecarShardingAnnotation] == SidecarShardingVersion ||
+		pod.Labels[SidecarShardingAnnotation] == SidecarShardingVersion
+}
+
+func agentPeerRelevantUpdate(oldObj, newObj any) bool {
+	oldPod, okOld := oldObj.(*corev1.Pod)
+	newPod, okNew := newObj.(*corev1.Pod)
+	if !okOld || !okNew {
+		return true
+	}
+	return oldPod.UID != newPod.UID ||
+		(oldPod.DeletionTimestamp == nil) != (newPod.DeletionTimestamp == nil) ||
+		oldPod.Status.Phase != newPod.Status.Phase ||
+		podReady(oldPod) != podReady(newPod) ||
+		podSupportsSidecarSharding(oldPod) != podSupportsSidecarSharding(newPod)
+}
+
+// SidecarPeers returns the sorted pod UIDs of ready, non-terminating,
+// sharding-capable agent pods in the agent's namespace, and reports whether
+// active peer discovery is available and synced.
+func (d *Driver) SidecarPeers() ([]string, bool) {
+	v := d.views.Load()
+	if v == nil || v.agentPods == nil || v.agentPodsSynced == nil || v.agentPodsForbidden == nil {
+		return nil, false
+	}
+	if v.agentPodsForbidden.Load() || !v.agentPodsSynced() {
+		return nil, false
+	}
+	pods, err := v.agentPods.Pods(d.agent.Namespace).List(labels.SelectorFromSet(d.agent.Labels))
+	if err != nil {
+		return nil, false
+	}
+	peers := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		if pod.UID == "" || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		if !podReady(pod) || !podSupportsSidecarSharding(pod) {
+			continue
+		}
+		peers = append(peers, string(pod.UID))
+	}
+	slices.Sort(peers)
+	return slices.Compact(peers), true
 }
 
 // Strangers count the workspaces and volumes of the namespace that this
