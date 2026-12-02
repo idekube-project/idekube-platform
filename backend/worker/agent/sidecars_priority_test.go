@@ -618,3 +618,90 @@ func TestSidecarConcurrentResidecarDoesNotDoublePush(t *testing.T) {
 		t.Fatalf("starting ok metric = %v, want 1", got)
 	}
 }
+
+func TestSidecarPutStaleRevisionBacksOffAndCountsError(t *testing.T) {
+	t.Parallel()
+	reg := prometheus.NewRegistry()
+	var (
+		getHits atomic.Int32
+		putHits atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			getHits.Add(1)
+			_, _ = w.Write([]byte(`{"revision":1}`))
+		case http.MethodPut:
+			putHits.Add(1)
+			// Return HTTP 200 with a stale revision below cfg.Revision (5).
+			_, _ = w.Write([]byte(`{"revision":1}`))
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	target := worker.SidecarTarget{
+		Workspace:   "ws-stale-rev",
+		Container:   "c-1",
+		Address:     strings.TrimPrefix(srv.URL, "http://"),
+		Token:       "tok",
+		AccessToken: "acc",
+		Starting:    true,
+	}
+	a := New(Options{
+		Cluster:        &poolCluster{targets: []worker.SidecarTarget{target}},
+		SidecarPushers: 4,
+		Metrics:        reg,
+		Log:            slog.New(slog.DiscardHandler),
+	})
+	a.leading.Store(true)
+	var wantRev atomic.Int64
+	wantRev.Store(5)
+	attachMockControlPlane(t, a, &wantRev)
+	a.revisions.update(map[string]int64{target.Workspace: 5})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.pushToSidecars(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	a.residecar <- struct{}{}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if gatherMetricValue(t, reg, "idekube_agent_sidecar_pushes_total", map[string]string{"priority": "starting", "result": "error"}) >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := gatherMetricValue(t, reg, "idekube_agent_sidecar_pushes_total", map[string]string{"priority": "starting", "result": "error"}); got != 1 {
+		t.Fatalf("starting error pushes = %v, want 1", got)
+	}
+	if got := gatherMetricValue(t, reg, "idekube_agent_sidecar_pushes_total", map[string]string{"priority": "starting", "result": "ok"}); got != 0 {
+		t.Fatalf("starting ok pushes = %v, want 0", got)
+	}
+
+	// Rapid residecar nudges during the initial 2s retry backoff must NOT storm PUT /config.
+	for range 5 {
+		a.residecar <- struct{}{}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if got := putHits.Load(); got != 1 {
+		t.Fatalf("PUT /config calls during backoff = %d, want 1", got)
+	}
+	if got := getHits.Load(); got != 1 {
+		t.Fatalf("GET /revision calls during backoff = %d, want 1", got)
+	}
+	a.mu.Lock()
+	_, remembered := a.pushed[target.Workspace]
+	a.mu.Unlock()
+	if remembered {
+		t.Fatal("stale revision was erroneously recorded in a.pushed")
+	}
+}

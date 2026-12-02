@@ -878,6 +878,10 @@ func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	if err != nil {
 		return err
 	}
+	want := max(cfg.Revision, 1)
+	if held < want {
+		return fmt.Errorf("sidecar revision %d did not advance to %d", held, want)
+	}
 	a.remember(target, held)
 	return nil
 }
