@@ -4,7 +4,7 @@ title: Workers
 
 A **worker** is where workspaces run: a Kubernetes cluster, or a namespace of one, with an **agent** installed in it. The agent dials the control plane and keeps a WebSocket open to it, so a worker may sit in another network, behind a firewall or NAT, as long as it reaches the control plane's URL. How it works is described in [Workers, agents and the link](../architecture/worker.md).
 
-The platform's chart installs one worker in its own cluster, named `local`. The **Workers** page, under Operations, lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
+The platform's chart installs one worker in its own cluster, named `local`; on a [Docker Compose](../getting-started/install-docker.md) installation, `local` stays offline until you remove it. The **Workers** page, under Operations, lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
 
 ![The Workers page](img/workers.png)
 
@@ -25,8 +25,18 @@ The platform's chart installs one worker in its own cluster, named `local`. The 
 
    *(To expose the gateway directly without an ingress controller, omit `--set gateway.ingress.enabled=true` and pass `--set gateway.service.type=LoadBalancer` instead.)*
 
+   `workspaces.tlsSecret` names a Secret of the release namespace holding a certificate for `*.<domain>`: create the namespace and the Secret before the release. Let's Encrypt issues a wildcard certificate only through a DNS-01 challenge.
+
+   The page's `helm install` sets neither the TLS secret nor how the gateway is reached, and installs the newest chart: complete it as above, and add `--version` with the platform's release, without its `v`. On clusters whose kubelets serve a self-signed certificate, as kubeadm's and minikube's do by default, also set `agent.kubeletInsecureTLS=true`, or the worker reports no usage. To change a value of an installed worker, upgrade its release with `--reuse-values`:
+
+   ```shell
+   helm upgrade gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+     --namespace idekube-gpu-lab --version <version> \
+     --reuse-values --set agent.kubeletInsecureTLS=true
+   ```
+
 3. The worker shows as online within seconds.
-4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks.
+4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks. Where the workspace domain resolves to a private address and the platform's to a public one, browsers also ask each person to let the platform access devices on their local network before its pages can show workspaces' files and tasks.
 
 The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
 
@@ -55,6 +65,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
 | `agent.sidecarPushers` | `48` | Concurrent workers configuring workspace sidecars per agent (clamped to `1..512`, with at least 25% / min 4 slots reserved for starting pods). |
+| `agent.kubeletInsecureTLS` | `false` | Skip verifying the kubelets' certificates when reading usage, on clusters whose kubelets serve a self-signed certificate. Without it, the agent logs that verification failed and reports no usage there. |
 | `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from kubelets with least-privilege `nodes/stats` and `nodes/metrics` (get); see [Resource metrics](observability.md#resource-metrics). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 

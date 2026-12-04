@@ -2,6 +2,8 @@
 title: 高可用性
 ---
 
+下文内容需要使用 [Helm chart](../getting-started/install.md)：[Docker Compose](../getting-started/install-docker.md) 安装在一台主机上只运行一个 API 服务器、一个 PostgreSQL 和一个 Valkey。
+
 ## API 服务器副本 {#api-server-replicas}
 
 将 `apiserver.replicas` 设置为 2 或更多（或启用 `apiserver.autoscaling`）。Chart 以 StatefulSet 运行 API 服务器，在节点间使用首选反亲和性；副本数大于一时，还会创建一个允许一个副本不可用的 PodDisruptionBudget。

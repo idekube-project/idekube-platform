@@ -11,7 +11,7 @@ The effective value of a field is taken from the strongest layer that defines it
 | Layer | Source | Changed by |
 |---|---|---|
 | 1. Code defaults | The section classes in the backend. | A release. |
-| 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`. | `helm upgrade`. |
+| 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`; [Docker Compose](../getting-started/install-docker.md#configure) writes it from `.env`. | `helm upgrade`, or `docker compose up -d`. |
 | 3. Operator overrides | Rows in the `settings` table, written through the Settings page or `PATCH /v1/settings/{name}`. | An account with `settings:write`. |
 
 Layers are merged per top-level field of a section. Overriding `teams.personal_quota` or `auth.providers` replaces that whole field; fields the operator never touched keep following the deployment file.
@@ -232,7 +232,7 @@ The sections of the modules with pages of their own are described there: `notifi
 
 ## Process configuration
 
-These environment variables are read once at start. The chart sets them; they matter mostly for development.
+These environment variables are read once at start. The chart and the Docker Compose file set them; they matter mostly for development.
 
 | Variable | Default | Meaning |
 |---|---|---|

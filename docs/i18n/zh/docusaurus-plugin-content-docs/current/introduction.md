@@ -5,7 +5,7 @@ title: 简介
 
 IDEKube Platform 是一个控制平面，为每位用户提供在 Kubernetes 上运行、可通过浏览器访问的开发工作空间。工作空间是一个容器，通常来自 `idekube-container` 镜像系列，通过自己的主机名提供服务，并受平台登录保护。
 
-平台由控制平面（API 服务器副本（Go）、Web UI（Vue 3 单页应用）、PostgreSQL 和 Valkey）以及一个或多个**工作节点**组成；每个工作节点运行无状态的工作节点 Agent、一个 Envoy 网关，并为每个工作空间运行一个原生 sidecar。平台通过 Helm chart 安装。
+平台由控制平面（API 服务器副本（Go）、Web UI（Vue 3 单页应用）、PostgreSQL 和 Valkey）以及一个或多个**工作节点**组成；每个工作节点运行无状态的工作节点 Agent、一个 Envoy 网关，并为每个工作空间运行一个原生 sidecar。平台通过 Helm chart 安装，其控制平面也可以用 Docker Compose 安装在一台主机上。
 
 ## 概念 {#concepts}
 
@@ -61,6 +61,7 @@ flowchart LR
 
 - 在笔记本电脑上试用：[本地集群](getting-started/local-cluster.md)。
 - 安装到真实集群：[使用 Helm 安装](getting-started/install.md)。
+- 在一台主机上运行控制平面：[使用 Docker Compose 安装](getting-started/install-docker.md)。
 - 运维：[运行时设置](administration/settings.md)。
 - 使用：[工作空间](using/workspaces.md)。
 - 修改：[开发环境搭建](development/setup.md)。

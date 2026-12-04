@@ -10,7 +10,11 @@ API 会防御请求洪流和猜测攻击。其计数器保存在 Valkey 中，�
 
 在 Kubernetes 入口控制器或反向代理后运行时，请通过 Helm 中的 `ingress.trustedProxies`（或 `settings.security.trusted_proxies`）显式配置其 Pod 或代理 CIDR，并将 `ingress.trustedProxyHops` / `security.trusted_proxy_hops` 设置为 API 前面会向 `X-Forwarded-For` 追加地址的代理数量（仅有入口控制器时通常为 `1`；位于外部负载均衡器或 CDN 加入口控制器之后时为 `2`）。保持 `trusted_proxy_hops: 1` 可确保即使真实客户端从内部或 VPN 地址连接，API 也会在解开入口代理后停止，不会继续读取更左侧由客户端伪造的条目。
 
+[Docker Compose](../getting-started/install-docker.md) 安装会将 `security.trusted_proxies` 设为 Caddy 与 API 服务器之间网络的子网（`IDEKUBE_EDGE_SUBNET`），并将 `security.trusted_proxy_hops` 设为 `1`。Caddy 会用客户端的地址替换客户端发送的 `X-Forwarded-For`。
+
 chart 为 API 服务器提供网络策略，只允许入口控制器（`networkPolicy.ingressNamespace`）、随附工作节点的 Agent 和随附的 Prometheus 访问；同时只允许 API 服务器和专用恢复任务（`app.kubernetes.io/component: restore`）访问 PostgreSQL 和 Valkey。其他对端（例如你自己的 Prometheus）可添加到 `networkPolicy.apiserverFrom` 下。策略只有在集群网络执行它们时才有效（请参阅[网络](../administration/network.md#enforcement)）：在其他环境中，必须将 `trusted_proxies` 严格限定为入口控制器的地址。无论哪种情况，Valkey 都需要密码。
+
+Docker Compose 安装只发布 Caddy 的端口。PostgreSQL 和 Valkey 位于一个没有外出路由的 Docker 网络上，只有 API 服务器和 `migrate` 加入该网络；API 服务器的端口 `8080` 和运维端口 `9090` 只能从 `idekube_edge` 网络访问。
 
 在 Cloudflare 或集群外的其他代理之后，可以将其地址范围添加到 `trusted_proxies`（并提高 `trusted_proxy_hops` 以匹配代理数量），也可以将 `security.client_ip_source` 设为预设值（`cf_connecting_ip`、`x_real_ip`、`true_client_ip`），或设为 `custom` 并配置 `security.client_ip_header`（例如 `Fly-Client-IP`；`X-Forwarded-For` 不能用作自定义请求头，请改用 `x_forwarded_for`）。只有在没有任何流量能绕过该代理直接到达入口时，才能设置单值请求头：任何能绕过代理的人所提供的值都会被信任。
 
@@ -106,8 +110,10 @@ Web UI 使用内容安全策略提供服务，只允许来自平台自身和 Clo
    previousSecretKeys: [<old key>]
    ```
 
-2. 升级发布，使所有 API 服务器副本加载两个密钥。令牌和加密值会记录生成它们的密钥：平台使用 `secretKey` 签署和加密新值，同时仍可验证和解开由 `previousSecretKeys` 生成的值，因此没有人会退出登录，也不会丢失任何加密值。从密钥派生的值（例如假名）会立即改用新密钥。
-3. 运行 `idekube reseal`（从携带该发布的 `IDEKUBE_DATABASE_URL`、`IDEKUBE_SECRET_KEY` 和 `IDEKUBE_PREVIOUS_SECRET_KEYS` 的一次性 Pod 或 Kubernetes Job 中运行），使用新密钥重新加密数据库中的每一行加密数据，并确认其正常退出。
+   像旧密钥一样，把新密钥备份到集群或主机之外。使用 Docker Compose 时，改为在 `.env` 中设置 `IDEKUBE_SECRET_KEY`，并将 `IDEKUBE_PREVIOUS_SECRET_KEYS`（这一行默认被注释掉）设为旧密钥（以逗号分隔，最新的在前）。
+
+2. 升级发布，使所有 API 服务器副本加载两个密钥。使用 Docker Compose 时，`docker compose up -d` 会重启唯一的 API 服务器，平台会中断几秒钟。令牌和加密值会记录生成它们的密钥：平台使用 `secretKey` 签署和加密新值，同时仍可验证和解开由 `previousSecretKeys` 生成的值，因此没有人会退出登录，也不会丢失任何加密值。从密钥派生的值（例如假名）会立即改用新密钥。
+3. 运行 `idekube reseal`（从携带该发布的 `IDEKUBE_DATABASE_URL`、`IDEKUBE_SECRET_KEY` 和 `IDEKUBE_PREVIOUS_SECRET_KEYS` 的一次性 Pod 或 Kubernetes Job 中运行；使用 Docker Compose 时为 `docker compose run --rm --no-deps apiserver reseal`），使用新密钥重新加密数据库中的每一行加密数据，并确认其正常退出。它会输出每个模块重新加密的行数，然后输出 `total`；再运行一次会输出 `total: 0`。
 4. `idekube reseal` 完成且旧密钥签署的现有令牌过期后（最长取决于 `auth.access_token_ttl_s` 和 `access.session_ttl_s`，通常为一天），从 `previousSecretKeys` 中移除旧密钥并再次升级。
 
 :::danger

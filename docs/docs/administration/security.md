@@ -10,7 +10,11 @@ Limits and the audit log need the address of the real client, not of the ingress
 
 When running behind a Kubernetes ingress controller or reverse proxy, explicitly configure its pod or proxy CIDR(s) via `ingress.trustedProxies` in Helm (or `settings.security.trusted_proxies`) and keep `ingress.trustedProxyHops` / `security.trusted_proxy_hops` set to the number of proxies in front of the API that append to `X-Forwarded-For` (typically `1` for an ingress controller alone, or `2` behind an external load balancer or CDN plus an ingress controller). Keeping `trusted_proxy_hops: 1` ensures that even if a real client connects from an internal or VPN address, the API stops after unwrapping the ingress proxy and does not read client-forged entries further left.
 
+A [Docker Compose](../getting-started/install-docker.md) installation sets `security.trusted_proxies` to the subnet of the network between Caddy and the API server (`IDEKUBE_EDGE_SUBNET`) and `security.trusted_proxy_hops` to `1`. Caddy replaces the `X-Forwarded-For` a client sends with the client's address.
+
 The chart gives the API servers a network policy that admits only the ingress controller (`networkPolicy.ingressNamespace`), the bundled worker's agents and the bundled Prometheus, and lets only the API servers and dedicated restore jobs (`app.kubernetes.io/component: restore`) reach PostgreSQL and Valkey; add other peers, such as your own Prometheus, under `networkPolicy.apiserverFrom`. Policies only hold where the cluster's network enforces them (see [Network](../administration/network.md#enforcement)): elsewhere, keep `trusted_proxies` narrowed strictly to the ingress controller's addresses. Valkey requires a password either way.
+
+A Docker Compose installation publishes Caddy's ports alone. PostgreSQL and Valkey are on a Docker network with no route out that only the API server and `migrate` join, and the API server's ports, `8080` and the ops port `9090`, are reachable from the `idekube_edge` network only.
 
 Behind Cloudflare or another proxy outside the cluster, either add its address ranges to `trusted_proxies` (and raise `trusted_proxy_hops` to match the proxy count), or set `security.client_ip_source` to a preset (`cf_connecting_ip`, `x_real_ip`, `true_client_ip`) or `custom` with `security.client_ip_header` (for example `Fly-Client-IP`; `X-Forwarded-For` is rejected as a custom header—use `x_forwarded_for` instead). Set a single-value header only if nothing can reach the ingress around that proxy: anyone who can is believed.
 
@@ -106,8 +110,10 @@ To replace the key without downtime or data loss:
    previousSecretKeys: [<old key>]
    ```
 
-2. Upgrade the release so all API server replicas load both keys. Tokens and sealed values record which key made them: the platform signs and seals new values with `secretKey` while still verifying and opening values made with `previousSecretKeys`, so nobody is signed out and nothing sealed is lost. Values derived from the key, such as pseudonyms, follow the new key at once.
-3. Re-encrypt every sealed database row under the new key by running `idekube reseal` (from a one-off pod or Kubernetes Job carrying the release's `IDEKUBE_DATABASE_URL`, `IDEKUBE_SECRET_KEY`, and `IDEKUBE_PREVIOUS_SECRET_KEYS`), and confirm it exits cleanly.
+   Back the new key up outside the cluster or host, as the old one. With Docker Compose, set `IDEKUBE_SECRET_KEY` in `.env`, and `IDEKUBE_PREVIOUS_SECRET_KEYS`, whose line comes commented out, to the old key (comma-separated, newest first) instead.
+
+2. Upgrade the release so all API server replicas load both keys. With Docker Compose, `docker compose up -d` restarts the one API server, which interrupts the platform for some seconds. Tokens and sealed values record which key made them: the platform signs and seals new values with `secretKey` while still verifying and opening values made with `previousSecretKeys`, so nobody is signed out and nothing sealed is lost. Values derived from the key, such as pseudonyms, follow the new key at once.
+3. Re-encrypt every sealed database row under the new key by running `idekube reseal` (from a one-off pod or Kubernetes Job carrying the release's `IDEKUBE_DATABASE_URL`, `IDEKUBE_SECRET_KEY`, and `IDEKUBE_PREVIOUS_SECRET_KEYS`; with Docker Compose, `docker compose run --rm --no-deps apiserver reseal`), and confirm it exits cleanly. It prints how many rows of each module it sealed again, then the `total`; a second run prints `total: 0`.
 4. Once `idekube reseal` has completed and existing tokens signed by the old key have expired (at most `auth.access_token_ttl_s` and `access.session_ttl_s`, typically a day), remove the old key from `previousSecretKeys` and upgrade again.
 
 :::danger

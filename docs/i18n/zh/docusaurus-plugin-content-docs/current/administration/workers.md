@@ -4,7 +4,7 @@ title: 工作节点
 
 **工作节点**是工作空间运行的位置：一个 Kubernetes 集群，或集群中的一个命名空间，其中安装了 **Agent**。Agent 主动连接控制平面并保持 WebSocket 连接，因此工作节点可以位于另一个网络中、防火墙或 NAT 之后，只要能访问控制平面的 URL 即可。其工作原理请参阅[工作节点、Agent 和连接](../architecture/worker.md)。
 
-平台的 chart 会在自身集群中安装一个名为 `local` 的工作节点。**运维**下的**工作节点**页面列出每个工作节点：其 Agent 是否已连接、工作空间使用的域名、运行的工作空间数量，以及其节点可以承载的资源。
+平台的 chart 会在自身集群中安装一个名为 `local` 的工作节点；在 [Docker Compose](../getting-started/install-docker.md) 安装中，`local` 会一直离线，直到你移除它。**运维**下的**工作节点**页面列出每个工作节点：其 Agent 是否已连接、工作空间使用的域名、运行的工作空间数量，以及其节点可以承载的资源。
 
 ![工作节点页面](img/workers.png)
 
@@ -25,8 +25,18 @@ title: 工作节点
 
    *（要在没有入口控制器的情况下直接公开网关，请省略 `--set gateway.ingress.enabled=true`，改为传入 `--set gateway.service.type=LoadBalancer`。）*
 
+   `workspaces.tlsSecret` 指定发布命名空间中保存 `*.<domain>` 证书的 Secret：请在安装发布之前创建该命名空间和 Secret。Let's Encrypt 只通过 DNS-01 挑战签发通配符证书。
+
+   页面上的 `helm install` 既没有设置 TLS secret，也没有设置网关的访问方式，而且会安装最新的 chart：请按上面的示例补全，并加上 `--version`，取平台的发布版本，不带 `v`。在 kubelet 使用自签名证书的集群上（kubeadm 和 minikube 默认如此），还要设置 `agent.kubeletInsecureTLS=true`，否则该工作节点不会报告用量。要修改已安装工作节点的值，请用 `--reuse-values` 升级它的发布：
+
+   ```shell
+   helm upgrade gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+     --namespace idekube-gpu-lab --version <version> \
+     --reuse-values --set agent.kubeletInsecureTLS=true
+   ```
+
 3. 工作节点会在几秒内显示为在线。
-4. 将其工作空间域名添加到平台 chart 的 `frontend.connectSources`，例如 `https://*.ws.gpu-lab.example.org`，使平台页面可以显示其工作空间的文件和任务。请通过 HTTPS 提供工作节点服务：浏览器在打开通过纯 HTTP 提供的工作空间前会发出警告，并且不允许通过 HTTPS 提供的平台显示其文件和任务。
+4. 将其工作空间域名添加到平台 chart 的 `frontend.connectSources`，例如 `https://*.ws.gpu-lab.example.org`，使平台页面可以显示其工作空间的文件和任务。请通过 HTTPS 提供工作节点服务：浏览器在打开通过纯 HTTP 提供的工作空间前会发出警告，并且不允许通过 HTTPS 提供的平台显示其文件和任务。如果工作空间域名解析到私有地址，而平台域名解析到公网地址，浏览器还会先请每个人允许平台访问其本地网络中的设备，平台页面才能显示工作空间的文件和任务。
 
 工作节点的集群必须运行 Kubernetes 1.29 或更高版本：每个工作空间都运行一个原生 sidecar 容器。
 
@@ -55,6 +65,7 @@ title: 工作节点
 | `gateway.maxConnections` | `50000` | 网关同时接受的连接数。 |
 | `agent.replicas` | `2` | 请参阅 [Agent](#agents)。 |
 | `agent.sidecarPushers` | `48` | 每个 Agent 中配置工作空间 sidecar 的并发工作线程数（限制在 `1..512`，至少 25% / 最少 4 个槽位保留给 Pod 启动）。 |
+| `agent.kubeletInsecureTLS` | `false` | 读取用量时跳过对 kubelet 证书的校验，用于 kubelet 使用自签名证书的集群。不开启时，Agent 会记录校验失败，并且不报告这些节点的用量。 |
 | `agent.usage` | `true` | 报告工作空间、存储卷和节点的用量，通过最小权限的 `nodes/stats` 和 `nodes/metrics`（get）从 kubelet 读取；请参阅[资源指标](observability.md#resource-metrics)。 |
 | `global.imageRegistry` | `""` | Agent 和 Envoy 镜像的仓库，用于离线集群。 |
 

@@ -6,7 +6,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Getting started',
-      items: ['getting-started/local-cluster', 'getting-started/install', 'getting-started/first-sign-in'],
+      items: ['getting-started/local-cluster', 'getting-started/install', 'getting-started/install-docker', 'getting-started/first-sign-in'],
     },
     {
       type: 'category',

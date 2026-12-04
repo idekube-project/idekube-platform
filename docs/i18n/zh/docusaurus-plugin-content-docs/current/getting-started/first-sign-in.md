@@ -12,16 +12,24 @@ kubectl -n idekube get secret idekube -o jsonpath='{.data.admin-password}' | bas
 
 `helm install` 会打印相同的命令，其中使用你的发布名称和命名空间。
 
+使用 [Docker Compose](install-docker.md) 时，用户名和密码是 `.env` 中的 `IDEKUBE_ADMIN_USERNAME` 和 `IDEKUBE_ADMIN_PASSWORD`。如果没有设置密码，第一次运行的 `migrate` 会生成一个，并以明文写入它的日志：
+
+```shell
+docker compose logs migrate | grep 'bootstrap administrator'
+```
+
+请立即记下它：`migrate` 被重建时（例如升级时），这份日志就没有了。
+
 在浏览器中打开平台主机并登录。
 
 :::note
-这个 secret 只用于创建账号。之后在 UI 中修改密码或更改 `admin.password`，都不会同步更新另一边。如果账号已经存在，`admin.password` 不会生效。
+这个 secret 只用于创建账号。之后在 UI 中修改密码或更改 `admin.password`（`IDEKUBE_ADMIN_PASSWORD`），都不会同步更新另一边。如果账号已经存在，`admin.password` 不会生效。
 :::
 
 ## 后续步骤 {#then}
 
-1. 在**个人资料**页面**修改密码**。
-2. **检查设置和本地工作节点。** 在**系统设置**页面（“平台”下）确认平台 URL（`platform.external_url`），并在**工作节点**页面（“运维”下）确认 `local` 工作节点在线且使用你的工作空间域名。参见[运行时设置](../administration/settings.md)和[工作节点](../administration/workers.md)。
+1. 在**个人资料**页面的**安全**标签页**修改密码**。
+2. **检查设置和本地工作节点。** 在**系统设置**页面（“平台”下）确认平台 URL（`platform.external_url`），并在**工作节点**页面（“运维”下）确认 `local` 工作节点在线且使用你的工作空间域名。在 Docker Compose 安装中，`local` 会一直离线：请[添加工作节点](install-docker.md#add-a-worker)并移除 `local`。参见[运行时设置](../administration/settings.md)和[工作节点](../administration/workers.md)。
 3. **发布几个模板。** 在**模板**页面**新建模板**，选择从 `idekube-container` 的一个示例开始，**提交审核**，在**待审核**标签页**通过**，并**分享给所有人**。没有模板，用户就无法创建工作空间。参见[模板](../administration/templates.md)。
 4. 在**用户**页面**创建用户**，或[配置单点登录](../administration/single-sign-on.md)，使账号在首次登录时创建。
 5. 如果内置默认配额不合适，**调整默认配额**。参见[配额](../administration/quotas.md)。

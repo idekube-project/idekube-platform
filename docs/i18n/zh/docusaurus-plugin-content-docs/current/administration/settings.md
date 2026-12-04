@@ -11,7 +11,7 @@ title: 运行时设置
 | 层级 | 来源 | 更改方式 |
 |---|---|---|
 | 1. 代码默认值 | 后端中的分区类。 | 版本发布。 |
-| 2. 部署文件 | `IDEKUBE_SETTINGS_FILE` 指定的 YAML 文件。chart 根据其派生的值（见[安装](../getting-started/install.md#main-values)）与 `settings:` 值合并后渲染该文件，并将其挂载到 `/etc/idekube/settings.yaml`。 | `helm upgrade`。 |
+| 2. 部署文件 | `IDEKUBE_SETTINGS_FILE` 指定的 YAML 文件。chart 根据其派生的值（见[安装](../getting-started/install.md#main-values)）与 `settings:` 值合并后渲染该文件，并将其挂载到 `/etc/idekube/settings.yaml`；[Docker Compose](../getting-started/install-docker.md#configure) 根据 `.env` 写出该文件。 | `helm upgrade`，或 `docker compose up -d`。 |
 | 3. 运维人员覆盖 | `settings` 表中的行，通过“系统设置”页面或 `PATCH /v1/settings/{name}` 写入。 | 拥有 `settings:write` 的账户。 |
 
 各层级按分区的顶层字段合并。覆盖 `teams.personal_quota` 或 `auth.providers` 会替换整个字段；运维人员从未修改过的字段会继续跟随部署文件。
@@ -232,7 +232,7 @@ agent 会在几秒内收到更改后的设置。工作空间在下次启动时�
 
 ## 进程配置 {#process-configuration}
 
-这些环境变量在启动时读取一次。chart 会设置它们；它们主要用于开发。
+这些环境变量在启动时读取一次。chart 和 Docker Compose 文件会设置它们；它们主要用于开发。
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
