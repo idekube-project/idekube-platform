@@ -1,0 +1,198 @@
+# The control plane on one host: the API server, the web UI, PostgreSQL,
+# Valkey, and Caddy in front, which serves them on IDEKUBE_DOMAIN with a
+# certificate from Let's Encrypt. Workspaces run on workers, Kubernetes
+# clusters whose agents dial in. Fill in .env from .env.example, then
+# `docker compose up -d`; docs/docs/getting-started/install-docker.md has
+# the rest.
+name: idekube
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+x-apiserver: &apiserver
+  image: ${IDEKUBE_REGISTRY:-ghcr.io/idekube-project}/idekube-platform-apiserver:${IDEKUBE_VERSION:?set IDEKUBE_VERSION in .env}
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+  environment: &apiserver-environment
+    IDEKUBE_DATABASE_URL: postgresql://idekube:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/idekube?pool_max_conns=20
+    IDEKUBE_VALKEY_URL: valkey://:${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}@valkey:6379/0
+    IDEKUBE_SECRET_KEY: ${IDEKUBE_SECRET_KEY:?set IDEKUBE_SECRET_KEY in .env}
+    IDEKUBE_PREVIOUS_SECRET_KEYS: ${IDEKUBE_PREVIOUS_SECRET_KEYS:-}
+    IDEKUBE_LOG_JSON: "true"
+    IDEKUBE_LOG_LEVEL: ${IDEKUBE_LOG_LEVEL:-INFO}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: idekube
+      POSTGRES_DB: idekube
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    shm_size: 256mb
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "idekube", "-d", "idekube"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 1g}
+    logging: *logging
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    # A file, so that the password is not in the command line.
+    command: ["valkey-server", "/etc/valkey/valkey.conf"]
+    configs:
+      - source: valkey
+        target: /etc/valkey/valkey.conf
+    environment:
+      REDISCLI_AUTH: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
+    volumes:
+      - valkey:/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512m}
+    logging: *logging
+    restart: unless-stopped
+
+  # Applies the migrations and creates the first administrator, then exits;
+  # every `docker compose up` runs it again before the API server starts.
+  migrate:
+    <<: *apiserver
+    command: ["migrate"]
+    read_only: true
+    environment:
+      <<: *apiserver-environment
+      IDEKUBE_BOOTSTRAP_ADMIN_USERNAME: ${IDEKUBE_ADMIN_USERNAME:-admin}
+      IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD: ${IDEKUBE_ADMIN_PASSWORD:-}
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    restart: "no"
+
+  apiserver:
+    <<: *apiserver
+    command: ["serve"]
+    environment:
+      <<: *apiserver-environment
+      IDEKUBE_SETTINGS_FILE: /etc/idekube/settings.yaml
+      # Holds job leases and the agents' links: the same name across restarts.
+      IDEKUBE_REPLICA: apiserver
+    # Not read_only: Compose writes a config's content only into a writable
+    # container. The image holds nothing its unprivileged user may write.
+    configs:
+      - source: settings
+        target: /etc/idekube/settings.yaml
+    networks: [edge, data]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    # It stops taking requests, drains them and stops its modules: about 45 s.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 1g}
+    restart: unless-stopped
+
+  frontend:
+    image: ${IDEKUBE_REGISTRY:-ghcr.io/idekube-project}/idekube-platform-frontend:${IDEKUBE_VERSION:?set IDEKUBE_VERSION in .env}
+    environment:
+      IDEKUBE_CONNECT_SRC: ${IDEKUBE_CONNECT_SRC:-}
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d:uid=101,gid=101
+      - /var/cache/nginx:uid=101,gid=101
+      - /tmp:uid=101,gid=101
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [edge]
+    deploy:
+      resources:
+        limits: {cpus: "0.2", memory: 128m}
+    logging: *logging
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on: [apiserver, frontend]
+    logging: *logging
+    restart: unless-stopped
+
+configs:
+  settings:
+    # The deployment's layer of the runtime settings; the Settings page
+    # overrides it field by field.
+    content: |
+      platform:
+        external_url: https://${IDEKUBE_DOMAIN:?set IDEKUBE_DOMAIN in .env}
+      security:
+        trusted_proxies: ["${IDEKUBE_EDGE_SUBNET:-192.168.255.0/24}"]
+        trusted_proxy_hops: 1
+  valkey:
+    content: |
+      appendonly yes
+      dir /data
+      maxmemory 256mb
+      maxmemory-policy volatile-lru
+      requirepass "${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}"
+  caddyfile:
+    # Agents hold a WebSocket to /v1/workers/connect for hours, and the audit
+    # and analysis exports stream: no timeout, no buffering.
+    content: |
+      ${IDEKUBE_DOMAIN:?set IDEKUBE_DOMAIN in .env} {
+        @api path /v1 /v1/*
+        handle @api {
+          reverse_proxy apiserver:8080 {
+            flush_interval -1
+          }
+        }
+        handle {
+          reverse_proxy frontend:8080
+        }
+      }
+
+networks:
+  # Caddy reaches the API server from this subnet, which it therefore trusts
+  # to tell the client's address.
+  edge:
+    ipam:
+      config:
+        - subnet: ${IDEKUBE_EDGE_SUBNET:-192.168.255.0/24}
+  # PostgreSQL and Valkey: no route out, no published port.
+  data:
+    internal: true
+
+volumes:
+  postgres:
+  valkey:
+  caddy-data:
+  caddy-config:

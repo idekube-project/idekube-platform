@@ -76,13 +76,13 @@ gen.check: gen ## Fail when generated files are stale
 
 ##@ Quality
 
-.PHONY: fmt lint lint.chart chart.check test test.unit ci hooks
+.PHONY: fmt lint lint.chart lint.compose chart.check test test.unit ci hooks
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
 	cd e2e && pnpm format
 
-lint: lint.chart ## Lint all sources and the charts
+lint: lint.chart lint.compose ## Lint all sources, the charts and the Compose file
 	cd backend && $(TOOL) golangci-lint run ./...
 	cd backend && $(TOOL) buf lint ../proto
 	cd backend && go mod tidy -diff
@@ -125,6 +125,12 @@ chart.check: ## Package charts into a temp dir and assert zero :dev tags or dev 
 	if printf '%s\n' "$$worker_rendered" | grep -E 'image:.*:dev([^[:alnum:]_.-]|$$)'; then \
 		echo "packaged worker chart references a :dev image tag" >&2; exit 1; \
 	fi
+
+# The values only satisfy the variables .env must set.
+lint.compose: ## Check the Docker Compose deployment of the control plane
+	IDEKUBE_DOMAIN=idekube.example.org IDEKUBE_VERSION=v0.0.1-check IDEKUBE_SECRET_KEY=lint \
+		POSTGRES_PASSWORD=lint VALKEY_PASSWORD=lint \
+		docker compose -f deploy/compose/compose.yaml --env-file deploy/compose/.env.example config -q
 
 # GROUP narrows test/test.unit/e2e to one or more subsystems (scripts/test/groups.json,
 # e.g. GROUP=auth or GROUP=auth,teams); TIER=extended includes extended tests (default: standard);

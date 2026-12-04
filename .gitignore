@@ -24,6 +24,7 @@ creds/
 .env
 .env.*
 !.env.local.example
+!deploy/compose/.env.example
 kubeconfig*
 
 # Agent tooling

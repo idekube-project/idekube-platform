@@ -11,7 +11,7 @@ workspaces (containers from the `idekube-container` family) on Kubernetes.
 backend/    Go: Huma, pgx + sqlc, goose, client-go; PostgreSQL, Valkey
 frontend/   Vue 3 + TypeScript + Vite SPA
 proto/      Control plane <-> worker contract (protobuf)
-deploy/     Helm chart, Dockerfiles, local development stack
+deploy/     Helm chart, Docker Compose deployment, Dockerfiles, local development stack
 docs/       Docusaurus site, served at docs.idekube.io
 sites/      The project's other websites, one directory each: landing/ at idekube.io
 e2e/        Browser end-to-end suite (Playwright) against a running installation
