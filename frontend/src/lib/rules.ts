@@ -15,6 +15,7 @@ export interface Rule {
  */
 export const forms: Record<string, string> = {
   '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$': 'label',
+  '^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$': 'label',
   '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$': 'claimName',
   '^[a-z0-9][a-z0-9-]*$': 'slug',
   '^[a-z0-9][a-z0-9-]{0,31}$': 'slug',
