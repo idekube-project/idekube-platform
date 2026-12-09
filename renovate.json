@@ -5,6 +5,7 @@
     "helpers:pinGitHubActionDigests",
     "security:minimumReleaseAgeNpm"
   ],
+  "baseBranchPatterns": ["dev"],
   "automerge": false,
   "automergeType": "pr",
   "automergeStrategy": "squash",
