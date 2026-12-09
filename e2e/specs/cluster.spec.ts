@@ -35,10 +35,14 @@ test('the nodes of a cluster run together and reach each other', { tag: ['@clust
     await page.getByRole('option', { name: 'data · 共享' }).click()
     await platform.onLocal(page)
     await page.getByRole('button', { name: '创建集群' }).click()
-    await page.waitForURL((url) => url.pathname === '/clusters')
+    await page.waitForURL((url) => url.pathname === '/clusters' && !!url.searchParams.get('c'))
     id = (await kim.client.get('/v1/clusters')).items[0].id
+    expect(new URL(page.url()).searchParams.get('c')).toBe(id)
     platform.later(forget(admin, id, 'mpi-node'))
     await until('every node runs', async () => (await cluster(kim.client, id)).phase === 'running', 300)
+    const drawer = page.getByRole('dialog', { name: 'mpi' })
+    await drawer.getByText('运行中').first().waitFor()
+    await drawer.getByRole('button', { name: '关闭' }).click()
     await page.getByRole('row', { name: /mpi/ }).getByText('运行中').waitFor()
   })
 

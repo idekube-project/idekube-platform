@@ -68,13 +68,16 @@ test('workspaces share a volume, one of them read-only', { tag: ['@workspaces'] 
 
   await test.step('a volume that is not shared is offered to one workspace alone', async () => {
     await page.goto(`/workspaces/${two.id}/edit`)
-    // Everything it may mount it mounts: there is nothing to add.
+    // A shared volume may still be mounted again (e.g. under another sub-path),
+    // while non-shared volumes mounted elsewhere or already on this workspace are excluded.
     await page.getByRole('combobox', { name: '存储卷' }).first().waitFor()
-    await expect(page.getByRole('button', { name: '挂载存储卷' })).toHaveCount(0)
-    await page.getByRole('combobox', { name: '存储卷' }).first().click()
+    await page.getByRole('button', { name: '挂载存储卷' }).click()
+    await page.getByRole('combobox', { name: '存储卷' }).last().click()
     await page.getByRole('option', { name: 'datasets · 共享' }).waitFor()
     await expect(page.getByRole('option', { name: 'scratch' })).toHaveCount(0)
+    await expect(page.getByRole('option', { name: 'two home' })).toHaveCount(0)
     await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '移除' }).last().click()
   })
 
   await test.step('the drawer lists the mounts, the read-only one so marked', async () => {
