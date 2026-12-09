@@ -415,7 +415,7 @@ func (s *Workspaces) describedWith(ctx context.Context, q db.DBTX, hint describe
 				if err != nil {
 					return nil, err
 				}
-				image = workers.SidecarImage(cfg.Sidecar.Image)
+				image = workers.SidecarImage(cfg.Sidecar.Image, ws.Worker.AgentVersion)
 				sidecars[ws.Worker.ID] = image
 			}
 			o.SidecarOutdated = ws.Workspace.SidecarImage != image

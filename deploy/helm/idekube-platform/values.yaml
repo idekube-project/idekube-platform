@@ -62,8 +62,10 @@ apiserver:
   nodeSelector: {}
   tolerations: []
 
-# Runs next to every workspace, on every worker; its image is the default of
-# the worker settings' sidecar.image.
+# Runs next to every workspace, on every worker. When tag, registry or
+# repository is customized (or global.imageRegistry is set), it becomes the
+# default of worker.sidecar.image; otherwise each worker uses the sidecar
+# matching its agent's release.
 sidecar:
   image:
     registry: ghcr.io

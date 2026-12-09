@@ -156,7 +156,7 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `runtimes` | `[]` | RuntimeClasses templates may name. |
 | `volume_classes` | one class, `standard` | Kinds of storage volumes are created in; the first is the default. See [Storage](storage.md). |
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
-| `sidecar.image` | the release's | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; the chart sets that of its release. A workspace keeps the one it started with. |
+| `sidecar.image` | the worker's agent release | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; empty runs the sidecar matching each worker's agent release (falling back to the control plane's when unknown). The chart sets it when `sidecar.image` or `global.imageRegistry` is customized. A workspace keeps the one it started with. |
 | `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
 | `dns` | `kube-system`, `k8s-app: kube-dns` | The cluster's DNS servers: the namespace and labels of its DNS pods, and `cidrs` for servers outside them, e.g. a node-local cache at `169.254.20.10/32`. A workspace whose network is restricted reaches them alone on port 53. |
 | `agent.auto_upgrade` | `false` | The worker's agents roll themselves out to the control plane's release, where their chart allows it (`agent.selfUpgrade`); see [Upgrades](workers.md#upgrades). |

@@ -76,7 +76,7 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
 	out := &workerv1.WorkspaceSpec{
 		Id: w.ID, Running: w.Desired == "running", Image: spec.Image, Port: uint32(spec.Port),
-		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage),
+		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage, ws.Worker.AgentVersion),
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB), BandwidthMbps: uint32(w.BandwidthMbps),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
 		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,

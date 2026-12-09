@@ -1677,7 +1677,8 @@ export default {
           image: 'Empty takes the control plane’s release.',
         },
         SidecarConfig: {
-          image: 'Empty takes the control plane’s release; applies as workspaces start.',
+          image:
+            'Empty takes the worker’s agent release (or the control plane’s when unknown); applies as workspaces start.',
           run_as_user: 'That of the workspace image, so that the files it writes are the user’s.',
         },
       },

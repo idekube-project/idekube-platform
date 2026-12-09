@@ -156,7 +156,7 @@ curl -X PATCH https://idekube.example.org/v1/settings/workspaces \
 | `runtimes` | `[]` | 模板可指定的 RuntimeClass。 |
 | `volume_classes` | 一个类别，`standard` | 创建存储卷时可用的存储类别；第一个为默认类别。见[存储](storage.md)。 |
 | `networks` | `[]` | 模板可将工作空间连接到的 Multus NetworkAttachmentDefinition。保留：尚未经过 Multus 测试。 |
-| `sidecar.image` | 当前版本的镜像 | 每个工作空间旁 [sidecar](../architecture/worker.md#the-sidecar) 的镜像；chart 设置为其发布版本的镜像。工作空间会保留启动时使用的镜像。 |
+| `sidecar.image` | 工作节点 Agent 的版本 | 每个工作空间旁 [sidecar](../architecture/worker.md#the-sidecar) 的镜像；留空时使用与该工作节点 Agent 版本一致的 sidecar（未知时回退到控制平面版本）。自定义 `sidecar.image` 或 `global.imageRegistry` 时，chart 会显式设置该项。工作空间会保留启动时使用的镜像。 |
 | `sidecar.run_as_user` | `1000` | sidecar 运行时使用的用户：工作空间镜像的用户。 |
 | `dns` | `kube-system`、`k8s-app: kube-dns` | 集群的 DNS 服务器：DNS Pod 的命名空间和标签，以及用于这些 Pod 之外服务器的 `cidrs`，例如位于 `169.254.20.10/32` 的节点本地缓存。网络受限的工作空间只能通过 53 端口访问这些服务器。 |
 | `agent.auto_upgrade` | `false` | 在 chart 允许的情况下（`agent.selfUpgrade`），工作节点的 agent 会自动滚动升级到控制平面的发布版本；见[升级](workers.md#upgrades)。 |

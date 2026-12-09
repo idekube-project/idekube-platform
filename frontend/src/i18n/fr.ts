@@ -1708,7 +1708,8 @@ export default {
           image: 'Vide prend celle de la version du plan de contrôle.',
         },
         SidecarConfig: {
-          image: 'Vide prend la version du plan de contrôle ; s’applique au démarrage des espaces.',
+          image:
+            'Vide prend la version de l’agent du nœud (ou celle du plan de contrôle si elle est inconnue) ; s’applique au démarrage des espaces.',
           run_as_user:
             'Celui de l’image de l’espace, pour que ses fichiers appartiennent à l’utilisateur.',
         },

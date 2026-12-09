@@ -1,8 +1,10 @@
+{{- $sidecar := dict "run_as_user" 1000 -}}
+{{- if or .Values.sidecar.image.tag .Values.global.imageRegistry (ne .Values.sidecar.image.registry "ghcr.io") (ne .Values.sidecar.image.repository "idekube-project/idekube-platform-sidecar") -}}
+{{- $_ := set $sidecar "image" (include "idekube.image" (dict "root" . "image" .Values.sidecar.image)) -}}
+{{- end -}}
 {{- $derived := dict
   "platform" (dict "external_url" (include "idekube.externalUrl" .))
-  "worker" (dict "sidecar" (dict
-    "image" (include "idekube.image" (dict "root" . "image" .Values.sidecar.image))
-    "run_as_user" 1000))
+  "worker" (dict "sidecar" $sidecar)
 -}}
 {{- if .Values.prometheus.enabled }}
 {{- $_ := set $derived "observability" (dict "prometheus_url" (printf "http://%s-prometheus.%s.svc:9090" (include "idekube.fullname" .) .Release.Namespace)) }}

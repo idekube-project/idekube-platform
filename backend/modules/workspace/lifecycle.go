@@ -361,7 +361,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return Workspace{}, IdleOut{}, err
 	}
 	if start {
-		w.SidecarImage = workers.SidecarImage(on.Sidecar.Image)
+		w.SidecarImage = on.Sidecar.Image
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
@@ -612,7 +612,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	}
 	now := time.Now()
 	w.Desired, w.StartedAt, w.LastActiveAt, w.DisconnectedAt = "running", &now, now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -666,7 +666,7 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 		w.StartedAt = &now
 	}
 	w.LastActiveAt, w.DisconnectedAt = now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -840,7 +840,7 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 				if err != nil {
 					return done, err
 				}
-				image = workers.SidecarImage(cfg.Sidecar.Image)
+				image = workers.SidecarImage(cfg.Sidecar.Image, ws.Worker.AgentVersion)
 				sidecarImages[ws.Worker.ID] = image
 			}
 			w.SidecarImage = image
