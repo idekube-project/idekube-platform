@@ -4,7 +4,8 @@ import {
   type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
 import { useMutation, useQuery } from '@tanstack/vue-query'
-import { computed, ref, watch } from 'vue'
+import { LoaderCircle } from 'lucide-vue-next'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -29,21 +30,40 @@ import { errorText } from '@/i18n/errors'
 // sends them back here.
 const { t } = useI18n()
 const route = useRoute()
-const open = computed(() => !!reauthRequest.value)
-const { data: options } = useQuery({
+const open = computed(() => Boolean(reauthRequest.value))
+const {
+  data: options,
+  isPending: optionsPending,
+  error: optionsError,
+  refetch: refetchOptions,
+} = useQuery({
   ...apiQuery('/v1/auth/confirm'),
   enabled: open,
   staleTime: 0,
 })
 const { data: meta } = useQuery(metaQuery)
 
+const formEl = useTemplateRef<HTMLFormElement>('form')
 const method = ref('')
 const secret = ref('')
 const methods = computed(() => options.value?.methods ?? [])
-watch(methods, (offered) => {
-  if (!offered.includes(method.value)) method.value = offered[0] ?? ''
-})
-watch(open, () => (secret.value = ''))
+
+function focusInput() {
+  void nextTick(() => {
+    if (!open.value) return
+    formEl.value?.querySelector<HTMLInputElement>('input:not([type="hidden"])')?.focus()
+  })
+}
+
+const isPasskeyCancelled = (err: unknown): boolean => {
+  if (err instanceof DOMException) return true
+  if (err instanceof Error) {
+    if (err.name === 'NotAllowedError' || err.name === 'AbortError') return true
+    if ('cause' in err && err.cause instanceof DOMException) return true
+  }
+  return false
+}
+
 const providerName = (name: string) =>
   meta.value?.auth.providers.find((p) => p.name === name)?.display_name ?? name
 const label = (m: string) =>
@@ -86,6 +106,32 @@ const submit = useMutation({
   onSuccess: (confirmed) => confirmed && settle(true),
   onError: () => (secret.value = ''),
 })
+
+const submitError = computed(() => {
+  const err = submit.error.value
+  if (!err) return ''
+  return isPasskeyCancelled(err) ? t('auth.passkeyCancelled') : errorText(err)
+})
+
+watch(methods, (offered) => {
+  if (!offered.includes(method.value)) method.value = offered[0] ?? ''
+  focusInput()
+})
+
+watch(open, (isOpen) => {
+  secret.value = ''
+  submit.reset()
+  if (isOpen) {
+    if (!methods.value.includes(method.value)) method.value = methods.value[0] ?? ''
+    focusInput()
+  }
+})
+
+watch(method, () => {
+  secret.value = ''
+  submit.reset()
+  focusInput()
+})
 </script>
 
 <template>
@@ -96,7 +142,26 @@ const submit = useMutation({
         <DialogTitle>{{ t('reauth.title') }}</DialogTitle>
         <DialogDescription>{{ t('reauth.body') }}</DialogDescription>
       </DialogHeader>
-      <form class="space-y-4" @submit.prevent="submit.mutate()">
+      <div
+        v-if="optionsPending"
+        class="text-muted-foreground flex items-center gap-2 py-4 text-sm"
+        role="status"
+      >
+        <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+        {{ t('common.loading') }}
+      </div>
+      <div v-else-if="optionsError && !options" class="space-y-3 py-2">
+        <p class="text-destructive text-sm" role="alert">
+          {{ t('reauth.loadFailed') }} {{ errorText(optionsError) }}
+        </p>
+        <DialogFooter class="pt-2">
+          <Button type="button" variant="outline" @click="settle(false)">
+            {{ t('common.cancel') }}
+          </Button>
+          <Button type="button" @click="refetchOptions()">{{ t('common.retry') }}</Button>
+        </DialogFooter>
+      </div>
+      <form v-else ref="form" class="space-y-4" @submit.prevent="submit.mutate()">
         <Segmented
           v-if="methods.length > 1"
           v-model="method"
@@ -107,7 +172,13 @@ const submit = useMutation({
           <Input v-model="secret" type="password" autocomplete="current-password" required />
         </FormField>
         <FormField v-else-if="method === 'totp' || method === 'recovery'" :label="label(method)">
-          <Input v-model="secret" autocomplete="one-time-code" required />
+          <Input
+            v-model="secret"
+            :inputmode="method === 'totp' ? 'numeric' : 'text'"
+            :maxlength="method === 'totp' ? 12 : 16"
+            autocomplete="one-time-code"
+            required
+          />
         </FormField>
         <p v-else-if="method.startsWith('sso:')" class="text-muted-foreground">
           {{ t('reauth.sso', { provider: label(method) }) }}
@@ -115,11 +186,13 @@ const submit = useMutation({
         <p v-else-if="!methods.length && options" class="text-muted-foreground">
           {{ t('reauth.none') }}
         </p>
-        <p v-if="submit.error.value" class="text-destructive text-sm" role="alert">
-          {{ errorText(submit.error.value) }}
+        <p v-if="submitError" class="text-destructive text-sm" role="alert">
+          {{ submitError }}
         </p>
         <DialogFooter class="pt-2">
-          <Button variant="outline" @click="settle(false)">{{ t('common.cancel') }}</Button>
+          <Button type="button" variant="outline" @click="settle(false)">
+            {{ t('common.cancel') }}
+          </Button>
           <Button type="submit" :loading="submit.isPending.value" :disabled="!method">
             {{ t('reauth.confirm') }}
           </Button>

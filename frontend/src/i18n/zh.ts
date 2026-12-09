@@ -292,6 +292,9 @@ export default {
       switch: '切换到',
       add: '登录其他账号',
       continue: '继续使用',
+      previous: '之前的账号',
+      remove: '移除 {name}',
+      expired: '{account} 的登录状态已过期，请重新登录。',
     },
     secondFactor: '请用第二验证因素确认是你本人。',
     usePasskey: '使用通行密钥或安全密钥',
@@ -322,6 +325,9 @@ export default {
     },
     providerFailed: '登录失败（{code}）。请重试或联系管理员。',
     challengeFailed: '人机验证没有加载。请刷新页面，或确认能访问 challenges.cloudflare.com。',
+    loadFailed: '无法加载登录选项。',
+    sessionRestoreTitle: '无法恢复登录状态',
+    sessionRestoreBody: '暂时无法连接到服务器。你的登录状态仍然保留，请稍后重试。',
   },
   resources: {
     bandwidth_mbps: '带宽',
@@ -786,6 +792,7 @@ export default {
     confirm: '确认',
     sso: '将跳转到 {provider} 重新登录，完成后回到本页，请再操作一次。',
     none: '这个账户没有可用的验证方式。请先设置密码或关联身份提供方。',
+    loadFailed: '无法加载身份验证选项。',
     methods: { password: '密码', totp: '验证器代码', recovery: '恢复码', webauthn: '通行密钥' },
   },
   user: {

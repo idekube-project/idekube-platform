@@ -5,7 +5,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { menuGroups, pages } from '@/router'
-import { accounts, activeAccount, logout, park, switchTo } from '@/api/auth'
+import { accounts, activeAccount, logout, park, remember, switchTo } from '@/api/auth'
 import { metaQuery } from '@/api/query'
 import Avatar from '@/components/profile/Avatar.vue'
 import BrandMark from '@/components/BrandMark.vue'
@@ -72,8 +72,9 @@ const others = computed(() =>
 )
 // Signing in as one more sets the account in use aside, to switch back to.
 async function addAccount() {
+  if (me.value) remember(me.value)
   await park()
-  await router.push({ name: 'login', query: { next: route.fullPath } })
+  await router.push({ name: 'login' })
 }
 
 // On a phone the sidebar is a sheet over the page, gone once a page is chosen.

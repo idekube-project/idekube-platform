@@ -1,22 +1,35 @@
 <script setup lang="ts">
-import { queriesOf } from '@/api/query'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { WifiOff } from 'lucide-vue-next'
 import { ConfigProvider } from 'reka-ui'
-import { watch, watchEffect } from 'vue'
+import { computed, onScopeDispose, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { remember, signedIn } from './api/auth'
+import {
+  clearTokens,
+  hasStoredSession,
+  onSessionReset,
+  refresh,
+  remember,
+  sessionRestoreError,
+  signedIn,
+  signOutReason,
+} from './api/auth'
 import { api } from './api/client'
-import { meQuery, metaQuery } from './api/query'
+import { meQuery, metaQuery, queriesOf } from './api/query'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
 import ReauthDialog from './components/common/ReauthDialog.vue'
+import State from './components/common/State.vue'
+import { Button } from './components/ui/button'
 import { Toaster } from './components/ui/sonner'
 import { TooltipProvider } from './components/ui/tooltip'
 import { useModules } from './composables/modules'
 import { dark, paint, theme } from './composables/theme'
+import { toast } from './composables/toast'
 import { locale } from './i18n'
+import { checkRouteAccess } from './router'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const queryClient = useQueryClient()
@@ -44,20 +57,94 @@ watch([() => me.value?.locale, locale], async ([remembered, reading]) => {
 })
 
 // The browser keeps the accounts it is signed in as, to switch among them.
-watch(me, (value) => value && remember(value))
+watch(me, (value) => value && signedIn.value && remember(value))
+
+// Cancel in-flight requests before clearing cache on every identity transition
+// so responses from the previous account cannot repopulate the cache.
+onScopeDispose(
+  onSessionReset(() => {
+    const metaQueries = queriesOf('meta')
+    const predicate = (query: { queryKey: readonly unknown[] }) => !metaQueries.predicate(query)
+    void queryClient.cancelQueries({ predicate })
+    queryClient.removeQueries({ predicate })
+  }),
+)
 
 watch(signedIn, (value) => {
-  if (value) return
-  const meta = queriesOf('meta')
-  queryClient.removeQueries({ predicate: (query) => !meta.predicate(query) })
-  if (!route.meta.public) router.replace({ name: 'login', query: { next: route.fullPath } })
+  if (value) {
+    if (!route.meta.public) {
+      void checkRouteAccess(route)
+        .then((redirect) => redirect && router.replace(redirect))
+        .catch(() => undefined)
+    }
+    return
+  }
+  if (!route.meta.public && !(sessionRestoreError.value && hasStoredSession())) {
+    const keepNext = signOutReason.value === 'expired' && route.fullPath !== '/'
+    void router.replace(
+      keepNext ? { name: 'login', query: { next: route.fullPath } } : { name: 'login' },
+    )
+  }
 })
+
+// Surface errors redirected back to authenticated pages (e.g. OIDC link or SSO re-auth)
+// and remove the query parameter so reloading does not replay the message.
+watch(
+  () => [route.meta.public, route.query.error] as const,
+  ([isPublic, code]) => {
+    if (isPublic || typeof code !== 'string' || !code) return
+    toast.error(te(`errors.${code}`) ? t(`errors.${code}`) : t('auth.providerFailed', { code }))
+    const query = { ...route.query }
+    delete query.error
+    void router.replace({ path: route.path, query, hash: route.hash })
+  },
+  { immediate: true },
+)
+
+const restoreBlocked = computed(
+  () => !route.meta.public && !signedIn.value && sessionRestoreError.value && hasStoredSession(),
+)
+const retryingRestore = ref(false)
+
+async function retryRestore() {
+  retryingRestore.value = true
+  try {
+    const ok = await refresh()
+    if (!ok && !hasStoredSession()) {
+      await router.replace({ name: 'login', query: { next: route.fullPath } })
+    }
+  } finally {
+    retryingRestore.value = false
+  }
+}
+
+function clearAndSignIn() {
+  clearTokens()
+  void router.replace({ name: 'login', query: { next: route.fullPath } })
+}
 </script>
 
 <template>
   <ConfigProvider>
     <TooltipProvider :delay-duration="300">
-      <RouterView />
+      <div v-if="restoreBlocked" class="flex min-h-dvh items-center justify-center p-6">
+        <State
+          :icon="WifiOff"
+          tone="danger"
+          :title="t('auth.sessionRestoreTitle')"
+          :body="t('auth.sessionRestoreBody')"
+        >
+          <div class="flex flex-wrap justify-center gap-2">
+            <Button :loading="retryingRestore" @click="retryRestore">
+              {{ t('common.retry') }}
+            </Button>
+            <Button variant="outline" @click="clearAndSignIn">
+              {{ t('auth.signOut') }}
+            </Button>
+          </div>
+        </State>
+      </div>
+      <RouterView v-else />
       <ConfirmDialog />
       <ReauthDialog />
       <Toaster

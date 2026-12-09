@@ -301,6 +301,9 @@ export default {
       switch: 'Switch to',
       add: 'Sign in to another account',
       continue: 'Continue as',
+      previous: 'Previous account',
+      remove: 'Remove {name}',
+      expired: 'The session for {account} has expired. Sign in again.',
     },
     secondFactor: 'Confirm it is you with your second factor.',
     usePasskey: 'Use a passkey or security key',
@@ -333,6 +336,10 @@ export default {
     providerFailed: 'Sign-in failed ({code}). Try again or contact an administrator.',
     challengeFailed:
       'The challenge did not load. Reload the page, or check that challenges.cloudflare.com is reachable.',
+    loadFailed: 'Could not load sign-in options.',
+    sessionRestoreTitle: 'Could not restore your session',
+    sessionRestoreBody:
+      'The server could not be reached. Your sign-in is still saved — try again in a moment.',
   },
   resources: {
     bandwidth_mbps: 'Bandwidth',
@@ -837,6 +844,7 @@ export default {
     confirm: 'Confirm',
     sso: 'You will sign in again at {provider} and come back to this page; then do it once more.',
     none: 'This account has no way to confirm. Set a password or link an identity provider first.',
+    loadFailed: 'Could not load verification options.',
     methods: {
       password: 'Password',
       totp: 'Authenticator code',

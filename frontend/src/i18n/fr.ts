@@ -309,6 +309,9 @@ export default {
       switch: 'Passer à',
       add: 'Se connecter à un autre compte',
       continue: 'Continuer en tant que',
+      previous: 'Compte précédent',
+      remove: 'Retirer {name}',
+      expired: 'La session de {account} a expiré. Connectez-vous à nouveau.',
     },
     secondFactor: "Confirmez qu'il s'agit bien de vous avec votre second facteur.",
     usePasskey: "Utiliser une clé d'accès ou de sécurité",
@@ -341,6 +344,10 @@ export default {
     providerFailed: 'Échec de la connexion ({code}). Réessayez ou contactez un administrateur.',
     challengeFailed:
       'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
+    loadFailed: 'Impossible de charger les options de connexion.',
+    sessionRestoreTitle: 'Impossible de restaurer votre session',
+    sessionRestoreBody:
+      'Impossible de joindre le serveur. Votre connexion est conservée — réessayez dans un instant.',
   },
   resources: {
     bandwidth_mbps: 'Bande passante',
@@ -856,6 +863,7 @@ export default {
     confirm: 'Confirmer',
     sso: 'Vous vous reconnecterez chez {provider} puis reviendrez sur cette page ; recommencez alors l’opération.',
     none: 'Ce compte n’a aucun moyen de confirmer. Définissez d’abord un mot de passe ou liez un fournisseur d’identité.',
+    loadFailed: 'Impossible de charger les méthodes de vérification.',
     methods: {
       password: 'Mot de passe',
       totp: 'Code d’authentification',
