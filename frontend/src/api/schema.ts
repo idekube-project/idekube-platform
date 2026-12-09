@@ -2769,6 +2769,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workers/install/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Render Helm command, values.yaml, and kubectl manifest for a draft worker enrollment configuration without creating a worker. */
+        post: operations["preview_worker_install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workers/locations": {
         parameters: {
             query?: never;
@@ -2844,6 +2861,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["forget_worker_resource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workers/{worker_id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Render Helm command, values.yaml, and kubectl manifest for an enrolled worker, optionally saving an updated install_config. */
+        post: operations["render_worker_install"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3963,6 +3997,69 @@ export interface components {
              */
             until: string;
             username: string;
+        };
+        InstallConfig: {
+            /**
+             * Format: int64
+             * @description Number of agent and gateway replicas (1-10; defaults to 2 when unset or 0).
+             */
+            agent_replicas?: number;
+            /** @description Inline PEM CA certificate bundle to trust when connecting to the control plane. */
+            ca_bundle?: string;
+            /** @description Allow plaintext http:// control plane connections (sends the worker token unencrypted). */
+            control_plane_insecure?: boolean;
+            /** @description Control plane URL the worker agents dial; defaults to platform.external_url. */
+            control_plane_url?: string;
+            /** @description Existing Secret in the release namespace holding ca.crt for the control plane CA bundle. */
+            existing_ca_secret?: string;
+            /** @description Existing Secret name in the release namespace holding the worker token under key 'token'. */
+            existing_secret?: string;
+            /**
+             * @description How users reach the worker's Envoy workspace gateway; defaults to ingress.
+             * @enum {string}
+             */
+            exposure_mode?: "ingress" | "loadbalancer" | "nodeport" | "clusterip" | "";
+            /** @description Allowed source CIDRs (ipBlock) for NetworkPolicy ingress to the Envoy gateway port. */
+            gateway_from?: string[];
+            /** @description Optional imagePullSecrets name in the release namespace. */
+            image_pull_secret?: string;
+            /** @description Optional image registry override for air-gapped clusters (global.imageRegistry). */
+            image_registry?: string;
+            /** @description Annotations applied to the workspace gateway Ingress resource. */
+            ingress_annotations?: {
+                [key: string]: string;
+            };
+            /** @description Kubernetes IngressClass name; empty omits spec.ingressClassName so the cluster default applies. */
+            ingress_class?: string;
+            /** @description Namespace of the ingress controller for NetworkPolicy; empty permits any non-workspace namespace. */
+            ingress_namespace?: string;
+            /**
+             * @description Ingress controller preset when exposure_mode is ingress; defaults to cluster_default.
+             * @enum {string}
+             */
+            ingress_preset?: "cluster_default" | "nginx" | "traefik" | "contour" | "alb" | "custom" | "";
+            /** @description Skip TLS verification when scraping kubelet :10250/stats/summary on clusters with self-signed kubelet certificates. */
+            kubelet_insecure_tls?: boolean;
+            /** @description Whether to deploy the worker NetworkPolicy; defaults to true when unset. */
+            network_policy_enabled?: boolean | null;
+            /** @description Kubernetes namespace where the worker agent and gateway run; defaults to idekube-<name>. */
+            release_namespace?: string;
+            /** @description TLS Secret name in the release namespace holding the wildcard certificate for *.<workspace_domain>. */
+            tls_secret?: string;
+            /**
+             * Format: int64
+             * @description Number of reverse proxies in front of Envoy appending to X-Forwarded-For; null uses mode default (1 for ingress, 0 otherwise).
+             */
+            trusted_hops?: number | null;
+            /** @description Wildcard DNS domain serving workspaces at <id>.<domain>. */
+            workspace_domain?: string;
+            /** @description Kubernetes namespace where workspace pods run; defaults to <name>-workspaces. */
+            workspace_namespace?: string;
+            /**
+             * @description URL scheme for workspace links; defaults to https.
+             * @enum {string}
+             */
+            workspace_scheme?: "https" | "http" | "";
         };
         Inventory: {
             /** @description Devices per accelerator class. */
@@ -5482,6 +5579,8 @@ export interface components {
             username: string;
         };
         TokenOut: {
+            /** @description Rendered Helm upgrade command, values.yaml, and kubectl manifest embedding the rotated token. */
+            artifacts: components["schemas"]["WorkerInstallArtifacts"];
             /** @description Shown once. */
             token: string;
         };
@@ -5742,13 +5841,43 @@ export interface components {
             last_error: string;
         };
         WorkerCreate: {
+            /** @description Optional non-secret deployment configuration to persist and render install artifacts with. */
+            install_config?: components["schemas"]["InstallConfig"];
             name: string;
             title?: string;
         };
         WorkerCreated: {
+            /** @description Rendered Helm command, values.yaml, and kubectl manifest embedding the new token. */
+            artifacts: components["schemas"]["WorkerInstallArtifacts"];
             /** @description Shown once: the worker's agents connect with it. */
             token: string;
             worker: components["schemas"]["WorkerOut"];
+        };
+        WorkerInstallArtifacts: {
+            /** @description Resolved deployment configuration with all defaults applied. */
+            effective_config: components["schemas"]["InstallConfig"];
+            /** @description Multiline helm upgrade --install command tailored to effective_config. */
+            helm_command: string;
+            /** @description Standalone multi-document Kubernetes YAML aligned with the idekube-worker chart templates. */
+            manifest_yaml: string;
+            /** @description Complete Helm values.yaml matching the idekube-worker chart structure. */
+            values_yaml: string;
+            /** @description Typed advisory warning codes for the rendered configuration. */
+            warnings: ("control_plane_unset" | "control_plane_localhost" | "control_plane_http" | "domain_missing" | "tls_secret_missing" | "ingress_namespace_missing" | "csp_connect_src_required" | "gateway_unreachable_clusterip" | "gateway_from_missing" | "version_unpinned")[];
+        };
+        WorkerInstallPreview: {
+            /** @description Draft deployment configuration to preview. */
+            install_config?: components["schemas"]["InstallConfig"];
+            /** @description Planned worker name; defaults to 'worker' when omitted. */
+            name?: string;
+        };
+        WorkerInstallRequest: {
+            /** @description Deployment configuration to render; when omitted, uses the worker's saved install_config. */
+            install_config?: components["schemas"]["InstallConfig"];
+            /** @description When true and install_config is provided, persists install_config on the worker in the same transaction. */
+            save?: boolean;
+            /** @description Optional worker token to embed in the rendered output; never stored or logged. Defaults to existing_secret or <YOUR_TOKEN>. */
+            token?: string;
         };
         WorkerNetworkOut: {
             id: string;
@@ -5775,6 +5904,8 @@ export interface components {
             /** @description Progress or result of draining the worker; absent when never drained. */
             drain?: components["schemas"]["DrainStatus"];
             id: string;
+            /** @description Saved non-secret deployment configuration used to render install and upgrade artifacts. */
+            install_config: components["schemas"]["InstallConfig"];
             inventory: components["schemas"]["Inventory"];
             /** @description Why the control plane put the worker in maintenance; empty when an administrator did. */
             maintenance_reason: string;
@@ -5818,6 +5949,8 @@ export interface components {
             state?: "active" | "cordoned" | null;
         };
         WorkerUpdate: {
+            /** @description Replaces the saved non-secret deployment configuration. */
+            install_config?: components["schemas"]["InstallConfig"];
             /** @description Replaces every override; {} inherits all the worker settings. */
             overrides?: {
                 [key: string]: unknown;
@@ -6034,6 +6167,8 @@ export interface components {
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
             status_code: string;
             status_message: string;
+            /** @description Why the platform last stopped the workspace (e.g. idle, credit, volume_lost, unschedulable, disconnected, max_runtime, worker_drain, or a module name); empty when stopped by a user or running. */
+            stop_reason: string;
             /** @description Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections). */
             strict_idle: boolean;
             team_id: string;
@@ -15145,6 +15280,48 @@ export interface operations {
             };
         };
     };
+    preview_worker_install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorkerInstallPreview"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerInstallArtifacts"];
+                };
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_locations: {
         parameters: {
             query?: never;
@@ -15407,6 +15584,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request cannot be served as it stands; code says why. */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server or what it depends on failed; trying again may help. */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    render_worker_install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WorkerInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerInstallArtifacts"];
+                };
             };
             /** @description The request cannot be served as it stands; code says why. */
             "4XX": {
@@ -16434,6 +16655,9 @@ export const endpointProtocolValues: ReadonlyArray<FlattenedDeepRequired<compone
 export const endpointOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EndpointOut"]["protocol"]> = ["http", "ssh"];
 export const forget_worker_resourceRequestKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Forget_worker_resourceRequest"]["kind"]> = ["workspace", "volume"];
 export const heldKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Held"]["kind"]> = ["workspace", "volume"];
+export const installConfigExposure_modeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["InstallConfig"]["exposure_mode"]> = ["ingress", "loadbalancer", "nodeport", "clusterip", ""];
+export const installConfigIngress_presetValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["InstallConfig"]["ingress_preset"]> = ["cluster_default", "nginx", "traefik", "contour", "alb", "custom", ""];
+export const installConfigWorkspace_schemeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["InstallConfig"]["workspace_scheme"]> = ["https", "http", ""];
 export const invitationCreateRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["InvitationCreate"]["role"]> = ["owner", "admin", "member", "viewer"];
 export const jobOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["JobOut"]["status"]> = ["queued", "running", "succeeded", "failed", "cancelled"];
 export const launchOutConnectedValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["LaunchOut"]["connected"]> = ["you", "another", "none"];
@@ -16479,6 +16703,7 @@ export const volumeBatchActionValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const volumeOutArchiveValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["archive"]> = ["out", "archived", "in"];
 export const volumeOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["VolumeOut"]["phase"]> = ["unbound", "pending", "ready", "failed", "lost", "deleting", "archiving", "archived", "restoring"];
 export const webhookInFormatValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WebhookIn"]["format"]> = ["json", "slack", "feishu", "dingtalk"];
+export const workerInstallArtifactsWarningsValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerInstallArtifacts"]["warnings"]> = ["control_plane_unset", "control_plane_localhost", "control_plane_http", "domain_missing", "tls_secret_missing", "ingress_namespace_missing", "csp_connect_src_required", "gateway_unreachable_clusterip", "gateway_from_missing", "version_unpinned"];
 export const workerOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerOut"]["state"]> = ["active", "cordoned", "maintenance", "draining"];
 export const workerResumeStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerResume"]["state"]> = ["active", "cordoned"];
 export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkerUpdate"]["state"]> = ["active", "cordoned", "maintenance"];

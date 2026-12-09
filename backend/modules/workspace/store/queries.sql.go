@@ -203,7 +203,7 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27, generation = generation + 1
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1
 WHERE id = $1
 `
 
@@ -235,6 +235,7 @@ type ConvergeWorkspaceParams struct {
 	BandwidthMbps    int32
 	DisconnectedAt   *time.Time
 	SshKeys          json.RawMessage
+	StopReason       string
 }
 
 func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspaceParams) error {
@@ -266,6 +267,7 @@ func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspacePa
 		arg.BandwidthMbps,
 		arg.DisconnectedAt,
 		arg.SshKeys,
+		arg.StopReason,
 	)
 	return err
 }
@@ -491,13 +493,13 @@ func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        -- Only there is it the creator's alone: anyone else who may open it
        -- could read what is handed to it for the creator. A disabled
        -- creator hands it nothing.
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
        worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
@@ -562,6 +564,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.SshKeys,
 		&i.Workspace.EndUserSubject,
 		&i.Workspace.GroupSlug,
+		&i.Workspace.StopReason,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -595,6 +598,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Worker.PrevCaCert,
 		&i.Worker.ResumedRestoreID,
 		&i.Worker.MaxAgentEpoch,
+		&i.Worker.InstallConfig,
 		&i.WorkerOnline,
 		&i.LatestRevision,
 	)
@@ -602,10 +606,10 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 }
 
 const getWorkspacesByIDs = `-- name: GetWorkspacesByIDs :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
        worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
@@ -677,6 +681,7 @@ func (q *Queries) GetWorkspacesByIDs(ctx context.Context, ids []string) ([]GetWo
 			&i.Workspace.SshKeys,
 			&i.Workspace.EndUserSubject,
 			&i.Workspace.GroupSlug,
+			&i.Workspace.StopReason,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -710,6 +715,7 @@ func (q *Queries) GetWorkspacesByIDs(ctx context.Context, ids []string) ([]GetWo
 			&i.Worker.PrevCaCert,
 			&i.Worker.ResumedRestoreID,
 			&i.Worker.MaxAgentEpoch,
+			&i.Worker.InstallConfig,
 			&i.WorkerOnline,
 			&i.LatestRevision,
 		); err != nil {
@@ -918,10 +924,10 @@ func (q *Queries) ListWorkspaceUsageSessions(ctx context.Context, workspaceID st
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
        worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
@@ -1034,6 +1040,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.SshKeys,
 			&i.Workspace.EndUserSubject,
 			&i.Workspace.GroupSlug,
+			&i.Workspace.StopReason,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -1067,6 +1074,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Worker.PrevCaCert,
 			&i.Worker.ResumedRestoreID,
 			&i.Worker.MaxAgentEpoch,
+			&i.Worker.InstallConfig,
 			&i.WorkerOnline,
 			&i.LatestRevision,
 		); err != nil {
@@ -1193,10 +1201,10 @@ func (q *Queries) LockMaxRuntime(ctx context.Context, lim int32) ([]string, erro
 }
 
 const lockWorkspace = `-- name: LockWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
-       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch,
+       coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
        worker_online(k.seen_at) AS worker_online, p.published AS latest_revision
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
@@ -1262,6 +1270,7 @@ func (q *Queries) LockWorkspace(ctx context.Context, id string) (LockWorkspaceRo
 		&i.Workspace.SshKeys,
 		&i.Workspace.EndUserSubject,
 		&i.Workspace.GroupSlug,
+		&i.Workspace.StopReason,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -1295,6 +1304,7 @@ func (q *Queries) LockWorkspace(ctx context.Context, id string) (LockWorkspaceRo
 		&i.Worker.PrevCaCert,
 		&i.Worker.ResumedRestoreID,
 		&i.Worker.MaxAgentEpoch,
+		&i.Worker.InstallConfig,
 		&i.WorkerOnline,
 		&i.LatestRevision,
 	)
@@ -1872,12 +1882,18 @@ func (q *Queries) StartingTooLong(ctx context.Context, arg StartingTooLongParams
 const stopDrainingWorkspace = `-- name: StopDrainingWorkspace :one
 UPDATE workspaces
 SET desired = 'stopped',
+    stop_reason = $1,
     disconnected_at = NULL,
     phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END,
     generation = generation + 1
-WHERE id = $1 AND deleted_at IS NULL AND desired = 'running'
+WHERE id = $2 AND deleted_at IS NULL AND desired = 'running'
 RETURNING id, team_id, name, status_message
 `
+
+type StopDrainingWorkspaceParams struct {
+	StopReason string
+	ID         string
+}
 
 type StopDrainingWorkspaceRow struct {
 	ID            string
@@ -1886,8 +1902,8 @@ type StopDrainingWorkspaceRow struct {
 	StatusMessage string
 }
 
-func (q *Queries) StopDrainingWorkspace(ctx context.Context, id string) (StopDrainingWorkspaceRow, error) {
-	row := q.db.QueryRow(ctx, stopDrainingWorkspace, id)
+func (q *Queries) StopDrainingWorkspace(ctx context.Context, arg StopDrainingWorkspaceParams) (StopDrainingWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, stopDrainingWorkspace, arg.StopReason, arg.ID)
 	var i StopDrainingWorkspaceRow
 	err := row.Scan(
 		&i.ID,
@@ -1904,7 +1920,7 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28
 WHERE id = $1
 `
 
@@ -1936,6 +1952,7 @@ type UpdateWorkspaceParams struct {
 	BandwidthMbps    int32
 	DisconnectedAt   *time.Time
 	SshKeys          json.RawMessage
+	StopReason       string
 }
 
 func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams) error {
@@ -1967,6 +1984,7 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.BandwidthMbps,
 		arg.DisconnectedAt,
 		arg.SshKeys,
+		arg.StopReason,
 	)
 	return err
 }

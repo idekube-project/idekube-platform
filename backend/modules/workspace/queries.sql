@@ -95,7 +95,7 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28
 WHERE id = $1;
 
 -- name: ConvergeWorkspace :exec
@@ -104,7 +104,7 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27, generation = generation + 1
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1
 WHERE id = $1;
 
 -- name: DeleteWorkspace :exec
@@ -389,6 +389,7 @@ FOR UPDATE SKIP LOCKED;
 -- name: StopDrainingWorkspace :one
 UPDATE workspaces
 SET desired = 'stopped',
+    stop_reason = @stop_reason,
     disconnected_at = NULL,
     phase = CASE WHEN phase <> 'stopped' THEN 'stopping' ELSE phase END,
     generation = generation + 1

@@ -107,6 +107,7 @@ type WorkerOut struct {
 	Weight            int32          `json:"weight"`
 	TokenPrefix       string         `json:"token_prefix"`
 	Overrides         map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
+	InstallConfig     InstallConfig  `json:"install_config" doc:"Saved non-secret deployment configuration used to render install and upgrade artifacts."`
 	// Its token is the deployment's: rotate it by redeploying.
 	Bootstrapped bool       `json:"bootstrapped" doc:"Its token is set by the deployment, which is where it is rotated."`
 	Domain       string     `json:"domain" doc:"Workspaces are served on <id>.<domain>, as its agents report."`
@@ -184,10 +185,13 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 	if err := json.Unmarshal(row.Worker.Overrides, &o.Overrides); err != nil {
 		return o, err
 	}
+	var err error
+	if o.InstallConfig, err = InstallConfigOf(row.Worker.InstallConfig); err != nil {
+		return o, err
+	}
 	if err := json.Unmarshal(row.Worker.Strangers, &o.Strangers); err != nil {
 		return o, err
 	}
-	var err error
 	if o.Drain, err = drainStatusOf(row.Worker.DrainStatus); err != nil {
 		return o, err
 	}
@@ -204,21 +208,35 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 }
 
 type WorkerCreate struct {
-	Name  string `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
-	Title string `json:"title" required:"false" maxLength:"128"`
+	Name          string         `json:"name" pattern:"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" patternDescription:"lower-case letters, digits and dashes, starting and ending with a letter or digit"`
+	Title         string         `json:"title" required:"false" maxLength:"128"`
+	InstallConfig *InstallConfig `json:"install_config,omitempty" required:"false" doc:"Optional non-secret deployment configuration to persist and render install artifacts with."`
 }
 
 type WorkerCreated struct {
 	Worker WorkerOut `json:"worker"`
 	// Shown once: the agents of the worker connect with it.
-	Token string `json:"token" doc:"Shown once: the worker's agents connect with it."`
+	Token     string                 `json:"token" doc:"Shown once: the worker's agents connect with it."`
+	Artifacts WorkerInstallArtifacts `json:"artifacts" doc:"Rendered Helm command, values.yaml, and kubectl manifest embedding the new token."`
 }
 
 type WorkerUpdate struct {
-	Title     *string         `json:"title,omitempty" nullable:"true" maxLength:"128"`
-	State     *string         `json:"state,omitempty" nullable:"true" enum:"active,cordoned,maintenance" doc:"A worker in maintenance leaves it by being resumed."`
-	Weight    *int32          `json:"weight,omitempty" nullable:"true" minimum:"1" maximum:"1000"`
-	Overrides *map[string]any `json:"overrides,omitempty" nullable:"true" doc:"Replaces every override; {} inherits all the worker settings."`
+	Title         *string         `json:"title,omitempty" nullable:"true" maxLength:"128"`
+	State         *string         `json:"state,omitempty" nullable:"true" enum:"active,cordoned,maintenance" doc:"A worker in maintenance leaves it by being resumed."`
+	Weight        *int32          `json:"weight,omitempty" nullable:"true" minimum:"1" maximum:"1000"`
+	Overrides     *map[string]any `json:"overrides,omitempty" nullable:"true" doc:"Replaces every override; {} inherits all the worker settings."`
+	InstallConfig *InstallConfig  `json:"install_config,omitempty" required:"false" doc:"Replaces the saved non-secret deployment configuration."`
+}
+
+type WorkerInstallRequest struct {
+	InstallConfig *InstallConfig `json:"install_config,omitempty" required:"false" doc:"Deployment configuration to render; when omitted, uses the worker's saved install_config."`
+	Save          bool           `json:"save,omitempty" required:"false" doc:"When true and install_config is provided, persists install_config on the worker in the same transaction."`
+	Token         string         `json:"token,omitempty" required:"false" maxLength:"256" doc:"Optional worker token to embed in the rendered output; never stored or logged. Defaults to existing_secret or <YOUR_TOKEN>."`
+}
+
+type WorkerInstallPreview struct {
+	Name          string        `json:"name,omitempty" required:"false" pattern:"^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" maxLength:"63" doc:"Planned worker name; defaults to 'worker' when omitted."`
+	InstallConfig InstallConfig `json:"install_config" required:"false" doc:"Draft deployment configuration to preview."`
 }
 
 type WorkerResume struct {
@@ -247,7 +265,8 @@ type SettingsOut struct {
 }
 
 type TokenOut struct {
-	Token string `json:"token" doc:"Shown once."`
+	Token     string                 `json:"token" doc:"Shown once."`
+	Artifacts WorkerInstallArtifacts `json:"artifacts" doc:"Rendered Helm upgrade command, values.yaml, and kubectl manifest embedding the rotated token."`
 }
 
 type RotateCAOut struct {
@@ -445,9 +464,25 @@ func (w *Workers) routes(a *api.API) {
 
 	api.Register(a, api.Created(op(http.MethodPost, "/v1/workers", "create_worker")), api.Require(Manage),
 		func(ctx context.Context, r *api.Request, in *struct{ Body WorkerCreate }) (*api.Body[WorkerCreated], error) {
+			var cfg InstallConfig
+			if in.Body.InstallConfig != nil {
+				var err error
+				cfg, err = in.Body.InstallConfig.ValidateAndNormalize()
+				if err != nil {
+					return nil, err
+				}
+			}
+			rawCfg, err := json.Marshal(cfg)
+			if err != nil {
+				return nil, err
+			}
 			token, digest, shown := newToken()
+			artifacts, err := w.renderInstall(in.Body.Name, cfg, token)
+			if err != nil {
+				return nil, err
+			}
 			row, err := store.New(r.Tx).CreateWorker(ctx, store.CreateWorkerParams{
-				Name: in.Body.Name, Title: in.Body.Title, TokenDigest: digest, TokenPrefix: shown,
+				Name: in.Body.Name, Title: in.Body.Title, TokenDigest: digest, TokenPrefix: shown, InstallConfig: rawCfg,
 			})
 			if db.IsUniqueViolation(err) {
 				return nil, apierr.Conflict("name_taken", "a worker named '%s' exists", in.Body.Name)
@@ -463,7 +498,21 @@ func (w *Workers) routes(a *api.API) {
 				return nil, err
 			}
 			described, err := w.out(created)
-			return api.Reply(WorkerCreated{Worker: described, Token: token}), err
+			return api.Reply(WorkerCreated{Worker: described, Token: token, Artifacts: artifacts}), err
+		})
+
+	previewInstall := op(http.MethodPost, "/v1/workers/install/preview", "preview_worker_install")
+	previewInstall.Description = "Render Helm command, values.yaml, and kubectl manifest for a draft worker enrollment configuration without creating a worker."
+	api.Register(a, previewInstall, api.Require(Manage),
+		func(_ context.Context, _ *api.Request, in *struct{ Body *WorkerInstallPreview }) (*api.Body[WorkerInstallArtifacts], error) {
+			var name string
+			var cfg InstallConfig
+			if in.Body != nil {
+				name = in.Body.Name
+				cfg = in.Body.InstallConfig
+			}
+			artifacts, err := w.renderInstall(name, cfg, "")
+			return api.Reply(artifacts), err
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}", "get_worker"), api.Require(Read),
@@ -492,6 +541,7 @@ func (w *Workers) routes(a *api.API) {
 			}
 			params := store.UpdateWorkerParams{
 				ID: row.ID, Title: row.Title, State: row.State, Weight: row.Weight, Overrides: row.Overrides,
+				InstallConfig: row.InstallConfig,
 			}
 			fields := []string{}
 			if in.Body.Title != nil {
@@ -529,6 +579,17 @@ func (w *Workers) routes(a *api.API) {
 					r.Tx.OnCommit(func(context.Context) { w.d.Objects.EvictEndpoint(evict) })
 				}
 				params.Overrides, fields = raw, append(fields, "overrides")
+			}
+			if in.Body.InstallConfig != nil {
+				norm, err := in.Body.InstallConfig.ValidateAndNormalize()
+				if err != nil {
+					return nil, err
+				}
+				raw, err := json.Marshal(norm)
+				if err != nil {
+					return nil, err
+				}
+				params.InstallConfig, fields = raw, append(fields, "install_config")
 			}
 			if _, err := q.UpdateWorker(ctx, params); err != nil {
 				return nil, err
@@ -670,10 +731,79 @@ func (w *Workers) routes(a *api.API) {
 			}); err != nil {
 				return nil, err
 			}
+			cfg, err := installConfigForRow(row.InstallConfig, row.Domain, row.Scheme)
+			if err != nil {
+				return nil, err
+			}
+			artifacts, err := w.renderInstall(row.Name, cfg, token)
+			if err != nil {
+				return nil, err
+			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			err = w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.rotate_token", row.ID.String(),
 				audit.Detail{"name": row.Name, "revoke": in.Revoke})
-			return api.Reply(TokenOut{Token: token}), err
+			return api.Reply(TokenOut{Token: token, Artifacts: artifacts}), err
+		})
+
+	renderInstallOp := op(http.MethodPost, "/v1/workers/{worker_id}/install", "render_worker_install")
+	renderInstallOp.Description = "Render Helm command, values.yaml, and kubectl manifest for an enrolled worker, optionally saving an updated install_config."
+	api.Register(a, renderInstallOp, api.Require(Manage),
+		func(ctx context.Context, r *api.Request, in *struct {
+			WorkerPath
+			Body *WorkerInstallRequest
+		},
+		) (*api.Body[WorkerInstallArtifacts], error) {
+			q := store.New(r.Tx)
+			saveCfg := in.Body != nil && in.Body.Save && in.Body.InstallConfig != nil
+			var row store.Worker
+			var err error
+			if saveCfg {
+				row, err = q.LockWorker(ctx, in.WorkerID)
+			} else {
+				row, err = q.GetWorker(ctx, in.WorkerID)
+			}
+			if db.IsNotFound(err) {
+				return nil, apierr.NotFound("not_found", "worker not found")
+			}
+			if err != nil {
+				return nil, err
+			}
+			var cfg InstallConfig
+			var token string
+			if in.Body != nil {
+				token = in.Body.Token
+			}
+			if in.Body != nil && in.Body.InstallConfig != nil {
+				cfg, err = in.Body.InstallConfig.ValidateAndNormalize()
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				cfg, err = installConfigForRow(row.InstallConfig, row.Domain, row.Scheme)
+				if err != nil {
+					return nil, err
+				}
+			}
+			artifacts, err := w.renderInstall(row.Name, cfg, token)
+			if err != nil {
+				return nil, err
+			}
+			if saveCfg {
+				raw, err := json.Marshal(cfg)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := q.SetWorkerInstallConfig(ctx, store.SetWorkerInstallConfigParams{
+					ID: row.ID, InstallConfig: raw,
+				}); err != nil {
+					return nil, err
+				}
+				if err := w.d.Audit.Record(ctx, r.Tx, r.Actor, "worker.update", row.ID.String(),
+					audit.Detail{"name": row.Name, "fields": []string{"install_config"}}); err != nil {
+					return nil, err
+				}
+			}
+			return api.Reply(artifacts), nil
 		})
 
 	api.Register(a, op(http.MethodGet, "/v1/workers/{worker_id}/removing", "list_worker_removing"), api.Require(Read),

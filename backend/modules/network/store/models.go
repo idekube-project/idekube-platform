@@ -449,6 +449,7 @@ type Worker struct {
 	PrevCaCert          string
 	ResumedRestoreID    *uuid.UUID
 	MaxAgentEpoch       int64
+	InstallConfig       json.RawMessage
 }
 
 type WorkerAgent struct {
@@ -532,6 +533,7 @@ type Workspace struct {
 	SshKeys            json.RawMessage
 	EndUserSubject     string
 	GroupSlug          string
+	StopReason         string
 }
 
 type WorkspaceIdleLimit struct {

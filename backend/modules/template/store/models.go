@@ -365,6 +365,7 @@ type Worker struct {
 	PrevCaCert          string
 	ResumedRestoreID    *uuid.UUID
 	MaxAgentEpoch       int64
+	InstallConfig       json.RawMessage
 }
 
 type WorkerAgent struct {

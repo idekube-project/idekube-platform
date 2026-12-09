@@ -1163,7 +1163,9 @@ func (w *Workers) setup(ctx context.Context) error {
 		q := store.New(tx)
 		local, err := q.GetWorkerByName(ctx, Local)
 		if db.IsNotFound(err) {
-			local, err = q.CreateWorker(ctx, store.CreateWorkerParams{Name: Local, Title: "Local"})
+			local, err = q.CreateWorker(ctx, store.CreateWorkerParams{
+				Name: Local, Title: "Local", InstallConfig: json.RawMessage("{}"),
+			})
 		}
 		if err != nil {
 			return err

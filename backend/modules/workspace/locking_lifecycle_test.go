@@ -316,13 +316,13 @@ func TestWorkspaceDrainDoesNotResurrectConcurrentDelete(t *testing.T) {
 	if deletedAt == nil || phase != "deleting" {
 		t.Fatalf("ws-deleting was resurrected: deleted_at=%v phase=%q", deletedAt, phase)
 	}
-	var normalDesired, normalPhase string
+	var normalDesired, normalPhase, normalStopReason string
 	var normalDeleted *time.Time
-	if err := pool.QueryRow(ctx, `SELECT desired, phase, deleted_at FROM workspaces WHERE id = 'ws-normal'`).Scan(&normalDesired, &normalPhase, &normalDeleted); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT desired, phase, stop_reason, deleted_at FROM workspaces WHERE id = 'ws-normal'`).Scan(&normalDesired, &normalPhase, &normalStopReason, &normalDeleted); err != nil {
 		t.Fatal(err)
 	}
-	if normalDesired != "stopped" || normalPhase != "stopping" || normalDeleted != nil {
-		t.Fatalf("ws-normal after drain = (%q, %q, deleted=%v), want (stopped, stopping, nil)", normalDesired, normalPhase, normalDeleted)
+	if normalDesired != "stopped" || normalPhase != "stopping" || normalStopReason != ReasonWorkerDrain || normalDeleted != nil {
+		t.Fatalf("ws-normal after drain = (%q, %q, stop_reason=%q, deleted=%v), want (stopped, stopping, %q, nil)", normalDesired, normalPhase, normalStopReason, normalDeleted, ReasonWorkerDrain)
 	}
 	var auditReason string
 	if err := pool.QueryRow(ctx, `SELECT detail->>'reason' FROM audit_logs WHERE action = 'workspace.stop' AND target = 'ws-normal'`).Scan(&auditReason); err != nil || auditReason != ReasonWorkerDrain {
@@ -330,7 +330,9 @@ func TestWorkspaceDrainDoesNotResurrectConcurrentDelete(t *testing.T) {
 	}
 
 	// 2. Direct SQL guard: StopDrainingWorkspace returns ErrNoRows when deleted_at IS NOT NULL.
-	if _, err := store.New(pool).StopDrainingWorkspace(ctx, "ws-deleting"); !db.IsNotFound(err) {
+	if _, err := store.New(pool).StopDrainingWorkspace(ctx, store.StopDrainingWorkspaceParams{
+		ID: "ws-deleting", StopReason: ReasonWorkerDrain,
+	}); !db.IsNotFound(err) {
 		t.Fatalf("StopDrainingWorkspace on soft-deleted row = %v, want ErrNoRows", err)
 	}
 }
