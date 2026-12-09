@@ -23,6 +23,13 @@ export default {
   apiHint:
     'A developer key of the LMS’s REST API, whose redirect URI is {console}/v1/canvas/oauth/callback: teachers pick course files with it.',
   apiClientSecret: 'Its secret',
+  secretKeepHint:
+    'A secret is saved. Leave unchanged to keep it, or enter a new value to replace it.',
+  callbackTitle: 'OAuth callback URL',
+  callbackHint:
+    'Use this redirect URI when creating a REST API developer key in the LMS so teachers can pick course files.',
+  externalUnset: 'External URL is not configured; using this address as a fallback.',
+  configureExternalURL: 'Configure external URL',
   saved: 'Saved.',
   removed: '{title} is removed.',
   removeTitle: 'Remove {title}?',

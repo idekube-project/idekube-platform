@@ -4,10 +4,13 @@ export default {
     close: 'Fermer',
     copy: 'Copier',
     copied: 'Copié',
+    copyFailed: 'Copie automatique impossible. Sélectionnez le texte et copiez-le manuellement.',
     created: 'Créé le',
     delete: 'Supprimer',
     description: 'Description',
+    download: 'Télécharger',
     edit: 'Modifier',
+    hide: 'Masquer',
     language: 'Langue',
     loading: 'Chargement…',
     loadMore: 'Charger plus',
@@ -19,6 +22,7 @@ export default {
     retry: 'Réessayer',
     save: 'Enregistrer',
     search: 'Rechercher…',
+    show: 'Afficher',
     status: 'État',
     more: 'Plus d’actions',
   },
@@ -1363,6 +1367,11 @@ export default {
     mode: 'Modifier en',
     form: 'Formulaire',
     yaml: 'YAML',
+    secretMaskedHint:
+      'Un secret est enregistré. Laissez-le tel quel pour le conserver, ou saisissez une nouvelle valeur pour le remplacer.',
+    oidcCallback: 'URI de redirection',
+    externalUnset: 'L’URL publique n’est pas configurée ; cette adresse est utilisée par défaut.',
+    configureExternalURL: 'Configurer l’URL publique',
     groups: {
       general: 'Général',
       access: 'Connexion et sécurité',
@@ -1816,7 +1825,21 @@ export default {
     codesTitle: 'Enregistrez vos codes de récupération',
     codesBody:
       'Chacun sert une fois quand vos autres facteurs sont indisponibles. Ils ne sont plus affichés.',
+    copyCodes: 'Tout copier',
+    downloadCodes: 'Télécharger .txt',
     saved: 'Je les ai enregistrés',
+    disableTotpTitle: 'Désactiver l’application d’authentification ?',
+    disableTotpBody:
+      'La connexion ne demandera plus de codes depuis votre application d’authentification.',
+    disableTotpLastBody:
+      'C’est votre seul second facteur. Le désactiver coupe la validation en deux étapes et invalide tous les codes de récupération.',
+    removeKeyTitle: 'Retirer la clé d’accès {name} ?',
+    removeKeyBody: 'Vous ne pourrez plus vous connecter avec cette clé d’accès.',
+    removeLastKeyBody:
+      'C’est votre seul second facteur. La retirer coupe la validation en deux étapes et invalide tous les codes de récupération.',
+    renewCodesTitle: 'Générer de nouveaux codes de récupération ?',
+    renewCodesBody: 'Tous les codes inutilisés existants cesseront de fonctionner immédiatement.',
+    renewAction: 'Générer de nouveaux codes',
     confirmTitle: 'Confirmez avec votre mot de passe',
     confirmBody: 'Modifier la protection de connexion demande votre mot de passe.',
     confirm: 'Confirmer',
@@ -1890,6 +1913,8 @@ export default {
     sshKeys: 'Clés SSH',
     sshKeysHint: 'Vos espaces de travail acceptent ces clés pour SSH.',
     addKey: 'Ajouter une clé',
+    copyFingerprint: 'Copier l’empreinte',
+    copyPublicKey: 'Copier la clé publique',
     noKeys: 'Aucune clé.',
     keyNameHint: 'Facultatif ; le commentaire de la clé sert sinon.',
     publicKey: 'Clé publique',
@@ -1916,6 +1941,10 @@ export default {
     requires: 'Dépend de',
     turnedOn: '{name} est activée.',
     turnedOff: '{name} est désactivée.',
+    disableTitle: 'Désactiver {name} ?',
+    disableBody:
+      'Ses fonctionnalités et intégrations cesseront de fonctionner jusqu’à sa réactivation.',
+    turnOff: 'Désactiver',
     noneTitle: 'Aucune extension',
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
@@ -2232,6 +2261,7 @@ export default {
       memory_mb: 'Vous utilisez autant de mémoire dans cette équipe que chaque membre le peut.',
       gpu: 'Vous utilisez autant de GPU dans cette équipe que chaque membre le peut.',
       storage_mb: 'Vous avez autant de stockage dans cette équipe que chaque membre le peut.',
+      other: 'Vous utilisez autant de {resource} dans cette équipe que chaque membre le peut.',
     },
     quota_exceeded: {
       teams: "Vous possédez déjà autant d'équipes que permis.",
@@ -2240,6 +2270,7 @@ export default {
       memory_mb: 'Quota de mémoire insuffisant. Arrêtez un autre espace ou demandez moins.',
       gpu: 'Quota GPU insuffisant.',
       storage_mb: 'Quota de stockage insuffisant. Supprimez un volume ou demandez moins.',
+      other: 'Quota {resource} insuffisant.',
     },
     workspace_managed:
       'Cet espace de travail ne change qu’avec ce dont il fait partie, comme sa grappe : modifiez celle-ci.',
@@ -2344,6 +2375,13 @@ export default {
       'Cet emplacement est en cours de maintenance. Réessayez plus tard ou choisissez-en un autre.',
     worker_unreachable:
       'Le service de calcul est temporairement injoignable. L’opération sera réessayée dès son retour.',
+    bad_request: 'La requête n’est pas valide.',
+    bad_gateway: 'Le service est temporairement indisponible. Réessayez dans un instant.',
+    service_unavailable: 'Le service est temporairement indisponible. Réessayez dans un instant.',
+    gateway_timeout: 'Le serveur a mis trop de temps à répondre. Réessayez.',
+    payload_too_large: 'L’envoi est trop volumineux.',
+    cancelled: 'L’opération a été annulée.',
+    unknown: 'Une erreur est survenue. Réessayez.',
   },
   notices: {
     auth: {

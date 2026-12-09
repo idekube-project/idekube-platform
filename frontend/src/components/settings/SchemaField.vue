@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { RotateCcw } from 'lucide-vue-next'
-import { computed, defineAsyncComponent, useId } from 'vue'
+import { useQuery } from '@tanstack/vue-query'
+import { Eye, EyeOff, RotateCcw } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { apiQuery } from '@/api/query'
+import CopyBlock from '@/components/CopyBlock.vue'
 import CheckedInput from '@/components/common/CheckedInput.vue'
 import EntriesEditor from '@/components/common/EntriesEditor.vue'
+import IconButton from '@/components/common/IconButton.vue'
 import MultiTagSelect from '@/components/common/MultiTagSelect.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
@@ -24,6 +28,8 @@ import SchemaForm from './SchemaForm.vue'
 import type { FieldText } from './text'
 import UnitInput from './UnitInput.vue'
 
+const SECRET_MASK = '**********'
+
 const YamlEditor = defineAsyncComponent(() => import('@/components/common/YamlEditor.vue'))
 
 const props = defineProps<{
@@ -42,6 +48,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: unknown]; reset: [] }>()
 
 const { t } = useI18n()
 const id = useId()
+const secretShown = ref(false)
 const words = computed(() => props.text(props.field.key, props.def))
 const sparse = computed(() => props.inheriting !== undefined && props.inherited !== undefined)
 // What the controls of a structured field show: its value, or what it inherits.
@@ -92,6 +99,61 @@ const keyOptions = computed(() =>
       }))
     : undefined,
 )
+
+const isMaskedSecret = computed(() => props.field.kind === 'secret' && string.value === SECRET_MASK)
+
+// OIDC provider settings need the exact redirect URI to register upstream.
+const isOidcProviders = computed(
+  () =>
+    props.field.key === 'providers' &&
+    props.field.def === 'Provider' &&
+    !!props.field.schema?.properties?.issuer,
+)
+const isOidcProviderName = computed(
+  () =>
+    props.def === 'Provider' &&
+    props.field.key === 'name' &&
+    !!props.root.$defs?.Provider?.properties?.issuer,
+)
+const isOidcField = computed(() => isOidcProviders.value || isOidcProviderName.value)
+const { data: platformSettings } = useQuery({
+  ...apiQuery('/v1/settings'),
+  enabled: isOidcField,
+  select: (all) => ({
+    external:
+      (all.find((s) => s.name === 'platform')?.value as { external_url?: string } | undefined)
+        ?.external_url ?? '',
+  }),
+})
+const oidcOrigin = computed(() =>
+  (platformSettings.value?.external || window.location.origin).replace(/\/+$/, ''),
+)
+const oidcExternalUnset = computed(
+  () => platformSettings.value !== undefined && !platformSettings.value.external,
+)
+const oidcCallbackUrl = computed(() => {
+  const name = string.value?.trim() || '<name>'
+  return `${oidcOrigin.value}/v1/auth/oidc/${name}/callback`
+})
+const oidcProviderCallbacks = computed(() => {
+  if (!isOidcProviders.value) return []
+  const named = objects.value
+    .map((item) => ({
+      name: String(item.name ?? '').trim(),
+      title: String(item.display_name || item.name || '').trim(),
+    }))
+    .filter((item) => item.name)
+  if (!named.length) {
+    return [
+      { key: '_template', label: '', url: `${oidcOrigin.value}/v1/auth/oidc/<name>/callback` },
+    ]
+  }
+  return named.map((item) => ({
+    key: item.name,
+    label: item.title,
+    url: `${oidcOrigin.value}/v1/auth/oidc/${item.name}/callback`,
+  }))
+})
 </script>
 
 <template>
@@ -216,17 +278,27 @@ const keyOptions = computed(() =>
       :disabled
       @update:model-value="update"
     />
-    <Input
-      v-else-if="field.kind === 'secret'"
-      :id
-      type="password"
-      :model-value="string"
-      :placeholder="scalarText(inherited)"
-      :required="field.required"
-      autocomplete="off"
-      :disabled
-      @update:model-value="update"
-    />
+    <div v-else-if="field.kind === 'secret'" class="relative">
+      <Input
+        :id
+        :type="secretShown ? 'text' : 'password'"
+        :model-value="string"
+        :placeholder="scalarText(inherited)"
+        :required="field.required"
+        autocomplete="off"
+        :disabled
+        class="pr-9"
+        @update:model-value="update"
+      />
+      <IconButton
+        class="absolute top-1/2 right-1 -translate-y-1/2"
+        :label="secretShown ? t('common.hide') : t('common.show')"
+        :disabled
+        @click="secretShown = !secretShown"
+      >
+        <EyeOff v-if="secretShown" /><Eye v-else />
+      </IconButton>
+    </div>
     <CheckedInput
       v-else-if="field.kind === 'string'"
       :id
@@ -275,6 +347,36 @@ const keyOptions = computed(() =>
       :readonly="disabled || inheriting"
       @update:model-value="update"
     />
+    <FieldDescription v-if="isMaskedSecret">{{ t('settings.secretMaskedHint') }}</FieldDescription>
+    <div v-if="isOidcProviderName" class="space-y-1.5 pt-1">
+      <p class="text-muted-foreground text-xs font-medium">{{ t('settings.oidcCallback') }}</p>
+      <CopyBlock :text="oidcCallbackUrl" inline />
+      <p v-if="oidcExternalUnset" class="text-warning flex flex-wrap items-center gap-x-2 text-xs">
+        <span>{{ t('settings.externalUnset') }}</span>
+        <RouterLink
+          :to="{ name: 'settings', query: { section: 'platform' } }"
+          class="underline underline-offset-4"
+        >
+          {{ t('settings.configureExternalURL') }}
+        </RouterLink>
+      </p>
+    </div>
+    <div v-if="isOidcProviders" class="space-y-2 pt-1">
+      <p class="text-muted-foreground text-xs font-medium">{{ t('settings.oidcCallback') }}</p>
+      <div v-for="item in oidcProviderCallbacks" :key="item.key" class="space-y-1">
+        <p v-if="item.label" class="text-muted-foreground text-xs">{{ item.label }}</p>
+        <CopyBlock :text="item.url" inline />
+      </div>
+      <p v-if="oidcExternalUnset" class="text-warning flex flex-wrap items-center gap-x-2 text-xs">
+        <span>{{ t('settings.externalUnset') }}</span>
+        <RouterLink
+          :to="{ name: 'settings', query: { section: 'platform' } }"
+          class="underline underline-offset-4"
+        >
+          {{ t('settings.configureExternalURL') }}
+        </RouterLink>
+      </p>
+    </div>
     <FieldDescription v-if="words.hint">{{ words.hint }}</FieldDescription>
   </Field>
 </template>

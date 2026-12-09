@@ -23,6 +23,11 @@ export default {
   apiHint:
     '学习平台 REST API 的开发者密钥，重定向地址为 {console}/v1/canvas/oauth/callback；教师通过它选择课程文件。',
   apiClientSecret: '密钥',
+  secretKeepHint: '已保存密钥。保持不变即可沿用，输入新值将替换它。',
+  callbackTitle: 'OAuth 回调地址',
+  callbackHint: '在学习平台中创建 REST API 开发者密钥时填写此重定向地址，以便教师选择课程文件。',
+  externalUnset: '尚未配置外部访问地址，当前回退使用此地址。',
+  configureExternalURL: '配置外部访问地址',
   saved: '已保存。',
   removed: '已移除 {title}。',
   removeTitle: '移除 {title}？',

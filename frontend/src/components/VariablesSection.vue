@@ -1,19 +1,32 @@
 <script setup lang="ts">
-import { apiQuery } from '@/api/query'
 import { useQuery } from '@tanstack/vue-query'
-import { Eye, EyeOff, Pencil, Plus, Trash2, Variable as VariableIcon } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Pencil,
+  Plus,
+  Trash2,
+  Variable as VariableIcon,
+} from 'lucide-vue-next'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { Button } from '@/components/ui/button'
-import FormField from '@/components/common/FormField.vue'
-import FormDialog from '@/components/common/FormDialog.vue'
-import IconButton from '@/components/common/IconButton.vue'
-import { Input } from '@/components/ui/input'
+import { apiQuery } from '@/api/query'
 import CheckedInput from '@/components/common/CheckedInput.vue'
-import { rules } from '@/lib/rules'
+import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
+import { copyText } from '@/lib/clipboard'
+import { rules } from '@/lib/rules'
 
 type Variable = Schemas['VariableOut']
 
@@ -28,6 +41,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const section = ref<HTMLElement | null>(null)
 const own = useQuery({
   ...apiQuery('/v1/users/me/variables'),
   enabled: () => !props.workspace && !props.cluster,
@@ -48,6 +62,31 @@ const list = computed(() => (props.workspace ? ofWorkspace : props.cluster ? ofC
 const shown = ref(new Set<string>())
 const toggle = (name: string) =>
   shown.value.has(name) ? shown.value.delete(name) : shown.value.add(name)
+
+const copiedName = ref('')
+const announcement = ref('')
+let resetTimer: ReturnType<typeof setTimeout> | undefined
+
+async function copyValue(variable: Variable) {
+  const ok = await copyText(variable.value, section.value)
+  if (resetTimer) clearTimeout(resetTimer)
+  if (ok) {
+    copiedName.value = variable.name
+    announcement.value = t('common.copied')
+    resetTimer = setTimeout(() => {
+      copiedName.value = ''
+      announcement.value = ''
+    }, 2000)
+  } else {
+    copiedName.value = ''
+    announcement.value = t('common.copyFailed')
+    toast.error(t('common.copyFailed'))
+  }
+}
+
+onBeforeUnmount(() => {
+  if (resetTimer) clearTimeout(resetTimer)
+})
 
 const form = reactive({ open: false, editing: false, name: '', value: '' })
 const save = useAction(
@@ -122,7 +161,7 @@ const edit = (variable?: Variable) =>
 </script>
 
 <template>
-  <section class="space-y-3">
+  <section ref="section" class="space-y-3">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ title }}</h2>
@@ -132,34 +171,59 @@ const edit = (variable?: Variable) =>
         ><Plus />{{ t('variables.add') }}</Button
       >
     </header>
-    <p v-if="!list.data.value?.length" class="text-muted-foreground">{{ t('variables.none') }}</p>
-    <ul class="space-y-2">
+    <div v-if="list.isPending.value && !list.data.value" class="space-y-2" aria-busy="true">
+      <Skeleton v-for="n in 2" :key="n" class="h-12 w-full rounded-md" />
+    </div>
+    <div v-else-if="list.error.value" class="flex flex-wrap items-center gap-3 text-sm">
+      <p class="text-destructive flex-1">{{ errorText(list.error.value) }}</p>
+      <Button variant="outline" size="sm" @click="list.refetch()">{{ t('common.retry') }}</Button>
+    </div>
+    <p v-else-if="!list.data.value?.length" class="text-muted-foreground">
+      {{ t('variables.none') }}
+    </p>
+    <ul v-else class="space-y-2">
       <li
         v-for="variable in list.data.value"
         :key="variable.name"
-        class="bg-muted flex items-center gap-3 rounded-md px-3 py-2"
+        class="bg-muted flex items-start gap-3 rounded-md px-3 py-2"
       >
-        <VariableIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+        <VariableIcon class="text-muted-foreground mt-1 size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="truncate font-mono text-xs font-medium">{{ variable.name }}</p>
-          <p class="text-muted-foreground truncate font-mono text-xs">
-            {{ shown.has(variable.name) ? variable.value : '••••••••' }}
+          <p
+            v-if="shown.has(variable.name)"
+            class="text-muted-foreground max-h-40 overflow-y-auto font-mono text-xs break-all whitespace-pre-wrap select-all"
+          >
+            {{ variable.value }}
+          </p>
+          <p v-else class="text-muted-foreground truncate font-mono text-xs select-none">
+            {{ '••••••••' }}
           </p>
         </div>
-        <IconButton
-          :label="shown.has(variable.name) ? t('variables.hide') : t('variables.show')"
-          @click="toggle(variable.name)"
-        >
-          <EyeOff v-if="shown.has(variable.name)" /><Eye v-else />
-        </IconButton>
-        <template v-if="!locked">
-          <IconButton :label="t('common.edit')" @click="edit(variable)"><Pencil /></IconButton>
-          <IconButton :label="t('common.delete')" @click="confirmRemove(variable)"
-            ><Trash2
-          /></IconButton>
-        </template>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <IconButton
+            :label="copiedName === variable.name ? t('common.copied') : t('common.copy')"
+            @click="copyValue(variable)"
+          >
+            <Check v-if="copiedName === variable.name" class="text-primary" />
+            <Copy v-else />
+          </IconButton>
+          <IconButton
+            :label="shown.has(variable.name) ? t('variables.hide') : t('variables.show')"
+            @click="toggle(variable.name)"
+          >
+            <EyeOff v-if="shown.has(variable.name)" /><Eye v-else />
+          </IconButton>
+          <template v-if="!locked">
+            <IconButton :label="t('common.edit')" @click="edit(variable)"><Pencil /></IconButton>
+            <IconButton :label="t('common.delete')" @click="confirmRemove(variable)"
+              ><Trash2
+            /></IconButton>
+          </template>
+        </div>
       </li>
     </ul>
+    <span class="sr-only" aria-live="polite">{{ announcement }}</span>
   </section>
 
   <FormDialog

@@ -23,6 +23,13 @@ export default {
   apiHint:
     'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est {console}/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
   apiClientSecret: 'Son secret',
+  secretKeepHint:
+    'Un secret est enregistré. Laissez-le tel quel pour le conserver, ou saisissez une nouvelle valeur pour le remplacer.',
+  callbackTitle: 'URL de rappel OAuth',
+  callbackHint:
+    'Utilisez cette URI de redirection lors de la création de la clé développeur API REST dans la plateforme afin que les enseignants puissent choisir les fichiers du cours.',
+  externalUnset: 'L’URL publique n’est pas configurée ; cette adresse est utilisée par défaut.',
+  configureExternalURL: 'Configurer l’URL publique',
   saved: 'Enregistré.',
   removed: '{title} est retirée.',
   removeTitle: 'Retirer {title} ?',
