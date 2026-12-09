@@ -18,6 +18,7 @@ import {
   ItemTitle,
 } from '@/components/ui/item'
 import { Switch } from '@/components/ui/switch'
+import { confirm } from '@/composables/confirm'
 import { blank, clone, fields, type JsonSchema } from '@/lib/schemaForm'
 import SchemaForm from './SchemaForm.vue'
 import type { FieldText } from './text'
@@ -52,8 +53,15 @@ function put(index: number, item: Row) {
   next[index] = item
   model.value = next
 }
-function remove(index: number) {
-  model.value = model.value.filter((_, i) => i !== index)
+async function remove(index: number) {
+  const item = model.value[index]
+  if (!item) return
+  const confirmed = await confirm({
+    title: t('form.removeItemTitle', { name: title(item) }),
+    body: t('form.removeItemBody'),
+    action: t('form.remove'),
+  })
+  if (confirmed) model.value = model.value.filter((_, i) => i !== index)
 }
 function move(index: number, by: number) {
   const next = [...model.value]
@@ -177,7 +185,9 @@ function apply() {
       </template>
     </ItemGroup>
 
-    <p v-else-if="disabled" class="text-muted-foreground text-sm">{{ t('form.none') }}</p>
+    <p v-else class="text-muted-foreground text-sm">
+      {{ disabled ? t('form.none') : t('form.emptyList') }}
+    </p>
 
     <Button v-if="!disabled" variant="outline" size="sm" @click="add">
       <Plus />{{ t('form.add') }}

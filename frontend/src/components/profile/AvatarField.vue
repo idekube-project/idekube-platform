@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { Trash2, Upload } from 'lucide-vue-next'
-import { useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
+import { toast } from '@/composables/toast'
 import Avatar from './Avatar.vue'
+
+const MAX_AVATAR_BYTES = 4 * 1024 * 1024
 
 const { t } = useI18n()
 const { me } = useMe()
+const impersonating = computed(() => !!me.value?.impersonator)
 const input = useTemplateRef('input')
 
 const upload = useAction(
@@ -28,9 +32,15 @@ const remove = useAction(() => unwrap(api.DELETE('/v1/users/me/avatar')), {
   success: () => t('profile.avatarRemoved'),
 })
 function picked(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (file) upload.mutate(file)
-  ;(event.target as HTMLInputElement).value = ''
+  const target = event.target as HTMLInputElement
+  const file = target.files?.[0]
+  target.value = ''
+  if (!file) return
+  if (file.size > MAX_AVATAR_BYTES) {
+    toast.error(t('profile.avatarTooLarge'))
+    return
+  }
+  upload.mutate(file)
 }
 </script>
 
@@ -45,10 +55,23 @@ function picked(event: Event) {
         hidden
         @change="picked"
       />
-      <Button variant="outline" size="sm" :loading="upload.isPending.value" @click="input?.click()">
+      <Button
+        variant="outline"
+        size="sm"
+        :loading="upload.isPending.value"
+        :disabled="impersonating || remove.isPending.value"
+        @click="input?.click()"
+      >
         <Upload />{{ t('profile.uploadAvatar') }}
       </Button>
-      <Button v-if="me.avatar_url" size="sm" variant="ghost" @click="remove.mutate()">
+      <Button
+        v-if="me.avatar_url"
+        size="sm"
+        variant="ghost"
+        :loading="remove.isPending.value"
+        :disabled="impersonating || upload.isPending.value"
+        @click="remove.mutate()"
+      >
         <Trash2 />{{ t('profile.removeAvatar') }}
       </Button>
     </div>

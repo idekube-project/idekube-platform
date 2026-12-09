@@ -27,6 +27,7 @@ export default {
     usersCount: '{n} 个用户',
   },
   find: '按名称查找',
+  noChoices: '没有可选项。',
   chosen: '未选择 | 已选择 {n} 个 | 已选择 {n} 个',
   alsoEmail: '同时发送邮件',
   recipients: '接收人数',

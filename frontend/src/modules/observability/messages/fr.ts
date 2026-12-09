@@ -31,6 +31,7 @@ export default {
   },
   noHistory:
     'Indiquez dans les paramètres d’observabilité un Prometheus qui collecte les serveurs d’API pour voir l’évolution.',
+  configureSettings: 'Configurer l’observabilité',
   nothingYet: 'Rien de mesuré pour l’instant.',
   nodes: 'Nœuds',
   noNodes: 'Aucun nœud de travail ne dit ce qu’il utilise',

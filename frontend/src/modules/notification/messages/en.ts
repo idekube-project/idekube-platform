@@ -28,6 +28,7 @@ export default {
     usersCount: '{n} person | {n} people',
   },
   find: 'Find by name',
+  noChoices: 'No matching options available.',
   chosen: 'None chosen | {n} chosen | {n} chosen',
   alsoEmail: 'Also send by email',
   recipients: 'Recipients',

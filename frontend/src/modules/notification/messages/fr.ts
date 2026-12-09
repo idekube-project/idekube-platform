@@ -28,6 +28,7 @@ export default {
     usersCount: '{n} personne | {n} personnes',
   },
   find: 'Chercher par nom',
+  noChoices: 'Aucune option correspondante.',
   chosen: 'Aucun choisi | {n} choisi | {n} choisis',
   alsoEmail: 'Envoyer aussi par e-mail',
   recipients: 'Destinataires',

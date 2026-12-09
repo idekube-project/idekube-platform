@@ -105,6 +105,14 @@ const batch = useAction(
   },
   { invalidate: ['users'] },
 )
+async function setStatus(ids: string[], action: 'enable' | 'disable') {
+  const confirmed = await confirm({
+    title: t(action === 'disable' ? 'user.disableTitle' : 'user.enableTitle', ids.length),
+    body: `${ids.map(nameOf).join(', ')}\n\n${t(action === 'disable' ? 'user.disableBody' : 'user.enableBody')}`,
+    action: t(action === 'disable' ? 'user.disable' : 'user.enable'),
+  })
+  if (confirmed) batch.mutate({ ids, action })
+}
 async function remove(ids: string[]) {
   const confirmed = await confirm({
     title: t('user.deleteTitle', ids.length),
@@ -219,7 +227,7 @@ const tagSelected = useAction(
         variant="outline"
         size="sm"
         :disabled="batch.isPending.value"
-        @click="batch.mutate({ ids: selected, action: 'enable' })"
+        @click="setStatus(selected, 'enable')"
       >
         <CircleCheck />{{ t('user.enable') }}
       </Button>
@@ -227,7 +235,7 @@ const tagSelected = useAction(
         variant="outline"
         size="sm"
         :disabled="batch.isPending.value"
-        @click="batch.mutate({ ids: selected, action: 'disable' })"
+        @click="setStatus(selected, 'disable')"
       >
         <Ban />{{ t('user.disable') }}
       </Button>
@@ -333,7 +341,11 @@ const tagSelected = useAction(
       /></IconButton>
     </template>
     <template #empty>
-      <State :icon="Users" :title="t('user.emptyTitle')" />
+      <State :icon="Users" :title="t('user.emptyTitle')">
+        <Button v-if="writable" :as="RouterLink" :to="{ name: 'user-new' }">
+          <Plus />{{ t('user.create') }}
+        </Button>
+      </State>
     </template>
   </DataTable>
 </template>

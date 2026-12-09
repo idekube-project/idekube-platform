@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { Settings2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import Segmented from '@/components/common/Segmented.vue'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
 import MetricsChart from './MetricsChart.vue'
 import { useUsageText } from './text'
@@ -21,6 +25,8 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const { can } = useMe()
+const canConfigureObservability = computed(() => can('settings:read') && can('settings:write'))
 const { cpu, memory } = useUsageText()
 
 const metric = ref<NodeMetric>('cpu')
@@ -56,7 +62,15 @@ const history = useQuery({
     },
   })),
   retry: false,
-  refetchInterval: 60_000,
+  refetchInterval: ({ state }) => {
+    const err = state.error
+    if (!err) return 60_000
+    if (err instanceof ApiError && err.code === 'prometheus_unset') return false
+    if (err instanceof ApiError && err.code !== 'prometheus_unreachable' && !err.passing) {
+      return false
+    }
+    return 60_000
+  },
 })
 
 const unset = computed(
@@ -79,12 +93,34 @@ const formats: Record<NodeMetric, (v: number) => string> = {
       </span>
       <Segmented v-model="metric" :label="t('modules.observability.measure')" :options="options" />
     </div>
-    <p v-if="unset" class="text-muted-foreground text-xs">
-      {{ t('modules.observability.noHistory') }}
-    </p>
-    <p v-else-if="history.error.value" class="text-destructive text-xs">
-      {{ errorText(history.error.value) }}
-    </p>
+    <div v-if="unset" class="flex flex-wrap items-center justify-between gap-2">
+      <p class="text-muted-foreground text-xs">
+        {{ t('modules.observability.noHistory') }}
+      </p>
+      <Button v-if="canConfigureObservability" variant="outline" size="xs" as-child>
+        <RouterLink to="/settings?section=observability">
+          <Settings2 />{{ t('modules.observability.configureSettings') }}
+        </RouterLink>
+      </Button>
+    </div>
+    <div v-else-if="history.error.value" class="flex flex-wrap items-center gap-2">
+      <p class="text-destructive flex-1 text-xs">
+        {{ errorText(history.error.value) }}
+      </p>
+      <Button
+        variant="outline"
+        size="xs"
+        :loading="history.isFetching.value"
+        @click="history.refetch()"
+      >
+        {{ t('common.retry') }}
+      </Button>
+    </div>
+    <Skeleton
+      v-else-if="history.isPending.value && !history.data.value"
+      class="h-40 w-full rounded-lg"
+      aria-busy="true"
+    />
     <MetricsChart
       v-else-if="history.data.value?.length"
       :lines="history.data.value.map((s) => ({ name: s.node || s.worker, points: s.points }))"

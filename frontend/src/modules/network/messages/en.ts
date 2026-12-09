@@ -9,6 +9,8 @@ export default {
   none: 'No rules: workspaces are isolated from each other and can reach anywhere.',
   add: 'Add a rule',
   saved: 'Rules saved. Running workspaces take them within a minute.',
+  ruleSaved: 'Workspace network rule saved.',
+  ruleRemoved: 'Workspace network rule removed.',
   loadFailed: 'The rules cannot be loaded',
   up: 'Move up',
   down: 'Move down',
@@ -29,13 +31,18 @@ export default {
   actionLabel: 'Action',
   action: { allow: 'Allow', deny: 'Deny' },
   peer: 'Peer',
+  peerCidrHint: 'An IPv4 or IPv6 address or CIDR block, e.g. 10.0.0.0/8 or fd00::/8.',
+  peerInvalid: 'Enter a valid IPv4 or IPv6 address or CIDR block (e.g. 10.0.0.0/8).',
+  peerHostBits:
+    'CIDR block has host bits set past its prefix length (e.g. use 10.0.0.0/8 instead of 10.0.0.1/8).',
   from: { team: 'Workspaces of its team', workspaces: 'Every workspace' },
   reachedFrom: { team: 'From workspaces of its team', workspaces: 'From every workspace' },
   to: 'To {peer}',
   protocol: 'Protocol',
   anyProtocol: 'Any',
   ports: 'Ports',
-  portsHint: 'A port or a range; empty is every port.',
+  portsHint: 'A single port (e.g. 22) or range (e.g. 8000-8100); empty is every port.',
+  portsInvalid: 'Enter a single port (1–65535) or a range like 8000-8100 (no commas).',
   everyPort: 'Every port',
   note: 'Note',
   all: 'all traffic',
@@ -53,6 +60,14 @@ export default {
   isolation: 'Keep workspaces apart',
   isolationHint:
     'When on, workspaces are isolated from each other and can reach anywhere, except as rules specify. When off, traffic is unrestricted and no rule applies.',
+  isolationOffTitle: 'Turn off workspace isolation?',
+  isolationOffBody:
+    'Workspaces across all workers will be able to reach each other and network rules will no longer apply.',
+  isolationOffAction: 'Turn off isolation',
+  isolationOnTitle: 'Turn on workspace isolation?',
+  isolationOnBody:
+    'Workspaces will be isolated from each other and governed by platform, worker, and workspace network rules.',
+  isolationOnAction: 'Turn on isolation',
   notIsolated: 'The platform does not keep workspaces apart: its traffic is unrestricted.',
   isolationOff: 'Workspaces are not kept apart: no rule below applies until they are.',
   unenforcedWorkers:

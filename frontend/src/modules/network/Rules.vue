@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { useEventListener } from '@vueuse/core'
 import { CircleAlert, TriangleAlert } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import NetworkCheck from '@/components/NetworkCheck.vue'
 import SideNav from '@/components/common/SideNav.vue'
 import State from '@/components/common/State.vue'
+import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
 import RuleList from './RuleList.vue'
@@ -39,6 +43,34 @@ const unenforced = computed(() =>
     .map(({ title, name }) => title || name),
 )
 
+const listDirty = ref(false)
+const confirmDiscard = () =>
+  confirm({
+    title: t('form.discardTitle'),
+    body: t('form.discardBody'),
+    action: t('form.discard'),
+  })
+
+let allowScopeSwitch = false
+async function selectScope(next: string) {
+  if (next === scope.value) return
+  if (listDirty.value && !(await confirmDiscard())) return
+  allowScopeSwitch = true
+  listDirty.value = false
+  scope.value = next
+}
+
+onBeforeRouteUpdate((to, from) => {
+  if (allowScopeSwitch) {
+    allowScopeSwitch = false
+    return true
+  }
+  if (to.query.scope === from.query.scope || !listDirty.value) return true
+  return confirmDiscard()
+})
+onBeforeRouteLeave(() => !listDirty.value || confirmDiscard())
+useEventListener(window, 'beforeunload', (event) => listDirty.value && event.preventDefault())
+
 const savePlatform = useAction(
   (body: { isolation?: boolean; rules?: Rule[] }) =>
     unwrap(
@@ -59,11 +91,30 @@ const saveWorker = useAction(
     ),
   { invalidate: ['network'], success: () => t('modules.network.saved') },
 )
+
+async function toggleIsolation(next: boolean) {
+  const confirmed = await confirm({
+    title: t(next ? 'modules.network.isolationOnTitle' : 'modules.network.isolationOffTitle'),
+    body: t(next ? 'modules.network.isolationOnBody' : 'modules.network.isolationOffBody'),
+    action: t(next ? 'modules.network.isolationOnAction' : 'modules.network.isolationOffAction'),
+  })
+  if (confirmed) savePlatform.mutate({ isolation: next })
+}
+
+function retry() {
+  void platform.refetch()
+  void workers.refetch()
+}
 </script>
 
 <template>
   <div class="grid items-start gap-5 md:grid-cols-[13rem_1fr]">
-    <SideNav v-model="scope" :label="t('modules.network.scopes')" :items="scopes" />
+    <SideNav
+      :model-value="scope"
+      :label="t('modules.network.scopes')"
+      :items="scopes"
+      @update:model-value="selectScope"
+    />
     <section class="max-w-3xl min-w-0 space-y-4">
       <State
         v-if="platform.error.value || workers.error.value"
@@ -71,7 +122,9 @@ const saveWorker = useAction(
         :icon="CircleAlert"
         :title="t('modules.network.loadFailed')"
         :body="errorText(platform.error.value ?? workers.error.value)"
-      />
+      >
+        <Button variant="outline" size="sm" @click="retry">{{ t('common.retry') }}</Button>
+      </State>
       <template v-else-if="worker">
         <header class="space-y-2">
           <h2 class="text-base font-semibold">{{ worker.title || worker.name }}</h2>
@@ -85,6 +138,7 @@ const saveWorker = useAction(
           :key="worker.id"
           :saved="worker.rules"
           :saving="saveWorker.isPending.value"
+          @dirty="listDirty = $event"
           @save="saveWorker.mutate($event)"
         />
       </template>
@@ -103,7 +157,7 @@ const saveWorker = useAction(
           <Switch
             :model-value="platform.data.value.isolation"
             :disabled="savePlatform.isPending.value"
-            @update:model-value="savePlatform.mutate({ isolation: $event })"
+            @update:model-value="toggleIsolation"
           />
         </label>
         <p
@@ -124,6 +178,7 @@ const saveWorker = useAction(
           key="platform"
           :saved="platform.data.value.rules"
           :saving="savePlatform.isPending.value"
+          @dirty="listDirty = $event"
           @save="savePlatform.mutate({ rules: $event })"
         />
       </template>

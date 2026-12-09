@@ -10,6 +10,11 @@ export default {
   tables: '{n} tables',
   status: { running: 'Being taken', done: 'Done', failed: 'Failed', pruned: 'Removed' },
   download: 'Download',
+  copyRestore: 'Copy restore command',
+  restoreCopied: 'Restore command copied',
+  objectStorageUnset:
+    'Object storage is not configured. Configure an object store before taking database backups.',
+  configureStorage: 'Configure object storage',
   none: 'No backup yet',
   noneBody: 'Set an object store, then back up now or wait for the schedule.',
   scheduleTitle: 'Schedule',

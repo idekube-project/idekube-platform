@@ -48,7 +48,7 @@
     "description": "Network policy compiler and platform/worker/workspace isolation rules",
     "prefix": "TestNetwork_",
     "backend": ["./modules/network/..."],
-    "frontend": []
+    "frontend": ["src/modules/network/"]
   },
   "cluster": {
     "description": "Multi-node clusters, gang scheduling, cluster watch, live scaling",
