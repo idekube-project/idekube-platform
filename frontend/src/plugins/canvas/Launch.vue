@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { CircleAlert, GraduationCap, Link2, LoaderCircle, LogOut } from 'lucide-vue-next'
-import { watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { logout } from '@/api/auth'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import { Button } from '@/components/ui/button'
 import State from '@/components/common/State.vue'
+import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
+import { safeNext } from '@/router'
 
 // Someone opened IDEKube from an LMS: signed in to IDEKube, they connect who
 // they are there to their account once, and go on.
@@ -41,9 +42,17 @@ const connect = useAction(
   () => unwrap(api.POST('/v1/canvas/launches/{id}/connect', { params: { path: { id } } })),
   { invalidate: ['canvas'], success: () => t('modules.canvas.connectedNow') },
 )
+const switching = ref(false)
 async function switchAccount() {
-  await logout()
-  router.replace({ name: 'login', query: { next: route.fullPath } })
+  switching.value = true
+  // Capture the destination before logout() triggers App.vue's redirect to /login.
+  const next = safeNext(route.fullPath)
+  try {
+    await logout()
+    await router.replace(next === '/' ? { name: 'login' } : { name: 'login', query: { next } })
+  } finally {
+    switching.value = false
+  }
 }
 </script>
 
@@ -55,7 +64,9 @@ async function switchAccount() {
       tone="danger"
       :title="t('modules.canvas.openFailed')"
       :body="errorText(launch.error.value)"
-    />
+    >
+      <Button variant="outline" @click="launch.refetch()">{{ t('common.retry') }}</Button>
+    </State>
     <div
       v-else-if="!launch.data.value || launch.data.value.activity"
       class="text-muted-foreground flex items-center justify-center gap-2"
@@ -95,7 +106,7 @@ async function switchAccount() {
         {{ t('modules.canvas.connectBody', { username: me?.username ?? '' }) }}
       </p>
       <footer class="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" @click="switchAccount">
+        <Button variant="ghost" :loading="switching" @click="switchAccount">
           <LogOut />{{ t('modules.canvas.switchAccount') }}
         </Button>
         <Button

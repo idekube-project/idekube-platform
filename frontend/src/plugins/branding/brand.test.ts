@@ -8,7 +8,16 @@ import {
   brandMarkFaviconUrl,
   clearFaviconCache,
 } from '@/lib/favicon'
-import { faviconTypeOf, foreground, lightened, paint } from './brand'
+import {
+  MIN_SURFACE_CONTRAST,
+  contrastRatio,
+  faviconTypeOf,
+  foreground,
+  isHexColor,
+  lightened,
+  paint,
+  surfaceContrast,
+} from './brand'
 
 afterEach(() => {
   clearFaviconCache()
@@ -24,6 +33,38 @@ test('text on the brand’s colour stands out', () => {
   expect(foreground('#4fb3c4')).toBe('#111315')
   expect(foreground(lightened('#7c3aed'))).toBe('#111315')
   expect(foreground('#ffeb3b')).toBe('#111315')
+})
+
+test('invalid or partial hex inputs never produce NaN colours', () => {
+  for (const bad of ['', '#', '#1', '#123', '#12345', '#1234567', '#gggggg', '26707f']) {
+    expect(isHexColor(bad)).toBe(false)
+    expect(lightened(bad)).toBe('')
+    expect(foreground(bad)).toBe('#ffffff')
+    expect(contrastRatio(bad, '#ffffff')).toBe(0)
+    expect(surfaceContrast(bad, 'light')).toBe(0)
+    expect(surfaceContrast(bad, 'dark')).toBe(0)
+  }
+  expect(isHexColor('#26707f')).toBe(true)
+  expect(isHexColor('#ABCDEF')).toBe(true)
+
+  const painted = paint({
+    primary: '#12',
+    primary_dark: '#zz',
+    logo: '',
+    favicon: '',
+    login_background: '',
+    background: '',
+  })
+  expect(painted?.light['--primary']).toBeUndefined()
+  expect(painted?.dark['--primary']).toBeUndefined()
+})
+
+test('surface contrast flags colours that fade into light or dark cards', () => {
+  expect(surfaceContrast('#26707f', 'light')).toBeGreaterThanOrEqual(MIN_SURFACE_CONTRAST)
+  expect(surfaceContrast('#4fb3c4', 'dark')).toBeGreaterThanOrEqual(MIN_SURFACE_CONTRAST)
+  expect(surfaceContrast('#ffeb3b', 'light')).toBeLessThan(MIN_SURFACE_CONTRAST)
+  expect(surfaceContrast('#1e3a8a', 'dark')).toBeLessThan(MIN_SURFACE_CONTRAST)
+  expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 1)
 })
 
 test('a backdrop is veiled in each theme’s background, and none is set without one', () => {

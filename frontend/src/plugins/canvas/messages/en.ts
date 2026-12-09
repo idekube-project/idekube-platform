@@ -76,7 +76,12 @@ export default {
     'Uses the course team’s shared quota; the course’s teachers can see and help in the workspace.',
   workspaceTeamOwnHint: 'Uses this team’s own quota without joining the course team.',
   allow: 'Allow access to course files',
+  reauthorize: 'Re-authorize access',
   allowHint: 'To give the activity course files, allow IDEKube to read them on your behalf.',
+  popupBlocked: 'Your browser blocked the pop-up window. Open it directly instead.',
+  openWindow: 'Open window',
+  noTemplates:
+    'No published templates are available. Ask an administrator to publish a template before placing an activity.',
   filesUnset: 'An administrator has not given IDEKube a developer key for course files.',
   noFiles: 'The course has no files.',
   chosenFiles: '{n} files chosen, {size}',
@@ -86,6 +91,10 @@ export default {
   taking: 'Being taken from the course…',
   takingFailed: 'Taking them failed',
   filesTaken: '{n} files',
+  noTeams:
+    'You do not have a team that can create workspaces for this activity. Ask your teacher to bind a course team, or ask an administrator for access.',
+  workspaceFailed: 'This workspace could not start. Check its details or try again.',
+  workspaceDetails: 'Workspace details',
   start: 'Start my workspace',
   openWorkspace: 'Open workspace',
   sync: 'Take the files again',

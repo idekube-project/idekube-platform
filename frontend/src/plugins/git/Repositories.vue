@@ -1,11 +1,23 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { Check, GitBranch, Lock, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import {
+  ArrowDown,
+  Check,
+  CircleAlert,
+  GitBranch,
+  LoaderCircle,
+  Lock,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type Schemas, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import { tasksQuery } from '@/api/sidecar'
+import CopyBlock from '@/components/CopyBlock.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
@@ -14,8 +26,10 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
+import { errorText } from '@/i18n/errors'
 import DirPicker from './DirPicker.vue'
 import {
   CLONE_MODES,
@@ -28,6 +42,8 @@ import {
   type CloneMode,
   type MountOption,
 } from './mounts'
+
+const MAX_REPOSITORIES = 8
 
 const props = defineProps<{
   workspace: Schemas['WorkspaceOut']
@@ -83,8 +99,9 @@ const tasks = useQuery({
       ? 2000
       : false,
 })
-const stateOf = (repo: { url: string; dir?: string }) =>
-  tasks.data.value?.find((task) => task.name === stepNameForClone(repo))?.state
+const taskOf = (repo: { url: string; dir?: string }) =>
+  tasks.data.value?.find((task) => task.name === stepNameForClone(repo))
+const stateOf = (repo: { url: string; dir?: string }) => taskOf(repo)?.state
 const shown = {
   pending: { tone: 'muted', label: 'modules.git.cloning' },
   running: { tone: 'info', label: 'modules.git.cloning' },
@@ -95,6 +112,7 @@ const shown = {
 const adding = ref(false)
 const manual = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
 const editingIndex = ref<number | null>(null)
+const removingIndex = ref<number | null>(null)
 const editDraft = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
 
 const { told } = useModules()
@@ -105,7 +123,11 @@ const offered = computed(() => !!gitMeta.value?.providers.length)
 const modeOptions = computed(() =>
   CLONE_MODES.map((m) => ({ value: m, label: t(`modules.git.modes.${m}`) })),
 )
-const { data: accounts } = useQuery({
+const {
+  data: accounts,
+  error: accountsError,
+  refetch: refetchAccounts,
+} = useQuery({
   ...apiQuery('/v1/git/accounts'),
   enabled: () => adding.value || editingIndex.value !== null,
 })
@@ -115,7 +137,12 @@ const listable = computed(() => (accounts.value ?? []).filter(({ provider }) => 
 const account = ref('')
 watch(listable, (list) => (account.value ||= list[0]?.id ?? ''), { immediate: true })
 const search = ref('')
-const { data: found, isFetching } = useQuery({
+const {
+  data: found,
+  error: foundError,
+  isFetching,
+  refetch: refetchFound,
+} = useQuery({
   ...apiQuery('/v1/git/repositories', () => ({
     params: { query: { account: account.value, q: search.value } },
   })),
@@ -141,6 +168,12 @@ const save = useAction(
             ? 'modules.git.repositoryUpdated'
             : 'modules.git.repositoryRemoved',
       ),
+    done: () => {
+      removingIndex.value = null
+    },
+    onError: () => {
+      removingIndex.value = null
+    },
   },
 )
 
@@ -160,6 +193,7 @@ function addClone(clone: {
   mode?: CloneMode
   shallow?: boolean
 }) {
+  if (repositories.value.length >= MAX_REPOSITORIES) return
   const cleaned: Schemas['Clone'] = {
     url: clone.url.trim(),
     ...(clone.ref?.trim() && { ref: clone.ref.trim() }),
@@ -168,11 +202,13 @@ function addClone(clone: {
     ...(clone.shallow && { shallow: true }),
   }
   if (!cleaned.url) return
+  const next = [...repositories.value, cleaned]
   save.mutate(
-    { next: [...repositories.value, cleaned], action: 'add' },
+    { next, action: 'add' },
     {
       onSuccess: () => {
         Object.assign(manual, { url: '', ref: '', dir: '', mode: 'rw', shallow: false })
+        if (next.length >= MAX_REPOSITORIES) adding.value = false
       },
     },
   )
@@ -211,8 +247,19 @@ function saveEdit(index: number) {
   )
 }
 
-function removeClone(index: number) {
+async function removeClone(index: number) {
+  const repo = repositories.value[index]
+  if (!repo) return
+  if (
+    !(await confirm({
+      title: t('modules.git.removeRepositoryTitle', { repo: repo.url }),
+      body: t('modules.git.removeKeepsFiles'),
+      action: t('common.remove'),
+    }))
+  )
+    return
   if (editingIndex.value === index) editingIndex.value = null
+  removingIndex.value = index
   save.mutate({
     next: repositories.value.filter((_, i) => i !== index),
     action: 'remove',
@@ -225,7 +272,7 @@ function removeClone(index: number) {
     <header class="flex items-center justify-between gap-2">
       <h3 class="font-semibold">{{ t('modules.git.repositories') }}</h3>
       <Button
-        v-if="!locked && repositories.length < 8"
+        v-if="!locked && repositories.length < MAX_REPOSITORIES"
         type="button"
         variant="outline"
         size="sm"
@@ -286,74 +333,168 @@ function removeClone(index: number) {
             </Button>
           </div>
         </form>
-        <div v-else class="flex flex-wrap items-center gap-2">
-          <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-          <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ repo.url }}</span>
-          <span v-if="repo.ref" class="text-muted-foreground text-xs">{{ repo.ref }}</span>
-          <span class="text-muted-foreground font-mono text-xs">→ {{ displayCloneDir(repo) }}</span>
-          <Badge v-if="repo.mode && repo.mode !== 'rw'" variant="muted">
-            {{ t(`modules.git.modes.${repo.mode}`) }}
-          </Badge>
-          <Badge v-if="repo.shallow" variant="muted">{{ t('modules.git.shallow') }}</Badge>
-          <Badge v-if="stateOf(repo)" :variant="shown[stateOf(repo)!].tone">
-            {{ t(shown[stateOf(repo)!].label) }}
-          </Badge>
-          <IconButton
-            v-if="!locked"
-            :label="t('common.edit')"
-            :disabled="save.isPending.value"
-            @click="startEdit(index)"
+        <template v-else>
+          <div class="flex flex-wrap items-center gap-2">
+            <GitBranch class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ repo.url }}</span>
+            <span v-if="repo.ref" class="text-muted-foreground text-xs">{{ repo.ref }}</span>
+            <span class="text-muted-foreground font-mono text-xs"
+              >→ {{ displayCloneDir(repo) }}</span
+            >
+            <Badge v-if="repo.mode && repo.mode !== 'rw'" variant="muted">
+              {{ t(`modules.git.modes.${repo.mode}`) }}
+            </Badge>
+            <Badge v-if="repo.shallow" variant="muted">{{ t('modules.git.shallow') }}</Badge>
+            <Badge v-if="stateOf(repo)" :variant="shown[stateOf(repo)!].tone">
+              {{ t(shown[stateOf(repo)!].label)
+              }}<template v-if="stateOf(repo) === 'failed' && taskOf(repo)?.exit_code">
+                · {{ taskOf(repo)!.exit_code }}</template
+              >
+            </Badge>
+            <IconButton
+              v-if="!locked"
+              :label="t('common.edit')"
+              :disabled="save.isPending.value"
+              @click="startEdit(index)"
+            >
+              <Pencil />
+            </IconButton>
+            <IconButton
+              v-if="!locked"
+              :label="t('common.delete')"
+              :loading="removingIndex === index && save.isPending.value"
+              :disabled="save.isPending.value"
+              @click="removeClone(index)"
+            >
+              <Trash2 />
+            </IconButton>
+          </div>
+          <details
+            v-if="taskOf(repo)?.state === 'failed'"
+            class="border-destructive/30 bg-destructive/5 rounded-lg border text-xs open:pb-2"
           >
-            <Pencil />
-          </IconButton>
-          <IconButton
-            v-if="!locked"
-            :label="t('common.delete')"
-            :disabled="save.isPending.value"
-            @click="removeClone(index)"
-          >
-            <Trash2 />
-          </IconButton>
-        </div>
+            <summary
+              class="text-destructive flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 font-medium"
+            >
+              <span>{{ t('modules.git.cloneFailureDetails') }}</span>
+              <RouterLink
+                v-if="card"
+                :to="{ path: '/', query: { ws: workspace.id } }"
+                class="text-primary font-normal underline-offset-2 hover:underline"
+                @click.stop
+              >
+                {{ t('modules.git.viewTasks') }}
+              </RouterLink>
+            </summary>
+            <CopyBlock
+              v-if="taskOf(repo)?.log"
+              :text="taskOf(repo)!.log"
+              max-height="max-h-48"
+              class="mx-3"
+            />
+            <p v-else class="text-muted-foreground px-3">{{ t('tasks.noOutput') }}</p>
+          </details>
+        </template>
       </li>
     </ul>
     <p v-else class="text-muted-foreground text-sm">{{ t('modules.git.noRepositories') }}</p>
 
     <div v-if="adding && !locked" class="border-border space-y-3 rounded-lg border p-3">
-      <div v-if="listable.length" class="space-y-2">
+      <div
+        v-if="accountsError && !accounts"
+        role="alert"
+        class="border-destructive/30 bg-destructive/10 text-destructive flex flex-wrap items-center gap-2 rounded-md border p-2.5 text-xs"
+      >
+        <CircleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1">{{ errorText(accountsError) }}</span>
+        <Button variant="outline" size="sm" @click="refetchAccounts()">
+          {{ t('common.retry') }}
+        </Button>
+      </div>
+      <div v-else-if="listable.length" class="space-y-2">
         <div class="flex flex-wrap gap-2">
           <OptionSelect
             v-if="listable.length > 1"
             v-model="account"
             class="w-56"
+            :aria-label="t('modules.git.accountLabel')"
             :options="listable.map((a) => ({ value: a.id, label: `${a.login} · ${a.host}` }))"
           />
           <SearchInput v-model="search" class="flex-1" :placeholder="t('modules.git.find')" />
         </div>
-        <ul class="border-border max-h-40 overflow-y-auto rounded-md border p-1">
+        <div
+          v-if="foundError"
+          role="alert"
+          class="border-destructive/30 bg-destructive/10 space-y-2 rounded-md border p-2.5 text-xs"
+        >
+          <p class="text-destructive flex items-start gap-1.5">
+            <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ errorText(foundError) }}</span>
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" @click="refetchFound()">
+              {{ t('common.retry') }}
+            </Button>
+            <RouterLink
+              to="/profile?tab=git"
+              class="text-primary underline-offset-2 hover:underline"
+            >
+              {{ t('modules.git.manageAccounts') }}
+            </RouterLink>
+          </div>
+        </div>
+        <div
+          v-else-if="isFetching && !found?.length"
+          class="border-border text-muted-foreground flex items-center gap-2 rounded-md border px-3 py-3 text-xs"
+          role="status"
+        >
+          <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+          {{ t('common.loading') }}
+        </div>
+        <ul
+          v-else
+          class="border-border max-h-40 overflow-y-auto rounded-md border p-1"
+          :class="isFetching && 'opacity-60'"
+        >
           <li v-for="repo in found" :key="repo.url">
             <button
               type="button"
               class="hover:bg-accent flex h-8 w-full items-center gap-2 rounded px-2 text-left disabled:opacity-50"
+              :class="manual.url === repo.url && !picked(repo.url) && 'bg-accent'"
+              :aria-pressed="manual.url === repo.url"
               :disabled="picked(repo.url) || save.isPending.value"
               @click="pickFromProvider(repo)"
             >
               <Lock v-if="repo.private" class="text-muted-foreground size-3.5" aria-hidden="true" />
               <span class="flex-1 truncate">{{ repo.name }}</span>
-              <Plus class="text-muted-foreground size-4" aria-hidden="true" />
+              <span
+                v-if="picked(repo.url)"
+                class="text-muted-foreground inline-flex items-center gap-1 text-xs"
+              >
+                <Check class="size-3.5" aria-hidden="true" />
+                {{ t('modules.git.alreadyAdded') }}
+              </span>
+              <span
+                v-else-if="manual.url === repo.url"
+                class="text-primary inline-flex items-center gap-1 text-xs"
+              >
+                <Check class="size-3.5" aria-hidden="true" />
+                {{ t('modules.git.selectedToFill') }}
+              </span>
+              <span v-else class="text-muted-foreground inline-flex items-center gap-1 text-xs">
+                <ArrowDown class="size-3.5" aria-hidden="true" />
+                {{ t('modules.git.useInForm') }}
+              </span>
             </button>
           </li>
-          <li
-            v-if="found && !found.length && !isFetching"
-            class="text-muted-foreground px-2 py-1.5"
-          >
+          <li v-if="found && !found.length" class="text-muted-foreground px-2 py-1.5">
             {{ t('modules.git.noneFound') }}
           </li>
         </ul>
       </div>
-      <p v-else-if="accounts && offered" class="text-muted-foreground text-xs">
+      <p v-else-if="accounts" class="text-muted-foreground text-xs">
         <RouterLink to="/profile?tab=git" class="text-primary underline-offset-2 hover:underline">{{
-          t('modules.git.connectToPick')
+          t(offered ? 'modules.git.connectToPick' : 'modules.git.addTokenToClone')
         }}</RouterLink>
       </p>
       <form class="space-y-2" @submit.prevent="addClone(manual)">
@@ -388,7 +529,13 @@ function removeClone(index: number) {
           {{ t('modules.git.githubRoNotice') }}
         </p>
         <div class="flex justify-end">
-          <Button type="submit" variant="outline" size="sm" :loading="save.isPending.value">
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            :disabled="repositories.length >= MAX_REPOSITORIES"
+            :loading="save.isPending.value"
+          >
             <Plus />{{ t('modules.git.add') }}
           </Button>
         </div>

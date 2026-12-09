@@ -79,7 +79,12 @@ export default {
     'Utilise le quota partagé de l’équipe du cours ; les enseignants peuvent voir l’espace et y aider.',
   workspaceTeamOwnHint: 'Utilise le quota propre de cette équipe sans rejoindre l’équipe du cours.',
   allow: 'Autoriser l’accès aux fichiers du cours',
+  reauthorize: 'Réautoriser l’accès',
   allowHint: 'Pour donner des fichiers à l’activité, autorisez IDEKube à les lire en votre nom.',
+  popupBlocked: 'Votre navigateur a bloqué la fenêtre contextuelle. Ouvrez-la directement.',
+  openWindow: 'Ouvrir la fenêtre',
+  noTemplates:
+    'Aucun modèle publié n’est disponible. Demandez à un administrateur de publier un modèle avant de placer une activité.',
   filesUnset: 'Aucun administrateur n’a donné à IDEKube de clé développeur pour les fichiers.',
   noFiles: 'Le cours n’a aucun fichier.',
   chosenFiles: '{n} fichiers choisis, {size}',
@@ -89,6 +94,10 @@ export default {
   taking: 'Récupération depuis le cours…',
   takingFailed: 'La récupération a échoué',
   filesTaken: '{n} fichiers',
+  noTeams:
+    'Vous n’avez aucune équipe autorisée à créer un espace pour cette activité. Demandez à votre enseignant de lier une équipe de cours ou à un administrateur de vous donner accès.',
+  workspaceFailed: 'Cet espace de travail n’a pas pu démarrer. Consultez ses détails ou réessayez.',
+  workspaceDetails: 'Détails de l’espace',
   start: 'Démarrer mon espace de travail',
   openWorkspace: 'Ouvrir l’espace de travail',
   sync: 'Récupérer à nouveau les fichiers',

@@ -14,6 +14,12 @@ export default {
   reset: 'Back to the platform’s',
   light: 'Light',
   dark: 'Dark',
+  previewButton: 'Button',
+  previewLink: 'Active link',
+  lowContrastLight:
+    'Low contrast on light surfaces ({ratio}:1; aim for at least 4.5:1 for links and highlights).',
+  lowContrastDark:
+    'Low contrast on dark surfaces ({ratio}:1; aim for at least 4.5:1 for links and highlights).',
   saved: 'Saved.',
   images: 'Images',
   imagesHint: 'PNG, JPEG, GIF, WebP, SVG or ICO. Browsers keep them until they change.',
@@ -37,6 +43,7 @@ export default {
   faviconFollowsTheme:
     'Following the default logo and active theme colour. Upload an image to override.',
   default: 'Default',
+  imageLoadFailed: 'Could not load this image. Check its URL or CDN origin, or upload a new image.',
   upload: 'Upload',
   uploaded: 'Image saved.',
   fileTooLarge: 'This image exceeds the {max} client limit.',

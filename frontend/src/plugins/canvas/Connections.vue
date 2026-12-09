@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { GraduationCap, Unlink } from 'lucide-vue-next'
+import { CircleAlert, GraduationCap, Unlink } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
+import State from '@/components/common/State.vue'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { errorText } from '@/i18n/errors'
 import { dateTime } from '@/lib/format'
 
 type Connection = Schemas['ConnectionOut']
 
 const { t, locale } = useI18n()
-const { data: connections } = useQuery({ ...apiQuery('/v1/canvas/connections') })
+const {
+  data: connections,
+  error,
+  isPending,
+  refetch,
+} = useQuery({ ...apiQuery('/v1/canvas/connections') })
 
 const disconnect = useAction(
   (c: Connection) =>
@@ -45,7 +53,19 @@ async function confirmDisconnect(c: Connection) {
         <h2 class="text-base font-semibold">{{ t('modules.canvas.connections') }}</h2>
         <p class="text-muted-foreground">{{ t('modules.canvas.connectionsHint') }}</p>
       </header>
-      <p v-if="!connections?.length" class="text-muted-foreground">
+      <State
+        v-if="error && !connections"
+        :icon="CircleAlert"
+        tone="danger"
+        :title="t('table.loadFailed')"
+        :body="errorText(error)"
+      >
+        <Button variant="outline" size="sm" @click="refetch()">{{ t('common.retry') }}</Button>
+      </State>
+      <div v-else-if="isPending && !connections" class="space-y-2.5" aria-busy="true">
+        <Skeleton v-for="n in 2" :key="n" class="h-12 rounded-lg" />
+      </div>
+      <p v-else-if="!connections?.length" class="text-muted-foreground">
         {{ t('modules.canvas.noConnections') }}
       </p>
       <ul v-else class="divide-border divide-y">
@@ -62,7 +82,16 @@ async function confirmDisconnect(c: Connection) {
               {{ t('modules.canvas.connectedOn', { date: dateTime(c.connected_at, locale) }) }}
             </p>
           </div>
-          <Button variant="ghost" size="sm" @click="confirmDisconnect(c)">
+          <Button
+            variant="ghost"
+            size="sm"
+            :loading="
+              disconnect.isPending.value &&
+              disconnect.variables.value?.platform_id === c.platform_id &&
+              disconnect.variables.value?.subject === c.subject
+            "
+            @click="confirmDisconnect(c)"
+          >
             <Unlink />{{ t('modules.canvas.disconnect') }}
           </Button>
         </li>
