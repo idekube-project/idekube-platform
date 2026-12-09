@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FormField from '@/components/common/FormField.vue'
 import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
-import { useTeamDetail, useTeamSearch } from '@/composables/team'
+import { atLeast, useTeamDetail, useTeamSearch } from '@/composables/team'
 
 const model = defineModel<string>({ required: true })
 const { t } = useI18n()
-const { search, items, hasMore, loading, loadMore } = useTeamSearch({ creatableOnly: true })
+const { search, items, hasMore, loading, error, loadMore, refetch } = useTeamSearch({
+  creatableOnly: true,
+})
 
 const toItem = (team: { id: string; name: string; personal: boolean }): TeamPickerItem => ({
   id: team.id,
@@ -22,9 +24,22 @@ const missingId = computed(() =>
 )
 const { data: selectedDetail } = useTeamDetail(() => missingId.value)
 const selectedItem = computed(() =>
-  selectedDetail.value ? toItem(selectedDetail.value) : undefined,
+  selectedDetail.value && atLeast(selectedDetail.value.my_role, 'member')
+    ? toItem(selectedDetail.value)
+    : undefined,
 )
-const showField = computed(() => options.value.length > 1 || hasMore.value || !!search.value)
+watch(
+  [selectedDetail, items],
+  ([detail, list]) => {
+    if (!detail || atLeast(detail.my_role, 'member') || !list.length) return
+    const fallback = list.find((team) => team.personal) ?? list[0]
+    if (fallback && model.value === detail.id) model.value = fallback.id
+  },
+  { immediate: true },
+)
+const showField = computed(
+  () => options.value.length > 1 || hasMore.value || !!search.value || !!error.value,
+)
 </script>
 
 <template>
@@ -37,9 +52,11 @@ const showField = computed(() => options.value.length > 1 || hasMore.value || !!
       server-search
       :loading
       :has-more
+      :error
       @select="(id) => (model = id)"
       @search="(q) => (search = q)"
       @load-more="loadMore"
+      @retry="refetch()"
     />
   </FormField>
 </template>

@@ -47,7 +47,7 @@ stateDiagram-v2
 
 1. **Write a draft.** Creating a template, or editing one, saves a draft revision. A draft can be saved as often as you like, but only without errors; warnings are fine.
 2. **Submit it.** A submitted revision never changes again, so a reviewer approves exactly what they read. To change it, withdraw it; your next edit starts a new draft.
-3. **Wait for a review.** Someone with `template:review` approves it, which publishes it, or rejects it with a note. Reviewers see the difference to the published revision.
+3. **Wait for a review.** Someone with `template:review` opens the template from the **Review** tab and clicks **Approve** (which publishes it) or **Reject** (with a note) in the pending revision card. Reviewers see the difference to the published revision.
 
 Workspaces are only ever created from the **published** revision. Publishing a new revision does not disturb running workspaces: a workspace picks up what its template publishes the next time it starts, unless its people turned **Take new revisions of its template** off in its settings. The revision a workspace runs is shown on its page, and so is a newer one.
 
@@ -60,7 +60,7 @@ Who may do what:
 | Write and submit | Members of the template's team who hold `template:author` (every account does). A member changes the templates they created; team admins change them all. |
 | See drafts and history | Members of the template's team, and holders of `template:read` or `template:review`. |
 | Approve or reject | Holders of `template:review`, who approve only what others wrote; holders of `template:manage` approve their own too. |
-| Use | Members of the template's team; everyone once a reviewer shares the template with everyone. |
+| Use | Members of the template's team; everyone once a reviewer chooses **Share with everyone** from the **More actions** (`…`) menu at the top right of the template's page (or for global templates, as soon as published). |
 
 ## The language
 

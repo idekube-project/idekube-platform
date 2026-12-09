@@ -18,6 +18,7 @@ const props = defineProps<{
   loading: boolean
   disabled?: boolean
   error?: unknown
+  retry?: () => void
 }>()
 defineEmits<{ submit: [] }>()
 
@@ -52,7 +53,9 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
     tone="danger"
     :title="t('table.loadFailed')"
     :body="errorText(error)"
-  />
+  >
+    <Button v-if="retry" variant="outline" @click="retry">{{ t('common.retry') }}</Button>
+  </State>
   <template v-else-if="ready">
     <form
       class="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
@@ -63,7 +66,10 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
         <slot name="aside" />
         <div class="flex flex-col gap-2">
           <Button type="submit" :loading :disabled>{{ action }}</Button>
-          <Button variant="outline" :as="RouterLink" :to="back">{{ t('common.cancel') }}</Button>
+          <Button v-if="loading" variant="outline" disabled>{{ t('common.cancel') }}</Button>
+          <Button v-else variant="outline" :as="RouterLink" :to="back">
+            {{ t('common.cancel') }}
+          </Button>
         </div>
       </aside>
     </form>

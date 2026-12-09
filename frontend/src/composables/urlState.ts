@@ -2,11 +2,17 @@ import { computed } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw, type Router } from 'vue-router'
 
 // Writes made before the previous navigation settles must build on it, not on the stale route.
-let queued: LocationQueryRaw | undefined
+const queued = new WeakMap<Router, LocationQueryRaw>()
 
 function patch(router: Router, changes: LocationQueryRaw) {
-  queued = { ...(queued ?? router.currentRoute.value.query), ...changes }
-  router.replace({ query: queued }).finally(() => (queued = undefined))
+  const next: LocationQueryRaw = {
+    ...(queued.get(router) ?? router.currentRoute.value.query),
+    ...changes,
+  }
+  queued.set(router, next)
+  router.replace({ query: next }).finally(() => {
+    if (queued.get(router) === next) queued.delete(router)
+  })
 }
 
 export function useQueryParam(name: string, { resetsPage = false } = {}) {

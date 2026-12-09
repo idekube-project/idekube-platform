@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { CircleAlert, Coins, Gauge, Server } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { api, type Schemas, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import FormPage from '@/components/FormPage.vue'
 import FormSection from '@/components/FormSection.vue'
@@ -14,6 +15,7 @@ import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import Segmented from '@/components/common/Segmented.vue'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -22,8 +24,9 @@ import VolumeShares from '@/components/volume/VolumeShares.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
 import { useMe } from '@/composables/me'
-import { useTeam, useTeamDetail, useTeamRoles } from '@/composables/team'
+import { atLeast, useTeam, useTeamDetail, useTeamRoles } from '@/composables/team'
 import { isVolumeOwner } from '@/composables/volumes'
+import { fieldErrors } from '@/i18n/errors'
 import { size } from '@/lib/format'
 import { rules } from '@/lib/rules'
 
@@ -31,9 +34,15 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { me, can } = useMe()
-const { current: currentTeam } = useTeam()
+const { current: currentTeam, creatable, select: selectTeam, everyone } = useTeam()
 const { roleOf } = useTeamRoles()
 const id = route.params.id as string | undefined
+
+const defaultTeam = computed(() =>
+  atLeast(currentTeam.value?.my_role, 'member')
+    ? currentTeam.value
+    : (creatable.value.find((team) => team.personal) ?? creatable.value[0]),
+)
 
 const canAdopt = computed(() => !id && can('storage:manage'))
 const mode = ref<'create' | 'external'>(
@@ -43,14 +52,42 @@ watch(canAdopt, (ok) => {
   if (ok && route.query.mode === 'external') mode.value = 'external'
 })
 
-const { data: meta } = useQuery(metaQuery)
-const { data: volume, error } = useQuery({
+const { data: meta, isFetched: metaSettled } = useQuery(metaQuery)
+const {
+  data: volume,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id: id ?? '' } } })),
   enabled: !!id,
 })
+const {
+  data: locations,
+  isFetched: locationsFetched,
+  error: locationsError,
+} = useQuery(locationsQuery)
+const acceptingLocations = computed(() => (locations.value ?? []).filter((w) => w.accepting))
+const noAcceptingWorkers = computed(
+  () =>
+    !id && locationsFetched.value && !locationsError.value && acceptingLocations.value.length === 0,
+)
+
+const chosenTeam = ref('')
+const teamId = computed(() =>
+  id ? volume.value?.team_id : chosenTeam.value || defaultTeam.value?.id,
+)
+const { data: team, isFetched: teamSettled } = useTeamDetail(() => teamId.value)
 
 const isExternal = computed(() => (id ? !!volume.value?.external : mode.value === 'external'))
 const sharedTouched = ref(false)
+const FLOOR_MB = 128
+const DEFAULT_SIZE_MB = 10240
+
+function defaultStorageMb(u?: Schemas['Usage']) {
+  if (!u) return DEFAULT_SIZE_MB
+  const freeMb = u.quota.storage_mb - u.used.storage_mb
+  return Math.max(FLOOR_MB, Math.min(DEFAULT_SIZE_MB, freeMb))
+}
 
 interface Draft {
   team_id: string
@@ -63,18 +100,19 @@ interface Draft {
 }
 const { draft, dirty, settle } = useDraft<Draft>(() => {
   if (!id) {
+    if (!metaSettled.value || !locationsFetched.value) return undefined
+    if (!teamId.value || !teamSettled.value) return undefined
     const defaultClass = meta.value?.worker.volume_classes[0]
-    return (
-      currentTeam.value && {
-        team_id: currentTeam.value.id,
-        name: '',
-        storage_mb: 10240,
-        class: defaultClass?.name ?? '',
-        worker_id: '',
-        external_claim: '',
-        shared: defaultClass?.shared ?? false,
-      }
-    )
+    const initialWorker = mode.value === 'external' ? (acceptingLocations.value[0]?.id ?? '') : ''
+    return {
+      team_id: teamId.value,
+      name: '',
+      storage_mb: defaultStorageMb(team.value?.usage),
+      class: defaultClass?.name ?? '',
+      worker_id: initialWorker,
+      external_claim: '',
+      shared: defaultClass?.shared ?? false,
+    }
   }
   return (
     volume.value && {
@@ -89,8 +127,25 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
   )
 })
 
+const pendingTeamRefit = ref('')
+watch(
+  () => draft.value?.team_id,
+  (next, previous) => {
+    if (id || !next) return
+    chosenTeam.value = next
+    if (previous && next !== previous) pendingTeamRefit.value = next
+  },
+)
+watch(
+  () => team.value,
+  (detail) => {
+    if (id || !draft.value || !detail || pendingTeamRefit.value !== detail.id) return
+    draft.value.storage_mb = defaultStorageMb(detail.usage)
+    pendingTeamRefit.value = ''
+  },
+)
+
 // A chosen worker offers only some of the classes.
-const { data: locations } = useQuery(locationsQuery)
 const classes = computed(() => {
   const there = locations.value?.find(({ id }) => id === draft.value?.worker_id)
   return (meta.value?.worker.volume_classes ?? []).filter(
@@ -98,15 +153,22 @@ const classes = computed(() => {
   )
 })
 watch(classes, (offered) => {
-  if (!id && draft.value && !offered.some(({ name }) => name === draft.value!.class))
+  if (!id && draft.value && !offered.some(({ name }) => name === draft.value!.class)) {
+    const wasClean = !dirty.value
     draft.value.class = offered[0]?.name ?? ''
+    if (wasClean) settle()
+  }
 })
 watch(
   () => draft.value?.class,
   (chosen) => {
     if (id || !draft.value || sharedTouched.value) return
     const cls = classes.value.find(({ name }) => name === chosen)
-    if (cls) draft.value.shared = cls.shared
+    if (cls && draft.value.shared !== cls.shared) {
+      const wasClean = !dirty.value
+      draft.value.shared = cls.shared
+      if (wasClean) settle()
+    }
   },
 )
 watch(
@@ -114,12 +176,15 @@ watch(
   ([m, locs, d]) => {
     if (id || !d || m !== 'external' || d.worker_id) return
     const first = locs?.find(({ accepting }) => accepting)
-    if (first) d.worker_id = first.id
+    if (first) {
+      const wasClean = !dirty.value
+      d.worker_id = first.id
+      if (wasClean) settle()
+    }
   },
   { immediate: true },
 )
 
-const { data: team } = useTeamDetail(() => draft.value?.team_id)
 const canManage = computed(
   () =>
     !id ||
@@ -131,6 +196,7 @@ const canManage = computed(
       })),
 )
 const usage = computed(() => team.value?.usage)
+const creditFrozen = computed(() => team.value?.credit.state === 'frozen')
 const current = computed(() => volume.value?.size_mb ?? 0)
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
@@ -138,11 +204,18 @@ const projected = computed(() => {
   const storage_mb = used.storage_mb - current.value + (draft.value.storage_mb ?? 0)
   return { quota, used: { ...used, storage_mb } }
 })
-const max = computed(
-  () =>
-    usage.value && {
-      storage_mb: usage.value.quota.storage_mb - usage.value.used.storage_mb + current.value,
-    },
+const freeStorage = computed(() =>
+  usage.value
+    ? usage.value.quota.storage_mb - usage.value.used.storage_mb + current.value
+    : undefined,
+)
+// On edit in an over-quota team, allow non-growing edits / renames (max >= current).
+const max = computed(() => {
+  if (freeStorage.value == null) return undefined
+  return { storage_mb: id ? Math.max(current.value, freeStorage.value) : freeStorage.value }
+})
+const storageQuotaLow = computed(
+  () => !id && !isExternal.value && freeStorage.value != null && freeStorage.value < FLOOR_MB,
 )
 
 // Volumes of a class whose storage cannot grow keep their size.
@@ -152,9 +225,16 @@ const fixed = computed(
     !!volume.value &&
     !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
 )
+const submitDisabled = computed(
+  () =>
+    !canManage.value ||
+    noAcceptingWorkers.value ||
+    (!id && !isExternal.value && creditFrozen.value) ||
+    (!id && isExternal.value && (!draft.value?.worker_id || !draft.value?.external_claim.trim())),
+)
 const back = { name: 'volumes' }
 const save = useAction(
-  () => {
+  async () => {
     const {
       team_id,
       name,
@@ -173,31 +253,35 @@ const save = useAction(
         api.PATCH('/v1/volumes/{volume_id}', { params: { path: { volume_id: id } }, body }),
       )
     }
-    if (mode.value === 'external') {
-      return unwrap(
-        api.POST('/v1/volumes', {
-          body: {
-            name,
-            team_id,
-            worker_id,
-            class: chosen || undefined,
-            external_claim: external_claim.trim(),
-            shared,
-          },
-        }),
-      )
+    const created =
+      mode.value === 'external'
+        ? await unwrap(
+            api.POST('/v1/volumes', {
+              body: {
+                name,
+                team_id,
+                worker_id,
+                class: chosen || undefined,
+                external_claim: external_claim.trim(),
+                shared,
+              },
+            }),
+          )
+        : await unwrap(
+            api.POST('/v1/volumes', {
+              body: {
+                name,
+                size_mb: storage_mb!,
+                class: chosen,
+                team_id,
+                worker_id: worker_id || undefined,
+              },
+            }),
+          )
+    if (!everyone.value && created.team_id && created.team_id !== currentTeam.value?.id) {
+      selectTeam(created.team_id)
     }
-    return unwrap(
-      api.POST('/v1/volumes', {
-        body: {
-          name,
-          size_mb: storage_mb!,
-          class: chosen,
-          team_id,
-          worker_id: worker_id || undefined,
-        },
-      }),
-    )
+    return created
   },
   {
     invalidate: ['volumes', 'teams'],
@@ -211,6 +295,7 @@ const save = useAction(
     },
   },
 )
+const saveErrors = computed(() => fieldErrors(save.error.value))
 </script>
 
 <template>
@@ -226,13 +311,84 @@ const save = useAction(
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
-    :disabled="
-      !canManage || (!id && isExternal && (!draft?.worker_id || !draft?.external_claim.trim()))
-    "
+    :disabled="submitDisabled"
     :error
+    :retry="() => void refetch()"
     @submit="save.mutate()"
   >
     <template v-if="draft">
+      <div
+        v-if="noAcceptingWorkers"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>
+            {{
+              t(
+                (locations?.length ?? 0) === 0
+                  ? 'workspace.noWorkers'
+                  : 'workspace.noAcceptingWorkers',
+              )
+            }}
+          </p>
+          <Button
+            v-if="can('worker:manage')"
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="(locations?.length ?? 0) === 0 ? '/workers/new' : { name: 'workers' }"
+          >
+            <Server />{{
+              t(
+                (locations?.length ?? 0) === 0
+                  ? 'workspace.enrollWorker'
+                  : 'workspace.manageWorkers',
+              )
+            }}
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-if="!isExternal && creditFrozen && team"
+        role="alert"
+        class="bg-destructive/10 text-destructive flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>{{ t('team.creditState.frozen') }}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'team', params: { id: team.id }, query: { tab: 'credits' } }"
+          >
+            <Coins />{{ t('workspace.manageCredits') }}
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-if="storageQuotaLow && team"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>{{ t('workspace.quotaStorageLow') }}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'team', params: { id: team.id }, query: { tab: 'quota' } }"
+          >
+            <Gauge />{{ t('workspace.manageQuota') }}
+          </Button>
+        </div>
+      </div>
+
       <Segmented
         v-if="canAdopt"
         :model-value="mode"
@@ -245,7 +401,7 @@ const save = useAction(
       />
       <FormSection :title="t('form.basics')">
         <TeamField v-if="!id" v-model="draft.team_id" />
-        <FormField :label="t('common.name')">
+        <FormField :label="t('common.name')" :error="saveErrors.name">
           <Input v-model="draft.name" required maxlength="128" autocomplete="off" />
         </FormField>
         <WorkerField

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleStop, Pencil, Play, Trash2 } from 'lucide-vue-next'
+import { CircleAlert, CircleStop, Pencil, Play, Trash2 } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
@@ -12,10 +12,13 @@ import VariablesSection from '@/components/VariablesSection.vue'
 import Reachability from '@/modules/network/Reachability.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import IconButton from '@/components/common/IconButton.vue'
 import Modal from '@/components/common/Modal.vue'
+import State from '@/components/common/State.vue'
 import { useWorkspaceAccess } from '@/composables/team'
 import { useVolumesById } from '@/composables/volumes'
+import { errorText } from '@/i18n/errors'
 import { TRANSITIONAL } from '@/lib/phase'
 
 type Cluster = Schemas['ClusterOut']
@@ -29,7 +32,11 @@ const shown = computed({
   get: () => !!props.id,
   set: (open) => !open && emit('close'),
 })
-const { data: cluster } = useQuery({
+const {
+  data: cluster,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/clusters/{cluster_id}', () => ({ params: { path: { cluster_id: props.id } } })),
   enabled: () => !!props.id,
   refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
@@ -48,8 +55,17 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
 </script>
 
 <template>
-  <Modal v-model:open="shown" side="right" :title="cluster?.name ?? ''">
-    <div v-if="cluster" class="space-y-6">
+  <Modal v-model:open="shown" side="right" :title="cluster?.name ?? t('modules.cluster.title')">
+    <State
+      v-if="error"
+      :icon="CircleAlert"
+      tone="danger"
+      :title="t('table.loadFailed')"
+      :body="errorText(error)"
+    >
+      <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
+    </State>
+    <div v-else-if="cluster" class="space-y-6">
       <div class="flex items-center gap-2">
         <PhaseBadge :phase="cluster.phase" />
         <span class="flex-1" />
@@ -136,6 +152,11 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
         :apart="cluster.nodes.map(({ workspace_id }) => workspace_id)"
         :locked="!canAccess"
       />
+    </div>
+    <div v-else class="space-y-4" aria-busy="true">
+      <Skeleton class="h-8 w-40" />
+      <Skeleton class="h-24 w-full" />
+      <Skeleton class="h-32 w-full" />
     </div>
   </Modal>
 </template>

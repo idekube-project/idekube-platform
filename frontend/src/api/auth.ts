@@ -11,6 +11,77 @@ type Me = components['schemas']['Me']
 const REFRESH_KEY = 'idekube.refresh'
 const ACCOUNT_KEY = 'idekube.account'
 const ACCOUNTS_KEY = 'idekube.accounts'
+const ACCESS_KEY = 'idekube.access'
+const TEAM_KEY = 'idekube.team'
+// Sentinel id used when parking a session whose account id is not yet known
+// (e.g. clicking "Add account" before /v1/users/me resolves with a non-JWT token).
+const PENDING_ACCOUNT = '__pending__'
+
+const ACCESS_SKEW_MS = 30_000
+const PROACTIVE_LEAD_MS = 60_000
+const MIN_REFRESH_DELAY_MS = 5_000
+
+function readLocal(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeLocal(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Storage unavailable (e.g. storage-blocked third-party iframe).
+  }
+}
+
+function removeLocal(key: string) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+function readSession(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeSession(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+function removeSession(key: string) {
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+function jwtSubject(token: string | null): string | null {
+  if (!token) return null
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const base64 = parts[1]!.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=')
+    const payload = JSON.parse(atob(padded)) as { sub?: unknown }
+    return typeof payload.sub === 'string' && payload.sub ? payload.sub : null
+  } catch {
+    return null
+  }
+}
 
 /** An account signed in in this browser. */
 export interface Account {
@@ -24,15 +95,93 @@ export interface Account {
   refresh?: string
 }
 
+interface CachedAccess {
+  token: string
+  expiresAt: number
+  account: string | null
+  refresh?: string
+}
+
 let accessToken: string | null = null
+let accessExpiresAt = 0
 let pending: Promise<boolean> | null = null
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
 export const signedIn = ref(false)
+/** True when a refresh token is stored but the last refresh failed transiently. */
+export const sessionRestoreError = ref(false)
+/** Why the active tab left a signed-in state, used to avoid leaking paths across accounts. */
+export const signOutReason = ref<'expired' | 'logout' | 'park' | null>(null)
+
+const resetListeners = new Set<() => void>()
+
+/** Registers a cleanup hook run on every identity transition or sign-out. */
+export function onSessionReset(listener: () => void): () => void {
+  resetListeners.add(listener)
+  return () => resetListeners.delete(listener)
+}
+
+/**
+ * Clears all client-side state scoped to the active account (team selection,
+ * sidecar tokens, query cache, open confirmation/reauth dialogs, access cache).
+ */
+export function resetSessionState() {
+  removeLocal(TEAM_KEY)
+  removeSession(ACCESS_KEY)
+  for (const listener of resetListeners) {
+    try {
+      listener()
+    } catch {
+      // One listener failing must not skip the remaining cleanup hooks.
+    }
+  }
+}
+
+export const hasStoredSession = () => Boolean(readLocal(REFRESH_KEY))
+
+function clearRefreshTimer() {
+  if (refreshTimer !== null) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+}
+
+function scheduleProactiveRefresh() {
+  clearRefreshTimer()
+  if (!accessToken || accessExpiresAt <= 0) return
+  const remaining = accessExpiresAt - Date.now()
+  if (remaining <= 0) return
+  const lead = Math.min(PROACTIVE_LEAD_MS, Math.max(5_000, Math.floor(remaining / 3)))
+  const delay = Math.max(MIN_REFRESH_DELAY_MS, remaining - lead)
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null
+    if (signedIn.value && hasStoredSession()) void refresh()
+  }, delay)
+}
+
+function saveAccessCache(
+  token: string,
+  expiresAt: number,
+  account: string | null,
+  refreshToken: string,
+) {
+  if (expiresAt - Date.now() <= ACCESS_SKEW_MS) {
+    removeSession(ACCESS_KEY)
+    return
+  }
+  const entry: CachedAccess = {
+    token,
+    expiresAt,
+    account,
+    refresh: account ? undefined : refreshToken,
+  }
+  writeSession(ACCESS_KEY, JSON.stringify(entry))
+}
 
 function read(): Account[] {
   try {
-    const list = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) ?? '[]') as Account[]
-    const active = localStorage.getItem(ACCOUNT_KEY)
+    const list = JSON.parse(readLocal(ACCOUNTS_KEY) ?? '[]') as Account[]
+    const active = readLocal(ACCOUNT_KEY)
     // An account neither in use nor waiting with a session is signed out.
     return Array.isArray(list) ? list.filter((a) => a.id === active || a.refresh) : []
   } catch {
@@ -43,29 +192,97 @@ function read(): Account[] {
 /** The accounts signed in in this browser, the one in use among them. */
 export const accounts = ref<Account[]>(read())
 /** The id of the account in use. */
-export const activeAccount = ref(localStorage.getItem(ACCOUNT_KEY))
+export const activeAccount = ref<string | null>(readLocal(ACCOUNT_KEY))
 
 function save(list: Account[]) {
   accounts.value = list
-  localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list))
+  writeLocal(ACCOUNTS_KEY, JSON.stringify(list))
 }
+
+function restoreAccessCache() {
+  const storedRefresh = readLocal(REFRESH_KEY)
+  if (!storedRefresh) {
+    removeSession(ACCESS_KEY)
+    return
+  }
+  const raw = readSession(ACCESS_KEY)
+  if (!raw) return
+  try {
+    const cached = JSON.parse(raw) as Partial<CachedAccess>
+    if (
+      typeof cached.token !== 'string' ||
+      typeof cached.expiresAt !== 'number' ||
+      cached.expiresAt - Date.now() <= ACCESS_SKEW_MS
+    ) {
+      removeSession(ACCESS_KEY)
+      return
+    }
+    const storedAccount = readLocal(ACCOUNT_KEY)
+    if (cached.account) {
+      if (storedAccount && cached.account !== storedAccount) {
+        removeSession(ACCESS_KEY)
+        return
+      }
+    } else if (cached.refresh && cached.refresh !== storedRefresh) {
+      removeSession(ACCESS_KEY)
+      return
+    }
+    accessToken = cached.token
+    accessExpiresAt = cached.expiresAt
+    if (!activeAccount.value && cached.account) activeAccount.value = cached.account
+    signedIn.value = true
+    scheduleProactiveRefresh()
+  } catch {
+    removeSession(ACCESS_KEY)
+  }
+}
+
+restoreAccessCache()
 
 export const getAccessToken = () => accessToken
 
-export function setTokens(tokens: Tokens) {
+function applyTokens(tokens: Tokens, isNewSession: boolean) {
+  const nextSubject = jwtSubject(tokens.access_token)
+  if (isNewSession) resetSessionState()
   accessToken = tokens.access_token
-  localStorage.setItem(REFRESH_KEY, tokens.refresh_token)
+  accessExpiresAt = tokens.expires_in > 0 ? Date.now() + tokens.expires_in * 1000 : 0
+  writeLocal(REFRESH_KEY, tokens.refresh_token)
+  if (nextSubject) {
+    writeLocal(ACCOUNT_KEY, nextSubject)
+    activeAccount.value = nextSubject
+  } else if (isNewSession) {
+    removeLocal(ACCOUNT_KEY)
+    activeAccount.value = null
+  }
+  saveAccessCache(
+    tokens.access_token,
+    accessExpiresAt,
+    nextSubject ?? activeAccount.value,
+    tokens.refresh_token,
+  )
+  sessionRestoreError.value = false
+  signOutReason.value = null
   signedIn.value = true
+  scheduleProactiveRefresh()
+}
+
+export function setTokens(tokens: Tokens) {
+  applyTokens(tokens, true)
 }
 
 export function clearTokens() {
   accessToken = null
-  const active = localStorage.getItem(ACCOUNT_KEY)
-  localStorage.removeItem(REFRESH_KEY)
-  localStorage.removeItem(ACCOUNT_KEY)
+  accessExpiresAt = 0
+  clearRefreshTimer()
+  const active = readLocal(ACCOUNT_KEY) ?? activeAccount.value
+  removeLocal(REFRESH_KEY)
+  removeLocal(ACCOUNT_KEY)
   activeAccount.value = null
   save(read().filter((a) => a.id !== active))
+  sessionRestoreError.value = false
+  if (signOutReason.value !== 'logout') signOutReason.value = 'expired'
   signedIn.value = false
+  resetSessionState()
 }
 
 /**
@@ -80,10 +297,14 @@ export function remember(me: Me) {
     avatar: me.avatar_url,
     impersonator: me.impersonator?.id,
   }
-  const list = read().filter((a) => a.id !== me.id)
-  localStorage.setItem(ACCOUNT_KEY, me.id)
+  const list = read().filter((a) => a.id !== me.id && a.id !== PENDING_ACCOUNT)
+  writeLocal(ACCOUNT_KEY, me.id)
   activeAccount.value = me.id
   save([...list, account])
+  if (accessToken && accessExpiresAt > 0) {
+    const currentRefresh = readLocal(REFRESH_KEY)
+    if (currentRefresh) saveAccessCache(accessToken, accessExpiresAt, me.id, currentRefresh)
+  }
 }
 
 let queue: Promise<unknown> = Promise.resolve()
@@ -103,53 +324,168 @@ const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
 
 // A rotation settles only the session it rotated: one signed out, or
 // replaced by a new sign-in, while it was on the way stays as it now is.
-async function rotate(): Promise<boolean> {
-  const refresh_token = localStorage.getItem(REFRESH_KEY)
-  if (!refresh_token) {
+async function rotate(retried = false): Promise<boolean> {
+  const sent = readLocal(REFRESH_KEY)
+  if (!sent) {
     clearTokens()
     return false
   }
-  const response = await fetch('/v1/auth/refresh', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ refresh_token }),
-  })
-  const tokens: Tokens | null = response.ok ? await response.json() : null
-  const now = localStorage.getItem(REFRESH_KEY)
-  if (now !== refresh_token && now !== tokens?.refresh_token) return false
-  if (tokens) setTokens(tokens)
-  else if (response.status < 500) clearTokens()
-  return response.ok
+  const accountAtStart = readLocal(ACCOUNT_KEY)
+  let response: Response
+  try {
+    response = await fetch('/v1/auth/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refresh_token: sent }),
+    })
+  } catch {
+    if (hasStoredSession()) sessionRestoreError.value = true
+    return false
+  }
+
+  if (response.ok) {
+    let tokens: Tokens | null
+    try {
+      tokens = (await response.json()) as Tokens
+    } catch {
+      if (hasStoredSession()) sessionRestoreError.value = true
+      return false
+    }
+    if (!tokens?.access_token || !tokens?.refresh_token) {
+      if (hasStoredSession()) sessionRestoreError.value = true
+      return false
+    }
+    const now = readLocal(REFRESH_KEY)
+    if (!now) return false
+    if (now === sent || now === tokens.refresh_token) {
+      applyTokens(tokens, false)
+      return true
+    }
+    // Another tab rotated past our grace-window successor (e.g. R1 -> R2 -> R3)
+    // for the same account: retry once with the latest stored token.
+    if (!retried && readLocal(ACCOUNT_KEY) === accountAtStart) return rotate(true)
+    return false
+  }
+
+  if (response.status === 401) {
+    const now = readLocal(REFRESH_KEY)
+    // Another tab rotated past the grace window while our request was in flight:
+    // retry once with the current stored token instead of logging out.
+    if (now && now !== sent) {
+      if (!retried) return rotate(true)
+      return false
+    }
+    if (now === sent || !now) clearTokens()
+    return false
+  }
+
+  // Non-401 HTTP errors (400/403/404/408/429/5xx) are transient or proxy faults:
+  // preserve localStorage so the session can recover.
+  if (hasStoredSession()) sessionRestoreError.value = true
+  return false
 }
 
-window.addEventListener('storage', (event) => {
-  // Another tab signing out ends this tab's session too.
-  if ((event.key === REFRESH_KEY || event.key === null) && !localStorage.getItem(REFRESH_KEY)) {
-    accessToken = null
-    signedIn.value = false
-  }
-  if (event.key === ACCOUNTS_KEY) accounts.value = read()
-  // Another tab switched accounts: this one follows, from a clean slate.
-  if (event.key === ACCOUNT_KEY && event.newValue && event.newValue !== activeAccount.value)
-    window.location.reload()
-})
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === ACCOUNTS_KEY) {
+      accounts.value = read()
+      if (!readLocal(REFRESH_KEY) && signedIn.value) {
+        const current = activeAccount.value
+        const stillParked =
+          Boolean(current) && accounts.value.some((a) => a.id === current && a.refresh)
+        if (!stillParked) {
+          accessToken = null
+          accessExpiresAt = 0
+          clearRefreshTimer()
+          activeAccount.value = null
+          signOutReason.value = 'logout'
+          signedIn.value = false
+          resetSessionState()
+        }
+      }
+    }
+    // Another tab signing out ends this tab's session too — unless it merely
+    // parked the active account to sign in to another one.
+    if ((event.key === REFRESH_KEY || event.key === null) && !readLocal(REFRESH_KEY)) {
+      const current = activeAccount.value
+      const parked = Boolean(current) && read().some((a) => a.id === current && a.refresh)
+      if (!parked) {
+        accessToken = null
+        accessExpiresAt = 0
+        clearRefreshTimer()
+        activeAccount.value = null
+        sessionRestoreError.value = false
+        signOutReason.value = 'expired'
+        signedIn.value = false
+        resetSessionState()
+      }
+    } else if (
+      event.key === REFRESH_KEY &&
+      event.newValue &&
+      sessionRestoreError.value &&
+      !signedIn.value
+    ) {
+      void refresh()
+    }
+    // Another tab switched accounts: this one follows, from a clean slate.
+    if (event.key === ACCOUNT_KEY && event.newValue && event.newValue !== activeAccount.value) {
+      resetSessionState()
+      window.location.reload()
+    }
+  })
+
+  window.addEventListener('online', () => {
+    if (sessionRestoreError.value && !signedIn.value && hasStoredSession()) void refresh()
+  })
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return
+    if (!signedIn.value || !hasStoredSession()) return
+    if (accessExpiresAt > 0 && Date.now() >= accessExpiresAt - PROACTIVE_LEAD_MS) {
+      void refresh()
+    } else {
+      scheduleProactiveRefresh()
+    }
+  })
+}
 
 export function refresh(): Promise<boolean> {
-  pending ??= exclusive(rotate)
-    .catch(() => false)
+  pending ??= exclusive(() => rotate(false))
+    .catch(() => {
+      if (hasStoredSession()) sessionRestoreError.value = true
+      return false
+    })
     .finally(() => (pending = null))
   return pending
 }
 
+function stashActiveIntoAccounts() {
+  const token = readLocal(REFRESH_KEY)
+  if (!token) return
+  const active =
+    readLocal(ACCOUNT_KEY) ?? activeAccount.value ?? jwtSubject(accessToken) ?? PENDING_ACCOUNT
+  const list = read()
+  if (list.some((a) => a.id === active)) {
+    save(list.map((a) => (a.id === active ? { ...a, refresh: token } : a)))
+  } else {
+    save([...list, { id: active, username: '', name: '', refresh: token }])
+  }
+}
+
 function parkNow() {
-  const active = localStorage.getItem(ACCOUNT_KEY)
-  const token = localStorage.getItem(REFRESH_KEY)
-  save(read().map((a) => (a.id === active && token ? { ...a, refresh: token } : a)))
+  stashActiveIntoAccounts()
   accessToken = null
-  localStorage.removeItem(REFRESH_KEY)
-  localStorage.removeItem(ACCOUNT_KEY)
+  accessExpiresAt = 0
+  clearRefreshTimer()
+  sessionRestoreError.value = false
+  signOutReason.value = 'park'
+  removeLocal(REFRESH_KEY)
+  removeLocal(ACCOUNT_KEY)
   activeAccount.value = null
   signedIn.value = false
+  resetSessionState()
 }
 
 /**
@@ -170,19 +506,120 @@ export function switchTo(id: string, where = '/'): Promise<void> {
   return exclusive(async () => {
     const target = read().find((a) => a.id === id)
     if (!target?.refresh) return
-    parkNow()
-    localStorage.setItem(REFRESH_KEY, target.refresh)
-    localStorage.setItem(ACCOUNT_KEY, id)
+    stashActiveIntoAccounts()
+    resetSessionState()
+    accessToken = null
+    accessExpiresAt = 0
+    clearRefreshTimer()
+    sessionRestoreError.value = false
+    signOutReason.value = null
+    // Overwrite REFRESH_KEY directly rather than removing it first so other
+    // tabs never observe an intermediate signed-out state.
+    writeLocal(REFRESH_KEY, target.refresh)
+    if (id === PENDING_ACCOUNT) {
+      removeLocal(ACCOUNT_KEY)
+      activeAccount.value = null
+    } else {
+      writeLocal(ACCOUNT_KEY, id)
+      activeAccount.value = id
+    }
     save(read().map((a) => (a.id === id ? { ...a, refresh: undefined } : a)))
     window.location.assign(where)
   })
 }
 
+/**
+ * Resumes a parked account from the sign-in screen, verifying its refresh token
+ * first so an expired parked session is reported cleanly instead of silently
+ * vanishing across a reload.
+ */
+export function resumeAccount(id: string): Promise<'ok' | 'expired' | 'error'> {
+  return exclusive(async () => {
+    const target = read().find((a) => a.id === id)
+    if (!target?.refresh) return 'expired'
+    let response: Response
+    try {
+      response = await fetch('/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ refresh_token: target.refresh }),
+      })
+    } catch {
+      return 'error'
+    }
+    if (response.status === 401) {
+      save(read().filter((a) => a.id !== id))
+      return 'expired'
+    }
+    if (!response.ok) return 'error'
+    let tokens: Tokens | null
+    try {
+      tokens = (await response.json()) as Tokens
+    } catch {
+      return 'error'
+    }
+    if (!tokens?.access_token || !tokens?.refresh_token) return 'error'
+    resetSessionState()
+    const nextSubject = jwtSubject(tokens.access_token) ?? (id === PENDING_ACCOUNT ? null : id)
+    accessToken = tokens.access_token
+    accessExpiresAt = tokens.expires_in > 0 ? Date.now() + tokens.expires_in * 1000 : 0
+    writeLocal(REFRESH_KEY, tokens.refresh_token)
+    if (nextSubject) {
+      writeLocal(ACCOUNT_KEY, nextSubject)
+      activeAccount.value = nextSubject
+    } else {
+      removeLocal(ACCOUNT_KEY)
+      activeAccount.value = null
+    }
+    save(read().map((a) => (a.id === id ? { ...a, refresh: undefined } : a)))
+    saveAccessCache(tokens.access_token, accessExpiresAt, nextSubject, tokens.refresh_token)
+    sessionRestoreError.value = false
+    signOutReason.value = null
+    signedIn.value = true
+    scheduleProactiveRefresh()
+    return 'ok'
+  })
+}
+
+/** Signs out and removes a parked account from this browser's account list. */
+export async function removeAccount(id: string): Promise<void> {
+  const refresh_token = await exclusive(async () => {
+    const list = read()
+    const target = list.find((a) => a.id === id)
+    if (!target) return null
+    save(list.filter((a) => a.id !== id))
+    return target.refresh ?? null
+  })
+  if (refresh_token) {
+    await fetch('/v1/auth/logout', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refresh_token }),
+    }).catch(() => undefined)
+  }
+}
+
 /** Starts a session that was just signed in to, setting the one in use aside. */
 export function signInAs(tokens: Tokens, where = '/'): Promise<void> {
   return exclusive(async () => {
-    parkNow()
-    setTokens(tokens)
+    stashActiveIntoAccounts()
+    resetSessionState()
+    clearRefreshTimer()
+    const nextSubject = jwtSubject(tokens.access_token)
+    accessToken = tokens.access_token
+    accessExpiresAt = tokens.expires_in > 0 ? Date.now() + tokens.expires_in * 1000 : 0
+    writeLocal(REFRESH_KEY, tokens.refresh_token)
+    if (nextSubject) {
+      writeLocal(ACCOUNT_KEY, nextSubject)
+      activeAccount.value = nextSubject
+    } else {
+      removeLocal(ACCOUNT_KEY)
+      activeAccount.value = null
+    }
+    saveAccessCache(tokens.access_token, accessExpiresAt, nextSubject, tokens.refresh_token)
+    sessionRestoreError.value = false
+    signOutReason.value = null
+    signedIn.value = true
     window.location.assign(where)
   })
 }
@@ -193,8 +630,10 @@ export function signInAs(tokens: Tokens, where = '/'): Promise<void> {
  */
 export async function logout() {
   const { refresh_token, leaving } = await exclusive(async () => {
-    const token = localStorage.getItem(REFRESH_KEY)
-    const active = read().find((a) => a.id === localStorage.getItem(ACCOUNT_KEY))
+    const token = readLocal(REFRESH_KEY)
+    const activeId = readLocal(ACCOUNT_KEY) ?? activeAccount.value
+    const active = read().find((a) => a.id === activeId)
+    signOutReason.value = 'logout'
     clearTokens()
     return { refresh_token: token, leaving: active }
   })

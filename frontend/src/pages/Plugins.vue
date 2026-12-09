@@ -6,11 +6,13 @@ import { useI18n } from 'vue-i18n'
 import type { RouteLocationRaw } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
+import State from '@/components/common/State.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import State from '@/components/common/State.vue'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
 import { modules } from '@/modules'
@@ -21,9 +23,8 @@ const { t, te } = useI18n()
 const { can } = useMe()
 
 const queryClient = useQueryClient()
-const { data: plugins, error } = useQuery({
-  ...apiQuery('/v1/plugins'),
-})
+const pluginsQuery = apiQuery('/v1/plugins')
+const { data: plugins, isPending, error, refetch } = useQuery(pluginsQuery)
 
 // A plugin's own messages name it in the reader's language; the backend's
 // description is the fallback.
@@ -50,20 +51,33 @@ function settingsOf(plugin: Plugin): RouteLocationRaw | undefined {
 }
 
 const toggle = useAction(
-  ({ name, enabled }: { name: string; enabled: boolean }) =>
+  ({ name, enabled }: { name: string; enabled: boolean; previous?: Plugin[] }) =>
     unwrap(api.PUT('/v1/plugins/{name}', { params: { path: { name } }, body: { enabled } })),
   {
     invalidate: ['plugins', 'meta', 'settings'],
+    invalidateOnError: true,
     success: ({ name, enabled }) =>
       t(enabled ? 'plugin.turnedOn' : 'plugin.turnedOff', { name: titleOf(name) }),
+    onError: (_err, { previous }) => {
+      if (previous) queryClient.setQueryData(pluginsQuery.queryKey, previous)
+    },
   },
 )
-// The switch shows the choice at once; a refused one is undone when the
-// plugins are read again.
-function set(name: string, enabled: boolean) {
-  queryClient.setQueryData(apiQuery('/v1/plugins').queryKey, (list) =>
+// The switch shows the choice at once; a refused one restores the previous
+// cached list immediately and refetches.
+async function set(plugin: Plugin, enabled: boolean) {
+  if (!enabled && plugin.active) {
+    const ok = await confirm({
+      title: t('plugin.disableTitle', { name: told(plugin, 'title') }),
+      body: t('plugin.disableBody'),
+      action: t('plugin.turnOff'),
+    })
+    if (!ok) return
+  }
+  const previous = queryClient.getQueryData<Plugin[]>(pluginsQuery.queryKey)
+  queryClient.setQueryData(pluginsQuery.queryKey, (list) =>
     list?.map((p) =>
-      p.name === name
+      p.name === plugin.name
         ? {
             ...p,
             enabled,
@@ -72,7 +86,7 @@ function set(name: string, enabled: boolean) {
         : p,
     ),
   )
-  toggle.mutate({ name, enabled })
+  toggle.mutate({ name: plugin.name, enabled, previous })
 }
 </script>
 
@@ -83,7 +97,26 @@ function set(name: string, enabled: boolean) {
     tone="danger"
     :title="t('table.loadFailed')"
     :body="errorText(error)"
-  />
+  >
+    <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
+  </State>
+  <ul v-else-if="isPending && !plugins" class="grid gap-4 lg:grid-cols-2" aria-busy="true">
+    <li
+      v-for="n in 4"
+      :key="n"
+      class="border-border bg-card flex flex-col gap-4 rounded-xl border p-5 shadow-xs"
+    >
+      <div class="flex items-start gap-3">
+        <Skeleton class="size-10 shrink-0 rounded-lg" />
+        <div class="flex-1 space-y-2">
+          <Skeleton class="h-4 w-32" />
+          <Skeleton class="h-3.5 w-full" />
+          <Skeleton class="h-3.5 w-2/3" />
+        </div>
+        <Skeleton class="h-5 w-9 shrink-0 rounded-full" />
+      </div>
+    </li>
+  </ul>
   <State
     v-else-if="plugins && !plugins.length"
     :icon="Puzzle"
@@ -115,7 +148,7 @@ function set(name: string, enabled: boolean) {
           :model-value="plugin.enabled"
           :disabled="!can('settings:write') || toggle.isPending.value"
           :aria-label="t('plugin.toggle', { name: told(plugin, 'title') })"
-          @update:model-value="set(plugin.name, $event)"
+          @update:model-value="set(plugin, $event)"
         />
       </header>
       <footer

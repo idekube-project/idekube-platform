@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { GitBranch, KeyRound, Link2, Plus, Trash2, Unlink } from 'lucide-vue-next'
+import { CircleAlert, GitBranch, KeyRound, Link2, Plus, Trash2, Unlink } from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, queriesOf } from '@/api/query'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import State from '@/components/common/State.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
 import { toast } from '@/composables/toast'
-import { useQueryParam } from '@/composables/urlState'
 import { errorText } from '@/i18n/errors'
 import { brandOf, mark } from '@/lib/brands'
 import { dateTime } from '@/lib/format'
@@ -35,24 +38,43 @@ const markOf = (p: { title: string; kind: string }) => {
   const brand = brandOf(p.title, p.kind)
   return brand ? mark(brand) : GitBranch
 }
-const { t, locale } = useI18n()
+const { t, te, tm, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const { can } = useMe()
 const { told } = useModules()
 const gitMeta = () => told<{ providers: Provider[]; allow_insecure_http?: boolean }>('git')
 const providers = () => gitMeta()?.providers ?? []
 const allowInsecureHTTP = computed(() => !!gitMeta()?.allow_insecure_http)
 
-const { data: accounts } = useQuery({
+const {
+  data: accounts,
+  error,
+  isPending,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/git/accounts'),
 })
 
-// Back from a provider: say how connecting went.
-const connected = useQueryParam('connected')
-const failed = useQueryParam('git_error')
+function gitErrorText(code: string): string {
+  if (/^[a-z0-9_]+$/.test(code)) {
+    const key = `errors.${code}`
+    if (te(key) && typeof tm(key) === 'string') return t(key)
+  }
+  return t('modules.git.connectionFailed')
+}
+
+// Back from a provider: say how connecting went, and clear the callback query once.
 onMounted(() => {
-  if (connected.value)
-    toast.success(t('modules.git.connected', { provider: titleOf(connected.value) }))
-  if (failed.value) toast.error(errorText(new ApiError(failed.value, failed.value, 400)))
-  connected.value = failed.value = ''
+  const didConnect = typeof route.query.connected === 'string' ? route.query.connected : ''
+  const didFail = typeof route.query.git_error === 'string' ? route.query.git_error : ''
+  if (!didConnect && !didFail) return
+  if (didConnect) toast.success(t('modules.git.connected', { provider: titleOf(didConnect) }))
+  if (didFail) toast.error(gitErrorText(didFail))
+  const query = { ...route.query }
+  delete query.connected
+  delete query.git_error
+  void router.replace({ query })
 })
 const titleOf = (name: string) => providers().find((p) => p.name === name)?.title ?? name
 const through = (name: string) => accounts.value?.find((a) => a.provider === name)
@@ -170,16 +192,36 @@ async function confirmRemove(account: Account) {
 </script>
 
 <template>
-  <div class="max-w-3xl space-y-4">
-    <section
-      v-if="providers().length"
-      class="border-border bg-card space-y-3 rounded-xl border p-5"
-    >
+  <State
+    v-if="error && !accounts"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  >
+    <Button variant="outline" size="sm" @click="refetch()">{{ t('common.retry') }}</Button>
+  </State>
+  <div v-else-if="isPending && !accounts" class="max-w-3xl space-y-4" aria-busy="true">
+    <Skeleton class="h-44 rounded-xl" />
+    <Skeleton class="h-36 rounded-xl" />
+  </div>
+  <div v-else class="max-w-3xl space-y-4">
+    <section class="border-border bg-card space-y-3 rounded-xl border p-5">
       <header>
         <h2 class="text-base font-semibold">{{ t('modules.git.viaHosts') }}</h2>
         <p class="text-muted-foreground">{{ t('modules.git.accountsHint') }}</p>
       </header>
-      <ul class="divide-border divide-y">
+      <div v-if="!providers().length" class="space-y-2">
+        <p class="text-muted-foreground text-sm">{{ t('modules.git.noOAuthHosts') }}</p>
+        <RouterLink
+          v-if="can('settings:write')"
+          :to="{ name: 'git' }"
+          class="text-primary inline-block text-sm font-medium underline-offset-4 hover:underline"
+        >
+          {{ t('modules.git.configureHosts') }}
+        </RouterLink>
+      </div>
+      <ul v-else class="divide-border divide-y">
         <li
           v-for="provider in providers()"
           :key="provider.name"
@@ -247,7 +289,11 @@ async function confirmRemove(account: Account) {
       <header class="flex flex-wrap items-center gap-3">
         <div class="flex-1">
           <h2 class="text-base font-semibold">{{ t('modules.git.tokens') }}</h2>
-          <p class="text-muted-foreground">{{ t('modules.git.tokensHint') }}</p>
+          <p class="text-muted-foreground">
+            {{
+              providers().length ? t('modules.git.tokensHint') : t('modules.git.tokensHintNoHosts')
+            }}
+          </p>
         </div>
         <Button variant="outline" size="sm" @click="startAdding">
           <Plus />{{ t('modules.git.addToken') }}
@@ -266,7 +312,11 @@ async function confirmRemove(account: Account) {
             </div>
             <p class="text-muted-foreground text-xs">{{ dateTime(account.created_at, locale) }}</p>
           </div>
-          <IconButton :label="t('common.delete')" @click="confirmRemove(account)">
+          <IconButton
+            :label="t('common.delete')"
+            :loading="remove.isPending.value && remove.variables.value?.account.id === account.id"
+            @click="confirmRemove(account)"
+          >
             <Trash2 />
           </IconButton>
         </li>

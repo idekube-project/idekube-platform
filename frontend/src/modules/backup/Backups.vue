@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { CalendarClock, DatabaseBackup, Download, Play, Settings2 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import {
+  CalendarClock,
+  Check,
+  DatabaseBackup,
+  Download,
+  Play,
+  Settings2,
+  Terminal,
+  TriangleAlert,
+} from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
-import { apiQuery } from '@/api/query'
+import { apiQuery, metaQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import IconButton from '@/components/common/IconButton.vue'
@@ -14,12 +23,16 @@ import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
+import { toast } from '@/composables/toast'
 import { usePaging } from '@/composables/urlState'
+import { copyText } from '@/lib/clipboard'
 import { bytes, dateTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const { can } = useMe()
 const { page, pageSize, offset } = usePaging(20)
+const { data: meta } = useQuery(metaQuery)
+const objectStorageUnset = computed(() => meta.value !== undefined && !meta.value.storage.archives)
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/backups', () => ({
     params: { query: { limit: pageSize, offset: offset.value } },
@@ -53,10 +66,54 @@ const download = useAction(
 function fetch(id: number) {
   download.mutate(id, { onSuccess: ({ url }) => window.location.assign(url) })
 }
+
+const restoreCommand = (name: string) => `idekube restore ${name}`
+const latestDone = computed(() => data.value?.items.find((r) => r.status === 'done' && r.name))
+const copiedId = ref<number | null>(null)
+const announcement = ref('')
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+
+async function copyRestore(id: number, name: string) {
+  const ok = await copyText(restoreCommand(name))
+  if (copyTimer) clearTimeout(copyTimer)
+  if (ok) {
+    copiedId.value = id
+    announcement.value = t('modules.backup.restoreCopied')
+    toast.success(t('modules.backup.restoreCopied'))
+    copyTimer = setTimeout(() => {
+      copiedId.value = null
+      announcement.value = ''
+    }, 2000)
+  } else {
+    copiedId.value = null
+    announcement.value = t('common.copyFailed')
+    toast.error(t('common.copyFailed'))
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+})
 </script>
 
 <template>
   <div class="space-y-4">
+    <section
+      v-if="objectStorageUnset"
+      class="border-warning/30 bg-warning/10 text-warning flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm"
+      role="note"
+    >
+      <div class="flex min-w-0 flex-1 items-start gap-2.5">
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p>{{ t('modules.backup.objectStorageUnset') }}</p>
+      </div>
+      <Button v-if="can('settings:read')" variant="outline" size="sm" as-child>
+        <RouterLink to="/settings?section=object_storage">
+          <Settings2 />{{ t('modules.backup.configureStorage') }}
+        </RouterLink>
+      </Button>
+    </section>
+
     <section
       v-if="preview"
       class="border-border bg-card flex flex-wrap items-start justify-between gap-4 rounded-xl border p-5"
@@ -107,7 +164,12 @@ function fetch(id: number) {
     >
       <template #toolbar>
         <p class="text-muted-foreground">{{ t('modules.backup.hint') }}</p>
-        <Button class="ml-auto" :loading="take.isPending.value" @click="take.mutate()">
+        <Button
+          class="ml-auto"
+          :loading="take.isPending.value"
+          :disabled="objectStorageUnset"
+          @click="take.mutate()"
+        >
           <Play />{{ t('modules.backup.now') }}
         </Button>
       </template>
@@ -128,8 +190,18 @@ function fetch(id: number) {
       </template>
       <template #actions="{ row }">
         <IconButton
+          v-if="row.status === 'done' && row.name"
+          :label="copiedId === row.id ? t('common.copied') : t('modules.backup.copyRestore')"
+          @click="copyRestore(row.id, row.name)"
+        >
+          <Check v-if="copiedId === row.id" class="text-primary" />
+          <Terminal v-else />
+        </IconButton>
+        <IconButton
           v-if="row.status === 'done'"
           :label="t('modules.backup.download')"
+          :loading="download.isPending.value && download.variables.value === row.id"
+          :disabled="download.isPending.value"
           @click="fetch(row.id)"
         >
           <Download />
@@ -147,7 +219,14 @@ function fetch(id: number) {
     <section class="border-border bg-card space-y-3 rounded-xl border p-5">
       <h2 class="text-base font-semibold">{{ t('modules.backup.restoreTitle') }}</h2>
       <p class="text-muted-foreground">{{ t('modules.backup.restoreHint') }}</p>
-      <CopyBlock text="idekube restore backups/<name>.idekube.zst" />
+      <CopyBlock
+        :text="
+          latestDone
+            ? restoreCommand(latestDone.name)
+            : 'idekube restore backups/<name>.idekube.zst'
+        "
+      />
     </section>
+    <span class="sr-only" aria-live="polite">{{ announcement }}</span>
   </div>
 </template>

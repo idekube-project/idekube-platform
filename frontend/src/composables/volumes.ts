@@ -87,13 +87,18 @@ export function useTeamVolumes(team: () => string | undefined, options: TeamVolu
 
   const hasMore = computed(() => !!own.hasNextPage.value || !!shared.hasNextPage.value)
   const loading = computed(() => own.isFetching.value || shared.isFetching.value)
+  const error = computed(() => own.error.value ?? shared.error.value)
+
+  function refetch() {
+    return Promise.all([own.refetch(), shared.refetch()])
+  }
 
   function loadMore() {
     if (own.hasNextPage.value && !own.isFetchingNextPage.value) void own.fetchNextPage()
     if (shared.hasNextPage.value && !shared.isFetchingNextPage.value) void shared.fetchNextPage()
   }
 
-  return { search, volumes, hasMore, loading, loadMore }
+  return { search, volumes, hasMore, loading, error, refetch, loadMore }
 }
 
 /** Fetches volume details on demand for specific IDs not yet loaded in a list. */

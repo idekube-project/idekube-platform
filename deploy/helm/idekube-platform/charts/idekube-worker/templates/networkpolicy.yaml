@@ -20,8 +20,16 @@ spec:
     - ports: [{port: gateway}]
       from:
         {{- if .Values.gateway.ingress.enabled }}
+        {{- if $np.ingressNamespace }}
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | default "ingress-nginx" }}}
+            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}}
+        {{- else }}
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: NotIn
+                values: [{{ include "worker.namespace" . | quote }}]
+        {{- end }}
         {{- end }}
         {{- with $np.gatewayFrom }}
         {{- toYaml . | nindent 8 }}

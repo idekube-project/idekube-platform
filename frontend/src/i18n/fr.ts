@@ -1,24 +1,32 @@
 export default {
   common: {
     cancel: 'Annuler',
+    challengeFailed: 'Impossible de charger la vérification.',
+    clearSearch: 'Effacer la recherche',
     close: 'Fermer',
     copy: 'Copier',
     copied: 'Copié',
+    copyFailed: 'Copie automatique impossible. Sélectionnez le texte et copiez-le manuellement.',
     created: 'Créé le',
     delete: 'Supprimer',
     description: 'Description',
+    download: 'Télécharger',
     edit: 'Modifier',
+    hide: 'Masquer',
     language: 'Langue',
     loading: 'Chargement…',
     loadMore: 'Charger plus',
     minutes: 'min',
     name: 'Nom',
+    noData: 'Aucune donnée disponible',
+    noItems: 'Aucun élément disponible',
     notification: 'Notification',
     owner: 'Propriétaire',
     remove: 'Retirer',
     retry: 'Réessayer',
     save: 'Enregistrer',
     search: 'Rechercher…',
+    show: 'Afficher',
     status: 'État',
     more: 'Plus d’actions',
   },
@@ -26,6 +34,7 @@ export default {
     actions: 'Actions',
     clear: 'Tout désélectionner',
     clearFilters: 'Effacer les filtres',
+    empty: 'Rien ici pour le moment',
     loadFailed: 'Chargement impossible',
     moreActions: 'Autres actions pour {name}',
     next: 'Page suivante',
@@ -34,6 +43,7 @@ export default {
     pagination: 'Pagination',
     previous: 'Page précédente',
     range: '{from}–{to} sur {total}',
+    refreshFailed: 'Actualisation impossible',
     selectAll: 'Tout sélectionner sur cette page',
     selectRow: 'Sélectionner {name}',
     selected: '{n} sélectionné | {n} sélectionnés',
@@ -78,7 +88,10 @@ export default {
     add: 'Ajouter',
     key: 'Clé',
     none: 'Aucun',
+    emptyList: 'Aucun élément configuré pour le moment.',
     remove: 'Retirer',
+    removeItemTitle: 'Retirer « {name} » ?',
+    removeItemBody: 'Cet élément sera retiré de la liste dès l’enregistrement.',
     value: 'Valeur',
     advanced: 'Avancé ({n})',
     inherit: 'Hériter ({value})',
@@ -94,7 +107,15 @@ export default {
     selectOptions: 'Sélectionner des options…',
     searchOptions: 'Rechercher des options…',
     clearAll: 'Tout effacer',
+    duplicateKey: 'Clé en double.',
     noOptions: 'Aucune option correspondante.',
+    noOptionsAvailable: 'Aucune option disponible.',
+  },
+  errorBoundary: {
+    title: 'Une erreur s’est produite',
+    body: 'Une erreur inattendue s’est produite lors de l’affichage de cette page.',
+    reload: 'Recharger la page',
+    goHome: 'Retour à l’accueil',
   },
   units: {
     of: 'Unité de {name}',
@@ -149,9 +170,15 @@ export default {
     deletePlan: 'Supprimer {name} ?',
     deletePlanBody:
       'Les équipes qui l’ont par défaut reprennent celle de la plateforme et ses octrois planifiés sont supprimés ; une offre donnée à des équipes ne peut être supprimée.',
+    planInUseBlocked:
+      '{n} équipe utilise cette offre. Changez son offre avant de la supprimer. | {n} équipes utilisent cette offre. Changez leur offre avant de la supprimer.',
     noPlans: 'Aucune offre',
     noPlansBody:
       'Créez des offres pour donner d’un coup un quota, des plafonds et des crédits planifiés aux équipes, et leur permettre d’en demander une.',
+    noPlansAvailable: 'Aucune offre n’a encore été créée.',
+    managePlans: 'Gérer les offres',
+    pendingRequestExists:
+      'Cette équipe a déjà une demande en attente. Retirez-la ou attendez une décision avant d’en envoyer une autre.',
     gives: 'Donne',
     teams: 'Équipes qui l’ont reçue',
     defaultFor: 'Par défaut pour',
@@ -194,6 +221,8 @@ export default {
       setsLimits: 'Fixe les plafonds de dépenses',
       period: 'Période',
       addLimit: 'Ajouter un plafond',
+      nameRequired: 'Saisissez un nom non vide.',
+      duplicatePeriod: 'Chaque période de plafond ne peut être configurée qu’une seule fois.',
       legacyAllowancesTitle: 'Anciennes allocations périodiques présentes sur cette offre',
       legacyAllowancesHint:
         'Ces allocations UTC fixes sont conservées par compatibilité. Préférez les octrois planifiés ci-dessous pour les expressions cron, fuseaux horaires et crédits temporaires.',
@@ -309,6 +338,9 @@ export default {
       switch: 'Passer à',
       add: 'Se connecter à un autre compte',
       continue: 'Continuer en tant que',
+      previous: 'Compte précédent',
+      remove: 'Retirer {name}',
+      expired: 'La session de {account} a expiré. Connectez-vous à nouveau.',
     },
     secondFactor: "Confirmez qu'il s'agit bien de vous avec votre second facteur.",
     usePasskey: "Utiliser une clé d'accès ou de sécurité",
@@ -337,10 +369,23 @@ export default {
       title: 'Choisir un nouveau mot de passe',
       save: 'Enregistrer le mot de passe',
       done: 'Mot de passe enregistré : connectez-vous avec.',
+      disabled:
+        'La réinitialisation du mot de passe par e-mail est désactivée sur ce serveur. Contactez un administrateur si vous avez besoin d’aide.',
+      missingTitle: 'Lien de réinitialisation incomplet',
+      missingBody:
+        'Ce lien de réinitialisation est incomplet ou ne contient pas de jeton. Rouvrez le lien depuis votre e-mail ou demandez-en un nouveau.',
+      expiredTitle: 'Lien de réinitialisation expiré',
+      expiredBody:
+        'Ce lien de réinitialisation a expiré ou a déjà été utilisé. Demandez un nouveau lien pour continuer.',
+      requestNew: 'Demander un nouveau lien',
     },
     providerFailed: 'Échec de la connexion ({code}). Réessayez ou contactez un administrateur.',
     challengeFailed:
       'La vérification ne s’est pas chargée. Rechargez la page, ou vérifiez que challenges.cloudflare.com est accessible.',
+    loadFailed: 'Impossible de charger les options de connexion.',
+    sessionRestoreTitle: 'Impossible de restaurer votre session',
+    sessionRestoreBody:
+      'Impossible de joindre le serveur. Votre connexion est conservée — réessayez dans un instant.',
   },
   resources: {
     bandwidth_mbps: 'Bande passante',
@@ -422,6 +467,7 @@ export default {
     workspace: {
       start: '{n} espace en cours de démarrage | {n} espaces en cours de démarrage',
       stop: '{n} espace en cours d’arrêt | {n} espaces en cours d’arrêt',
+      restart: '{n} espace en cours de redémarrage | {n} espaces en cours de redémarrage',
       delete: '{n} espace supprimé | {n} espaces supprimés',
     },
     user: {
@@ -455,15 +501,24 @@ export default {
     create: 'Créer un espace',
     created: 'Espace « {name} » créé',
     saved: 'Espace « {name} » mis à jour',
+    starting: 'Espace « {name} » en cours de démarrage',
+    stopping: 'Espace « {name} » en cours d’arrêt',
+    restarting: 'Espace « {name} » en cours de redémarrage',
     deleted: 'Espace « {name} » supprimé',
     editTitle: 'Modifier « {name} »',
     details: 'Espace de travail',
     open: 'Ouvrir',
     opening: 'Ouverture de l’espace…',
     openFailed: 'Impossible d’ouvrir l’espace',
+    openStarting: 'Démarrage de l’espace… Vous serez redirigé automatiquement dès qu’il sera prêt.',
+    openStopping: 'Cet espace s’arrête. Une fois arrêté, vous pourrez le redémarrer.',
+    openStoppedBody: 'Cet espace de travail est actuellement arrêté.',
+    startAndOpen: 'Démarrer et ouvrir',
+    viewDetails: 'Voir les détails',
     backToList: 'Retour aux espaces de travail',
     start: 'Démarrer',
     stop: 'Arrêter',
+    restart: 'Redémarrer',
     delete: 'Supprimer l’espace | Supprimer les espaces',
     deleteTitle: 'Supprimer « {name} » ?',
     deleteManyTitle: 'Supprimer {n} espace ? | Supprimer {n} espaces ?',
@@ -473,6 +528,24 @@ export default {
     lastActive: 'Dernière activité',
     template: 'Modèle',
     noTemplates: 'Aucun modèle disponible',
+    noTemplatesHint:
+      'Créez un modèle ou attendez qu’un brouillon soit relu et approuvé avant de créer des espaces de travail.',
+    reviewTemplates: 'Ouvrir la file de relecture',
+    viewTemplates: 'Voir les modèles',
+    requestedTemplateUnavailable:
+      'Le modèle demandé est indisponible, désactivé ou a été supprimé.',
+    requestedTemplateUnavailableFallback:
+      'Le modèle demandé est indisponible, désactivé ou a été supprimé. Un autre modèle disponible a été sélectionné à sa place.',
+    noWorkers:
+      'Aucun nœud n’est encore inscrit. Inscrivez un cluster nœud avant de créer des ressources.',
+    noAcceptingWorkers:
+      'Aucun nœud n’accepte actuellement de nouvelles charges. Réactivez ou connectez d’abord un nœud.',
+    enrollWorker: 'Inscrire un nœud',
+    manageWorkers: 'Gérer les nœuds',
+    manageCredits: 'Voir les crédits de l’équipe',
+    manageQuota: 'Voir le quota de l’équipe',
+    quotaWorkspacesFull: 'Cette équipe a atteint sa limite d’espaces de travail.',
+    quotaStorageLow: 'Cette équipe ne dispose pas d’assez de quota de stockage libre.',
     image: 'Image',
     idleTimeout: 'Arrêter après une inactivité de',
     idleHintCreate:
@@ -484,7 +557,7 @@ export default {
     restartNote: 'Cet espace est en marche. Modifier ses ressources le redémarre.',
     connect: 'Connexion',
     noDomain:
-      'Les espaces ne peuvent pas encore être ouverts : un administrateur doit définir le domaine des espaces dans les paramètres.',
+      'Les espaces ne peuvent pas encore être ouverts : un administrateur doit configurer un domaine d’espaces sur le nœud (dans Nœuds).',
     shm: 'Mémoire partagée',
     sshHint:
       'SSH et VS Code Remote-SSH : installez la ligne de commande idkctl, ajoutez ceci à ~/.ssh/config, puis connectez-vous à l’hôte par son nom.',
@@ -497,11 +570,15 @@ export default {
     acceleratorsHint: 'Ajoutez une ou plusieurs classes d’accélérateurs disponibles.',
     addAccelerator: 'Ajouter un accélérateur',
     noAccelerators: 'Aucun accélérateur demandé.',
+    noAcceleratorQuota:
+      'Aucun quota d’accélérateur n’est disponible pour un espace actif dans cette équipe.',
     acceleratorType: 'Classe d’accélérateur',
     acceleratorCount: 'Nombre d’accélérateurs',
     acceleratorFree: '{available}/{total} libres',
     acceleratorUnoffered:
       'Cette classe d’accélérateur n’est pas proposée par cet emplacement ou ce modèle.',
+    acceleratorQuotaExceeded:
+      'Dépasse le quota d’accélérateurs disponible ({available} libre(s)). Réduisez le nombre, supprimez-le ou créez l’espace arrêté.',
     acceleratorsNoCommonWorker:
       'Aucun emplacement disponible ne propose ensemble toutes les classes d’accélérateurs choisies.',
     liveSections: 'Appliqué sans redémarrage',
@@ -529,6 +606,16 @@ export default {
     maxRuntimeCountdown: 'Durée maximale atteinte dans {remaining}',
     stoppingSoon: 'moins d’une minute',
     requiredRevisionShort: 'révision {revision} requise',
+    stopReason: {
+      idle: 'Arrêté automatiquement après inactivité.',
+      credit: 'Arrêté car l’équipe n’a plus de crédit.',
+      volume_lost: 'Arrêté car un volume monté a été perdu.',
+      unschedulable: 'Arrêté faute de capacité suffisante sur le cluster à temps.',
+      disconnected: 'Arrêté après fermeture de toutes les connexions actives.',
+      max_runtime: 'Arrêté car la durée maximale d’exécution a été atteinte.',
+      worker_drain: 'Arrêté lors de la vidange de son nœud.',
+      other: 'Arrêté automatiquement ({reason}).',
+    },
   },
   volume: {
     deleteManyTitle: 'Supprimer {n} volume ? | Supprimer {n} volumes ?',
@@ -564,6 +651,8 @@ export default {
       hint: 'Un nouveau volume sur le même nœud, rempli d’une copie de celui-ci. Il est en attente jusqu’à la fin de la copie et compte dans le quota de l’équipe choisie.',
       name: 'Copie de {name}',
       started: 'Clonage vers {name}',
+      quotaInsufficient:
+        'L’équipe choisie ne dispose pas d’assez de quota de stockage libre pour ce clone.',
     },
     share: {
       title: 'Partage',
@@ -620,6 +709,7 @@ export default {
     subPathValue: 'sous-chemin : {path}',
     subPathCloneDisabled: 'Les sous-chemins ne sont pas pris en charge pour un montage par clone.',
     pick: 'Choisir un volume',
+    pickRequired: 'Choisissez un volume ou supprimez cette ligne.',
     noneAttached: 'Aucun volume attaché.',
     delete: 'Supprimer le volume',
     deleteTitle: 'Supprimer le volume « {name} » ?',
@@ -741,8 +831,13 @@ export default {
     deleted: 'Modèle « {name} » supprimé',
     underReviewNote:
       'La révision n°{number} est en relecture. Retirez-la depuis la page du modèle pour la modifier.',
+    readOnlyNote: 'Vous n’avez pas l’autorisation de modifier ce modèle.',
     startFrom: 'Partir de',
     startFromHint: 'Un exemple pour une image idekube-container. Remplace le document ci-dessous.',
+    replaceExampleTitle: 'Remplacer le document du modèle actuel ?',
+    replaceExampleBody:
+      'Changer d’exemple de départ écrasera vos modifications dans le document ci-dessous.',
+    replaceExampleAction: 'Remplacer le document',
     document: 'Document',
     documentHint:
       'YAML dans le langage de modèles IDEKube. Les champs inconnus sont conservés et ignorés.',
@@ -758,6 +853,9 @@ export default {
     submittedBy: 'soumise par {name} {when}',
     editedBy: 'modifiée par {name} {when}',
     discard: 'Abandonner le brouillon',
+    discardTitle: 'Abandonner le brouillon ?',
+    discardBody:
+      'Toutes les modifications non publiées du brouillon seront définitivement supprimées, en conservant la révision publiée.',
     submit: 'Soumettre à relecture',
     withdraw: 'Retirer',
     approve: 'Approuver',
@@ -856,6 +954,7 @@ export default {
     confirm: 'Confirmer',
     sso: 'Vous vous reconnecterez chez {provider} puis reviendrez sur cette page ; recommencez alors l’opération.',
     none: 'Ce compte n’a aucun moyen de confirmer. Définissez d’abord un mot de passe ou liez un fournisseur d’identité.',
+    loadFailed: 'Impossible de charger les méthodes de vérification.',
     methods: {
       password: 'Mot de passe',
       totp: 'Code d’authentification',
@@ -881,6 +980,8 @@ export default {
       'Un compte en cours de suppression disparaît une fois ses espaces de travail et volumes retirés. Ce qui attend un nœud de travail disparu s’oublie depuis la page de ce nœud.',
     security: 'Sécurité',
     signOutEverywhere: 'Déconnecter partout',
+    signOutTitle: 'Déconnecter {name} partout ?',
+    signOutBody: 'Toutes les sessions actives de ce compte seront terminées immédiatement.',
     signedOut: '{name} est déconnecté partout',
     resetMfa: 'Réinitialiser la validation en deux étapes',
     resetMfaTitle: 'Réinitialiser la validation en deux étapes de {name} ?',
@@ -916,7 +1017,12 @@ export default {
     saved: 'Utilisateur « {name} » mis à jour',
     editTitle: 'Modifier « {name} »',
     enable: 'Activer',
+    enableTitle: 'Activer {n} utilisateur ? | Activer {n} utilisateurs ?',
+    enableBody: 'Ces comptes pourront de nouveau se connecter.',
     disable: 'Désactiver',
+    disableTitle: 'Désactiver {n} utilisateur ? | Désactiver {n} utilisateurs ?',
+    disableBody:
+      'Les comptes désactivés ne pourront plus se connecter et leurs sessions actives seront révoquées.',
     delete: 'Supprimer l’utilisateur | Supprimer les utilisateurs',
     deleteTitle: 'Supprimer {n} utilisateur ? | Supprimer {n} utilisateurs ?',
     deleteBody:
@@ -1062,6 +1168,8 @@ export default {
       },
     },
     export: 'Exporter',
+    exported: 'Journal d’audit exporté.',
+    exportEmpty: 'Aucun enregistrement d’audit ne correspond aux filtres actuels.',
   },
   invitations: {
     title: 'Invitations d’équipe',
@@ -1092,6 +1200,10 @@ export default {
       hint: 'Trouvez des personnes par nom d’utilisateur, nom affiché ou adresse e-mail complète ; une adresse sans compte reçoit un lien pour rejoindre. Personne ne rejoint sans accepter.',
       who: 'Qui inviter',
       search: 'Nom d’utilisateur, nom affiché ou e-mail',
+      pickHint: 'Sélectionnez une personne dans la liste ci-dessus pour activer l’invitation.',
+      startHint:
+        'Recherchez un compte et sélectionnez-le, ou saisissez une adresse e-mail complète pour envoyer un lien.',
+      startHintNoEmail: 'Recherchez un compte et sélectionnez-le dans les résultats.',
       found: 'Personnes trouvées',
       byLink: 'Envoyer un lien à {address}',
       none: 'Personne trouvée. Saisissez une adresse e-mail complète pour envoyer un lien.',
@@ -1194,6 +1306,12 @@ export default {
     grant: 'Accorder des crédits',
     requestCredits: 'Demander des crédits',
     grantHint: 'Un montant négatif retire des crédits.',
+    grantAmountHint:
+      'Saisissez un nombre positif pour ajouter des crédits, ou négatif pour en retirer.',
+    grantZeroError: 'Le montant ne peut pas être 0.',
+    clawback: 'Retirer des crédits',
+    clawedBack: 'Crédits retirés',
+    clawbackNotice: 'Ce montant négatif déduira immédiatement des crédits du solde de l’équipe.',
     granted: 'Crédits accordés',
     quota: 'Quota',
     baselineQuota: 'Quota de ressources de base',
@@ -1265,10 +1383,17 @@ export default {
   roles: {
     intro: 'Un rôle regroupe des permissions. Un compte peut avoir plusieurs rôles.',
     create: 'Créer un rôle',
+    view: 'Voir le rôle',
+    emptyTitle: 'Aucun rôle pour le moment',
     editTitle: 'Modifier {name}',
     builtin: 'Intégré',
     everything: 'Tout',
     permissions: 'Permissions',
+    searchPermissions: 'Rechercher des permissions…',
+    noMatchingPermissions: 'Aucune permission ne correspond à votre recherche.',
+    selectArea: 'Tout sélectionner',
+    clearArea: 'Effacer',
+    cannotGrant: 'Vous ne pouvez accorder que les permissions détenues par votre compte.',
     holders: 'Titulaires',
     nameHint: 'Minuscules, chiffres et tirets bas ; non modifiable ensuite.',
     saved: 'Rôle {name} enregistré',
@@ -1312,15 +1437,21 @@ export default {
     anyStatus: 'Tous les statuts',
     anyKind: 'Tous les types',
     interval: 'Intervalle',
-    intervalFor: 'Intervalle de {kind} en minutes',
+    intervalFor: 'Intervalle de {kind}',
+    intervalMin: 'L’intervalle doit être d’au moins 10 secondes.',
     nextRun: 'Prochaine exécution',
     enabled: 'Planifiée',
     enabledFor: 'Exécuter {kind} selon sa planification',
+    disable: 'Désactiver la planification',
+    disableTitle: 'Désactiver la planification de {kind} ?',
+    disableBody: 'Cette tâche ne s’exécutera plus automatiquement jusqu’à sa réactivation.',
     onDemand: 'À la demande',
     limits: "Jusqu'à {attempts} tentatives de {timeout}",
     runNow: 'Lancer',
     retry: 'Relancer',
     cancel: 'Annuler',
+    cancelTitle: 'Annuler {kind} ?',
+    cancelBody: 'La tâche sera arrêtée ou retirée de la file d’attente.',
     started_at: 'Démarrée',
     finished_at: 'Terminée',
     runAt: 'Prévue',
@@ -1345,6 +1476,9 @@ export default {
     problem:
       'Les réglages enregistrés ne sont pas valides ; les précédents restent en vigueur : {problem}',
     reset: 'Rétablir',
+    resetFieldTitle: 'Rétablir « {field} » par défaut ?',
+    resetFieldBody:
+      'La valeur par défaut du déploiement est rétablie immédiatement pour ce champ. Vos autres modifications non enregistrées sur cette page sont conservées.',
     resetDone: 'Valeur du déploiement rétablie',
     unsaved: 'Modifications non enregistrées ; elles s’appliquent dès l’enregistrement.',
     saved: 'Paramètres enregistrés',
@@ -1355,6 +1489,11 @@ export default {
     mode: 'Modifier en',
     form: 'Formulaire',
     yaml: 'YAML',
+    secretMaskedHint:
+      'Un secret est enregistré. Laissez-le tel quel pour le conserver, ou saisissez une nouvelle valeur pour le remplacer.',
+    oidcCallback: 'URI de redirection',
+    externalUnset: 'L’URL publique n’est pas configurée ; cette adresse est utilisée par défaut.',
+    configureExternalURL: 'Configurer l’URL publique',
     groups: {
       general: 'Général',
       access: 'Connexion et sécurité',
@@ -1708,7 +1847,8 @@ export default {
           image: 'Vide prend celle de la version du plan de contrôle.',
         },
         SidecarConfig: {
-          image: 'Vide prend la version du plan de contrôle ; s’applique au démarrage des espaces.',
+          image:
+            'Vide prend la version de l’agent du nœud (ou celle du plan de contrôle si elle est inconnue) ; s’applique au démarrage des espaces.',
           run_as_user:
             'Celui de l’image de l’espace, pour que ses fichiers appartiennent à l’utilisateur.',
         },
@@ -1807,7 +1947,21 @@ export default {
     codesTitle: 'Enregistrez vos codes de récupération',
     codesBody:
       'Chacun sert une fois quand vos autres facteurs sont indisponibles. Ils ne sont plus affichés.',
+    copyCodes: 'Tout copier',
+    downloadCodes: 'Télécharger .txt',
     saved: 'Je les ai enregistrés',
+    disableTotpTitle: 'Désactiver l’application d’authentification ?',
+    disableTotpBody:
+      'La connexion ne demandera plus de codes depuis votre application d’authentification.',
+    disableTotpLastBody:
+      'C’est votre seul second facteur. Le désactiver coupe la validation en deux étapes et invalide tous les codes de récupération.',
+    removeKeyTitle: 'Retirer la clé d’accès {name} ?',
+    removeKeyBody: 'Vous ne pourrez plus vous connecter avec cette clé d’accès.',
+    removeLastKeyBody:
+      'C’est votre seul second facteur. La retirer coupe la validation en deux étapes et invalide tous les codes de récupération.',
+    renewCodesTitle: 'Générer de nouveaux codes de récupération ?',
+    renewCodesBody: 'Tous les codes inutilisés existants cesseront de fonctionner immédiatement.',
+    renewAction: 'Générer de nouveaux codes',
     confirmTitle: 'Confirmez avec votre mot de passe',
     confirmBody: 'Modifier la protection de connexion demande votre mot de passe.',
     confirm: 'Confirmer',
@@ -1825,24 +1979,48 @@ export default {
       developer: 'Développeur',
     },
     passwordHint: 'Le changer vous déconnecte de tous les autres appareils.',
+    confirmPassword: 'Confirmer le nouveau mot de passe',
+    passwordMismatch: 'Les mots de passe ne correspondent pas.',
+    impersonationNotice:
+      'Vous agissez au nom de ce compte. Les paramètres personnels, de sécurité, de session et développeur sont en lecture seule.',
     uploadAvatar: 'Téléverser une photo',
     removeAvatar: 'Retirer',
     avatarSaved: 'Photo mise à jour',
     avatarRemoved: 'Photo retirée',
+    avatarTooLarge: 'La photo doit faire 4 Mio ou moins.',
     identities: 'Fournisseurs de connexion',
     identitiesHint: "Liez un compte d'un fournisseur d'identité pour vous connecter avec.",
     linkedSince: 'Lié {when}',
+    providerRemoved: 'Retiré de la configuration',
     link: 'Lier',
     unlink: 'Délier',
+    unlinkTitle: 'Délier {provider} ?',
+    unlinkBody:
+      'Vous ne pourrez plus vous connecter avec {provider} tant que vous ne le lierez pas à nouveau.',
+    lastSignInHint:
+      'Définissez un mot de passe ou liez un autre fournisseur avant de délier votre unique moyen de connexion.',
     linked: '{provider} est lié',
     unlinked: 'Fournisseur délié',
     sessions: 'Où vous êtes connecté',
     sessionsHint:
       'Terminez une session que vous ne reconnaissez pas. Ses pages ouvertes cessent de fonctionner en quelques minutes.',
+    noSessions: 'Aucune session active.',
     signOutOthers: 'Se déconnecter partout ailleurs',
+    signOutOthersTitle: 'Se déconnecter partout ailleurs ?',
+    signOutOthersBody: 'Toutes les sessions sur les autres appareils seront terminées.',
     thisDevice: 'Cet appareil',
     active: 'actif {when}',
     endSession: 'Terminer la session',
+    endSessionTitle: 'Terminer cette session ?',
+    endSessionBody:
+      'Déconnecter {device} ({ip}) ? Les pages ouvertes sur cet appareil cesseront de fonctionner en quelques minutes.',
+    sessionMethods: {
+      password: 'Mot de passe',
+      passwordTotp: 'Mot de passe + application d’authentification',
+      passwordWebauthn: 'Mot de passe + clé d’accès',
+      passwordRecovery: 'Mot de passe + code de récupération',
+      impersonation: 'Usurpation d’identité',
+    },
     sessionEnded: 'Session terminée',
     othersEnded: 'Déconnecté partout ailleurs',
     tokens: "Jetons d'API",
@@ -1881,6 +2059,8 @@ export default {
     sshKeys: 'Clés SSH',
     sshKeysHint: 'Vos espaces de travail acceptent ces clés pour SSH.',
     addKey: 'Ajouter une clé',
+    copyFingerprint: 'Copier l’empreinte',
+    copyPublicKey: 'Copier la clé publique',
     noKeys: 'Aucune clé.',
     keyNameHint: 'Facultatif ; le commentaire de la clé sert sinon.',
     publicKey: 'Clé publique',
@@ -1907,6 +2087,10 @@ export default {
     requires: 'Dépend de',
     turnedOn: '{name} est activée.',
     turnedOff: '{name} est désactivée.',
+    disableTitle: 'Désactiver {name} ?',
+    disableBody:
+      'Ses fonctionnalités et intégrations cesseront de fonctionner jusqu’à sa réactivation.',
+    turnOff: 'Désactiver',
     noneTitle: 'Aucune extension',
     noneBody: 'Cette version de la plateforme ne comprend aucune extension.',
   },
@@ -1990,18 +2174,281 @@ export default {
     lastSeen: 'Dernier contact',
     never: 'Jamais',
     emptyTitle: 'Aucun nœud pour l’instant',
-    installTitle: 'Installer le nœud',
-    installBody:
-      'Exécutez ceci dans le cluster du nœud. Le jeton n’est affiché qu’une fois ; gardez-le secret. Remplacez le domaine par le domaine générique de ses espaces.',
+    neverConnected: 'Jamais connecté',
+    enrollPageTitle: 'Enregistrer un nœud',
+    installPageTitle: 'Déploiement du nœud',
+    enrollPageHint:
+      'Parcourez la liste ci-dessous pour générer une commande Helm, un fichier values.yaml et un manifeste Kubernetes adaptés à votre cluster.',
+    installPageHint:
+      'Consultez ou modifiez la configuration de déploiement de ce nœud, enregistrez vos choix et copiez les commandes Helm ou kubectl à tout moment sans renouveler le jeton.',
+    backToWorker: 'Retour à {name}',
+    openWorker: 'Ouvrir le nœud',
+    openInstall: 'Installation et déploiement',
+    finishSetup: 'Terminer l’installation',
+    onboardingTitle: 'En attente du premier agent',
+    onboardingBody:
+      'Aucun agent ne s’est encore connecté pour ce nœud. Ouvrez la page de déploiement pour vérifier les options et copier la commande Helm ou le manifeste Kubernetes.',
+    onboardingAction: 'Ouvrir les commandes d’installation',
+    connectionStatus: 'Connexion des agents',
+    waitingForAgent: 'En attente d’un agent…',
+    waitingForAgentHint:
+      'Exécutez la commande dans votre cluster. Cette page vérifie toutes les 3 secondes et se met à jour dès qu’un agent se connecte.',
+    connectedNow: 'Le nœud est en ligne',
+    connectedAgentsCount: '{n} connecté(s)',
+    offlineNotice:
+      'Aucun agent n’est actuellement connecté. Ouvrez la page du nœud pour consulter les journaux récents.',
+    checklistLabel: 'Liste d’enregistrement',
+    stepStatus: {
+      complete: 'Prêt',
+      attention: 'À vérifier',
+      incomplete: 'Requis',
+    },
+    steps: {
+      identity: 'Identité et espaces de noms',
+      runtime: 'Plan de contrôle et exécution',
+      exposure: 'Exposition des espaces',
+      domain: 'Domaine et TLS',
+      artifacts: 'Enregistrer et installer',
+    },
+    step1Title: '1. Identité du nœud et espaces de noms',
+    step1Hint:
+      'Nommez le nœud de travail, choisissez ses espaces de noms Kubernetes et le nombre de répliques d’agent.',
+    nameHint:
+      'Étiquette DNS en minuscules utilisée comme nom de déploiement Helm (ex. gpu-lab). Non modifiable après l’enregistrement.',
+    nameLocked: 'Le nom du nœud ne peut pas être modifié après l’enregistrement.',
+    titleHint: 'Libellé lisible facultatif affiché dans l’interface et le sélecteur de nœud.',
+    releaseNamespace: 'Espace de noms du déploiement',
+    releaseNamespaceHint:
+      'Espace de noms où tournent l’agent et la passerelle Envoy. Par défaut : {name}.',
+    workspaceNamespace: 'Espace de noms des espaces de travail',
+    workspaceNamespaceHint:
+      'Espace de noms où tournent les pods et PVC des espaces de travail. Par défaut : {name}.',
+    replicas: 'Disponibilité des agents',
+    replicasSingle: 'Réplique unique (1)',
+    replicasSingleHint:
+      'Adapté aux clusters de développement ou de test. Brève interruption lors du redémarrage de l’agent.',
+    replicasHa: 'Haute disponibilité (2 — recommandé)',
+    replicasHaHint:
+      'Maintient les espaces accessibles pendant les mises à jour et maintenances de nœuds.',
+    replicasCustom: 'Nombre personnalisé',
+    replicasCustomHint: 'Choisissez entre 1 et 10 répliques d’agent et de passerelle.',
+    customReplicas: 'Nombre de répliques (1–10)',
+    step2Title: '2. Plan de contrôle et environnement du cluster',
+    step2Hint:
+      'Configurez comment les agents joignent le plan de contrôle et collectent l’utilisation des ressources.',
+    controlPlaneUrl: 'URL du plan de contrôle',
+    controlPlaneUrlHint:
+      'Adresse HTTPS joignable depuis le cluster du nœud. Préremplie depuis platform.external_url si définie.',
+    controlPlaneUrlPlaceholder: 'https://idekube.example.com',
+    openPlatformSettings: 'Configurer l’URL publique de la plateforme',
+    controlPlaneTls: 'Vérification TLS du plan de contrôle',
+    tlsTrusted: 'Autorité reconnue (par défaut)',
+    tlsTrustedHint:
+      'Le certificat du plan de contrôle est signé par une autorité publique ou déjà reconnue par le cluster.',
+    tlsCustomPem: 'Bundle CA personnalisé (PEM en ligne)',
+    tlsCustomPemHint: 'Collez un ou plusieurs blocs PEM CERTIFICATE pour une autorité privée.',
+    tlsExistingSecret: 'Secret CA existant',
+    tlsExistingSecretHint:
+      'Référencez un Secret Kubernetes existant contenant ca.crt dans l’espace de noms du déploiement.',
+    tlsInsecure: 'Autoriser HTTP en clair (dev uniquement)',
+    tlsInsecureHint:
+      'Active controlPlane.insecure=true et transmet le jeton en clair. À réserver au développement local ou isolé.',
+    caBundle: 'Bundle de certificats CA (PEM)',
+    caBundleHint: 'Seuls les blocs PEM CERTIFICATE sont acceptés.',
+    existingCaSecret: 'Nom du Secret CA existant',
+    existingCaSecretHint:
+      'Secret dans l’espace de noms du déploiement contenant le certificat CA sous la clé ca.crt.',
+    kubeletTls: 'TLS des métriques kubelet',
+    kubeletVerified: 'Certificat kubelet vérifié',
+    kubeletVerifiedHint:
+      'Clusters Kubernetes managés ou cloud (EKS, GKE, AKS) dotés de certificats kubelet reconnus.',
+    kubeletSelfSigned: 'Certificat kubelet autosigné',
+    kubeletSelfSignedHint:
+      'Active agent.kubeletInsecureTLS=true pour kubeadm, k3s et minikube afin de remonter l’utilisation.',
+    runtimeAdvanced: 'Registre d’images et Secret de jeton existant',
+    imageRegistry: 'Registre d’images privé',
+    imageRegistryHint:
+      'Surcharge facultative global.imageRegistry pour les clusters isolés ou miroirs (host[:port][/path]).',
+    imagePullSecret: 'Secret de téléchargement d’images',
+    imagePullSecretHint:
+      'Nom facultatif dans imagePullSecrets au sein de l’espace de noms du déploiement.',
+    existingSecret: 'Secret de jeton existant',
+    existingSecretHint:
+      'Secret facultatif dans l’espace de noms du déploiement contenant le jeton sous la clé « token ». Omet le jeton en clair des commandes.',
+    step3Title: '3. Mode d’exposition des espaces de travail',
+    step3Hint:
+      'Choisissez comment les navigateurs atteignent la passerelle Envoy du nœud. Rien ne suppose ingress-nginx sauf si vous le choisissez.',
+    exposureMode: 'Accès des utilisateurs aux espaces',
+    exposure: {
+      ingress: 'Contrôleur Ingress',
+      ingressHint:
+        'Achemine votre domaine générique via un contrôleur Ingress Kubernetes existant qui termine le TLS.',
+      loadbalancer: 'LoadBalancer direct',
+      loadbalancerHint:
+        'Expose Envoy via un Service LoadBalancer (cloud ou MetalLB) ; Envoy termine le TLS directement.',
+      nodeport: 'NodePort direct',
+      nodeportHint:
+        'Expose Envoy sur un Service NodePort derrière votre propre répartiteur de charge.',
+      clusterip: 'Interne / Passerelle personnalisée',
+      clusteripHint:
+        'Garde Envoy en ClusterIP pour Gateway API, un maillage de services ou un routage externe personnalisé.',
+    },
+    ingressPreset: 'Contrôleur Ingress',
+    presets: {
+      cluster_default: 'Défaut du cluster',
+      cluster_defaultHint:
+        'Omet ingressClassName afin d’utiliser la classe Ingress par défaut du cluster.',
+      nginx: 'NGINX',
+      nginxHint:
+        'Définit ingressClassName à nginx avec les annotations de délai WebSocket et de taille de corps.',
+      traefik: 'Traefik',
+      traefikHint: 'Définit ingressClassName à traefik.',
+      contour: 'Contour',
+      contourHint: 'Définit ingressClassName à contour.',
+      alb: 'AWS ALB',
+      albHint: 'Définit ingressClassName à alb.',
+      custom: 'Personnalisé',
+      customHint: 'Saisissez un nom d’IngressClass et des annotations facultatives.',
+    },
+    ingressClass: 'Nom de l’IngressClass',
+    ingressClassHint: 'Omis lorsque Défaut du cluster est sélectionné.',
+    ingressAnnotations: 'Annotations Ingress',
+    ingressAnnotationsHint: 'Annotations facultatives ajoutées à l’Ingress de la passerelle.',
+    networkPolicy: 'Déployer la NetworkPolicy du nœud',
+    networkPolicyHint:
+      'Restreint le trafic entrant vers la passerelle Envoy et isole les pods des espaces.',
+    ingressNamespace: 'Espace de noms du contrôleur Ingress',
+    ingressNamespaceHint:
+      'Limite l’accès entrant à la passerelle aux pods de cet espace de noms. Laissez vide pour autoriser tout espace de noms hors espaces de travail.',
+    ingressNamespaceAny: 'Tout espace de noms hors espaces de travail (laisser vide)',
+    gatewayFrom: 'CIDR sources autorisés vers la passerelle',
+    gatewayFromHint:
+      'Lorsque NetworkPolicy est activée sans contrôleur Ingress, indiquez les CIDR clients ou répartiteurs autorisés (ex. 0.0.0.0/0 ou 10.0.0.0/8).',
+    trustedHops: 'Sauts proxy de confiance',
+    trustedHopsHint:
+      'Nombre de proxys devant Envoy ajoutant X-Forwarded-For. Laissez vide pour la valeur par défaut du mode ({count}).',
+    step4Title: '4. Domaine des espaces de travail et TLS',
+    step4Hint:
+      'Chaque espace est servi sur un sous-domaine de ce domaine. Faites pointer un enregistrement DNS générique vers votre Ingress ou passerelle.',
+    workspaceDomain: 'Domaine générique des espaces',
+    workspaceDomainPlaceholder: 'ws.example.com',
+    workspaceDomainHint: 'Domaine DNS de base sans *. ni protocole (par exemple ws.example.com).',
+    workspaceDomainPreview: 'Les espaces seront accessibles sur {example}',
+    workspaceDomainInvalid:
+      'Saisissez un domaine DNS valide sans protocole, port, préfixe générique ni adresse IP.',
+    workspaceScheme: 'Protocole des espaces de travail',
+    schemes: {
+      https: 'HTTPS (recommandé)',
+      httpsHint:
+        'Requis pour les onglets Fichiers et Tâches lorsque le plan de contrôle utilise HTTPS.',
+      http: 'HTTP (dev / local uniquement)',
+      httpHint:
+        'Les navigateurs avertissent en HTTP et bloquent Fichiers et Tâches depuis un plan de contrôle HTTPS.',
+    },
+    tlsSecret: 'Secret TLS générique',
+    tlsSecretPlaceholder: 'ws-wildcard-tls',
+    tlsSecretHint:
+      'Secret TLS dans l’espace de noms {ns} contenant le certificat pour *.{domain}. Créez-le (ou configurez cert-manager DNS-01) avant l’installation.',
+    tlsSecretHintGeneric:
+      'Secret TLS dans l’espace de noms {ns} contenant le certificat générique du domaine des espaces.',
+    step5Title: '5. Enregistrer et commandes d’installation générées',
+    step5HintCreate:
+      'Aperçu en direct rendu par le plan de contrôle. Cliquez sur Enregistrer pour créer le nœud, sauvegarder vos choix et intégrer le jeton unique.',
+    step5HintEdit:
+      'Rendu par le plan de contrôle à partir de vos choix. Enregistrez vos modifications et copiez les commandes de mise à jour à tout moment sans renouveler le jeton.',
+    enrollSubmit: 'Enregistrer le nœud et générer la commande',
+    saveAndRegenerate: 'Enregistrer les choix et régénérer',
+    configSaved: 'Configuration de déploiement enregistrée',
+    unsavedChanges: 'Modifications de déploiement non enregistrées.',
+    previewErrorTitle: 'Impossible de rendre l’aperçu pour les valeurs actuelles',
+    previewUpdating: 'Mise à jour de l’aperçu…',
+    rotateAndEmbed: 'Renouveler le jeton et l’intégrer',
+    rotateAndEmbedConfirm:
+      'Génère un nouveau jeton et l’intègre dans les commandes ci-dessous. Les agents utilisant le jeton actuel seront déconnectés après la fenêtre d’une heure s’ils ne sont pas mis à jour.',
+    oneTimeTokenTitle: 'Jeton du nœud — affiché une seule fois',
+    oneTimeTokenBody:
+      'Copiez ou exécutez les commandes ci-dessous maintenant. Quitter ou recharger cette page efface le jeton brut de la mémoire, tandis que vos choix enregistrés et commandes de mise à jour restent disponibles à tout moment.',
+    oneTimeTokenExistingSecretNote:
+      'Le Secret de jeton existant « {secret} » est configuré : les commandes y font référence au lieu d’intégrer le jeton en clair.',
     installMethod: 'Méthode d’installation',
     installHelm: 'Helm',
-    installKubectl: 'kubectl YAML',
+    installValues: 'values.yaml',
+    installKubectl: 'YAML Kubernetes',
     installHelmHint:
-      'Installe le chart du nœud avec Helm 3 (recommandé pour les mises à jour et les valeurs du chart).',
+      'Commande Helm 3 idempotente pour la première installation et les mises à jour ultérieures.',
+    installValuesHint:
+      'Téléchargez sous le nom {file}, puis installez ou mettez à jour avec la commande Helm ci-dessous.',
     installKubectlHint:
-      'Manifeste Kubernetes autonome avec les mêmes valeurs par défaut que le chart Helm ; remplacez le domaine avant de l’appliquer.',
-    downloadYaml: 'Télécharger le YAML',
-    done: 'Terminé',
+      'Manifeste Kubernetes autonome aligné sur le chart Helm, généré par le plan de contrôle. Téléchargez sous le nom {file} et appliquez avec kubectl.',
+    caFileHint:
+      'Enregistrez ce bundle CA sous le nom ca.crt avant d’exécuter Helm, ou utilisez values.yaml qui l’intègre directement.',
+    dnsReminderTitle: 'Configurer le DNS générique',
+    dnsReminderBody:
+      'Faites pointer un enregistrement DNS générique *.{domain} vers {target} du nœud.',
+    dnsTargets: {
+      ingress: 'le contrôleur Ingress',
+      loadbalancer: 'l’adresse externe du Service LoadBalancer Envoy',
+      nodeport: 'les nœuds NodePort ou votre répartiteur externe',
+      clusterip: 'votre passerelle ou proxy inverse personnalisé',
+    },
+    warnings: {
+      control_plane_unset: {
+        title: 'L’URL du plan de contrôle n’est pas définie',
+        body: 'Configurez platform.external_url dans les Réglages ou saisissez une URL HTTPS à l’étape 2 pour que les agents puissent joindre le serveur.',
+      },
+      control_plane_localhost: {
+        title: 'L’URL du plan de contrôle pointe vers localhost',
+        body: 'Un cluster Kubernetes distant ne peut pas joindre une adresse locale. Remplacez-la par une adresse joignable depuis le cluster du nœud.',
+      },
+      control_plane_http: {
+        title: 'Connexion HTTP en clair vers le plan de contrôle',
+        body: 'controlPlane.insecure=true envoie le jeton du nœud en clair sur HTTP. Utilisez HTTPS en dehors du développement local ou isolé.',
+      },
+      domain_missing: {
+        title: 'Domaine des espaces manquant',
+        body: 'Saisissez un domaine générique à l’étape 4 ; laisser workspaces.domain vide rend les espaces inaccessibles.',
+      },
+      tls_secret_missing: {
+        title: 'HTTPS activé sans Secret TLS générique',
+        body: 'Indiquez un Secret TLS à l’étape 4 contenant le certificat de votre domaine générique, ou passez en HTTP pour des tests locaux.',
+      },
+      ingress_namespace_missing: {
+        title: 'Espace de noms du contrôleur Ingress non restreint',
+        body: 'La NetworkPolicy autorisera le trafic vers Envoy depuis tout espace de noms hors espaces de travail. Indiquez l’espace de noms du contrôleur Ingress à l’étape 3 pour restreindre cette règle.',
+      },
+      csp_connect_src_required: {
+        title: 'Autoriser ce domaine dans la CSP du plan de contrôle',
+        body: 'Ajoutez {origin} à frontend.connectSources du chart de la plateforme (ou IDEKUBE_CONNECT_SRC sous Docker Compose) afin que Fichiers et Tâches fonctionnent pour les espaces de ce nœud.',
+      },
+      gateway_unreachable_clusterip: {
+        title: 'Le Service de passerelle est uniquement ClusterIP',
+        body: 'Le chart du nœud n’expose pas Envoy à l’extérieur. Acheminez *.{domain} vers le Service de passerelle via votre Gateway API, maillage ou proxy inverse.',
+      },
+      gateway_from_missing: {
+        title: 'La NetworkPolicy bloque le trafic direct vers la passerelle',
+        body: 'NetworkPolicy est activée sans contrôleur Ingress et gatewayFrom est vide : l’accès à Envoy est refusé par défaut. Ajoutez des CIDR sources à l’étape 3 ou désactivez NetworkPolicy.',
+      },
+      version_unpinned: {
+        title: 'Version du chart non figée',
+        body: 'Cette version du serveur ne porte pas d’étiquette de publication : la commande Helm omet --version. Figez --version en production.',
+      },
+    },
+    deployment: 'Déploiement',
+    deploymentHint:
+      'Configuration de déploiement enregistrée pour ce nœud. Consultez, modifiez ou copiez les commandes Helm et kubectl à tout moment sans renouveler le jeton.',
+    deploymentAction: 'Modifier et voir les commandes',
+    namespaces: 'Espaces de noms',
+    exposureLabel: 'Exposition',
+    replicasLabel: 'Répliques d’agent',
+    sidecarCa: 'CA mTLS des sidecars',
+    sidecarCaHint:
+      'Renouvelle l’autorité de certification des sidecars tout en conservant la précédente pour une transition sans interruption et un renouvellement échelonné des espaces.',
+    rotateCa: 'Renouveler la CA sidecar',
+    rotateCaConfirm:
+      'Génère une nouvelle CA sidecar pour ce nœud tout en conservant la confiance envers l’ancienne pendant la bascule, et planifie le renouvellement échelonné des certificats des espaces en cours.',
+    caRotated: 'CA sidecar renouvelée ({count} espace(s) en file de renouvellement)',
+    unsaved: 'Modifications non enregistrées',
+    discard: 'Annuler',
     scheduling: 'Planification',
     schedulingHint:
       'Un nœud isolé garde ce qu’il a mais n’accepte plus de nouveaux espaces ni volumes. Le poids est sa part des nouveaux.',
@@ -2136,9 +2583,16 @@ export default {
     approve: 'Autoriser',
     deny: 'Refuser',
     tryAnother: 'Saisir un autre code',
+    changeCode: 'Changer de code',
     invalidTitle: 'Code invalide ou expiré',
+    impersonatingTitle: 'Autorisation impossible pendant une action au nom d’un compte',
+    tokenLifetime: 'Durée de vie du jeton',
+    expiresInDays: '{n} jour | {n} jours',
+    requestExpires: 'Expiration de la demande',
     approvedTitle: 'Appareil autorisé',
     approvedBody: 'Vous pouvez fermer cette fenêtre et revenir à votre terminal.',
+    viewTokens: 'Voir les jetons d’API',
+    goHome: 'Aller aux espaces de travail',
     deniedTitle: 'Demande refusée',
     deniedBody: 'Aucun jeton n’a été émis pour ce client.',
   },
@@ -2223,6 +2677,7 @@ export default {
       memory_mb: 'Vous utilisez autant de mémoire dans cette équipe que chaque membre le peut.',
       gpu: 'Vous utilisez autant de GPU dans cette équipe que chaque membre le peut.',
       storage_mb: 'Vous avez autant de stockage dans cette équipe que chaque membre le peut.',
+      other: 'Vous utilisez autant de {resource} dans cette équipe que chaque membre le peut.',
     },
     quota_exceeded: {
       teams: "Vous possédez déjà autant d'équipes que permis.",
@@ -2231,6 +2686,7 @@ export default {
       memory_mb: 'Quota de mémoire insuffisant. Arrêtez un autre espace ou demandez moins.',
       gpu: 'Quota GPU insuffisant.',
       storage_mb: 'Quota de stockage insuffisant. Supprimez un volume ou demandez moins.',
+      other: 'Quota {resource} insuffisant.',
     },
     workspace_managed:
       'Cet espace de travail ne change qu’avec ce dont il fait partie, comme sa grappe : modifiez celle-ci.',
@@ -2335,6 +2791,13 @@ export default {
       'Cet emplacement est en cours de maintenance. Réessayez plus tard ou choisissez-en un autre.',
     worker_unreachable:
       'Le service de calcul est temporairement injoignable. L’opération sera réessayée dès son retour.',
+    bad_request: 'La requête n’est pas valide.',
+    bad_gateway: 'Le service est temporairement indisponible. Réessayez dans un instant.',
+    service_unavailable: 'Le service est temporairement indisponible. Réessayez dans un instant.',
+    gateway_timeout: 'Le serveur a mis trop de temps à répondre. Réessayez.',
+    payload_too_large: 'L’envoi est trop volumineux.',
+    cancelled: 'L’opération a été annulée.',
+    unknown: 'Une erreur est survenue. Réessayez.',
   },
   notices: {
     auth: {

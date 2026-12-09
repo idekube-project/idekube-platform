@@ -14,7 +14,7 @@ import {
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { refresh, signedIn } from './api/auth'
+import { hasStoredSession, refresh, sessionRestoreError, signedIn } from './api/auth'
 import { meQuery, metaQuery, queryClient } from './api/query'
 import { allows, type PermissionRequirement } from './lib/permissions'
 import { modules } from './modules'
@@ -129,7 +129,7 @@ export const pages: RouteRecordRaw[] = [
     path: 'teams/new',
     name: 'team-new',
     component: () => import('./pages/TeamNew.vue'),
-    meta: { nav: 'teams', title: 'team.create' },
+    meta: { permission: 'team:create', nav: 'teams', title: 'team.create' },
   },
   {
     path: 'teams/:id',
@@ -209,10 +209,22 @@ export const pages: RouteRecordRaw[] = [
     },
   },
   {
+    path: 'workers/new',
+    name: 'worker-new',
+    component: () => import('./pages/WorkerEnroll.vue'),
+    meta: { permission: 'worker:manage', nav: 'workers', title: 'worker.enrollPageTitle' },
+  },
+  {
     path: 'workers/:id',
     name: 'worker',
     component: () => import('./pages/Worker.vue'),
     meta: { permission: 'worker:read', nav: 'workers' },
+  },
+  {
+    path: 'workers/:id/install',
+    name: 'worker-install',
+    component: () => import('./pages/WorkerEnroll.vue'),
+    meta: { permission: 'worker:manage', nav: 'workers', title: 'worker.installPageTitle' },
   },
   {
     path: 'plugins',
@@ -244,11 +256,15 @@ const hasControlOrBackslash = (s: string) => {
   return false
 }
 
+const isLoginPath = (s: string) =>
+  s === '/login' || s.startsWith('/login?') || s.startsWith('/login/')
+
 export const safeNext = (next: unknown) =>
   typeof next === 'string' &&
   next.startsWith('/') &&
   !next.startsWith('//') &&
-  !hasControlOrBackslash(next)
+  !hasControlOrBackslash(next) &&
+  !isLoginPath(next)
     ? next
     : '/'
 
@@ -292,17 +308,51 @@ export const router = createRouter({
   ],
 })
 
-const restored = refresh()
-
-router.beforeEach(async (to) => {
-  await restored
-  if (to.meta.public) return
-  if (!signedIn.value) return { name: 'login', query: { next: to.fullPath } }
+export async function checkRouteAccess(to: {
+  meta: { plugin?: boolean; module?: string; permission?: PermissionRequirement }
+}) {
   const [meta, me] = await Promise.all([
     to.meta.plugin ? queryClient.ensureQueryData(metaQuery) : undefined,
     to.meta.permission ? queryClient.ensureQueryData(meQuery) : undefined,
   ])
-  if (meta && !meta.plugins.includes(to.meta.module!)) return { name: 'workspaces' }
+  if (meta && !meta.plugins.includes(to.meta.module!)) return { name: 'workspaces' as const }
   if (me && to.meta.permission && !allows(me.permissions, to.meta.permission))
-    return { name: 'workspaces' }
+    return { name: 'workspaces' as const }
+  return undefined
+}
+
+router.beforeEach(async (to) => {
+  if (to.meta.public) {
+    // Only restore an existing session on /login so already signed-in users go
+    // straight to their destination; never block callbacks, password reset, or
+    // bare public routes, and skip network requests when no token is stored.
+    if (
+      to.name === 'login' &&
+      !signedIn.value &&
+      hasStoredSession() &&
+      !sessionRestoreError.value
+    ) {
+      await refresh()
+    }
+    return
+  }
+  if (!signedIn.value) {
+    if (hasStoredSession()) await refresh()
+    if (!signedIn.value) {
+      // Preserve the current URL when a refresh token still exists and restoration
+      // failed transiently; App.vue renders a retryable recovery screen.
+      if (sessionRestoreError.value && hasStoredSession()) return
+      return { name: 'login', query: { next: to.fullPath } }
+    }
+  }
+  try {
+    return await checkRouteAccess(to)
+  } catch {
+    if (!signedIn.value) {
+      if (sessionRestoreError.value && hasStoredSession()) return
+      return { name: 'login', query: { next: to.fullPath } }
+    }
+    // Leave transient meta/me failures to the mounted page's error state rather
+    // than rejecting the navigation.
+  }
 })

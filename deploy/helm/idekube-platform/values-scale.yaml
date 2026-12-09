@@ -90,12 +90,12 @@ externalDatabase:
 
 # External HA Valkey (Sentinel or managed HA).
 # Recommended sizing:
-#   - 1–2 vCPU, 2 GiB RAM, maxmemory 1536mb, volatile-lru
+#   - 1–2 vCPU, 2 GiB RAM, maxmemory 1536mb, noeviction (sessions carry EX TTLs)
 #   - NVMe PVC with no-appendfsync-on-rewrite yes
 valkey:
   enabled: false
   maxmemory: 1536mb
-  maxmemoryPolicy: volatile-lru
+  maxmemoryPolicy: noeviction
 
 externalValkey:
   url: "valkey://:CHANGE_ME@valkey-ha.cache.svc:6379/0"

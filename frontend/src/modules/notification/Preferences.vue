@@ -5,15 +5,17 @@ import { Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
+import { errorText } from '@/i18n/errors'
 import { dateTime } from '@/lib/format'
 import { kindKey } from './text'
 
@@ -69,20 +71,34 @@ async function confirmRemove() {
 
 const queryClient = useQueryClient()
 const preferencesQuery = apiQuery('/v1/notifications/preferences')
-const { data: preferences } = useQuery(preferencesQuery)
+const {
+  data: preferences,
+  isPending: preferencesPending,
+  error: preferencesError,
+  refetch: refetchPreferences,
+} = useQuery(preferencesQuery)
 const choose = useAction(
-  (choice: Schemas['Preference']) =>
-    unwrap(api.PUT('/v1/notifications/preferences', { body: [choice] })),
-  { invalidate: ['notifications'], success: () => t('modules.notification.saved') },
+  ({ chosen }: { chosen: Schemas['Preference']; previous: Schemas['Preference'] }) =>
+    unwrap(api.PUT('/v1/notifications/preferences', { body: [chosen] })),
+  {
+    invalidate: ['notifications'],
+    invalidateOnError: true,
+    success: () => t('modules.notification.saved'),
+    onError: (_err, { previous }) => {
+      queryClient.setQueryData(preferencesQuery.queryKey, (list) =>
+        list?.map((p) => (p.kind === previous.kind ? previous : p)),
+      )
+    },
+  },
 )
-// The switch shows the choice at once; a refused one is undone when the
-// preferences are read again.
+// The switch shows the choice at once; a refused one restores that row
+// immediately and refetches.
 function set(preference: Schemas['Preference'], change: Partial<Schemas['Preference']>) {
   const chosen = { ...preference, ...change }
   queryClient.setQueryData(preferencesQuery.queryKey, (list) =>
     list?.map((p) => (p.kind === chosen.kind ? chosen : p)),
   )
-  choose.mutate(chosen)
+  choose.mutate({ chosen, previous: preference })
 }
 const label = (kind: string) => (te(`${kindKey(kind)}.label`) ? t(`${kindKey(kind)}.label`) : kind)
 </script>
@@ -149,7 +165,19 @@ const label = (kind: string) => (te(`${kindKey(kind)}.label`) ? t(`${kindKey(kin
         </h2>
         <p class="text-muted-foreground mt-1">{{ hint }}</p>
       </header>
-      <table class="w-full">
+      <div v-if="preferencesError" class="flex flex-wrap items-center gap-3 text-sm">
+        <p class="text-destructive flex-1">{{ errorText(preferencesError) }}</p>
+        <Button variant="outline" size="sm" @click="refetchPreferences()">
+          {{ t('common.retry') }}
+        </Button>
+      </div>
+      <div v-else-if="preferencesPending && !preferences" class="space-y-3" aria-busy="true">
+        <div v-for="n in 4" :key="n" class="flex items-center justify-between gap-4 py-1">
+          <Skeleton class="h-4 w-48" />
+          <Skeleton class="h-5 w-9 rounded-full" />
+        </div>
+      </div>
+      <table v-else class="w-full">
         <thead v-if="hooked" class="text-muted-foreground text-xs">
           <tr>
             <th></th>

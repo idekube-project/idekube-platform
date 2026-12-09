@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { TriangleAlert } from 'lucide-vue-next'
+import { CircleAlert, Coins, Gauge, Server, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, type Schemas, unwrap } from '@/api/client'
 import { locationsQuery, metaQuery, apiQuery } from '@/api/query'
 import AcceleratorsEditor from '@/components/AcceleratorsEditor.vue'
@@ -17,12 +17,14 @@ import TemplatePicker from '@/components/TemplatePicker.vue'
 import VariablesSection from '@/components/VariablesSection.vue'
 import WorkerField from '@/components/WorkerField.vue'
 import FormField from '@/components/common/FormField.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
 import { useDraft } from '@/composables/draft'
+import { useMe } from '@/composables/me'
 import {
   freeEach,
   projectUsage,
@@ -31,22 +33,40 @@ import {
   workspaceFloor,
 } from '@/composables/resourceForm'
 import { duration } from '@/lib/format'
-import { useIdleLimits, useTeam, useTeamDetail, useWorkspaceAccess } from '@/composables/team'
+import {
+  atLeast,
+  useIdleLimits,
+  useTeam,
+  useTeamDetail,
+  useWorkspaceAccess,
+} from '@/composables/team'
 import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
-import { boundWorker, mountable, normalizeMounts } from '@/lib/volumes'
+import { boundWorker, hasIncompleteMounts, mountable, normalizeMounts } from '@/lib/volumes'
 import { useTeamVolumes } from '@/composables/volumes'
+import { fieldErrors } from '@/i18n/errors'
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { current: currentTeam } = useTeam()
+const { can } = useMe()
+const { current: currentTeam, creatable, select: selectTeam, everyone } = useTeam()
 const { canAccess } = useWorkspaceAccess()
 const id = route.params.id as string | undefined
 
-const { data: meta } = useQuery(metaQuery)
+const defaultTeam = computed(() =>
+  atLeast(currentTeam.value?.my_role, 'member')
+    ? currentTeam.value
+    : (creatable.value.find((team) => team.personal) ?? creatable.value[0]),
+)
+
+const { data: meta, isFetched: metaSettled } = useQuery(metaQuery)
 // Where the platform limits what workspaces send and receive, each has a limit.
 const limited = computed(() => !!meta.value?.workspace.bandwidth_mbps)
-const { data: workspace, error } = useQuery({
+const {
+  data: workspace,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}', () => ({
     params: { path: { workspace_id: id ?? '' } },
   })),
@@ -59,10 +79,14 @@ const templatePicker = useUsableTemplates(
 
 const chosenTeam = ref('')
 const teamId = computed(() =>
-  id ? workspace.value?.team_id : chosenTeam.value || currentTeam.value?.id,
+  id ? workspace.value?.team_id : chosenTeam.value || defaultTeam.value?.id,
 )
 const { data: team, isFetched: usageSettled } = useTeamDetail(() => teamId.value)
 const usage = computed(() => team.value?.usage)
+const creditState = computed(() => team.value?.credit.state)
+const creditExhausted = computed(() => creditState.value === 'exhausted')
+const creditFrozen = computed(() => creditState.value === 'frozen')
+const creditBlocked = computed(() => creditExhausted.value || creditFrozen.value)
 
 // How long the team lets its workspaces stay idle.
 const { data: idle } = useIdleLimits(() => teamId.value)
@@ -117,22 +141,27 @@ interface Draft {
 }
 
 const FALLBACK = { cpu_m: 2000, memory_mb: 4096, gpu: 0, storage_mb: 10240 }
+const STORAGE_FLOOR_MB = 128
 function defaults(template?: UsableTemplate) {
   const resources = template?.published?.spec.resources
   const wanted = { ...FALLBACK, ...resources }
   const defaultTier = resources?.accelerator || resources?.accelerators?.[0] || ''
   const free = freeOf(defaultTier)
-  const fit = (key: keyof typeof FALLBACK) => Math.min(wanted[key], free?.[key] ?? wanted[key])
-  const memory = fit('memory_mb')
-  const gpuCount = fit('gpu')
+  const fit = (key: keyof typeof FALLBACK, floor = 0) => {
+    const avail = free?.[key]
+    if (avail == null) return wanted[key]
+    return Math.max(floor, Math.min(wanted[key], avail))
+  }
+  const memory = fit('memory_mb', workspaceFloor.memory_mb)
+  const gpuCount = fit('gpu', 0)
   const devices: Schemas['AcceleratorRequest'][] =
     gpuCount > 0 && defaultTier ? [{ class: defaultTier, count: gpuCount }] : []
   return {
-    cpu_m: fit('cpu_m'),
+    cpu_m: fit('cpu_m', workspaceFloor.cpu_m),
     memory_mb: memory,
     shm_mb: Math.min(resources?.shm_mb ?? 0, memory),
     devices,
-    storage_mb: fit('storage_mb'),
+    storage_mb: fit('storage_mb', STORAGE_FLOOR_MB),
   }
 }
 
@@ -188,6 +217,7 @@ const activeMounts = computed(() =>
 )
 
 const { draft, dirty, settle } = useDraft<Draft>(() => {
+  if (!metaSettled.value) return undefined
   if (usageWanted.value && !usageSettled.value) return undefined
   if (!id) {
     const first = templatePicker.preferred.value
@@ -203,7 +233,7 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
           worker_id: '',
           volumes: [],
           idle_minutes: null,
-          start: true,
+          start: !creditBlocked.value,
           auto_upgrade: true,
           extensions: {},
         }
@@ -275,10 +305,29 @@ function ask(plugin: string, asked: unknown) {
   else extensions[plugin] = asked
 }
 
+const pendingTeamRefit = ref('')
 watch(
   () => draft.value?.team_id,
-  (next) => {
-    if (!id && next) chosenTeam.value = next
+  (next, previous) => {
+    if (id || !next) return
+    chosenTeam.value = next
+    if (previous && next !== previous && draft.value) {
+      draft.value.volumes = []
+      draft.value.worker_id = ''
+      draft.value.extensions = {}
+      knownVolumes.clear()
+      pendingTeamRefit.value = next
+    }
+  },
+)
+
+watch(
+  () => team.value,
+  (detail) => {
+    if (id || !draft.value || !detail || pendingTeamRefit.value !== detail.id) return
+    Object.assign(draft.value, defaults(template.value))
+    draft.value.start = detail.credit.state !== 'exhausted' && detail.credit.state !== 'frozen'
+    pendingTeamRefit.value = ''
   },
 )
 
@@ -297,6 +346,18 @@ watch(
   () => draft.value?.template_id,
   (next, previous) => previous && next && Object.assign(draft.value!, defaults(template.value)),
 )
+// If templates recovered after a failed initial load, select the preferred one
+// without falsely marking an untouched form dirty.
+watch(
+  () => templatePicker.preferred.value,
+  (next) => {
+    if (id || !draft.value || draft.value.template_id || !next) return
+    const wasClean = !dirty.value
+    draft.value.template_id = next.id
+    Object.assign(draft.value, defaults(next))
+    if (wasClean) settle()
+  },
+)
 
 // The volumes it mounts decide where it runs, so those on a worker must all be on one.
 const volumeWorker = computed(() =>
@@ -312,7 +373,16 @@ const where = computed(() =>
 const mountableVolumes = computed(() =>
   volumes.value.filter((volume) => mountable(volume, id, where.value)),
 )
-const { data: locations } = useQuery(locationsQuery)
+const {
+  data: locations,
+  isFetched: locationsFetched,
+  error: locationsError,
+} = useQuery(locationsQuery)
+const acceptingLocations = computed(() => (locations.value ?? []).filter((w) => w.accepting))
+const noAcceptingWorkers = computed(
+  () =>
+    !id && locationsFetched.value && !locationsError.value && acceptingLocations.value.length === 0,
+)
 const location = computed(() => locations.value?.find(({ id }) => id === where.value))
 const volumeClasses = computed(() =>
   (meta.value?.worker.volume_classes ?? []).filter(
@@ -343,12 +413,36 @@ const free = computed(() => freeOf(''))
 watch(volumeClasses, (classes) => {
   const form = draft.value
   if (id || !form) return
-  if (!classes.some(({ name }) => name === form.volume_class))
+  if (!classes.some(({ name }) => name === form.volume_class)) {
+    const wasClean = !dirty.value
     form.volume_class = classes[0]?.name ?? ''
+    if (wasClean) settle()
+  }
 })
 
 // Whether it holds compute once saved: only then does the team's quota bound it.
 const running = computed(() => (id ? workspace.value?.desired === 'running' : !!draft.value?.start))
+// On edit, allow non-growing changes (renames, descriptions, unmounting) even
+// when the team is currently over quota.
+const resourceMax = computed(() => {
+  if (!running.value || !free.value) return undefined
+  if (!id || !workspace.value) return free.value
+  return {
+    ...free.value,
+    cpu_m: Math.max(workspace.value.cpu_m, free.value.cpu_m),
+    memory_mb: Math.max(workspace.value.memory_mb, free.value.memory_mb),
+  }
+})
+const workspacesQuotaFull = computed(
+  () => !id && !!usage.value && usage.value.used.workspaces >= usage.value.quota.workspaces,
+)
+const storageQuotaLow = computed(
+  () =>
+    !id &&
+    !!template.value?.published?.spec.home &&
+    free.value != null &&
+    free.value.storage_mb < STORAGE_FLOOR_MB,
+)
 
 const projected = computed(() => {
   if (!usage.value || !draft.value) return undefined
@@ -365,14 +459,32 @@ const projected = computed(() => {
 })
 
 const canEdit = computed(() => !id || (!!workspace.value && canAccess(workspace.value)))
+const submitDisabled = computed(
+  () =>
+    !canEdit.value ||
+    (!id &&
+      (!draft.value?.template_id || !!templatePicker.error.value || noAcceptingWorkers.value)),
+)
+const mountValidationError = ref(false)
+watch(
+  () => draft.value?.volumes,
+  (mounts) => {
+    if (mountValidationError.value && mounts && !hasIncompleteMounts(mounts)) {
+      mountValidationError.value = false
+    }
+  },
+  { deep: true },
+)
+
 const back = computed(() => ({ name: 'workspaces', query: id ? { ws: id } : {} }))
+let createdWorkspaceId = ''
 const save = useAction(
   async () => {
     const form = draft.value!
     const wanted = normalizeMounts(form.volumes)
     if (!id) {
       const wantedDevices = form.devices.filter((d) => d.class && d.count > 0)
-      return unwrap(
+      const created = await unwrap(
         api.POST('/v1/workspaces', {
           body: {
             name: form.name,
@@ -395,6 +507,11 @@ const save = useAction(
           },
         }),
       )
+      createdWorkspaceId = created.id
+      if (!everyone.value && created.team_id && created.team_id !== currentTeam.value?.id) {
+        selectTeam(created.team_id)
+      }
+      return created
     }
 
     const mountsChanged =
@@ -415,10 +532,26 @@ const save = useAction(
     success: () => t(id ? 'workspace.saved' : 'workspace.created', { name: draft.value!.name }),
     done: () => {
       settle()
-      router.push(back.value)
+      router.push(
+        id
+          ? back.value
+          : createdWorkspaceId
+            ? { name: 'workspaces', query: { ws: createdWorkspaceId } }
+            : { name: 'workspaces' },
+      )
     },
   },
 )
+const saveErrors = computed(() => fieldErrors(save.error.value))
+
+function submit() {
+  if (submitDisabled.value || !draft.value) return
+  if (hasIncompleteMounts(draft.value.volumes)) {
+    mountValidationError.value = true
+    return
+  }
+  save.mutate()
+}
 </script>
 
 <template>
@@ -430,11 +563,89 @@ const save = useAction(
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
-    :disabled="!canEdit"
+    :disabled="submitDisabled"
     :error
-    @submit="save.mutate()"
+    :retry="() => void refetch()"
+    @submit="submit"
   >
     <template v-if="draft">
+      <div
+        v-if="noAcceptingWorkers"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>
+            {{
+              t(
+                (locations?.length ?? 0) === 0
+                  ? 'workspace.noWorkers'
+                  : 'workspace.noAcceptingWorkers',
+              )
+            }}
+          </p>
+          <Button
+            v-if="can('worker:manage')"
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="(locations?.length ?? 0) === 0 ? '/workers/new' : { name: 'workers' }"
+          >
+            <Server />{{
+              t(
+                (locations?.length ?? 0) === 0
+                  ? 'workspace.enrollWorker'
+                  : 'workspace.manageWorkers',
+              )
+            }}
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-if="creditBlocked && team"
+        role="alert"
+        class="flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+        :class="creditFrozen ? 'bg-destructive/10 text-destructive' : 'bg-warning/10 text-warning'"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>{{ t(`team.creditState.${creditState}`) }}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'team', params: { id: team.id }, query: { tab: 'credits' } }"
+          >
+            <Coins />{{ t('workspace.manageCredits') }}
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-if="(workspacesQuotaFull || storageQuotaLow) && team"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-xl border border-current/20 p-4 text-sm"
+      >
+        <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <div class="space-y-2">
+          <p>
+            {{
+              t(workspacesQuotaFull ? 'workspace.quotaWorkspacesFull' : 'workspace.quotaStorageLow')
+            }}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'team', params: { id: team.id }, query: { tab: 'quota' } }"
+          >
+            <Gauge />{{ t('workspace.manageQuota') }}
+          </Button>
+        </div>
+      </div>
+
       <p
         v-if="workspace?.desired === 'running'"
         class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
@@ -449,7 +660,7 @@ const save = useAction(
 
       <FormSection :title="t('form.basics')">
         <TeamField v-if="!id" v-model="draft.team_id" />
-        <FormField :label="t('common.name')">
+        <FormField :label="t('common.name')" :error="saveErrors.name">
           <Input v-model="draft.name" required maxlength="64" autocomplete="off" />
         </FormField>
         <FormField :label="t('common.description')" :hint="t('form.optional')">
@@ -463,7 +674,7 @@ const save = useAction(
           v-model="draft"
           :keys="['cpu_m', 'memory_mb']"
           :min="workspaceFloor"
-          :max="running ? free : undefined"
+          :max="resourceMax"
         />
         <AcceleratorsEditor
           v-if="tiers.length || draft.devices.length"
@@ -499,7 +710,7 @@ const save = useAction(
           v-model="draft"
           :keys="['storage_mb']"
           :max="free"
-          :min="{ storage_mb: 128 }"
+          :min="{ storage_mb: STORAGE_FLOOR_MB }"
           :labels="{ storage_mb: t('workspace.homeSize') }"
         />
         <FormField v-if="volumeClasses.length > 1" :label="t('volume.class')">
@@ -518,11 +729,15 @@ const save = useAction(
           v-model="draft.volumes"
           :volumes="mountableVolumes"
           :team="teamId"
+          :worker="where"
+          :show-errors="mountValidationError"
           server-search
           :has-more="teamVolumes.hasMore.value"
           :loading="teamVolumes.loading.value"
+          :error="teamVolumes.error.value"
           @search="(q) => (teamVolumes.search.value = q)"
           @load-more="teamVolumes.loadMore"
+          @retry="teamVolumes.refetch()"
         />
       </FormSection>
 

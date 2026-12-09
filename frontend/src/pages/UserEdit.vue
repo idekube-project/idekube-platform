@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { computed } from 'vue'
+import { Check, Copy, Eye, EyeOff } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -10,10 +11,12 @@ import FormSection from '@/components/FormSection.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
 import TagsEditor from '@/components/common/TagsEditor.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import CheckedInput from '@/components/common/CheckedInput.vue'
+import { copyText } from '@/lib/clipboard'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
@@ -22,6 +25,7 @@ import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
 import { useMe } from '@/composables/me'
 import { useTeamDetail } from '@/composables/team'
+import { toast } from '@/composables/toast'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -32,7 +36,11 @@ const path = { user_id: id! }
 
 const canReadRoles = computed(() => can('role:read'))
 const { data: roles } = useQuery({ ...rolesQuery, enabled: canReadRoles })
-const { data: user, error } = useQuery({
+const {
+  data: user,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/users/{user_id}', () => ({ params: { path } })),
   enabled: !!id,
 })
@@ -103,6 +111,39 @@ async function confirmResetMfa() {
   })
   if (confirmed) resetMfa.mutate()
 }
+async function confirmSignOut() {
+  const confirmed = await confirm({
+    title: t('user.signOutTitle', { name: user.value?.username }),
+    body: t('user.signOutBody'),
+    action: t('user.signOutEverywhere'),
+  })
+  if (confirmed) signOut.mutate()
+}
+
+const passwordId = useId()
+const passwordShown = ref(false)
+const passwordCopied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+
+async function copyPassword() {
+  const value = draft.value?.password
+  if (!value) return
+  const ok = await copyText(value)
+  if (copyTimer) clearTimeout(copyTimer)
+  if (ok) {
+    passwordCopied.value = true
+    copyTimer = setTimeout(() => {
+      passwordCopied.value = false
+    }, 2000)
+  } else {
+    passwordCopied.value = false
+    toast.error(t('common.copyFailed'))
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+})
 
 const back = { name: 'users' }
 const save = useAction(
@@ -147,6 +188,7 @@ const save = useAction(
     :dirty
     :loading="save.isPending.value"
     :error
+    :retry="() => void refetch()"
     @submit="save.mutate()"
   >
     <template v-if="draft">
@@ -171,15 +213,33 @@ const save = useAction(
 
       <FormSection :title="t('user.access')">
         <FormField
+          :for="passwordId"
           :label="id ? t('user.newPassword') : t('user.password')"
           :hint="id ? t('user.passwordKeep') : t('user.passwordOptional')"
         >
-          <Input
-            v-model="draft.password"
-            type="password"
-            minlength="8"
-            autocomplete="new-password"
-          />
+          <div class="flex items-center gap-1.5">
+            <Input
+              :id="passwordId"
+              v-model="draft.password"
+              :type="passwordShown ? 'text' : 'password'"
+              minlength="8"
+              autocomplete="new-password"
+              class="flex-1"
+            />
+            <IconButton
+              :label="passwordShown ? t('common.hide') : t('common.show')"
+              @click="passwordShown = !passwordShown"
+            >
+              <EyeOff v-if="passwordShown" /><Eye v-else />
+            </IconButton>
+            <IconButton
+              v-if="draft.password"
+              :label="passwordCopied ? t('common.copied') : t('common.copy')"
+              @click="copyPassword"
+            >
+              <Check v-if="passwordCopied" class="text-primary" /><Copy v-else />
+            </IconButton>
+          </div>
         </FormField>
         <template v-if="!isSelf">
           <fieldset v-if="canReadRoles">
@@ -235,7 +295,7 @@ const save = useAction(
           variant="outline"
           size="sm"
           :loading="signOut.isPending.value"
-          @click="signOut.mutate()"
+          @click="confirmSignOut"
         >
           {{ t('user.signOutEverywhere') }}
         </Button>

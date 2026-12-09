@@ -43,18 +43,30 @@ const (
 	maxInFlight   = 4096
 )
 
-// Coalesce calls flush on resync and after debounced bursts on trigger, waiting
-// up to quiet after the latest trigger and never longer than maxWait under
-// continuous churn.
-func Coalesce(ctx context.Context, trigger <-chan struct{}, resync <-chan time.Time, quiet, maxWait time.Duration, flush func()) {
+// Coalesce calls flush on resync and on triggers. An idle trigger (no applied
+// flush within quiet) flushes immediately so single workspace transitions reach
+// Envoy without debounce latency; no-op flushes (returning false) do not arm
+// cooldown. Triggers arriving within quiet after an applied flush coalesce
+// until quiet elapses or maxWait passes under continuous churn.
+func Coalesce(ctx context.Context, trigger <-chan struct{}, resync <-chan time.Time, quiet, maxWait time.Duration, flush func() bool) {
+	var lastApplied time.Time
+	run := func() {
+		if flush() {
+			lastApplied = time.Now()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-resync:
-			flush()
+			run()
 			continue
 		case <-trigger:
+		}
+		if lastApplied.IsZero() || time.Since(lastApplied) >= quiet {
+			run()
+			continue
 		}
 		quietTimer := time.NewTimer(quiet)
 		maxTimer := time.NewTimer(maxWait)
@@ -83,7 +95,7 @@ func Coalesce(ctx context.Context, trigger <-chan struct{}, resync <-chan time.T
 		}
 		quietTimer.Stop()
 		maxTimer.Stop()
-		flush()
+		run()
 	}
 }
 
@@ -231,6 +243,13 @@ type Gateway struct {
 
 // Serving tells whether Envoy is served its configuration and checks.
 func (g *Gateway) Serving() bool { return g.serving.Load() }
+
+// Version reports how many distinct xDS snapshots Serve has applied.
+func (g *Gateway) Version() uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.versionSeq
+}
 
 func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.Logger) *Gateway {
 	xlog := xdslog.LoggerFuncs{

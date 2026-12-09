@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { CircleAlert, CircleStop, Clock, ExternalLink, Pencil, Play, Trash2 } from 'lucide-vue-next'
+import {
+  CircleAlert,
+  CircleStop,
+  Clock,
+  ExternalLink,
+  Pencil,
+  Play,
+  RotateCw,
+  Trash2,
+} from 'lucide-vue-next'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -30,14 +39,18 @@ const id = defineModel<string>('id', { required: true })
 const { t, locale } = useI18n()
 const { can } = useMe()
 const { canAccess: mayAccess, canMaintain: mayMaintain } = useWorkspaceAccess()
-const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
+const { start, stop, restart, isPending, confirmRemove, open, managedNote } = useWorkspaceActions()
 const { title: tierTitle } = useAccelerators()
 
 const shown = computed({ get: () => !!id.value, set: (value) => value || (id.value = '') })
 const path = computed(() => ({ workspace_id: id.value }))
 
 const { data: locations } = useQuery(locationsQuery)
-const { data: workspace, error } = useQuery({
+const {
+  data: workspace,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}', () => ({ params: { path: path.value } })),
   enabled: shown,
   refetchInterval: ({ state }) => (TRANSITIONAL.has(state.data?.phase ?? '') ? 3_000 : 15_000),
@@ -273,7 +286,9 @@ async function remove() {
       tone="danger"
       :title="t('table.loadFailed')"
       :body="errorText(error)"
-    />
+    >
+      <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
+    </State>
     <div v-else-if="workspace" class="space-y-7">
       <section class="space-y-3">
         <div class="flex flex-wrap items-center gap-2">
@@ -287,22 +302,32 @@ async function remove() {
             <ExternalLink />{{ t('workspace.open') }}
           </Button>
           <template v-if="canMaintain">
-            <Button
-              v-if="workspace.desired === 'running'"
-              variant="outline"
-              size="sm"
-              :disabled="!!managed"
-              :loading="stop.isPending.value"
-              @click="stop.mutate(workspace)"
-            >
-              <CircleStop />{{ t('workspace.stop') }}
-            </Button>
+            <template v-if="workspace.desired === 'running'">
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="!!managed || isPending(workspace.id)"
+                :loading="isPending(workspace.id, 'restart')"
+                @click="restart.mutate(workspace)"
+              >
+                <RotateCw />{{ t('workspace.restart') }}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="!!managed || isPending(workspace.id)"
+                :loading="isPending(workspace.id, 'stop')"
+                @click="stop.mutate(workspace)"
+              >
+                <CircleStop />{{ t('workspace.stop') }}
+              </Button>
+            </template>
             <Button
               v-else
               variant="outline"
               size="sm"
-              :disabled="!!managed"
-              :loading="start.isPending.value"
+              :disabled="!!managed || isPending(workspace.id)"
+              :loading="isPending(workspace.id, 'start')"
               @click="start.mutate(workspace)"
             >
               <Play />{{ t('workspace.start') }}
@@ -387,7 +412,18 @@ async function remove() {
 
       <section v-if="canAccess" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('workspace.connect') }}</h3>
-        <p v-if="!workspace.url" class="text-muted-foreground">{{ t('workspace.noDomain') }}</p>
+        <div v-if="!workspace.url" class="space-y-2">
+          <p class="text-muted-foreground">{{ t('workspace.noDomain') }}</p>
+          <Button
+            v-if="can('worker:read') && workspace.worker.id"
+            variant="outline"
+            size="sm"
+            :as="RouterLink"
+            :to="{ name: 'worker', params: { id: workspace.worker.id } }"
+          >
+            {{ t('workspace.manageWorkers') }}
+          </Button>
+        </div>
         <template v-else>
           <CopyBlock :text="workspace.url" />
           <ul v-if="pages.length" class="flex flex-wrap gap-2">

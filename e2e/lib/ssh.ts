@@ -37,7 +37,9 @@ export function ssh(workspace: Json, key: Key, command: string, user = 'idekube'
   return spawnSync(
     'ssh',
     [
-      ...['-i', key.path, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null'],
+      ...['-F', '/dev/null', '-i', key.path],
+      ...['-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'AddKeysToAgent=no'],
+      ...['-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null'],
       ...['-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR'],
       ...['-o', `ProxyCommand="${idkctl}" ssh --stdio ${tunnel(workspace)}`],
       `${user}@idekube-${workspace.id}`,

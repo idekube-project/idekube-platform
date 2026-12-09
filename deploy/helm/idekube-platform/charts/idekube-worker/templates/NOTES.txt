@@ -1,7 +1,15 @@
 The agent of this worker connects to {{ include "worker.controlPlane" . }}.
 Workspaces run in the namespace {{ include "worker.namespace" . }}.
 {{- if .Values.workspaces.domain }}
-They are served on <id>.{{ .Values.workspaces.domain }}; point a wildcard DNS record at the ingress controller.
+{{- if .Values.gateway.ingress.enabled }}
+They are served on <id>.{{ .Values.workspaces.domain }}; point a wildcard DNS record (*.{{ .Values.workspaces.domain }}) at your ingress controller.
+{{- else if eq .Values.gateway.service.type "LoadBalancer" }}
+They are served on <id>.{{ .Values.workspaces.domain }}; point a wildcard DNS record (*.{{ .Values.workspaces.domain }}) at the LoadBalancer address of Service {{ include "worker.fullname" . }}-gateway in namespace {{ .Release.Namespace }}.
+{{- else if eq .Values.gateway.service.type "NodePort" }}
+They are served on <id>.{{ .Values.workspaces.domain }}; point a wildcard DNS record (*.{{ .Values.workspaces.domain }}) at your cluster nodes or external load balancer forwarding to the NodePort of Service {{ include "worker.fullname" . }}-gateway in namespace {{ .Release.Namespace }}.
+{{- else }}
+They are served on <id>.{{ .Values.workspaces.domain }}; route *.{{ .Values.workspaces.domain }} to ClusterIP Service {{ include "worker.fullname" . }}-gateway in namespace {{ .Release.Namespace }} via your external gateway or proxy.
+{{- end }}
 {{- else }}
 No workspace domain is set: workspaces will run but will not be reachable. Set workspaces.domain.
 {{- end }}

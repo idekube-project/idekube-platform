@@ -36,7 +36,8 @@ test(
 
     await test.step('it sets a new password, which signs in', async () => {
       await page.goto(link)
-      await page.getByLabel('New password').fill('a-brand-new-password')
+      await page.getByLabel('New password', { exact: true }).fill('a-brand-new-password')
+      await page.getByLabel('Confirm new password', { exact: true }).fill('a-brand-new-password')
       await page.getByRole('button', { name: 'Set the password' }).click()
       await page.waitForURL((url) => url.pathname === '/login')
       await page.getByLabel('Username').fill(pat.username)
@@ -47,9 +48,13 @@ test(
 
     await test.step('the link works once', async () => {
       await page.context().clearCookies()
-      await page.evaluate(() => localStorage.clear())
+      await page.evaluate(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+      })
       await page.goto(link)
-      await page.getByLabel('New password').fill('yet-another-password')
+      await page.getByLabel('New password', { exact: true }).fill('yet-another-password')
+      await page.getByLabel('Confirm new password', { exact: true }).fill('yet-another-password')
       await page.getByRole('button', { name: 'Set the password' }).click()
       await page.getByText('The link is no longer valid: ask for another.').waitFor()
     })

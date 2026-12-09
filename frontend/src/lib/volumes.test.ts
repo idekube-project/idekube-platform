@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, test } from 'vitest'
 import type { Schemas } from '@/api/client'
 import { isVolumeOwner, sharedAccess } from '@/composables/volumes'
 import { loadLocale } from '@/i18n'
-import { boundWorker, mountable, normalizeMounts } from './volumes'
+import { boundWorker, hasIncompleteMounts, mountable, normalizeMounts } from './volumes'
 import { rules, violation } from './rules'
 
 type Volume = Schemas['VolumeOut']
@@ -146,6 +146,21 @@ describe('normalizeMounts and subPath rule', () => {
       { volume_id: 'v1', mount_path: '/data', read_only: false },
       { volume_id: 'v1', mount_path: '/lab', sub_path: 'cs101/lab1/stu42', read_only: true },
     ])
+  })
+
+  test('hasIncompleteMounts flags blank volume rows so submit does not silently drop them', () => {
+    expect(hasIncompleteMounts([])).toBe(false)
+    expect(
+      hasIncompleteMounts([
+        { volume_id: 'v1', mount_path: '/data', sub_path: '', read_only: false },
+      ]),
+    ).toBe(false)
+    expect(
+      hasIncompleteMounts([
+        { volume_id: 'v1', mount_path: '/data', sub_path: '', read_only: false },
+        { volume_id: '', mount_path: '/data1', sub_path: '', read_only: false },
+      ]),
+    ).toBe(true)
   })
 
   test('rules.subPath accepts clean relative paths and rejects traversal and invalid characters', () => {

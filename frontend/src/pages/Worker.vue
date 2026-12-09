@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { useEventListener } from '@vueuse/core'
 import {
   ArrowLeft,
   Ban,
@@ -8,35 +9,38 @@ import {
   KeyRound,
   LogOut,
   Play,
+  ShieldCheck,
+  Terminal,
   Trash2,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, metaQuery } from '@/api/query'
-import NetworkCheck from '@/components/NetworkCheck.vue'
-import FormSection from '@/components/FormSection.vue'
-import SchemaForm from '@/components/settings/SchemaForm.vue'
-import { useSettingsText } from '@/components/settings/text'
-import WorkerInstall from '@/components/WorkerInstall.vue'
 import AgentItem from '@/components/AgentItem.vue'
-import { Badge } from '@/components/ui/badge'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+import FormSection from '@/components/FormSection.vue'
+import NetworkCheck from '@/components/NetworkCheck.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import Meter from '@/components/common/Meter.vue'
-import FormDialog from '@/components/common/FormDialog.vue'
-import { Input } from '@/components/ui/input'
 import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
+import SchemaForm from '@/components/settings/SchemaForm.vue'
+import { useSettingsText } from '@/components/settings/text'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
+import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
 import { relativeTime, size } from '@/lib/format'
 import { clone, type JsonSchema } from '@/lib/schemaForm'
+import { setWorkerTokenHandoff, summarizeInstallConfig } from '@/lib/workerInstall'
 import { workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
@@ -47,7 +51,11 @@ const { can } = useMe()
 const id = computed(() => route.params.id as string)
 const manage = computed(() => can('worker:manage'))
 
-const { data: worker, error } = useQuery({
+const {
+  data: worker,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/workers/{worker_id}', () => ({ params: { path: { worker_id: id.value } } })),
   refetchInterval: ({ state }) => (state.data?.state === 'draining' ? 3_000 : 15_000),
 })
@@ -64,44 +72,168 @@ const { data: logs } = useQuery({
 
 const connected = computed(() => worker.value?.agents.filter((a) => a.connected) ?? [])
 const gone = computed(() => worker.value?.agents.filter((a) => !a.connected) ?? [])
+const deploymentSummary = computed(() =>
+  worker.value ? summarizeInstallConfig(worker.value) : null,
+)
 
+const loadedWorkerId = ref('')
+const titleDraft = ref('')
+const titleBaseline = ref('')
 const scheduling = ref({ state: 'active', weight: 1 as number | null })
+const schedulingBaseline = ref({ state: 'active', weight: 1 as number | null })
 const statePickerKey = ref(0)
 const overrides = ref<Record<string, unknown>>({})
+const overridesBaseline = ref('{}')
+let bypassingGuard = false
+
+const titleDirty = computed(() => titleDraft.value.trim() !== titleBaseline.value)
+const schedulingDirty = computed(
+  () =>
+    scheduling.value.state !== schedulingBaseline.value.state ||
+    scheduling.value.weight !== schedulingBaseline.value.weight,
+)
+const overridesDirty = computed(() => JSON.stringify(overrides.value) !== overridesBaseline.value)
+const anyDirty = computed(() => titleDirty.value || schedulingDirty.value || overridesDirty.value)
+
+onBeforeRouteLeave(
+  () =>
+    bypassingGuard ||
+    !anyDirty.value ||
+    confirm({
+      title: t('form.discardTitle'),
+      body: t('form.discardBody'),
+      action: t('form.discard'),
+    }),
+)
+useEventListener(
+  window,
+  'beforeunload',
+  (event) => anyDirty.value && !bypassingGuard && event.preventDefault(),
+)
+
 watch(
-  () => worker.value?.id,
-  () => {
-    if (!worker.value) return
-    scheduling.value = { state: worker.value.state, weight: worker.value.weight }
-    overrides.value = clone(worker.value.overrides)
+  worker,
+  (next) => {
+    if (!next) return
+    const switched = loadedWorkerId.value !== next.id
+    if (switched) {
+      loadedWorkerId.value = next.id
+      titleDraft.value = next.title
+      titleBaseline.value = next.title
+      scheduling.value = { state: next.state, weight: next.weight }
+      schedulingBaseline.value = { state: next.state, weight: next.weight }
+      overrides.value = clone(next.overrides)
+      overridesBaseline.value = JSON.stringify(overrides.value)
+      return
+    }
+    if (!titleDirty.value) {
+      titleDraft.value = next.title
+      titleBaseline.value = next.title
+    }
+    if (!schedulingDirty.value) {
+      scheduling.value = { state: next.state, weight: next.weight }
+      schedulingBaseline.value = { state: next.state, weight: next.weight }
+    }
+    if (!overridesDirty.value) {
+      overrides.value = clone(next.overrides)
+      overridesBaseline.value = JSON.stringify(overrides.value)
+    }
   },
   { immediate: true },
 )
-watch(
-  () => worker.value?.state,
-  (state) => {
-    if (state) scheduling.value.state = state
-  },
+
+const updateTitle = useAction(
+  (title: string) =>
+    unwrap(
+      api.PATCH('/v1/workers/{worker_id}', {
+        params: { path: { worker_id: id.value } },
+        body: { title },
+      }),
+    ),
+  { invalidate: ['workers'], success: () => t('worker.saved') },
 )
 
-const update = useAction(
-  (body: Record<string, unknown>) =>
+function saveTitle() {
+  const nextTitle = titleDraft.value.trim()
+  updateTitle.mutate(nextTitle, {
+    onSuccess: () => {
+      titleDraft.value = nextTitle
+      titleBaseline.value = nextTitle
+    },
+  })
+}
+
+function discardTitle() {
+  titleDraft.value = titleBaseline.value
+}
+
+const updateScheduling = useAction(
+  (body: { state?: 'active' | 'cordoned' | 'maintenance'; weight: number | null }) =>
     unwrap(
       api.PATCH('/v1/workers/{worker_id}', { params: { path: { worker_id: id.value } }, body }),
     ),
   { invalidate: ['workers'], success: () => t('worker.saved') },
 )
+
 function saveScheduling() {
-  const body: Record<string, unknown> = { weight: scheduling.value.weight }
-  if (worker.value?.state !== 'maintenance') {
+  const body: { state?: 'active' | 'cordoned' | 'maintenance'; weight: number | null } = {
+    weight: scheduling.value.weight,
+  }
+  if (
+    worker.value?.state !== 'maintenance' &&
+    (scheduling.value.state === 'active' ||
+      scheduling.value.state === 'cordoned' ||
+      scheduling.value.state === 'maintenance')
+  ) {
     body.state = scheduling.value.state
   }
-  update.mutate(body)
+  updateScheduling.mutate(body, {
+    onSuccess: (updated) => {
+      scheduling.value = { state: updated.state, weight: updated.weight }
+      schedulingBaseline.value = { state: updated.state, weight: updated.weight }
+    },
+  })
 }
+
+function discardScheduling() {
+  scheduling.value = { ...schedulingBaseline.value }
+  statePickerKey.value++
+}
+
+const updateOverrides = useAction(
+  (nextOverrides: Record<string, unknown>) =>
+    unwrap(
+      api.PATCH('/v1/workers/{worker_id}', {
+        params: { path: { worker_id: id.value } },
+        body: { overrides: nextOverrides },
+      }),
+    ),
+  { invalidate: ['workers'], success: () => t('worker.saved') },
+)
+
+function saveOverrides() {
+  const snapshot = clone(overrides.value)
+  updateOverrides.mutate(snapshot, {
+    onSuccess: (updated) => {
+      overrides.value = clone(updated.overrides)
+      overridesBaseline.value = JSON.stringify(overrides.value)
+    },
+  })
+}
+
+function discardOverrides() {
+  overrides.value = clone(worker.value?.overrides ?? {})
+  overridesBaseline.value = JSON.stringify(overrides.value)
+}
+
+function resetOverride(key: string) {
+  const next = { ...overrides.value }
+  delete next[key]
+  overrides.value = next
+}
+
 const fieldText = useSettingsText().fieldText(() => 'worker')
 
-const installing = ref(false)
-const token = ref('')
 const rotate = useAction(
   (revoke: boolean) =>
     unwrap(
@@ -111,18 +243,57 @@ const rotate = useAction(
     ),
   { invalidate: ['workers'], success: () => t('worker.rotated') },
 )
+
 async function rotateToken(revoke: boolean) {
+  if (anyDirty.value) {
+    const discard = await confirm({
+      title: t('form.discardTitle'),
+      body: t('form.discardBody'),
+      action: t('form.discard'),
+    })
+    if (!discard) return
+  }
   const action = revoke ? t('worker.revoke') : t('worker.rotate')
   const ok = await confirm({
     title: action,
     body: revoke ? t('worker.revokeConfirm') : t('worker.rotateConfirm'),
     action,
   })
-  if (!ok) return
+  if (!ok || !worker.value) return
+  const targetId = worker.value.id
   rotate.mutate(revoke, {
     onSuccess: (rotated) => {
-      token.value = rotated.token
-      installing.value = true
+      setWorkerTokenHandoff({
+        workerId: targetId,
+        token: rotated.token,
+        artifacts: rotated.artifacts,
+      })
+      bypassingGuard = true
+      void router.push({ name: 'worker-install', params: { id: targetId } })
+    },
+  })
+}
+
+const rotateCaAction = useAction(
+  () =>
+    unwrap(
+      api.POST('/v1/workers/{worker_id}/rotate-ca', {
+        params: { path: { worker_id: id.value } },
+      }),
+    ),
+  { invalidate: ['workers'] },
+)
+
+async function rotateSidecarCa() {
+  const ok = await confirm({
+    title: t('worker.rotateCa'),
+    body: t('worker.rotateCaConfirm'),
+    action: t('worker.rotateCa'),
+  })
+  if (!ok) return
+  rotateCaAction.mutate(undefined, {
+    onSuccess: (res) => {
+      toast.success(t('worker.caRotated', { count: res.workspaces }))
     },
   })
 }
@@ -240,7 +411,10 @@ const remove = useAction(
   {
     invalidate: ['workers'],
     success: () => t('worker.removed'),
-    done: () => router.push({ name: 'workers' }),
+    done: () => {
+      bypassingGuard = true
+      void router.push({ name: 'workers' })
+    },
   },
 )
 </script>
@@ -258,6 +432,7 @@ const remove = useAction(
       <Badge :variant="workerStatus(worker).tone">{{
         t(`worker.${workerStatus(worker).key}`)
       }}</Badge>
+      <Badge v-if="!worker.seen_at" variant="warning">{{ t('worker.neverConnected') }}</Badge>
     </div>
   </div>
 
@@ -267,12 +442,32 @@ const remove = useAction(
     tone="danger"
     :title="t('table.loadFailed')"
     :body="errorText(error)"
-  />
+  >
+    <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
+  </State>
   <div
     v-else-if="worker"
     class="mt-5 grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,42rem)_20rem]"
   >
     <div class="space-y-5">
+      <section
+        v-if="!worker.seen_at"
+        class="border-info/40 bg-info/10 flex flex-wrap items-start justify-between gap-3 rounded-xl border p-4"
+        role="status"
+      >
+        <div class="min-w-0 flex-1 space-y-1">
+          <h3 class="font-semibold">{{ t('worker.onboardingTitle') }}</h3>
+          <p class="text-muted-foreground text-sm">{{ t('worker.onboardingBody') }}</p>
+        </div>
+        <Button
+          v-if="manage"
+          :as="RouterLink"
+          :to="{ name: 'worker-install', params: { id: worker.id } }"
+        >
+          <Terminal aria-hidden="true" />{{ t('worker.onboardingAction') }}
+        </Button>
+      </section>
+
       <section
         v-if="draining"
         class="border-warning/40 bg-warning/10 flex flex-wrap items-start gap-3 rounded-xl border p-4"
@@ -393,12 +588,34 @@ const remove = useAction(
         </ul>
       </FormSection>
       <FormSection :title="t('worker.overview')">
+        <form v-if="manage" class="flex flex-wrap items-end gap-2" @submit.prevent="saveTitle">
+          <FormField :label="t('worker.title')" class="min-w-48 flex-1">
+            <Input v-model="titleDraft" maxlength="128" :placeholder="worker.name" />
+          </FormField>
+          <Button v-if="titleDirty" type="button" variant="ghost" size="sm" @click="discardTitle">
+            {{ t('worker.discard') }}
+          </Button>
+          <Button
+            variant="outline"
+            type="submit"
+            :disabled="!titleDirty"
+            :loading="updateTitle.isPending.value"
+          >
+            {{ t('common.save') }}
+          </Button>
+        </form>
         <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
           <dt class="text-muted-foreground">{{ t('worker.name') }}</dt>
           <dd class="font-mono text-xs leading-5">{{ worker.name }}</dd>
           <dt class="text-muted-foreground">{{ t('worker.domain') }}</dt>
           <dd class="font-mono text-xs leading-5">
-            {{ worker.domain ? `${worker.scheme}://*.${worker.domain}` : t('worker.noDomain') }}
+            {{
+              worker.domain
+                ? `${worker.scheme}://*.${worker.domain}`
+                : deploymentSummary?.domain
+                  ? `${deploymentSummary.scheme}://*.${deploymentSummary.domain}`
+                  : t('worker.noDomain')
+            }}
           </dd>
           <dt class="text-muted-foreground">{{ t('worker.version') }}</dt>
           <dd class="font-mono text-xs leading-5">{{ worker.agent_version || '—' }}</dd>
@@ -497,14 +714,28 @@ const remove = useAction(
             <FormField :label="t('worker.weight')" class="w-28">
               <Input v-model="scheduling.weight" type="number" min="1" max="1000" required />
             </FormField>
-            <Button
-              v-if="manage"
-              variant="outline"
-              type="submit"
-              :loading="update.isPending.value"
-              >{{ t('common.save') }}</Button
-            >
+            <div v-if="manage" class="flex flex-wrap items-center gap-2">
+              <Button
+                v-if="schedulingDirty"
+                type="button"
+                variant="ghost"
+                @click="discardScheduling"
+              >
+                {{ t('worker.discard') }}
+              </Button>
+              <Button
+                variant="outline"
+                type="submit"
+                :disabled="!schedulingDirty"
+                :loading="updateScheduling.isPending.value"
+              >
+                {{ t('common.save') }}
+              </Button>
+            </div>
           </fieldset>
+          <p v-if="schedulingDirty" class="text-warning text-xs font-medium">
+            {{ t('worker.unsaved') }}
+          </p>
         </FormSection>
       </form>
 
@@ -557,24 +788,90 @@ const remove = useAction(
         </ol>
       </FormSection>
 
-      <form v-if="defaults" @submit.prevent="update.mutate({ overrides })">
+      <form v-if="defaults" @submit.prevent="saveOverrides">
         <FormSection :title="t('worker.settings')" :hint="t('worker.settingsHint')">
           <SchemaForm
+            :key="worker.id"
             v-model="overrides"
             :schema="defaults.schema as JsonSchema"
             :text="fieldText"
             :inherited="defaults.defaults"
             :disabled="!manage"
-            @reset="(key) => delete overrides[key]"
+            @reset="resetOverride"
           />
-          <footer v-if="manage" class="flex justify-end">
-            <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
+          <footer v-if="manage" class="flex flex-wrap items-center justify-end gap-2">
+            <span v-if="overridesDirty" class="text-warning mr-auto text-xs font-medium">
+              {{ t('worker.unsaved') }}
+            </span>
+            <Button v-if="overridesDirty" type="button" variant="outline" @click="discardOverrides">
+              {{ t('worker.discard') }}
+            </Button>
+            <Button
+              type="submit"
+              :disabled="!overridesDirty"
+              :loading="updateOverrides.isPending.value"
+            >
+              {{ t('common.save') }}
+            </Button>
           </footer>
         </FormSection>
       </form>
     </div>
 
     <aside class="space-y-5">
+      <FormSection
+        v-if="deploymentSummary"
+        :title="t('worker.deployment')"
+        :hint="t('worker.deploymentHint')"
+      >
+        <dl class="space-y-2 text-xs">
+          <div class="flex items-start justify-between gap-2">
+            <dt class="text-muted-foreground">{{ t('worker.exposureLabel') }}</dt>
+            <dd class="text-right font-medium">
+              {{ t(`worker.exposure.${deploymentSummary.exposureMode}`) }}
+              <span
+                v-if="deploymentSummary.ingressClass"
+                class="text-muted-foreground block font-mono font-normal"
+              >
+                {{ deploymentSummary.ingressClass }}
+              </span>
+            </dd>
+          </div>
+          <div class="flex items-start justify-between gap-2">
+            <dt class="text-muted-foreground">{{ t('worker.namespaces') }}</dt>
+            <dd class="text-right font-mono">
+              <span class="block">{{ deploymentSummary.releaseNamespace }}</span>
+              <span class="text-muted-foreground block">{{
+                deploymentSummary.workspaceNamespace
+              }}</span>
+            </dd>
+          </div>
+          <div class="flex items-start justify-between gap-2">
+            <dt class="text-muted-foreground">{{ t('worker.domain') }}</dt>
+            <dd class="max-w-44 truncate text-right font-mono">
+              {{
+                deploymentSummary.domain
+                  ? `${deploymentSummary.scheme}://*.${deploymentSummary.domain}`
+                  : t('worker.noDomain')
+              }}
+            </dd>
+          </div>
+          <div class="flex items-start justify-between gap-2">
+            <dt class="text-muted-foreground">{{ t('worker.replicasLabel') }}</dt>
+            <dd class="tabular-nums">{{ deploymentSummary.replicas }}</dd>
+          </div>
+        </dl>
+        <Button
+          v-if="manage"
+          variant="outline"
+          class="w-full"
+          :as="RouterLink"
+          :to="{ name: 'worker-install', params: { id: worker.id } }"
+        >
+          <Terminal aria-hidden="true" />{{ t('worker.deploymentAction') }}
+        </Button>
+      </FormSection>
+
       <FormSection
         :title="t('worker.token')"
         :hint="worker.bootstrapped ? t('worker.deployed') : t('worker.tokenHint')"
@@ -593,22 +890,26 @@ const remove = useAction(
           </Button>
         </div>
       </FormSection>
-      <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
-        <Button variant="destructive" @click="removing = true"
-          ><Trash2 aria-hidden="true" />{{ t('worker.remove') }}</Button
+
+      <FormSection v-if="manage" :title="t('worker.sidecarCa')" :hint="t('worker.sidecarCaHint')">
+        <Button
+          variant="outline"
+          :loading="rotateCaAction.isPending.value"
+          @click="rotateSidecarCa"
         >
+          <ShieldCheck aria-hidden="true" />{{ t('worker.rotateCa') }}
+        </Button>
+      </FormSection>
+
+      <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
+        <Button variant="destructive" @click="removing = true">
+          <Trash2 aria-hidden="true" />{{ t('worker.remove') }}
+        </Button>
       </FormSection>
     </aside>
   </div>
   <div v-else class="bg-muted mt-5 h-64 max-w-2xl animate-pulse rounded-xl" aria-busy="true" />
 
-  <WorkerInstall
-    v-if="worker"
-    v-model:open="installing"
-    :name="worker.name"
-    :token
-    :domain="worker.domain"
-  />
   <FormDialog
     v-if="worker"
     v-model:open="resuming"

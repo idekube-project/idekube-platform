@@ -28,7 +28,7 @@ export default {
     'Les connexions, démarrages et minutes de chacun, chaque jour de la période, en CSV. Les pseudonymes sont les mêmes dans chaque export de cette installation et ne disent pas qui est qui.',
   pseudonymous: 'Pseudonymes',
   download: 'Télécharger le CSV',
-  exportFailed: 'L’export a échoué.',
+  exported: 'CSV d’utilisation téléchargé.',
   audit: { export: 'A exporté l’utilisation' },
   settings: {
     sections: { analysis: 'Analyse' },

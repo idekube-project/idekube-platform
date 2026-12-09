@@ -1,21 +1,23 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Ban, ListChecks, Play, RotateCcw } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { Ban, ListChecks, Play, RotateCcw, X } from 'lucide-vue-next'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
+import CopyBlock from '@/components/CopyBlock.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import DataTable from '@/components/common/DataTable.vue'
 import Modal from '@/components/common/Modal.vue'
 import IconButton from '@/components/common/IconButton.vue'
-import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { Switch } from '@/components/ui/switch'
 import TabPanels from '@/components/common/TabPanels.vue'
+import UnitInput from '@/components/settings/UnitInput.vue'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import SearchInput from '@/components/common/SearchInput.vue'
 import { useFilter, usePaging, useQueryParam } from '@/composables/urlState'
@@ -111,6 +113,15 @@ const cancel = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/cancel
   success: ({ kind }) => t('job.cancelled', { kind }),
   done: () => (detailOpen.value = false),
 })
+async function confirmCancel(job: Job) {
+  const confirmed = await confirm({
+    title: t('job.cancelTitle', { kind: job.kind }),
+    body: t('job.cancelBody'),
+    action: t('job.cancel'),
+  })
+  if (confirmed) cancel.mutate(job)
+}
+
 const run = useAction(
   (name: string) =>
     unwrap(api.POST('/v1/job-kinds/{kind}/run', { params: { path: { kind: name } } })),
@@ -121,10 +132,40 @@ const tune = useAction(
     unwrap(api.PATCH('/v1/job-kinds/{kind}', { params: { path: { kind: name } }, body })),
   { invalidate, success: ({ name }) => t('job.scheduleSaved', { kind: name }) },
 )
-function setInterval(row: Kind, value: string) {
-  const seconds = Math.round(Number(value) * 60)
-  if (!seconds || seconds === row.schedule?.interval_s) return
-  tune.mutate({ name: row.name, body: { interval_s: Math.max(10, seconds) } })
+
+const intervalDrafts = reactive<Record<string, number | null | undefined>>({})
+const intervalValue = (row: Kind) =>
+  row.name in intervalDrafts ? intervalDrafts[row.name] : row.schedule?.interval_s
+const intervalDirty = (row: Kind) =>
+  row.schedule != null &&
+  row.name in intervalDrafts &&
+  intervalDrafts[row.name] !== row.schedule.interval_s
+const intervalValid = (row: Kind) => {
+  const value = intervalValue(row)
+  return typeof value === 'number' && Number.isFinite(value) && Math.round(value) >= 10
+}
+function saveInterval(row: Kind) {
+  if (!intervalDirty(row) || !intervalValid(row)) return
+  const seconds = Math.round(intervalValue(row)!)
+  tune.mutate(
+    { name: row.name, body: { interval_s: seconds } },
+    { onSuccess: () => delete intervalDrafts[row.name] },
+  )
+}
+function discardInterval(row: Kind) {
+  delete intervalDrafts[row.name]
+}
+
+async function toggleSchedule(row: Kind, enabled: boolean) {
+  if (!enabled) {
+    const confirmed = await confirm({
+      title: t('job.disableTitle', { kind: row.name }),
+      body: t('job.disableBody'),
+      action: t('job.disable'),
+    })
+    if (!confirmed) return
+  }
+  tune.mutate({ name: row.name, body: { enabled } })
 }
 
 function resetFilters() {
@@ -218,7 +259,7 @@ function resetFilters() {
           <IconButton
             v-if="row.status === 'queued' || row.status === 'running'"
             :label="t('job.cancel')"
-            @click.stop="cancel.mutate(row)"
+            @click.stop="confirmCancel(row)"
           >
             <Ban />
           </IconButton>
@@ -254,18 +295,37 @@ function resetFilters() {
         </template>
         <template #cell-interval="{ row }">
           <span v-if="!row.schedule" class="text-muted-foreground">{{ t('job.onDemand') }}</span>
-          <label v-else-if="manage" class="flex items-center gap-2">
-            <Input
-              class="w-20"
-              type="number"
-              min="1"
-              step="1"
-              :model-value="String(Math.round(row.schedule.interval_s / 60))"
-              :aria-label="t('job.intervalFor', { kind: row.name })"
-              @change="(event: Event) => setInterval(row, (event.target as HTMLInputElement).value)"
-            />
-            <span class="text-muted-foreground">{{ t('common.minutes') }}</span>
-          </label>
+          <div v-else-if="manage" class="space-y-1">
+            <form class="flex items-center gap-1.5" @submit.prevent="saveInterval(row)">
+              <div class="w-44">
+                <UnitInput
+                  :model-value="intervalValue(row)"
+                  unit="seconds"
+                  :minimum="10"
+                  :of="t('job.intervalFor', { kind: row.name })"
+                  :aria-label="t('job.intervalFor', { kind: row.name })"
+                  @update:model-value="(value) => (intervalDrafts[row.name] = value)"
+                />
+              </div>
+              <template v-if="intervalDirty(row)">
+                <Button
+                  type="submit"
+                  size="xs"
+                  variant="outline"
+                  :disabled="!intervalValid(row)"
+                  :loading="tune.isPending.value && tune.variables.value?.name === row.name"
+                >
+                  {{ t('common.save') }}
+                </Button>
+                <IconButton :label="t('settings.discard')" @click="discardInterval(row)">
+                  <X />
+                </IconButton>
+              </template>
+            </form>
+            <p v-if="intervalDirty(row) && !intervalValid(row)" class="text-destructive text-xs">
+              {{ t('job.intervalMin') }}
+            </p>
+          </div>
           <span v-else class="text-muted-foreground">{{
             duration(row.schedule.interval_s, locale)
           }}</span>
@@ -284,8 +344,9 @@ function resetFilters() {
           <Switch
             v-if="row.schedule"
             :model-value="row.schedule.enabled"
+            :disabled="tune.isPending.value && tune.variables.value?.name === row.name"
             :aria-label="t('job.enabledFor', { kind: row.name })"
-            @update:model-value="(enabled) => tune.mutate({ name: row.name, body: { enabled } })"
+            @update:model-value="(enabled) => toggleSchedule(row, enabled)"
           />
         </template>
         <template v-if="manage" #actions="{ row }">
@@ -332,21 +393,24 @@ function resetFilters() {
     </dl>
     <template v-if="shown?.error">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.error') }}</h3>
-      <pre class="bg-destructive/10 text-destructive rounded-lg p-3 text-xs whitespace-pre-wrap">{{
-        shown.error
-      }}</pre>
+      <CopyBlock
+        :text="shown.error"
+        max-height="max-h-60"
+        class="border-destructive/30 bg-destructive/10 text-destructive"
+      />
     </template>
     <template v-if="shown && Object.keys(shown.payload).length">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.payload') }}</h3>
-      <pre class="bg-muted rounded-lg p-3 font-mono text-xs">{{ json(shown.payload) }}</pre>
+      <CopyBlock :text="json(shown.payload)" max-height="max-h-72" />
     </template>
     <template v-if="shown?.result != null">
       <h3 class="mt-6 mb-2 font-medium">{{ t('job.result') }}</h3>
-      <pre class="bg-muted rounded-lg p-3 font-mono text-xs">{{ json(shown.result) }}</pre>
+      <CopyBlock :text="json(shown.result)" max-height="max-h-72" />
     </template>
     <footer v-if="shown && manage" class="mt-6 flex gap-2">
       <Button
         v-if="shown.status === 'failed' || shown.status === 'cancelled'"
+        :loading="retry.isPending.value"
         @click="retry.mutate(shown)"
       >
         <RotateCcw />{{ t('job.retry') }}
@@ -354,7 +418,8 @@ function resetFilters() {
       <Button
         v-if="shown.status === 'queued' || shown.status === 'running'"
         variant="outline"
-        @click="cancel.mutate(shown)"
+        :loading="cancel.isPending.value"
+        @click="confirmCancel(shown)"
       >
         <Ban />{{ t('job.cancel') }}
       </Button>

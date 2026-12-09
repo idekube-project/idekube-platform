@@ -30,6 +30,7 @@ export default {
   },
   noHistory:
     'Set a Prometheus that scrapes the API servers in the observability settings to see how use went over time.',
+  configureSettings: 'Configure observability',
   nothingYet: 'Nothing measured yet.',
   nodes: 'Nodes',
   noNodes: 'No worker tells what it uses',

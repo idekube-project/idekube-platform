@@ -79,14 +79,28 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+const (
+	minAccessTokenTTLS  = 60
+	minRefreshTokenTTLS = 300
+)
+
 type Settings struct {
 	PasswordLogin    bool       `json:"password_login" doc:"Accounts allowed to change settings can always sign in with a password."`
-	AccessTokenTTLS  int        `json:"access_token_ttl_s" unit:"seconds" advanced:"true"`
-	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" unit:"seconds" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
+	AccessTokenTTLS  int        `json:"access_token_ttl_s" unit:"seconds" minimum:"60" advanced:"true"`
+	RefreshTokenTTLS int        `json:"refresh_token_ttl_s" unit:"seconds" minimum:"300" doc:"How long a signed-in browser stays signed in without activity, in seconds."`
 	Providers        []Provider `json:"providers"`
 }
 
 func (s Settings) Validate() error {
+	if s.AccessTokenTTLS < minAccessTokenTTLS {
+		return fmt.Errorf("access_token_ttl_s: must be at least %d seconds", minAccessTokenTTLS)
+	}
+	if s.RefreshTokenTTLS < minRefreshTokenTTLS {
+		return fmt.Errorf("refresh_token_ttl_s: must be at least %d seconds", minRefreshTokenTTLS)
+	}
+	if s.RefreshTokenTTLS < s.AccessTokenTTLS {
+		return errors.New("refresh_token_ttl_s: must be at least access_token_ttl_s")
+	}
 	seen := make(map[string]bool, len(s.Providers))
 	for _, p := range s.Providers {
 		if seen[p.Name] {

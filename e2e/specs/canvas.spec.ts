@@ -33,6 +33,8 @@ test(
       process.env.CANVAS_URL ??
       `https://${execFileSync('kubectl', ['--context', context, '-n', 'idekube-dev', 'get', 'ingress', 'canvas', '-o', 'jsonpath={.spec.rules[0].host}'], { encoding: 'utf8' }).trim()}`
     await platform.plugin('canvas', true)
+    // The development Canvas runs on the local cluster's private address.
+    await platform.settings('canvas', { allow_private_networks: true })
     for (const p of await admin.get('/v1/canvas/platforms')) await admin.delete(`/v1/canvas/platforms/${p.id}`)
     // What earlier runs registered in Canvas goes too.
     execFileSync(
@@ -91,12 +93,13 @@ test(
       await ours.waitForURL((url) => url.pathname === '/')
       await ours.goto('/canvas')
       await ours.getByText('No LMS registered').waitFor()
-      await ours.getByRole('button', { name: 'Register with an LMS' }).click()
+      await ours.getByRole('button', { name: 'Register with an LMS' }).first().click()
       const dialog = ours.getByRole('dialog')
       await dialog.getByText('/v1/canvas/register').first().waitFor()
       const link = (await dialog.locator('code, pre').first().innerText()).trim()
       expect(link.startsWith(`${baseURL()}/v1/canvas/register`)).toBe(true)
-      await ours.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Close' }).first().click()
+      await dialog.waitFor({ state: 'hidden' })
 
       const page = owner.page
       await page.goto(`${canvas}/accounts/1/developer_keys`)
@@ -184,8 +187,7 @@ test(
         frame!.getByRole('button', { name: 'Connect an IDEKube account' }).click(),
       ])
       platform.watch(connecting)
-      await connectAs(connecting, teacher.account!)
-      await connecting.waitForEvent('close')
+      await Promise.all([connecting.waitForEvent('close'), connectAs(connecting, teacher.account!)])
       await frame!.getByLabel('Title').fill('Lab 1')
       await frame!.getByLabel('Course team').click()
       await frame!.getByRole('option', { name: teamName }).click()
@@ -196,8 +198,7 @@ test(
         frame!.getByRole('button', { name: 'Allow access to course files' }).click(),
       ])
       await popup.waitForLoadState()
-      await popup.getByRole('button', { name: /Authorize/ }).click()
-      await popup.waitForEvent('close')
+      await Promise.all([popup.waitForEvent('close'), popup.getByRole('button', { name: /Authorize/ }).click()])
       await frame!.getByText('labs/lab1.py').waitFor()
       await frame!.getByText('2 files chosen').waitFor()
       await frame!.getByRole('button', { name: 'Add to the course' }).click()
@@ -209,8 +210,18 @@ test(
             .evaluateAll((inputs) => inputs.some((i) => (i as HTMLInputElement).value === 'Lab 1')),
         30,
       )
-      await adding.getByRole('button', { name: 'Add Item' }).click()
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === 'POST' &&
+            /\/courses\/\d+\/modules\/\d+\/items$/.test(new URL(r.url()).pathname) &&
+            r.ok(),
+        ),
+        adding.getByRole('button', { name: 'Add Item' }).click(),
+      ])
       await page.locator('.ig-title', { hasText: 'Lab 1' }).first().waitFor()
+      // Wait for Canvas to finish binding the new module item's Backbone model before Publish All.
+      await page.waitForLoadState('networkidle')
       // Students see only what is published.
       await page.getByRole('button', { name: /Publish All/ }).click()
       const all = page.getByRole('menuitem', { name: /Publish all modules and items/ })
@@ -249,10 +260,7 @@ test(
       ws = psql(`select workspace_id from canvas_workspaces where activity_id = '${activity}'`)
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${ws}`)
-        await until(
-          'gone',
-          async () => (await admin.api.get(`/v1/workspaces/${ws}`, { headers: admin.headers })).status() === 404,
-        )
+        await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${ws}`)).status() === 404)
       })
       await open.click()
       await tab.waitForURL(/\/workspaces\/.+\/open/)

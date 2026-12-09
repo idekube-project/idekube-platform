@@ -27,7 +27,7 @@ export default {
     '导出时间范围内每个人每天的登录、启动次数与时长（CSV）。化名在本平台的每次导出中保持一致，但无法据此识别具体用户。',
   pseudonymous: '使用化名',
   download: '下载 CSV',
-  exportFailed: '导出失败。',
+  exported: '用量 CSV 已下载。',
   audit: { export: '导出用量数据' },
   settings: {
     sections: { analysis: '分析' },

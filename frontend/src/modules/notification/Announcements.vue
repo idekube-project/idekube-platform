@@ -4,7 +4,7 @@ import { MailCheck, Megaphone, Plus } from 'lucide-vue-next'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
-import { rolesQuery, apiQuery } from '@/api/query'
+import { apiQuery, metaQuery, rolesQuery } from '@/api/query'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -23,13 +23,16 @@ import { useAction } from '@/composables/action'
 import { useMe } from '@/composables/me'
 import { toast } from '@/composables/toast'
 import { usePaging } from '@/composables/urlState'
+import { errorText } from '@/i18n/errors'
 import { relativeTime } from '@/lib/format'
 
 type Kind = Schemas['Audience']['kind']
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const { can } = useMe()
 const { page, pageSize, offset } = usePaging(20)
+const { data: meta } = useQuery(metaQuery)
+const emailDisabled = computed(() => meta.value !== undefined && !meta.value.notification.email)
 
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/announcements', () => ({
@@ -60,6 +63,13 @@ watch(
   () => draft.kind,
   () => ((draft.ids = []), (draft.people = []), (search.value = '')),
 )
+watch(
+  emailDisabled,
+  (off) => {
+    if (off) draft.email = false
+  },
+  { immediate: true },
+)
 // People chosen elsewhere, e.g. on the Users page, come to be told.
 const handed = (history.state as { notify?: Picked[] } | null)?.notify
 if (handed?.length) {
@@ -76,34 +86,58 @@ const audienceKinds = computed(
   () =>
     ['all', 'teams', ...(canReadRoles.value ? (['roles'] as const) : []), 'tags', 'users'] as const,
 )
-const { data: roles } = useQuery({
+const rolesQueryState = useQuery({
   ...rolesQuery,
   enabled: () => composing.value && draft.kind === 'roles' && canReadRoles.value,
 })
-const { data: tags } = useQuery({
+const tagsQueryState = useQuery({
   ...apiQuery('/v1/users/tags'),
   enabled: () => composing.value && draft.kind === 'tags',
 })
-const { data: teams } = useQuery({
+const teamsQueryState = useQuery({
   ...apiQuery('/v1/teams', () => ({
     params: { query: { q: search.value, limit: 20, all: true } },
   })),
   enabled: () => composing.value && draft.kind === 'teams',
 })
+const roleLabel = (name: string) => (te(`roles.names.${name}`) ? t(`roles.names.${name}`) : name)
 const choices = computed(() => {
   switch (draft.kind) {
     case 'roles':
-      return (roles.value ?? []).map(({ name }) => ({ id: name, label: name }))
+      return (rolesQueryState.data.value ?? []).map(({ name }) => ({
+        id: name,
+        label: roleLabel(name),
+      }))
     case 'teams':
-      return (teams.value?.items ?? []).map(({ id, name }) => ({ id, label: name }))
+      return (teamsQueryState.data.value?.items ?? []).map(({ id, name }) => ({ id, label: name }))
     case 'tags':
-      return (tags.value ?? []).map(({ tag, accounts }) => ({
+      return (tagsQueryState.data.value ?? []).map(({ tag, accounts }) => ({
         id: tag,
         label: `${tag} (${accounts})`,
       }))
   }
   return []
 })
+const choicesLoading = computed(
+  () =>
+    (draft.kind === 'roles' && rolesQueryState.isPending.value) ||
+    (draft.kind === 'tags' && tagsQueryState.isPending.value) ||
+    (draft.kind === 'teams' && teamsQueryState.isPending.value),
+)
+const choicesError = computed(() =>
+  draft.kind === 'roles'
+    ? rolesQueryState.error.value
+    : draft.kind === 'tags'
+      ? tagsQueryState.error.value
+      : draft.kind === 'teams'
+        ? teamsQueryState.error.value
+        : null,
+)
+const noRecipients = computed(
+  () =>
+    (draft.kind === 'users' && draft.people.length === 0) ||
+    (draft.kind !== 'all' && draft.kind !== 'users' && draft.ids.length === 0),
+)
 const toggle = (id: string, on: boolean | 'indeterminate') =>
   (draft.ids = on === true ? [...draft.ids, id] : draft.ids.filter((x) => x !== id))
 
@@ -114,7 +148,7 @@ const announce = useAction(
         body: {
           title: draft.title,
           body: draft.body,
-          email: draft.email,
+          email: emailDisabled.value ? false : draft.email,
           audience: {
             kind: draft.kind,
             ids:
@@ -136,6 +170,11 @@ const announce = useAction(
     },
   },
 )
+
+function submitAnnouncement() {
+  if (noRecipients.value) return
+  announce.mutate()
+}
 
 const trial = useAction(() => unwrap(api.POST('/v1/notifications/test')), {
   invalidate: ['notifications'],
@@ -200,7 +239,8 @@ const audienceOf = (a: Schemas['Audience']) =>
     :title="t('modules.notification.announce')"
     :action="t('modules.notification.send')"
     :loading="announce.isPending.value"
-    @submit="announce.mutate()"
+    :disabled="noRecipients"
+    @submit="submitAnnouncement"
   >
     <FormField :label="t('modules.notification.form.title')">
       <Input v-model="draft.title" required maxlength="200" />
@@ -227,7 +267,16 @@ const audienceOf = (a: Schemas['Audience']) =>
         :placeholder="t('modules.notification.find')"
       />
       <ul class="border-border max-h-48 overflow-y-auto rounded-md border p-1">
-        <li v-for="choice in choices" :key="choice.id">
+        <li v-if="choicesLoading" class="text-muted-foreground px-2 py-3 text-center text-xs">
+          {{ t('common.loading') }}
+        </li>
+        <li v-else-if="choicesError" class="text-destructive px-2 py-3 text-center text-xs">
+          {{ errorText(choicesError) }}
+        </li>
+        <li v-else-if="!choices.length" class="text-muted-foreground px-2 py-3 text-center text-xs">
+          {{ t('modules.notification.noChoices') }}
+        </li>
+        <li v-for="choice in choices" v-else :key="choice.id">
           <label class="hover:bg-accent flex h-8 items-center gap-2.5 rounded px-2">
             <Checkbox
               :model-value="draft.ids.includes(choice.id)"
@@ -241,9 +290,14 @@ const audienceOf = (a: Schemas['Audience']) =>
         {{ t('modules.notification.chosen', draft.ids.length) }}
       </p>
     </div>
-    <label class="flex items-center justify-between gap-4">
-      <span class="text-[13px] font-medium">{{ t('modules.notification.alsoEmail') }}</span>
-      <Switch v-model="draft.email" />
-    </label>
+    <div class="space-y-1">
+      <label class="flex items-center justify-between gap-4" :class="emailDisabled && 'opacity-60'">
+        <span class="text-[13px] font-medium">{{ t('modules.notification.alsoEmail') }}</span>
+        <Switch v-model="draft.email" :disabled="emailDisabled" />
+      </label>
+      <p v-if="emailDisabled" class="text-muted-foreground text-xs">
+        {{ t('modules.notification.noMailServer') }}
+      </p>
+    </div>
   </FormDialog>
 </template>

@@ -50,7 +50,7 @@ x-note: kept as written
 
     await test.step('the author starts from an example', async () => {
       await author.goto('/templates')
-      await author.getByRole('link', { name: '新建模板' }).click()
+      await author.getByRole('link', { name: '新建模板' }).first().click()
       await author.waitForURL(/\/templates\/new/)
       await author.locator('.cm-content').getByText('idekube-container-coder:conda').first().waitFor()
       await author.getByText('没有问题').waitFor()
@@ -120,8 +120,7 @@ x-note: kept as written
         await admin.delete(`/v1/workspaces/${workspaceId}`)
         await until(
           'the workspace gone',
-          async () =>
-            (await admin.api.get(`/v1/workspaces/${workspaceId}`, { headers: admin.headers })).status() === 404,
+          async () => (await admin.raw('GET', `/v1/workspaces/${workspaceId}`)).status() === 404,
         )
       })
       expect(created.template_revision).toBe(1)

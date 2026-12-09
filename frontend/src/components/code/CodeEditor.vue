@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint'
-import { EditorSelection, EditorState, type Text } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, type Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
 import { onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
@@ -14,6 +14,11 @@ const props = defineProps<{ label: string; problems?: Problem[]; readonly?: bool
 
 const host = useTemplateRef('host')
 const view = shallowRef<EditorView>()
+const readOnlyCompartment = new Compartment()
+const readOnlyExtensions = (ro: boolean) => [
+  EditorState.readOnly.of(ro),
+  EditorView.editable.of(!ro),
+]
 
 function diagnostic(doc: Text, problem: Problem): Diagnostic {
   const message = problem.path ? `${problem.path}: ${problem.message}` : problem.message
@@ -46,8 +51,7 @@ onMounted(() => {
         editorTheme,
         lintGutter(),
         EditorState.tabSize.of(2),
-        EditorState.readOnly.of(!!props.readonly),
-        EditorView.editable.of(!props.readonly),
+        readOnlyCompartment.of(readOnlyExtensions(!!props.readonly)),
         EditorView.contentAttributes.of({ 'aria-label': props.label }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) model.value = update.state.doc.toString()
@@ -65,6 +69,14 @@ watch(model, (value) => {
     editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value } })
 })
 watch(() => props.problems, showProblems)
+watch(
+  () => !!props.readonly,
+  (ro) => {
+    view.value?.dispatch({
+      effects: readOnlyCompartment.reconfigure(readOnlyExtensions(ro)),
+    })
+  },
+)
 
 defineExpose({
   goto(lineNumber: number) {

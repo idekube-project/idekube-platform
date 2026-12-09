@@ -4,22 +4,37 @@ import {
   type PublicKeyCredentialCreationOptionsJSON,
 } from '@simplewebauthn/browser'
 import { useQuery } from '@tanstack/vue-query'
-import { KeyRound, Pencil, ShieldCheck, Smartphone, Trash2 } from 'lucide-vue-next'
+import {
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  Pencil,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+} from 'lucide-vue-next'
 import QRCode from 'qrcode'
-import { reactive, ref } from 'vue'
+import { onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
+import CopyBlock from '@/components/CopyBlock.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import Modal from '@/components/common/Modal.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import Modal from '@/components/common/Modal.vue'
-import FormField from '@/components/common/FormField.vue'
-import FormDialog from '@/components/common/FormDialog.vue'
-import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
+import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
+import { copyText, downloadText } from '@/lib/clipboard'
 import { relativeTime } from '@/lib/format'
 
 type Key = Schemas['WebAuthnKey']
@@ -32,9 +47,43 @@ const state = useQuery({
 const invalidate: Resource[] = ['users']
 
 const codes = ref<string[]>([])
+const codesBox = ref<HTMLElement | null>(null)
+const codesCopied = ref(false)
+const codesStatus = ref('')
+let codesTimer: ReturnType<typeof setTimeout> | undefined
+
 const showCodes = (result: Schemas['RecoveryCodes']) => {
-  if (result.codes.length) codes.value = result.codes
+  if (result.codes.length) {
+    codesCopied.value = false
+    codesStatus.value = ''
+    codes.value = result.codes
+  }
 }
+
+async function copyCodes() {
+  const ok = await copyText(codes.value.join('\n'), codesBox.value)
+  if (codesTimer) clearTimeout(codesTimer)
+  if (ok) {
+    codesCopied.value = true
+    codesStatus.value = t('common.copied')
+    codesTimer = setTimeout(() => {
+      codesCopied.value = false
+      codesStatus.value = ''
+    }, 2000)
+  } else {
+    codesCopied.value = false
+    codesStatus.value = t('common.copyFailed')
+    toast.error(t('common.copyFailed'))
+  }
+}
+
+function downloadCodes() {
+  downloadText('idekube-recovery-codes.txt', `${codes.value.join('\n')}\n`)
+}
+
+onBeforeUnmount(() => {
+  if (codesTimer) clearTimeout(codesTimer)
+})
 
 const totp = reactive({ open: false, secret: '', qr: '', code: '' })
 const startTotp = useAction(
@@ -44,19 +93,26 @@ const startTotp = useAction(
   },
 )
 async function beginTotp() {
-  const setup = await startTotp.mutateAsync()
-  Object.assign(totp, {
-    open: true,
-    secret: setup.secret,
-    code: '',
-    qr: await QRCode.toDataURL(setup.uri, { margin: 1, width: 200 }),
-  })
+  try {
+    const setup = await startTotp.mutateAsync()
+    Object.assign(totp, {
+      open: true,
+      secret: setup.secret,
+      code: '',
+      qr: await QRCode.toDataURL(setup.uri, { margin: 1, width: 200 }),
+    })
+  } catch {
+    // useAction handles user notification on failure.
+  }
 }
 const confirmTotp = useAction(
-  () =>
-    reauthenticated(() =>
+  async () => {
+    const result = await reauthenticated(() =>
       unwrap(api.POST('/v1/users/me/mfa/totp/confirm', { body: { code: totp.code } })),
-    ),
+    )
+    showCodes(result)
+    return result
+  },
   { invalidate, success: () => t('mfa.totpOn'), done: () => (totp.open = false) },
 )
 
@@ -66,7 +122,35 @@ const reauth = reactive({
   action: '' as 'totp' | 'key' | 'codes',
   key: undefined as Key | undefined,
 })
-function ask(action: 'totp' | 'key' | 'codes', key?: Key) {
+async function ask(action: 'totp' | 'key' | 'codes', key?: Key) {
+  const current = state.data.value
+  const totpOn = !!current?.totp
+  const keyCount = current?.keys.length ?? 0
+
+  let approved = false
+  if (action === 'totp') {
+    const isLast = keyCount === 0
+    approved = await confirm({
+      title: t('mfa.disableTotpTitle'),
+      body: t(isLast ? 'mfa.disableTotpLastBody' : 'mfa.disableTotpBody'),
+      action: t('mfa.turnOff'),
+    })
+  } else if (action === 'key' && key) {
+    const isLast = !totpOn && keyCount <= 1
+    approved = await confirm({
+      title: t('mfa.removeKeyTitle', { name: key.name }),
+      body: t(isLast ? 'mfa.removeLastKeyBody' : 'mfa.removeKeyBody'),
+      action: t('common.remove'),
+    })
+  } else if (action === 'codes') {
+    approved = await confirm({
+      title: t('mfa.renewCodesTitle'),
+      body: t('mfa.renewCodesBody'),
+      action: t('mfa.renewAction'),
+    })
+  }
+  if (!approved) return
+
   if (!me.value?.has_password) return run(action, '', key)
   Object.assign(reauth, { open: true, password: '', action, key })
 }
@@ -130,7 +214,7 @@ const rename = useAction(
 </script>
 
 <template>
-  <section v-if="state.data.value" class="border-border bg-card space-y-5 rounded-xl border p-5">
+  <section class="border-border bg-card space-y-5 rounded-xl border p-5">
     <header class="flex items-start gap-3">
       <ShieldCheck class="text-muted-foreground mt-0.5 size-5 shrink-0" aria-hidden="true" />
       <div class="flex-1">
@@ -139,77 +223,103 @@ const rename = useAction(
       </div>
     </header>
 
-    <div class="border-border flex flex-wrap items-center gap-3 border-t pt-4">
-      <Smartphone class="text-muted-foreground size-4" aria-hidden="true" />
-      <div class="min-w-0 flex-1">
-        <p class="font-medium">{{ t('mfa.totp') }}</p>
-        <p class="text-muted-foreground text-xs">{{ t('mfa.totpHint') }}</p>
-      </div>
-      <template v-if="state.data.value.totp">
-        <Badge variant="soft">{{ t('mfa.on') }}</Badge>
-        <Button variant="outline" size="sm" @click="ask('totp')">{{ t('mfa.turnOff') }}</Button>
-      </template>
-      <Button
-        v-else
-        variant="outline"
-        size="sm"
-        :loading="startTotp.isPending.value"
-        @click="beginTotp"
-        >{{ t('mfa.setUp') }}</Button
-      >
-    </div>
-
-    <div class="border-border border-t pt-4">
-      <div class="flex flex-wrap items-center gap-3">
-        <KeyRound class="text-muted-foreground size-4" aria-hidden="true" />
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">{{ t('mfa.keys') }}</p>
-          <p class="text-muted-foreground text-xs">{{ t('mfa.keysHint') }}</p>
+    <div
+      v-if="state.isPending.value && !state.data.value"
+      class="border-border space-y-4 border-t pt-4"
+      aria-busy="true"
+    >
+      <div v-for="n in 2" :key="n" class="flex items-center justify-between gap-3">
+        <div class="flex-1 space-y-1.5">
+          <Skeleton class="h-4 w-36" />
+          <Skeleton class="h-3 w-56" />
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          @click="Object.assign(naming, { open: true, name: '' })"
-          >{{ t('mfa.addKey') }}</Button
-        >
+        <Skeleton class="h-8 w-20" />
       </div>
-      <ul v-if="state.data.value.keys.length" class="mt-3 space-y-1">
-        <li
-          v-for="key in state.data.value.keys"
-          :key="key.id"
-          class="bg-muted flex items-center gap-2 rounded-md px-3 py-2"
-        >
-          <span class="min-w-0 flex-1 truncate font-medium">{{ key.name }}</span>
-          <span class="text-muted-foreground text-xs">
-            {{
-              key.last_used_at
-                ? t('mfa.used', { when: relativeTime(key.last_used_at, locale) })
-                : t('mfa.neverUsed')
-            }}
-          </span>
-          <IconButton
-            :label="t('common.edit')"
-            @click="Object.assign(renaming, { open: true, key, name: key.name })"
-          >
-            <Pencil />
-          </IconButton>
-          <IconButton :label="t('common.delete')" @click="ask('key', key)"><Trash2 /></IconButton>
-        </li>
-      </ul>
     </div>
 
     <div
-      v-if="state.data.value.totp || state.data.value.keys.length"
-      class="border-border flex flex-wrap items-center gap-3 border-t pt-4"
+      v-else-if="state.error.value"
+      class="border-border flex flex-wrap items-center gap-3 border-t pt-4 text-sm"
     >
-      <div class="min-w-0 flex-1">
-        <p class="font-medium">{{ t('mfa.recovery') }}</p>
-        <p class="text-muted-foreground text-xs">
-          {{ t('mfa.recoveryLeft', state.data.value.recovery_codes) }}
-        </p>
-      </div>
-      <Button variant="outline" size="sm" @click="ask('codes')">{{ t('mfa.newCodes') }}</Button>
+      <p class="text-destructive flex-1">{{ errorText(state.error.value) }}</p>
+      <Button variant="outline" size="sm" @click="state.refetch()">{{ t('common.retry') }}</Button>
     </div>
+
+    <template v-else-if="state.data.value">
+      <div class="border-border flex flex-wrap items-center gap-3 border-t pt-4">
+        <Smartphone class="text-muted-foreground size-4" aria-hidden="true" />
+        <div class="min-w-0 flex-1">
+          <p class="font-medium">{{ t('mfa.totp') }}</p>
+          <p class="text-muted-foreground text-xs">{{ t('mfa.totpHint') }}</p>
+        </div>
+        <template v-if="state.data.value.totp">
+          <Badge variant="soft">{{ t('mfa.on') }}</Badge>
+          <Button variant="outline" size="sm" @click="ask('totp')">{{ t('mfa.turnOff') }}</Button>
+        </template>
+        <Button
+          v-else
+          variant="outline"
+          size="sm"
+          :loading="startTotp.isPending.value"
+          @click="beginTotp"
+          >{{ t('mfa.setUp') }}</Button
+        >
+      </div>
+
+      <div class="border-border border-t pt-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <KeyRound class="text-muted-foreground size-4" aria-hidden="true" />
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">{{ t('mfa.keys') }}</p>
+            <p class="text-muted-foreground text-xs">{{ t('mfa.keysHint') }}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            @click="Object.assign(naming, { open: true, name: '' })"
+            >{{ t('mfa.addKey') }}</Button
+          >
+        </div>
+        <ul v-if="state.data.value.keys.length" class="mt-3 space-y-1">
+          <li
+            v-for="key in state.data.value.keys"
+            :key="key.id"
+            class="bg-muted flex items-center gap-2 rounded-md px-3 py-2"
+          >
+            <span class="min-w-0 flex-1 truncate font-medium">{{ key.name }}</span>
+            <span class="text-muted-foreground text-xs">
+              {{
+                key.last_used_at
+                  ? t('mfa.used', { when: relativeTime(key.last_used_at, locale) })
+                  : t('mfa.neverUsed')
+              }}
+            </span>
+            <IconButton
+              :label="t('common.edit')"
+              @click="Object.assign(renaming, { open: true, key, name: key.name })"
+            >
+              <Pencil />
+            </IconButton>
+            <IconButton :label="t('common.delete')" @click="ask('key', key)">
+              <Trash2 />
+            </IconButton>
+          </li>
+        </ul>
+      </div>
+
+      <div
+        v-if="state.data.value.totp || state.data.value.keys.length"
+        class="border-border flex flex-wrap items-center gap-3 border-t pt-4"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="font-medium">{{ t('mfa.recovery') }}</p>
+          <p class="text-muted-foreground text-xs">
+            {{ t('mfa.recoveryLeft', state.data.value.recovery_codes) }}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" @click="ask('codes')">{{ t('mfa.newCodes') }}</Button>
+      </div>
+    </template>
   </section>
 
   <FormDialog
@@ -218,21 +328,18 @@ const rename = useAction(
     :description="t('mfa.scan')"
     :action="t('auth.verify')"
     :loading="confirmTotp.isPending.value"
-    @submit="confirmTotp.mutateAsync().then(showCodes)"
+    @submit="confirmTotp.mutate()"
   >
     <img :src="totp.qr" alt="" class="mx-auto size-50 rounded-lg bg-white p-2" />
     <p class="text-muted-foreground text-center text-xs">{{ t('mfa.manual') }}</p>
-    <code
-      class="bg-muted block rounded-md p-2 text-center font-mono text-xs break-all select-all"
-      >{{ totp.secret }}</code
-    >
+    <CopyBlock :text="totp.secret" inline />
     <FormField :label="t('auth.totpCode')">
       <Input
         v-model="totp.code"
         required
         inputmode="numeric"
         autocomplete="one-time-code"
-        maxlength="6"
+        maxlength="12"
       />
     </FormField>
   </FormDialog>
@@ -280,13 +387,24 @@ const rename = useAction(
     :open="codes.length > 0"
     :title="t('mfa.codesTitle')"
     :description="t('mfa.codesBody')"
+    :persistent="true"
     @update:open="(open) => !open && (codes = [])"
   >
-    <ul class="bg-muted grid grid-cols-2 gap-2 rounded-lg p-4 font-mono text-sm">
-      <li v-for="code in codes" :key="code" class="select-all">{{ code }}</li>
-    </ul>
-    <footer class="mt-4 flex justify-end">
-      <Button @click="codes = []">{{ t('mfa.saved') }}</Button>
-    </footer>
+    <div ref="codesBox" class="space-y-4">
+      <ul class="bg-muted grid grid-cols-2 gap-2 rounded-lg p-4 font-mono text-sm">
+        <li v-for="code in codes" :key="code" class="select-all">{{ code }}</li>
+      </ul>
+      <footer class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" @click="copyCodes">
+          <Check v-if="codesCopied" class="text-primary" /><Copy v-else />
+          {{ codesCopied ? t('common.copied') : t('mfa.copyCodes') }}
+        </Button>
+        <Button variant="outline" size="sm" @click="downloadCodes">
+          <Download />{{ t('mfa.downloadCodes') }}
+        </Button>
+        <span class="sr-only" aria-live="polite">{{ codesStatus }}</span>
+        <Button class="ml-auto" @click="codes = []">{{ t('mfa.saved') }}</Button>
+      </footer>
+    </div>
   </Modal>
 </template>

@@ -23,6 +23,13 @@ export default {
   apiHint:
     'Une clé développeur de l’API REST de la plateforme, dont l’URI de redirection est {console}/v1/canvas/oauth/callback : les enseignants choisissent les fichiers avec elle.',
   apiClientSecret: 'Son secret',
+  secretKeepHint:
+    'Un secret est enregistré. Laissez-le tel quel pour le conserver, ou saisissez une nouvelle valeur pour le remplacer.',
+  callbackTitle: 'URL de rappel OAuth',
+  callbackHint:
+    'Utilisez cette URI de redirection lors de la création de la clé développeur API REST dans la plateforme afin que les enseignants puissent choisir les fichiers du cours.',
+  externalUnset: 'L’URL publique n’est pas configurée ; cette adresse est utilisée par défaut.',
+  configureExternalURL: 'Configurer l’URL publique',
   saved: 'Enregistré.',
   removed: '{title} est retirée.',
   removeTitle: 'Retirer {title} ?',
@@ -72,7 +79,12 @@ export default {
     'Utilise le quota partagé de l’équipe du cours ; les enseignants peuvent voir l’espace et y aider.',
   workspaceTeamOwnHint: 'Utilise le quota propre de cette équipe sans rejoindre l’équipe du cours.',
   allow: 'Autoriser l’accès aux fichiers du cours',
+  reauthorize: 'Réautoriser l’accès',
   allowHint: 'Pour donner des fichiers à l’activité, autorisez IDEKube à les lire en votre nom.',
+  popupBlocked: 'Votre navigateur a bloqué la fenêtre contextuelle. Ouvrez-la directement.',
+  openWindow: 'Ouvrir la fenêtre',
+  noTemplates:
+    'Aucun modèle publié n’est disponible. Demandez à un administrateur de publier un modèle avant de placer une activité.',
   filesUnset: 'Aucun administrateur n’a donné à IDEKube de clé développeur pour les fichiers.',
   noFiles: 'Le cours n’a aucun fichier.',
   chosenFiles: '{n} fichiers choisis, {size}',
@@ -82,6 +94,10 @@ export default {
   taking: 'Récupération depuis le cours…',
   takingFailed: 'La récupération a échoué',
   filesTaken: '{n} fichiers',
+  noTeams:
+    'Vous n’avez aucune équipe autorisée à créer un espace pour cette activité. Demandez à votre enseignant de lier une équipe de cours ou à un administrateur de vous donner accès.',
+  workspaceFailed: 'Cet espace de travail n’a pas pu démarrer. Consultez ses détails ou réessayez.',
+  workspaceDetails: 'Détails de l’espace',
   start: 'Démarrer mon espace de travail',
   openWorkspace: 'Ouvrir l’espace de travail',
   sync: 'Récupérer à nouveau les fichiers',

@@ -1,7 +1,8 @@
 import { queryOptions, useInfiniteQuery, useQueries, useQuery } from '@tanstack/vue-query'
 import { refDebounced } from '@vueuse/core'
 import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
-import { type Schemas } from '@/api/client'
+import { onSessionReset } from '@/api/auth'
+import { ApiError, type Schemas } from '@/api/client'
 import { apiInfiniteQuery, apiQuery } from '@/api/query'
 import { useMe } from './me'
 
@@ -21,10 +22,25 @@ export const ALL = '*'
 const chosen = ref(stored())
 // The team last chosen, which what is created goes to while ALL is.
 const last = ref(chosen.value === ALL ? '' : chosen.value)
+
+/** Resets active team selection back to the signed-in account's personal default. */
+export function resetTeamSelection() {
+  chosen.value = ''
+  last.value = ''
+  try {
+    localStorage.removeItem(KEY)
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+onSessionReset(resetTeamSelection)
+
 watch(chosen, (id) => {
   if (id !== ALL) last.value = id
   try {
-    localStorage.setItem(KEY, id)
+    if (id) localStorage.setItem(KEY, id)
+    else localStorage.removeItem(KEY)
   } catch {
     // The choice only lasts this visit.
   }
@@ -119,6 +135,8 @@ export function useTeamSearch(options: TeamSearchOptions = {}) {
     total: computed(() => query.data.value?.pages[0]?.total ?? 0),
     hasMore: computed(() => !!query.hasNextPage.value),
     loading: computed(() => query.isFetching.value),
+    error: computed(() => query.error.value),
+    refetch: () => query.refetch(),
     loadMore: () => {
       if (query.hasNextPage.value && !query.isFetchingNextPage.value) void query.fetchNextPage()
     },
@@ -178,7 +196,7 @@ export function useTeamRoles() {
 // everyone is whether they show every team's resources instead, for those
 // who oversee them all; current is still the team what is made goes to.
 export function useTeam() {
-  const { data: teamsPage } = useQuery(myTeamsPageQuery)
+  const { data: teamsPage, isPending: loading } = useQuery(myTeamsPageQuery)
   const teams = computed(() => teamsPage.value?.items)
   const hasMore = computed(
     () => (teamsPage.value?.total ?? 0) > (teamsPage.value?.items.length ?? 0),
@@ -188,7 +206,22 @@ export function useTeam() {
       ? last.value
       : undefined,
   )
-  const { data: selectedDetail } = useTeamDetail(() => missingSelectedId.value)
+  const detailQuery = useTeamDetail(() => missingSelectedId.value)
+  const selectedDetail = detailQuery.data
+  // If a persisted team selection no longer exists or is inaccessible, clear it
+  // instead of probing GET /v1/teams/{id} on every render.
+  watch([missingSelectedId, () => detailQuery.error.value], ([id, error]) => {
+    if (!id || !error) return
+    if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+      if (chosen.value === id) chosen.value = ''
+      if (last.value === id) last.value = ''
+      try {
+        localStorage.removeItem(KEY)
+      } catch {
+        // Storage unavailable.
+      }
+    }
+  })
   const { can } = useMe()
   const overseer = computed(
     () =>
@@ -221,7 +254,7 @@ export function useTeam() {
   const creatable = computed(
     () => teams.value?.filter(({ my_role }) => atLeast(my_role, 'member')) ?? [],
   )
-  return { teams, hasMore, current, select, creatable, overseer, everyone }
+  return { teams, hasMore, loading, current, select, creatable, overseer, everyone }
 }
 
 /**

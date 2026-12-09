@@ -53,6 +53,7 @@ test(
     await test.step('the page shows it archived', async () => {
       const page = await platform.page(ana.username, ana.password, { locale: 'en-US' })
       await page.goto('/volumes')
+      await page.getByRole('button', { name: 'Archived' }).click()
       const row = page.getByRole('row', { name: new RegExp(volume.name) })
       await row.getByText('Archived').waitFor()
       await row.getByRole('button', { name: 'Restore' }).waitFor()

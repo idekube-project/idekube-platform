@@ -9,6 +9,9 @@ import { apiQuery, queriesOf } from '@/api/query'
 import { Button } from '@/components/ui/button'
 import IconButton from '@/components/common/IconButton.vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Skeleton } from '@/components/ui/skeleton'
+import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
 import { relativeTime } from '@/lib/format'
 import { useNotificationText, type Notification } from './text'
 
@@ -17,26 +20,41 @@ const router = useRouter()
 const queryClient = useQueryClient()
 const text = useNotificationText()
 const open = ref(false)
+const markingAll = ref(false)
 
 const { data: unread } = useQuery({
   ...apiQuery('/v1/notifications/unread'),
   refetchInterval: 60_000,
 })
 const count = computed(() => unread.value?.count ?? 0)
-const { data: latest } = useQuery({
+const latest = useQuery({
   ...apiQuery('/v1/notifications', () => ({ params: { query: { limit: 8 } } })),
   enabled: open,
 })
 
 async function read(body: { ids?: number[]; all?: boolean }) {
-  await unwrap(api.POST('/v1/notifications/read', { body }))
-  await queryClient.invalidateQueries(queriesOf('notifications'))
+  try {
+    await unwrap(api.POST('/v1/notifications/read', { body }))
+    await queryClient.invalidateQueries(queriesOf('notifications'))
+  } catch (error) {
+    toast.error(errorText(error))
+  }
+}
+
+async function readAll() {
+  if (markingAll.value) return
+  markingAll.value = true
+  try {
+    await read({ all: true })
+  } finally {
+    markingAll.value = false
+  }
 }
 
 async function follow(n: Notification) {
   open.value = false
   if (!n.read_at) await read({ ids: [n.id] })
-  router.push(n.link || { name: 'notifications' })
+  void router.push(n.link || { name: 'notifications' })
 }
 </script>
 
@@ -60,12 +78,28 @@ async function follow(n: Notification) {
     <PopoverContent align="end" class="w-80 p-0">
       <header class="border-border flex h-11 items-center justify-between border-b px-3">
         <h2 class="font-semibold">{{ t('modules.notification.inbox') }}</h2>
-        <Button v-if="count" size="sm" variant="ghost" @click="read({ all: true })">
+        <Button v-if="count" size="sm" variant="ghost" :loading="markingAll" @click="readAll">
           {{ t('modules.notification.readAll') }}
         </Button>
       </header>
-      <ul class="max-h-96 overflow-y-auto">
-        <li v-for="n in latest?.items" :key="n.id">
+      <div
+        v-if="latest.isPending.value && !latest.data.value"
+        class="space-y-2 p-3"
+        aria-busy="true"
+      >
+        <Skeleton v-for="n in 3" :key="n" class="h-12 w-full rounded-md" />
+      </div>
+      <div
+        v-else-if="latest.error.value && !latest.data.value"
+        class="space-y-2 px-3 py-6 text-center text-sm"
+      >
+        <p class="text-destructive">{{ errorText(latest.error.value) }}</p>
+        <Button variant="outline" size="sm" @click="latest.refetch()">
+          {{ t('common.retry') }}
+        </Button>
+      </div>
+      <ul v-else class="max-h-96 overflow-y-auto">
+        <li v-for="n in latest.data.value?.items" :key="n.id">
           <button
             class="hover:bg-accent flex w-full gap-2.5 px-3 py-2.5 text-left"
             @click="follow(n)"
@@ -87,7 +121,7 @@ async function follow(n: Notification) {
           </button>
         </li>
         <li
-          v-if="latest && !latest.items.length"
+          v-if="latest.data.value && !latest.data.value.items.length"
           class="text-muted-foreground px-3 py-8 text-center"
         >
           {{ t('modules.notification.empty') }}

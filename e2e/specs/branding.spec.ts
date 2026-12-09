@@ -23,8 +23,7 @@ test(
       for (const name of ['logo', 'login_background', 'background'])
         await until(
           `the ${name} removed`,
-          async () =>
-            (await platform.admin.api.delete(`/v1/branding/images/${name}`, { headers: platform.admin.headers })).ok(),
+          async () => (await platform.admin.raw('DELETE', `/v1/branding/images/${name}`)).ok(),
           30,
         )
     })
@@ -92,6 +91,7 @@ test(
       ).toBeVisible()
       const cdnField = admin.locator('[data-slot="field"]', { has: cdnInput })
       await cdnField.getByRole('button', { name: 'Reset' }).click()
+      await admin.getByRole('alertdialog').getByRole('button', { name: 'Reset' }).click()
       await until(
         'platform cdn_url reset to platform origin',
         async () => {

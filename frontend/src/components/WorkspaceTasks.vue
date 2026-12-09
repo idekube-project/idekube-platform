@@ -2,6 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { tasksQuery } from '@/api/sidecar'
+import CopyBlock from '@/components/CopyBlock.vue'
 import { Badge } from '@/components/ui/badge'
 
 const props = defineProps<{ workspace: string }>()
@@ -35,10 +36,7 @@ const tones = { pending: 'muted', running: 'info', succeeded: 'soft', failed: 'd
           }}<template v-if="task.exit_code"> · {{ task.exit_code }}</template>
         </Badge>
       </summary>
-      <pre
-        v-if="task.log"
-        class="bg-background mx-3 max-h-64 overflow-auto rounded-md p-2 font-mono text-xs leading-5 whitespace-pre-wrap"
-        >{{ task.log }}</pre>
+      <CopyBlock v-if="task.log" :text="task.log" max-height="max-h-64" class="mx-3" />
       <p v-else class="text-muted-foreground px-3">{{ t('tasks.noOutput') }}</p>
     </details>
   </section>

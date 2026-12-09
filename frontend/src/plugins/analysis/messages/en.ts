@@ -28,7 +28,7 @@ export default {
     'Each person’s sign-ins, starts and minutes each day of the span, as CSV. Pseudonyms are the same in every export of this installation, and tell nobody who is who.',
   pseudonymous: 'Pseudonymous',
   download: 'Download CSV',
-  exportFailed: 'The export failed.',
+  exported: 'Usage CSV downloaded.',
   audit: { export: 'Exported usage' },
   settings: {
     sections: { analysis: 'Analysis' },

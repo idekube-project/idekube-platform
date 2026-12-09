@@ -4,11 +4,13 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  CircleAlert,
   Cpu,
   HardDrive,
   MemoryStick,
   RefreshCw,
   Server,
+  Settings2,
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -20,6 +22,8 @@ import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
 import { relativeTime } from '@/lib/format'
 import GaugePanel from './GaugePanel.vue'
@@ -33,6 +37,8 @@ type WorkspaceBy = 'cpu' | 'memory' | 'gpu'
 const HISTORY_BACKOFF = [60_000, 120_000, 300_000] as const
 
 const { t, locale } = useI18n()
+const { can } = useMe()
+const canConfigureObservability = computed(() => can('settings:read') && can('settings:write'))
 const { cpu, memory, rate } = useUsageText()
 
 const selectedWorker = ref('')
@@ -359,7 +365,15 @@ function refreshAll() {
     </section>
 
     <section
-      v-if="filteredNodes.length || hasVolumeStorage"
+      v-if="nodesQuery.isPending.value && !nodesQuery.data.value"
+      class="grid gap-4 sm:grid-cols-2"
+      aria-busy="true"
+    >
+      <Skeleton v-for="n in 2" :key="n" class="h-28 rounded-xl" />
+    </section>
+
+    <section
+      v-else-if="filteredNodes.length || hasVolumeStorage"
       class="grid gap-4 sm:grid-cols-2"
       :class="summaryCols"
     >
@@ -491,9 +505,16 @@ function refreshAll() {
           :options="metricOptions"
         />
       </header>
-      <p v-if="unset" class="text-muted-foreground text-sm">
-        {{ t('modules.observability.noHistory') }}
-      </p>
+      <div v-if="unset" class="flex flex-wrap items-center justify-between gap-3">
+        <p class="text-muted-foreground text-sm">
+          {{ t('modules.observability.noHistory') }}
+        </p>
+        <Button v-if="canConfigureObservability" variant="outline" size="sm" as-child>
+          <RouterLink to="/settings?section=observability">
+            <Settings2 />{{ t('modules.observability.configureSettings') }}
+          </RouterLink>
+        </Button>
+      </div>
       <div v-else-if="history.error.value" class="flex flex-wrap items-center gap-3">
         <p class="text-destructive flex-1 text-sm">{{ errorText(history.error.value) }}</p>
         <Button
@@ -505,6 +526,11 @@ function refreshAll() {
           {{ t('common.retry') }}
         </Button>
       </div>
+      <Skeleton
+        v-else-if="history.isPending.value && !history.data.value"
+        class="h-56 w-full rounded-lg"
+        aria-busy="true"
+      />
       <MetricsChart
         v-else-if="history.data.value?.length"
         :lines="history.data.value.map((s) => ({ name: s.worker, points: s.points }))"
@@ -522,7 +548,34 @@ function refreshAll() {
         <h2 class="text-base font-semibold">{{ t('modules.observability.nodes') }}</h2>
       </header>
       <div
-        v-if="nodesQuery.data.value && !filteredNodes.length"
+        v-if="nodesQuery.isPending.value && !nodesQuery.data.value"
+        class="grid gap-4 lg:grid-cols-2"
+        aria-busy="true"
+      >
+        <Skeleton v-for="n in 2" :key="n" class="h-44 rounded-xl" />
+      </div>
+      <div
+        v-else-if="nodesQuery.error.value && !nodesQuery.data.value"
+        class="border-border bg-card rounded-xl border p-5"
+      >
+        <State
+          :icon="CircleAlert"
+          tone="danger"
+          :title="t('table.loadFailed')"
+          :body="errorText(nodesQuery.error.value)"
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            :loading="nodesQuery.isFetching.value"
+            @click="nodesQuery.refetch()"
+          >
+            {{ t('common.retry') }}
+          </Button>
+        </State>
+      </div>
+      <div
+        v-else-if="nodesQuery.data.value && !filteredNodes.length"
         class="border-border bg-card rounded-xl border p-5"
       >
         <State
@@ -632,10 +685,34 @@ function refreshAll() {
             ]"
           />
         </header>
-        <p v-if="busiestQuery.data.value && !busiest.length" class="text-muted-foreground text-sm">
+        <div
+          v-if="busiestQuery.isPending.value && !busiestQuery.data.value"
+          class="space-y-3"
+          aria-busy="true"
+        >
+          <Skeleton v-for="n in 3" :key="n" class="h-14 w-full rounded-md" />
+        </div>
+        <div
+          v-else-if="busiestQuery.error.value && !busiestQuery.data.value"
+          class="flex flex-wrap items-center gap-3 text-sm"
+        >
+          <p class="text-destructive flex-1">{{ errorText(busiestQuery.error.value) }}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            :loading="busiestQuery.isFetching.value"
+            @click="busiestQuery.refetch()"
+          >
+            {{ t('common.retry') }}
+          </Button>
+        </div>
+        <p
+          v-else-if="busiestQuery.data.value && !busiest.length"
+          class="text-muted-foreground text-sm"
+        >
           {{ t('modules.observability.noneRunning') }}
         </p>
-        <ul class="divide-border divide-y">
+        <ul v-else class="divide-border divide-y">
           <li v-for="w in busiest" :key="w.id" class="space-y-1.5 py-2.5">
             <div class="flex items-baseline gap-2">
               <RouterLink :to="`/?ws=${w.id}`" class="truncate font-medium hover:underline">
@@ -691,8 +768,29 @@ function refreshAll() {
             ]"
           />
         </header>
+        <div
+          v-if="volumesQuery.isPending.value && !volumesQuery.data.value"
+          class="space-y-3"
+          aria-busy="true"
+        >
+          <Skeleton v-for="n in 3" :key="n" class="h-14 w-full rounded-md" />
+        </div>
+        <div
+          v-else-if="volumesQuery.error.value && !volumesQuery.data.value"
+          class="flex flex-wrap items-center gap-3 text-sm"
+        >
+          <p class="text-destructive flex-1">{{ errorText(volumesQuery.error.value) }}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            :loading="volumesQuery.isFetching.value"
+            @click="volumesQuery.refetch()"
+          >
+            {{ t('common.retry') }}
+          </Button>
+        </div>
         <State
-          v-if="volumesQuery.data.value && !visibleVolumes.length"
+          v-else-if="volumesQuery.data.value && !visibleVolumes.length"
           :icon="HardDrive"
           :title="
             volumeScope === 'high'
@@ -700,7 +798,7 @@ function refreshAll() {
               : t('modules.observability.noVolumes')
           "
         />
-        <ul class="divide-border divide-y">
+        <ul v-else class="divide-border divide-y">
           <li v-for="v in visibleVolumes" :key="v.id" class="space-y-1.5 py-2.5">
             <div class="flex items-baseline gap-2">
               <RouterLink

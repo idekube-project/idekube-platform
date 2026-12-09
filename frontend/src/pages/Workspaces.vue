@@ -7,10 +7,11 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCw,
   CircleStop,
   Trash2,
 } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -94,7 +95,7 @@ const resources = (workspace: Workspace) =>
     .filter(Boolean)
     .join(' · ')
 
-const { start, stop, confirmRemove, open, managedNote } = useWorkspaceActions()
+const { start, stop, restart, isPending, confirmRemove, open, managedNote } = useWorkspaceActions()
 const { canAccess, canMaintain } = useWorkspaceAccess()
 
 const editRoute = (workspace: Workspace) => ({
@@ -105,10 +106,26 @@ const rowMenu = (workspace: Workspace) => [
   ...(canAccess(workspace)
     ? [{ label: t('common.edit'), icon: Pencil, select: () => router.push(editRoute(workspace)) }]
     : []),
-  { label: t('common.delete'), icon: Trash2, danger: true, select: () => confirmRemove(workspace) },
+  {
+    label: t('common.delete'),
+    icon: Trash2,
+    danger: true,
+    select: () => {
+      void confirmRemove(workspace)
+    },
+  },
 ]
 
 const selected = ref<string[]>([])
+watch([teamId, everyone], ([nextTeam, nextAll], [prevTeam, prevAll]) => {
+  if (!prevAll && !prevTeam) return
+  if (nextTeam === prevTeam && nextAll === prevAll) return
+  selected.value = []
+  detailId.value = ''
+  q.value = ''
+  phase.value = ''
+  page.value = 1
+})
 const nameOf = (id: string) =>
   data.value?.items.find((workspace) => workspace.id === id)?.name ?? id
 const batch = useAction(
@@ -193,6 +210,14 @@ function resetFilters() {
         variant="outline"
         size="sm"
         :disabled="batch.isPending.value"
+        @click="batch.mutate('restart')"
+      >
+        <RotateCw />{{ t('workspace.restart') }}
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="batch.isPending.value"
         @click="batch.mutate('stop')"
       >
         <CircleStop />{{ t('workspace.stop') }}
@@ -219,7 +244,7 @@ function resetFilters() {
     </template>
     <template #cell-owner="{ row }">
       <p v-if="everyone" class="font-medium">
-        {{ row.personal ? t('team.personal') : row.team_name }}
+        {{ row.personal ? t('team.personalOf', { name: row.team_name }) : row.team_name }}
       </p>
       <p :class="everyone && 'text-muted-foreground text-xs'">{{ row.creator_name || '—' }}</p>
     </template>
@@ -239,18 +264,32 @@ function resetFilters() {
           <ExternalLink />{{ t('workspace.open') }}
         </Button>
         <template v-if="canMaintain(row)">
-          <IconButton
-            v-if="row.desired === 'running'"
-            :label="t('workspace.stop')"
-            :blocked="managedNote(row)"
-            @click="stop.mutate(row)"
-          >
-            <CircleStop />
-          </IconButton>
+          <template v-if="row.desired === 'running'">
+            <IconButton
+              :label="t('workspace.restart')"
+              :blocked="managedNote(row)"
+              :loading="isPending(row.id, 'restart')"
+              :disabled="isPending(row.id)"
+              @click="restart.mutate(row)"
+            >
+              <RotateCw />
+            </IconButton>
+            <IconButton
+              :label="t('workspace.stop')"
+              :blocked="managedNote(row)"
+              :loading="isPending(row.id, 'stop')"
+              :disabled="isPending(row.id)"
+              @click="stop.mutate(row)"
+            >
+              <CircleStop />
+            </IconButton>
+          </template>
           <IconButton
             v-else
             :label="t('workspace.start')"
             :blocked="managedNote(row)"
+            :loading="isPending(row.id, 'start')"
+            :disabled="isPending(row.id)"
             @click="start.mutate(row)"
             ><Play
           /></IconButton>
@@ -263,7 +302,11 @@ function resetFilters() {
       </template>
     </template>
     <template #empty>
-      <State :icon="Box" :title="t('workspace.emptyTitle')" :body="t('workspace.emptyBody')" />
+      <State :icon="Box" :title="t('workspace.emptyTitle')" :body="t('workspace.emptyBody')">
+        <Button :as="RouterLink" :to="{ name: 'workspace-new' }">
+          <Plus />{{ t('workspace.create') }}
+        </Button>
+      </State>
     </template>
   </DataTable>
 

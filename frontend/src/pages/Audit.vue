@@ -12,6 +12,7 @@ import SearchInput from '@/components/common/SearchInput.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
 import { useAction } from '@/composables/action'
+import { toast } from '@/composables/toast'
 import { useFilter, usePaging } from '@/composables/urlState'
 import { auditActionValues } from '@/api/schema'
 import { dateTime } from '@/lib/format'
@@ -42,16 +43,21 @@ const { data, error, refetch } = useQuery({
 // Every record the filters select, as JSON Lines, to keep beyond the retention.
 const exporting = useAction(
   async () => {
-    const records = await unwrap(
+    const records = (await unwrap(
       api.GET('/v1/audit/export', { params: { query: filters() }, parseAs: 'blob' }),
-    )
+    )) as Blob
+    if (!records.size) {
+      toast.success(t('audit.exportEmpty'))
+      return
+    }
     const link = document.createElement('a')
-    link.href = URL.createObjectURL(records as Blob)
+    link.href = URL.createObjectURL(records)
     link.download = `audit-${new Date().toISOString().slice(0, 10)}.jsonl`
     link.click()
     URL.revokeObjectURL(link.href)
+    toast.success(t('audit.exported'))
   },
-  { invalidate: ['audit'] },
+  { invalidate: [] },
 )
 
 const columns = computed(() => [
@@ -67,10 +73,15 @@ function actionLabel(value: string) {
   const key = [`audit.actions.${value}`, `modules.${resource}.audit.${verb}`].find((k) => te(k))
   return key ? t(key) : value
 }
+function formatDetailValue(item: unknown): string {
+  if (Array.isArray(item)) return item.map(formatDetailValue).join(', ')
+  if (item !== null && typeof item === 'object') return JSON.stringify(item)
+  return String(item)
+}
 const detail = (value: Record<string, unknown>) =>
   Object.entries(value)
-    .filter(([, item]) => item !== '' && item !== null)
-    .map(([key, item]) => `${key}: ${Array.isArray(item) ? item.join(', ') : String(item)}`)
+    .filter(([, item]) => item !== '' && item !== null && item !== undefined)
+    .map(([key, item]) => `${key}: ${formatDetailValue(item)}`)
     .join(' · ')
 
 function resetFilters() {

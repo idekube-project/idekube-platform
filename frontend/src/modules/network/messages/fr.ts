@@ -9,6 +9,8 @@ export default {
   none: 'Aucune règle : les espaces sont isolés entre eux et peuvent joindre l’extérieur.',
   add: 'Ajouter une règle',
   saved: 'Règles enregistrées. Les espaces en cours les appliquent dans la minute.',
+  ruleSaved: 'Règle réseau de l’espace enregistrée.',
+  ruleRemoved: 'Règle réseau de l’espace retirée.',
   loadFailed: 'Les règles ne peuvent pas être chargées',
   up: 'Monter',
   down: 'Descendre',
@@ -30,13 +32,19 @@ export default {
   actionLabel: 'Action',
   action: { allow: 'Autoriser', deny: 'Refuser' },
   peer: 'Pair',
+  peerCidrHint: 'Une adresse IPv4 ou IPv6 ou un bloc CIDR, p. ex. 10.0.0.0/8 ou fd00::/8.',
+  peerInvalid: 'Saisissez une adresse IPv4/IPv6 ou un bloc CIDR valide (p. ex. 10.0.0.0/8).',
+  peerHostBits:
+    'Le bloc CIDR contient des bits d’hôte au-delà du préfixe (p. ex. utilisez 10.0.0.0/8 plutôt que 10.0.0.1/8).',
   from: { team: 'Espaces de son équipe', workspaces: 'Tous les espaces' },
   reachedFrom: { team: 'Depuis les espaces de son équipe', workspaces: 'Depuis tous les espaces' },
   to: 'Vers {peer}',
   protocol: 'Protocole',
   anyProtocol: 'Tous',
   ports: 'Ports',
-  portsHint: 'Un port ou une plage ; vide signifie tous les ports.',
+  portsHint:
+    'Un port unique (p. ex. 22) ou une plage (p. ex. 8000-8100) ; vide signifie tous les ports.',
+  portsInvalid: 'Saisissez un port (1–65535) ou une plage comme 8000-8100 (sans virgules).',
   everyPort: 'Tous les ports',
   note: 'Note',
   all: 'tout le trafic',
@@ -54,6 +62,14 @@ export default {
   isolation: 'Isoler les espaces',
   isolationHint:
     'Activé, les espaces sont isolés entre eux et joignent l’extérieur, sauf règles contraires. Désactivé, le trafic est libre et aucune règle ne s’applique.',
+  isolationOffTitle: 'Désactiver l’isolation des espaces ?',
+  isolationOffBody:
+    'Les espaces de tous les nœuds pourront se joindre entre eux et les règles réseau ne s’appliqueront plus.',
+  isolationOffAction: 'Désactiver l’isolation',
+  isolationOnTitle: 'Activer l’isolation des espaces ?',
+  isolationOnBody:
+    'Les espaces seront isolés entre eux et régis par les règles réseau de la plateforme, des nœuds et des espaces.',
+  isolationOnAction: 'Activer l’isolation',
   notIsolated: 'La plateforme n’isole pas les espaces : son trafic est libre.',
   isolationOff:
     'Les espaces ne sont pas isolés : aucune règle ci-dessous ne s’applique tant qu’ils ne le sont pas.',

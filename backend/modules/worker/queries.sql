@@ -1,6 +1,6 @@
 -- name: CreateWorker :one
-INSERT INTO workers (name, title, token_digest, token_prefix)
-VALUES (@name, @title, @token_digest, @token_prefix)
+INSERT INTO workers (name, title, token_digest, token_prefix, install_config)
+VALUES (@name, @title, @token_digest, @token_prefix, @install_config)
 RETURNING *;
 
 -- name: GetWorker :one
@@ -23,7 +23,12 @@ FROM workers w
 ORDER BY w.name;
 
 -- name: UpdateWorker :one
-UPDATE workers SET title = @title, state = @state, weight = @weight, overrides = @overrides
+UPDATE workers SET title = @title, state = @state, weight = @weight, overrides = @overrides, install_config = @install_config
+WHERE id = @id
+RETURNING *;
+
+-- name: SetWorkerInstallConfig :one
+UPDATE workers SET install_config = @install_config
 WHERE id = @id
 RETURNING *;
 

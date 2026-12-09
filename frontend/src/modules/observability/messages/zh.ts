@@ -29,6 +29,7 @@ export default {
     network: '网络流量',
   },
   noHistory: '在可观测性设置中填写一个抓取 API 服务器指标的 Prometheus，即可查看历史趋势。',
+  configureSettings: '配置可观测性',
   nothingYet: '还没有测量数据。',
   nodes: '节点',
   noNodes: '还没有工作节点上报用量',

@@ -11,7 +11,16 @@
       "./mcp/...",
       "./modules/mcp/..."
     ],
-    "frontend": ["src/api/query.test.ts", "src/components/", "src/i18n/i18n.test.ts", "src/lib/"]
+    "frontend": [
+      "src/App.test.ts",
+      "src/api/query.test.ts",
+      "src/components/",
+      "src/composables/action.test.ts",
+      "src/composables/urlState.test.ts",
+      "src/composables/volumes.test.ts",
+      "src/i18n/",
+      "src/lib/"
+    ]
   },
   "auth": {
     "description": "Users, sessions, MFA, OIDC, impersonation, password reset, brute-force defenses, access control",
@@ -29,19 +38,19 @@
     "description": "Template language, review workflow, revisions, upgrades",
     "prefix": "TestTemplates_",
     "backend": ["./modules/template/..."],
-    "frontend": []
+    "frontend": ["src/composables/templates.test.ts"]
   },
   "workspaces": {
     "description": "Workspaces, volumes, storage, mounts, archive/restore, lost volumes, resources, variables, sidecar integration",
     "prefix": "TestWorkspaces_",
     "backend": ["./modules/workspace/...", "./modules/storage/...", "./modules/variable/..."],
-    "frontend": []
+    "frontend": ["src/composables/workspaceActions.test.ts"]
   },
   "network": {
     "description": "Network policy compiler and platform/worker/workspace isolation rules",
     "prefix": "TestNetwork_",
     "backend": ["./modules/network/..."],
-    "frontend": []
+    "frontend": ["src/modules/network/"]
   },
   "cluster": {
     "description": "Multi-node clusters, gang scheduling, cluster watch, live scaling",
@@ -53,7 +62,7 @@
     "description": "Worker registry, agent, gateway, Kubernetes driver, link protocol, sidecar runtime, reconciler, failover",
     "prefix": "TestWorkers_",
     "backend": ["./modules/worker/...", "./worker/..."],
-    "frontend": []
+    "frontend": ["src/pages/WorkerEnroll.test.ts"]
   },
   "ops": {
     "description": "Notifications, webhooks, observability, usage, backups, audit, jobs",

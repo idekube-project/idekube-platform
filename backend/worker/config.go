@@ -255,7 +255,7 @@ type DNSConfig struct {
 
 // SidecarConfig is how the sidecar next to every workspace runs.
 type SidecarConfig struct {
-	Image     string `json:"image" doc:"Empty runs the sidecar of the control plane's release. Applies to workspaces as they start."`
+	Image     string `json:"image" doc:"Empty runs the sidecar matching the worker's agent release (or the control plane's when unknown). Applies to workspaces as they start."`
 	RunAsUser int64  `json:"run_as_user" minimum:"1" doc:"User the sidecar runs as: that of the workspace image, so that the files it writes are the user's."`
 }
 

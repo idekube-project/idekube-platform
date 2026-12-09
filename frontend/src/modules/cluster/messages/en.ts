@@ -10,6 +10,8 @@ export default {
   size: 'Nodes',
   sizeHint:
     'Each node is a workspace created from this template. All nodes start together or not at all.',
+  sizeHintMax:
+    'Each node is a workspace created from this template (at most {max} nodes). All nodes start together or not at all.',
   perNode: 'Each node',
   shared: 'Shared volumes',
   sharedHint:

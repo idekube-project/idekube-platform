@@ -2,6 +2,8 @@
 title: High availability
 ---
 
+What follows needs the [Helm chart](../getting-started/install.md): a [Docker Compose](../getting-started/install-docker.md) installation runs one API server, one PostgreSQL and one Valkey on one host.
+
 ## API server replicas
 
 Set `apiserver.replicas` to 2 or more (or enable `apiserver.autoscaling`). The chart runs the API servers as a StatefulSet with preferred anti-affinity across nodes and, with more than one replica, a PodDisruptionBudget that allows one replica to be unavailable.

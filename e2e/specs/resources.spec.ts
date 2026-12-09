@@ -69,10 +69,7 @@ resources:
     const forget = (id: string) =>
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${id}`)
-        await until(
-          'gone',
-          async () => (await admin.api.get(`/v1/workspaces/${id}`, { headers: admin.headers })).status() === 404,
-        )
+        await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${id}`)).status() === 404)
       })
 
     await test.step('an operator caps the dear tier for the team', async () => {
@@ -136,9 +133,10 @@ resources:
     await test.step('the dear tier shows its price; no worker here has its devices', async () => {
       await user.goto(`/workspaces/new?template=${template.id}`)
       await user.getByLabel('名称', { exact: true }).fill('dear')
-      await user.getByRole('combobox', { name: '设备档位' }).click()
+      await user.getByRole('button', { name: '添加加速器' }).click()
+      await user.getByRole('combobox', { name: '加速器类型' }).click()
       await user.getByRole('option', { name: /NVIDIA A100 · 每设备每小时 8 额度/ }).click()
-      await user.getByRole('spinbutton', { name: 'GPU' }).fill('1')
+      await user.getByRole('spinbutton', { name: '加速器数量' }).fill('1')
       const [response] = await Promise.all([
         user.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/workspaces'),
         user.getByRole('button', { name: '创建工作空间' }).click(),

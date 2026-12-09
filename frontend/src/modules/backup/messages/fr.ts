@@ -10,6 +10,11 @@ export default {
   tables: '{n} tables',
   status: { running: 'En cours', done: 'Faite', failed: 'Échouée', pruned: 'Supprimée' },
   download: 'Télécharger',
+  copyRestore: 'Copier la commande de restauration',
+  restoreCopied: 'Commande de restauration copiée',
+  objectStorageUnset:
+    'Aucun stockage objet n’est configuré. Configurez un stockage objet avant d’effectuer une sauvegarde.',
+  configureStorage: 'Configurer le stockage objet',
   none: 'Aucune sauvegarde',
   noneBody: 'Indiquez un stockage objet, puis sauvegardez maintenant ou attendez la prochaine.',
   scheduleTitle: 'Planification',

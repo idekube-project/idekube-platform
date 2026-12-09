@@ -120,12 +120,20 @@ async function confirmRemove(plan: Plan) {
           >
             <Pencil />
           </IconButton>
-          <IconButton :label="t('common.delete')" @click="confirmRemove(row)">
+          <IconButton
+            :label="t('common.delete')"
+            :blocked="row.teams > 0 ? t('billing.planInUseBlocked', row.teams) : undefined"
+            @click="confirmRemove(row)"
+          >
             <Trash2 />
           </IconButton>
         </template>
         <template #empty>
-          <State :icon="Package" :title="t('billing.noPlans')" :body="t('billing.noPlansBody')" />
+          <State :icon="Package" :title="t('billing.noPlans')" :body="t('billing.noPlansBody')">
+            <Button v-if="can('billing:manage')" :as="RouterLink" :to="{ name: 'plan-new' }">
+              <Plus />{{ t('billing.newPlan') }}
+            </Button>
+          </State>
         </template>
       </DataTable>
     </template>

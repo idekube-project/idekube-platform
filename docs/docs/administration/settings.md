@@ -11,7 +11,7 @@ The effective value of a field is taken from the strongest layer that defines it
 | Layer | Source | Changed by |
 |---|---|---|
 | 1. Code defaults | The section classes in the backend. | A release. |
-| 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`. | `helm upgrade`. |
+| 2. Deployment file | The YAML file named by `IDEKUBE_SETTINGS_FILE`. The chart renders it from the values it derives (see [Install](../getting-started/install.md#main-values)) merged with the `settings:` value, and mounts it at `/etc/idekube/settings.yaml`; [Docker Compose](../getting-started/install-docker.md#configure) writes it from `.env`. | `helm upgrade`, or `docker compose up -d`. |
 | 3. Operator overrides | Rows in the `settings` table, written through the Settings page or `PATCH /v1/settings/{name}`. | An account with `settings:write`. |
 
 Layers are merged per top-level field of a section. Overriding `teams.personal_quota` or `auth.providers` replaces that whole field; fields the operator never touched keep following the deployment file.
@@ -156,7 +156,7 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `runtimes` | `[]` | RuntimeClasses templates may name. |
 | `volume_classes` | one class, `standard` | Kinds of storage volumes are created in; the first is the default. See [Storage](storage.md). |
 | `networks` | `[]` | Multus NetworkAttachmentDefinitions templates may attach workspaces to. Reserved: not yet tested with Multus. |
-| `sidecar.image` | the release's | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; the chart sets that of its release. A workspace keeps the one it started with. |
+| `sidecar.image` | the worker's agent release | Image of the [sidecar](../architecture/worker.md#the-sidecar) next to every workspace; empty runs the sidecar matching each worker's agent release (falling back to the control plane's when unknown). The chart sets it when `sidecar.image` or `global.imageRegistry` is customized. A workspace keeps the one it started with. |
 | `sidecar.run_as_user` | `1000` | User the sidecar runs as: that of the workspace images. |
 | `dns` | `kube-system`, `k8s-app: kube-dns` | The cluster's DNS servers: the namespace and labels of its DNS pods, and `cidrs` for servers outside them, e.g. a node-local cache at `169.254.20.10/32`. A workspace whose network is restricted reaches them alone on port 53. |
 | `agent.auto_upgrade` | `false` | The worker's agents roll themselves out to the control plane's release, where their chart allows it (`agent.selfUpgrade`); see [Upgrades](workers.md#upgrades). |
@@ -232,7 +232,7 @@ The sections of the modules with pages of their own are described there: `notifi
 
 ## Process configuration
 
-These environment variables are read once at start. The chart sets them; they matter mostly for development.
+These environment variables are read once at start. The chart and the Docker Compose file set them; they matter mostly for development.
 
 | Variable | Default | Meaning |
 |---|---|---|

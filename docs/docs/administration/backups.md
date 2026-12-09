@@ -111,3 +111,16 @@ To recover an installation:
    ```
 
 6. **Review and resume workers.** Workers keep running during the restore. When their agents reconnect and detect that the database epoch moved backwards, they automatically enter a **maintenance** safety hold so workspaces and volumes created after the backup are not stopped or deleted. Open the **Workers** page, verify the state of each worker, and click **Resume** (into **Active** or **Cordoned**) once you are ready for reconciliation to proceed; see [Maintenance](workers.md#maintenance).
+
+### With Docker Compose
+
+On a [Docker Compose](../getting-started/install-docker.md) installation, start the same release with the same `IDEKUBE_SECRET_KEY` (and `IDEKUBE_PREVIOUS_SECRET_KEYS`), download the backup from the **Backups** page, and run steps 2 to 5 in the directory of `compose.yaml`:
+
+```shell
+docker compose stop apiserver
+docker compose run --rm --no-deps -T apiserver restore - < <backup>.idekube.zst
+docker compose exec valkey valkey-cli FLUSHDB
+docker compose start apiserver
+```
+
+Then review and resume the workers as in step 6.

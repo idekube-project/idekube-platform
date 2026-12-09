@@ -4,29 +4,38 @@ title: Workers
 
 A **worker** is where workspaces run: a Kubernetes cluster, or a namespace of one, with an **agent** installed in it. The agent dials the control plane and keeps a WebSocket open to it, so a worker may sit in another network, behind a firewall or NAT, as long as it reaches the control plane's URL. How it works is described in [Workers, agents and the link](../architecture/worker.md).
 
-The platform's chart installs one worker in its own cluster, named `local`. The **Workers** page, under Operations, lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
+The platform's chart installs one worker in its own cluster, named `local`; on a [Docker Compose](../getting-started/install-docker.md) installation, `local` stays offline until you remove it. The **Workers** page, under Operations, lists every worker: whether its agents are connected, the domain its workspaces are served on, how many run there, and what its nodes can hold.
 
 ![The Workers page](img/workers.png)
 
 ## Enroll a worker
 
-1. On the Workers page, choose **Enroll worker** and give it a name, for example `gpu-lab`.
-2. The page shows the worker's token once, with both a `helm install` command and a standalone **kubectl YAML** manifest (`kubectl apply -f ...`). Run either against the worker's cluster, with the wildcard domain its workspaces will be served on:
+1. On the Workers page, choose **Enroll worker** to open the full-screen enrollment checklist (`/workers/new`) and walk through its sections:
+   - **Identity & namespaces** — worker name (used as the Helm release name, e.g. `gpu-lab`), optional display name, release and workspace namespaces (`idekube-<name>` and `<name>-workspaces` by default), and agent replica count (`2` by default for high availability).
+   - **Control plane & cluster runtime** — control plane URL (pre-filled from `platform.external_url`), TLS verification (trusted CA, inline PEM `caBundle`, `controlPlane.existingCASecret`, or dev-only plain HTTP), kubelet metrics TLS (`agent.kubeletInsecureTLS` for clusters with self-signed kubelet certificates such as kubeadm, k3s, or minikube), and optional private image registry, pull secret, or `existingSecret`.
+   - **Workspace exposure mode** — choose explicitly between **Ingress Controller** (defaults to omitting `ingressClassName` so the cluster's default `IngressClass` applies, or select NGINX, Traefik, Contour, AWS ALB, or a custom class), **Direct LoadBalancer**, **Direct NodePort**, or **Internal / Custom Gateway** (`ClusterIP`), along with `NetworkPolicy` settings (explicit ingress controller namespace or `gatewayFrom` CIDRs) and `trustedHops`.
+   - **Workspace domain & TLS** — required wildcard workspace domain (e.g. `ws.gpu-lab.example.org`), URL scheme (`https` recommended), and wildcard TLS Secret name (`workspaces.tlsSecret`).
+2. As you select options, the control plane renders a live preview and surfaces actionable warnings (missing domain or TLS Secret, `localhost`/HTTP URLs, `NetworkPolicy` gaps, and required CSP origins). Choose **Enroll worker & generate command** to create the worker, save its non-secret deployment choices, and embed its one-time token into the generated **Helm** (`helm upgrade --install`), **`values.yaml`**, and chart-aligned **Kubernetes YAML** (`kubectl apply -f ...`) artifacts:
 
    ```shell
-   helm install gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+   helm upgrade --install gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+     --version <version> \
      --namespace idekube-gpu-lab --create-namespace \
      --set controlPlane.url=https://idekube.example.org \
-     --set token=idkw_... \
+     --set-string token=idkw_... \
      --set workspaces.domain=ws.gpu-lab.example.org \
      --set workspaces.tlsSecret=gpu-lab-ws-tls \
      --set gateway.ingress.enabled=true
    ```
 
-   *(To expose the gateway directly without an ingress controller, omit `--set gateway.ingress.enabled=true` and pass `--set gateway.service.type=LoadBalancer` instead.)*
+   *(For direct exposure without an ingress controller, choose **Direct LoadBalancer** or **Direct NodePort** in the checklist so the generated command sets `gateway.service.type` and any required `networkPolicy.gatewayFrom` CIDRs.)*
 
-3. The worker shows as online within seconds.
-4. Add its workspace domain to the platform chart's `frontend.connectSources`, for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks.
+   `workspaces.tlsSecret` names a Secret of the release namespace holding a certificate for `*.<domain>`: create the namespace and the Secret before the release. Let's Encrypt issues a wildcard certificate only through a DNS-01 challenge.
+
+   The deployment checklist choices are persisted on the worker (`install_config`), so you can return to `/workers/<id>/install` from the **Deployment** card on the worker's page at any time to adjust options, save, and copy updated `helm upgrade --install`, `values.yaml`, or `kubectl` commands without rotating the worker's token.
+
+3. The enrollment page polls until the first agent connects; the worker shows as online within seconds.
+4. Add its workspace domain to the platform chart's `frontend.connectSources` (or `IDEKUBE_CONNECT_SRC` in Docker Compose), for example `https://*.ws.gpu-lab.example.org`, so that the platform's pages may show its workspaces' files and tasks. Serve workers over HTTPS: browsers warn before opening a workspace served over plain HTTP, and do not let a platform served over HTTPS show its files and tasks. Where the workspace domain resolves to a private address and the platform's to a public one, browsers also ask each person to let the platform access devices on their local network before its pages can show workspaces' files and tasks.
 
 The worker's cluster must run Kubernetes 1.29 or later: every workspace runs a native sidecar container.
 
@@ -43,18 +52,21 @@ The worker needs no route from the control plane to it: authorization, like ever
 |---|---|---|
 | `controlPlane.url` | required | Where the agent reaches the control plane. |
 | `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA: only its certificates are then trusted. |
+| `controlPlane.existingCASecret` | `""` | Existing Secret in the release namespace holding `ca.crt` for a private control plane CA. |
 | `controlPlane.insecure` | `false` | Allows an `http://` URL, which sends the token in the clear; only for a control plane reached inside the cluster. The agent refuses plain http otherwise. |
 | `token` or `existingSecret` | required | The worker's token, or a Secret holding it under the key `token`. |
 | `workspaces.namespace` | `<release>-workspaces` | Namespace workspaces run in, apart from the agent; created by the chart unless it is the release namespace. The agent may change objects there only. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |
 | `workspaces.scheme` | `https` | Scheme of workspace URLs. |
 | `workspaces.tlsSecret` | `""` | Secret with a certificate for `*.<domain>`, in the release namespace. |
-| `gateway.ingress.enabled`, `.className`, `.annotations` | `false`, `nginx`, timeouts and body size for ingress-nginx | Route the domain to the gateway through an ingress controller. |
+| `gateway.ingress.enabled`, `.className`, `.annotations` | `false`, `""`, `{}` | Route the domain to the gateway through an ingress controller; leaving `className` empty omits `ingressClassName` so the cluster default applies. |
 | `gateway.service.type` | `ClusterIP` | `LoadBalancer` or `NodePort` to reach the gateway directly. |
-| `gateway.trustedHops` | the ingress controller, if any | Proxies in front of the gateway that append to `X-Forwarded-For`. |
+| `gateway.trustedHops` | `1` with ingress, else `0` | Proxies in front of the gateway that append to `X-Forwarded-For`. |
 | `gateway.maxConnections` | `50000` | Connections the gateway accepts at once. |
+| `networkPolicy.enabled`, `.ingressNamespace`, `.gatewayFrom` | `true`, `""`, `[]` | Restrict gateway ingress; leaving `ingressNamespace` empty with ingress enabled permits any non-workspace namespace, and direct modes use `gatewayFrom` CIDRs. |
 | `agent.replicas` | `2` | See [Agents](#agents). |
 | `agent.sidecarPushers` | `48` | Concurrent workers configuring workspace sidecars per agent (clamped to `1..512`, with at least 25% / min 4 slots reserved for starting pods). |
+| `agent.kubeletInsecureTLS` | `false` | Skip verifying the kubelets' certificates when reading usage, on clusters whose kubelets serve a self-signed certificate. Without it, the agent logs that verification failed and reports no usage there. |
 | `agent.usage` | `true` | Tell what workspaces, volumes and nodes use, read from kubelets with least-privilege `nodes/stats` and `nodes/metrics` (get); see [Resource metrics](observability.md#resource-metrics). |
 | `global.imageRegistry` | `""` | Registry of the agent and Envoy images, for air-gapped clusters. |
 
@@ -137,7 +149,8 @@ Each workspace namespace belongs to one worker. If a worker is removed without d
 
 ## Tokens and removal
 
-- **Rotate token** on a worker's page issues a new token; the old one keeps working for an hour, the time to give the agents the new one: upgrade the worker's chart with it, or change the Secret, which the agent reads again at every connection. Its agents are disconnected when the hour ends. **Revoke** a token that leaked instead: its agents are disconnected within seconds. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
+- **Rotate token** on a worker's page (or **Rotate token & embed** on its deployment page) issues a new token and embeds it in the generated install commands; the old one keeps working for an hour, the time to give the agents the new one: upgrade the worker's chart with it, or change the Secret, which the agent reads again at every connection. Its agents are disconnected when the hour ends. **Revoke** a token that leaked instead: its agents are disconnected within seconds. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
+- **Rotate sidecar CA** on a worker's page (`POST /v1/workers/{id}/rotate-ca`) generates a new sidecar mTLS certificate authority while retaining the previous CA for zero-downtime rollover, and queues running workspaces for staggered certificate renewal.
 - **Remove worker** forgets a worker that has no workspaces and no volumes, including ones it is still removing. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: each is forgotten as below, and nothing is removed from the cluster. Uninstall its chart yourself.
 - **Waiting to be removed**, on a worker's page, lists its workspaces and volumes that were deleted and wait for its cluster to remove what they hold; so does an account or a team deleted with them, which the Users page shows under the status **Deleting**. Once the worker has been silent for five minutes, **Forget** one to remove it from the control plane alone. Each is audited as `workspace.forget` or `volume.forget`, and the volumes only a forgotten workspace mounted wait in turn.
 

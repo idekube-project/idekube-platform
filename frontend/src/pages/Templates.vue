@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { CircleAlert, Eye, EyeOff, LayoutTemplate, Plus, Trash2 } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -51,6 +51,7 @@ const scope = computed<Scope>({
   set: (value) => (view.value = value === fallback.value ? '' : value),
 })
 
+const usableLimit = ref(100)
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/templates', () => ({
     params: {
@@ -58,7 +59,7 @@ const { data, error, refetch } = useQuery({
         scope: scope.value,
         team_id: scope.value === 'team' ? team.value?.id : undefined,
         q: q.value || undefined,
-        limit: scope.value === 'usable' ? 100 : pageSize,
+        limit: scope.value === 'usable' ? usableLimit.value : pageSize,
         offset: scope.value === 'usable' ? 0 : offset.value,
       },
     },
@@ -98,6 +99,15 @@ const openTemplate = (template: Template) =>
 
 // Many at once, each as alone; those it could not do stay selected.
 const selected = ref<string[]>([])
+watch([scope, () => team.value?.id, everyone], ([nextScope, nextTeam, nextAll], prev) => {
+  selected.value = []
+  if (prev && (prev[1] || prev[2]) && (nextTeam !== prev[1] || nextAll !== prev[2])) {
+    page.value = 1
+    usableLimit.value = 100
+  } else if (prev && nextScope !== prev[0]) {
+    usableLimit.value = 100
+  }
+})
 const nameOf = (id: string) => data.value?.items.find((template) => template.id === id)?.name ?? id
 const batch = useAction(
   async (action: Schemas['TemplateBatch']['action']) => {
@@ -140,41 +150,55 @@ async function batchDelete() {
         tone="danger"
         :title="t('table.loadFailed')"
         :body="errorText(error)"
-      />
+      >
+        <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
+      </State>
       <State
         v-else-if="data && !data.items.length"
         :icon="LayoutTemplate"
         :title="t(q ? 'table.noMatches' : 'template.emptyTitle')"
-        :body="q ? undefined : t('template.emptyBody')"
-      />
-      <ul v-else class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <li v-for="template in data?.items" :key="template.id">
-          <RouterLink
-            :to="{ name: 'template', params: { id: template.id } }"
-            class="border-border bg-card hover:border-input flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors"
-          >
-            <div class="min-w-0">
-              <p class="flex items-center gap-2">
-                <span class="truncate font-medium">{{ template.name }}</span>
-                <Badge v-if="template.visibility === 'team'" variant="muted" class="ml-auto">{{
-                  template.team_name
-                }}</Badge>
-              </p>
-              <p
-                v-if="template.published?.spec.description"
-                class="text-muted-foreground mt-1 line-clamp-2"
-              >
-                {{ template.published.spec.description }}
-              </p>
-            </div>
-            <TemplateSummary
-              v-if="template.published"
-              :spec="template.published.spec"
-              class="mt-auto"
-            />
-          </RouterLink>
-        </li>
-      </ul>
+        :body="q ? t('table.noMatchesHint') : t('template.emptyBody')"
+      >
+        <Button v-if="q" variant="outline" @click="q = ''">{{ t('table.clearFilters') }}</Button>
+        <Button v-else-if="can('template:author')" :as="RouterLink" :to="{ name: 'template-new' }">
+          <Plus />{{ t('template.create') }}
+        </Button>
+      </State>
+      <div v-else class="space-y-4">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <li v-for="template in data?.items" :key="template.id">
+            <RouterLink
+              :to="{ name: 'template', params: { id: template.id } }"
+              class="border-border bg-card hover:border-input flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors"
+            >
+              <div class="min-w-0">
+                <p class="flex items-center gap-2">
+                  <span class="truncate font-medium">{{ template.name }}</span>
+                  <Badge v-if="template.visibility === 'team'" variant="muted" class="ml-auto">{{
+                    template.team_name
+                  }}</Badge>
+                </p>
+                <p
+                  v-if="template.published?.spec.description"
+                  class="text-muted-foreground mt-1 line-clamp-2"
+                >
+                  {{ template.published.spec.description }}
+                </p>
+              </div>
+              <TemplateSummary
+                v-if="template.published"
+                :spec="template.published.spec"
+                class="mt-auto"
+              />
+            </RouterLink>
+          </li>
+        </ul>
+        <div v-if="data && data.total > data.items.length" class="flex justify-center">
+          <Button variant="outline" size="sm" @click="usableLimit += 100">
+            {{ t('common.loadMore') }}
+          </Button>
+        </div>
+      </div>
     </template>
 
     <template v-for="name in ['team', 'review', 'global', 'all']" :key="name" #[name]>
@@ -250,7 +274,19 @@ async function batchDelete() {
             :icon="LayoutTemplate"
             :title="t(`template.empty.${name}`)"
             :body="name === 'team' ? t('template.empty.teamBody') : undefined"
-          />
+          >
+            <Button
+              v-if="
+                name !== 'review' &&
+                can('template:author') &&
+                (name !== 'global' || can('template:manage'))
+              "
+              :as="RouterLink"
+              :to="{ name: 'template-new' }"
+            >
+              <Plus />{{ t('template.create') }}
+            </Button>
+          </State>
         </template>
       </DataTable>
     </template>

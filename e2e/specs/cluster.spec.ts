@@ -10,7 +10,7 @@ const cluster = (client: Client, id: string): Promise<Json> => client.get(`/v1/c
 const sh = (workspace: string, command: string) => inWorkspace(workspace, 'sh', '-c', command)
 // Deletes a cluster unless the test did, and waits for its nodes to go.
 const forget = (admin: Client, id: string, nodes: string) => async () => {
-  const there = await admin.api.get(`/v1/clusters/${id}`, { headers: admin.headers })
+  const there = await admin.raw('GET', `/v1/clusters/${id}`)
   if (there.ok()) await admin.delete(`/v1/clusters/${id}`)
   await until('its nodes gone', async () => (await admin.get(`/v1/workspaces?all=true&q=${nodes}`)).total === 0)
 }
@@ -35,10 +35,14 @@ test('the nodes of a cluster run together and reach each other', { tag: ['@clust
     await page.getByRole('option', { name: 'data · 共享' }).click()
     await platform.onLocal(page)
     await page.getByRole('button', { name: '创建集群' }).click()
-    await page.waitForURL((url) => url.pathname === '/clusters')
+    await page.waitForURL((url) => url.pathname === '/clusters' && !!url.searchParams.get('c'))
     id = (await kim.client.get('/v1/clusters')).items[0].id
+    expect(new URL(page.url()).searchParams.get('c')).toBe(id)
     platform.later(forget(admin, id, 'mpi-node'))
     await until('every node runs', async () => (await cluster(kim.client, id)).phase === 'running', 300)
+    const drawer = page.getByRole('dialog', { name: 'mpi' })
+    await drawer.getByText('运行中').first().waitFor()
+    await drawer.getByRole('button', { name: '关闭' }).click()
     await page.getByRole('row', { name: /mpi/ }).getByText('运行中').waitFor()
   })
 

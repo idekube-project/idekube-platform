@@ -76,13 +76,13 @@ gen.check: gen ## Fail when generated files are stale
 
 ##@ Quality
 
-.PHONY: fmt lint lint.chart chart.check test test.unit ci hooks
+.PHONY: fmt lint lint.chart lint.compose chart.check test test.unit ci hooks
 fmt: ## Format all sources
 	cd backend && $(TOOL) golangci-lint fmt ./...
 	cd frontend && pnpm format
 	cd e2e && pnpm format
 
-lint: lint.chart ## Lint all sources and the charts
+lint: lint.chart lint.compose ## Lint all sources, the charts and the Compose file
 	cd backend && $(TOOL) golangci-lint run ./...
 	cd backend && $(TOOL) buf lint ../proto
 	cd backend && go mod tidy -diff
@@ -105,6 +105,13 @@ lint.chart: chart.check ## Lint the charts and render them with their defaults a
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
 		--set prometheus.enabled=true --set filebeat.enabled=true \
 		--set gateway.ingress.enabled=true --set workspaces.domain=ws.idekube.example.org > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
+		--set controlPlane.existingCASecret=cp-ca --set gateway.ingress.enabled=true \
+		--set gateway.ingress.className=nginx --set networkPolicy.ingressNamespace=ingress-nginx \
+		--set workspaces.domain=ws.idekube.example.org > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
+		--set gateway.service.type=LoadBalancer --set workspaces.domain=ws.idekube.example.org \
+		--set workspaces.tlsSecret=ws-tls --set 'networkPolicy.gatewayFrom[0].ipBlock.cidr=0.0.0.0/0' > /dev/null
 
 chart.check: ## Package charts into a temp dir and assert zero :dev tags or dev values
 	@set -euo pipefail; \
@@ -125,6 +132,12 @@ chart.check: ## Package charts into a temp dir and assert zero :dev tags or dev 
 	if printf '%s\n' "$$worker_rendered" | grep -E 'image:.*:dev([^[:alnum:]_.-]|$$)'; then \
 		echo "packaged worker chart references a :dev image tag" >&2; exit 1; \
 	fi
+
+# The values only satisfy the variables .env must set.
+lint.compose: ## Check the Docker Compose deployment of the control plane
+	IDEKUBE_DOMAIN=idekube.example.org IDEKUBE_VERSION=v0.0.1-check IDEKUBE_SECRET_KEY=lint \
+		POSTGRES_PASSWORD=lint VALKEY_PASSWORD=lint \
+		docker compose -f deploy/compose/compose.yaml --env-file deploy/compose/.env.example config -q
 
 # GROUP narrows test/test.unit/e2e to one or more subsystems (scripts/test/groups.json,
 # e.g. GROUP=auth or GROUP=auth,teams); TIER=extended includes extended tests (default: standard);
@@ -208,6 +221,8 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 		$(REGISTRY)/idekube-platform-sidecar:$(TAG) $(REGISTRY)/idekube-platform-frontend:$(TAG)
 	ip=$$($(MINIKUBE) ip) && helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
 		--kube-context $(PROFILE) --values $(CHART)/values-minikube.yaml \
+		--set ingress.className=nginx --set worker.gateway.ingress.className=nginx \
+		--set networkPolicy.ingressNamespace=ingress-nginx \
 		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) --set worker.agent.image.tag=$(TAG) \
 		--set sidecar.image.tag=$(TAG) \
 		--set ingress.host=$(or $(DEV_HOST),idekube.$$ip.nip.io) \

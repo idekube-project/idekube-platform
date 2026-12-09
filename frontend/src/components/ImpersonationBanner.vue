@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { VenetianMask } from 'lucide-vue-next'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { logout } from '@/api/auth'
 import { Button } from '@/components/ui/button'
@@ -9,6 +10,16 @@ import { dateTime } from '@/lib/format'
 // Who acts as the account, on every page while they do, with the way back.
 const { t, locale } = useI18n()
 const { me } = useMe()
+const stopping = ref(false)
+async function stop() {
+  if (stopping.value) return
+  stopping.value = true
+  try {
+    await logout()
+  } finally {
+    stopping.value = false
+  }
+}
 </script>
 
 <template>
@@ -27,6 +38,8 @@ const { me } = useMe()
         })
       }}
     </span>
-    <Button size="xs" variant="outline" @click="logout">{{ t('impersonation.stop') }}</Button>
+    <Button size="xs" variant="outline" :loading="stopping" @click="stop">
+      {{ t('impersonation.stop') }}
+    </Button>
   </p>
 </template>

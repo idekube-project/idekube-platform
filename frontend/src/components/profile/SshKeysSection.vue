@@ -1,24 +1,29 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { KeyRound, Plus, Trash2 } from 'lucide-vue-next'
-import { reactive } from 'vue'
+import { Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-vue-next'
+import { onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
-import { Button } from '@/components/ui/button'
-import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
-import { reauthenticated } from '@/composables/reauth'
 import { confirm } from '@/composables/confirm'
+import { reauthenticated } from '@/composables/reauth'
+import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
+import { copyText } from '@/lib/clipboard'
 import { dateTime } from '@/lib/format'
 
 type Key = Schemas['SSHKey']
 
 const { t, locale } = useI18n()
+const section = ref<HTMLElement | null>(null)
 const keys = useQuery({
   ...apiQuery('/v1/users/me/ssh-keys'),
 })
@@ -53,10 +58,35 @@ async function confirmRemove(key: Key) {
   )
     remove.mutate(key)
 }
+
+const copiedKey = ref('')
+const announcement = ref('')
+let resetTimer: ReturnType<typeof setTimeout> | undefined
+
+async function copyField(tag: string, value: string) {
+  const ok = await copyText(value, section.value)
+  if (resetTimer) clearTimeout(resetTimer)
+  if (ok) {
+    copiedKey.value = tag
+    announcement.value = t('common.copied')
+    resetTimer = setTimeout(() => {
+      copiedKey.value = ''
+      announcement.value = ''
+    }, 2000)
+  } else {
+    copiedKey.value = ''
+    announcement.value = t('common.copyFailed')
+    toast.error(t('common.copyFailed'))
+  }
+}
+
+onBeforeUnmount(() => {
+  if (resetTimer) clearTimeout(resetTimer)
+})
 </script>
 
 <template>
-  <section class="border-border bg-card space-y-3 rounded-xl border p-5">
+  <section ref="section" class="border-border bg-card space-y-3 rounded-xl border p-5">
     <header class="flex flex-wrap items-center gap-3">
       <div class="flex-1">
         <h2 class="text-base font-semibold">{{ t('profile.sshKeys') }}</h2>
@@ -69,8 +99,17 @@ async function confirmRemove(key: Key) {
         ><Plus />{{ t('profile.addKey') }}</Button
       >
     </header>
-    <p v-if="!keys.data.value?.length" class="text-muted-foreground">{{ t('profile.noKeys') }}</p>
-    <ul class="space-y-2">
+    <div v-if="keys.isPending.value && !keys.data.value" class="space-y-2" aria-busy="true">
+      <Skeleton v-for="n in 2" :key="n" class="h-12 w-full rounded-md" />
+    </div>
+    <div v-else-if="keys.error.value" class="flex flex-wrap items-center gap-3 text-sm">
+      <p class="text-destructive flex-1">{{ errorText(keys.error.value) }}</p>
+      <Button variant="outline" size="sm" @click="keys.refetch()">{{ t('common.retry') }}</Button>
+    </div>
+    <p v-else-if="!keys.data.value?.length" class="text-muted-foreground">
+      {{ t('profile.noKeys') }}
+    </p>
+    <ul v-else class="space-y-2">
       <li
         v-for="key in keys.data.value"
         :key="key.id"
@@ -79,13 +118,33 @@ async function confirmRemove(key: Key) {
         <KeyRound class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <div class="min-w-0 flex-1">
           <p class="truncate font-medium">{{ key.name }}</p>
-          <p class="text-muted-foreground truncate font-mono text-xs">
-            {{ key.fingerprint }} · {{ dateTime(key.created_at, locale) }}
+          <p class="text-muted-foreground flex items-center gap-1 font-mono text-xs">
+            <span class="truncate">{{ key.fingerprint }}</span>
+            <IconButton
+              class="size-5 shrink-0"
+              :label="
+                copiedKey === `fp:${key.id}` ? t('common.copied') : t('profile.copyFingerprint')
+              "
+              @click="copyField(`fp:${key.id}`, key.fingerprint)"
+            >
+              <Check v-if="copiedKey === `fp:${key.id}`" class="text-primary size-3" />
+              <Copy v-else class="size-3" />
+            </IconButton>
+            <span class="shrink-0 font-sans">· {{ dateTime(key.created_at, locale) }}</span>
           </p>
         </div>
+        <IconButton
+          v-if="key.public_key"
+          :label="copiedKey === `pub:${key.id}` ? t('common.copied') : t('profile.copyPublicKey')"
+          @click="copyField(`pub:${key.id}`, key.public_key)"
+        >
+          <Check v-if="copiedKey === `pub:${key.id}`" class="text-primary" />
+          <Copy v-else />
+        </IconButton>
         <IconButton :label="t('common.delete')" @click="confirmRemove(key)"><Trash2 /></IconButton>
       </li>
     </ul>
+    <span class="sr-only" aria-live="polite">{{ announcement }}</span>
   </section>
 
   <FormDialog

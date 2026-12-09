@@ -11,7 +11,7 @@ title: 运行时设置
 | 层级 | 来源 | 更改方式 |
 |---|---|---|
 | 1. 代码默认值 | 后端中的分区类。 | 版本发布。 |
-| 2. 部署文件 | `IDEKUBE_SETTINGS_FILE` 指定的 YAML 文件。chart 根据其派生的值（见[安装](../getting-started/install.md#main-values)）与 `settings:` 值合并后渲染该文件，并将其挂载到 `/etc/idekube/settings.yaml`。 | `helm upgrade`。 |
+| 2. 部署文件 | `IDEKUBE_SETTINGS_FILE` 指定的 YAML 文件。chart 根据其派生的值（见[安装](../getting-started/install.md#main-values)）与 `settings:` 值合并后渲染该文件，并将其挂载到 `/etc/idekube/settings.yaml`；[Docker Compose](../getting-started/install-docker.md#configure) 根据 `.env` 写出该文件。 | `helm upgrade`，或 `docker compose up -d`。 |
 | 3. 运维人员覆盖 | `settings` 表中的行，通过“系统设置”页面或 `PATCH /v1/settings/{name}` 写入。 | 拥有 `settings:write` 的账户。 |
 
 各层级按分区的顶层字段合并。覆盖 `teams.personal_quota` 或 `auth.providers` 会替换整个字段；运维人员从未修改过的字段会继续跟随部署文件。
@@ -156,7 +156,7 @@ curl -X PATCH https://idekube.example.org/v1/settings/workspaces \
 | `runtimes` | `[]` | 模板可指定的 RuntimeClass。 |
 | `volume_classes` | 一个类别，`standard` | 创建存储卷时可用的存储类别；第一个为默认类别。见[存储](storage.md)。 |
 | `networks` | `[]` | 模板可将工作空间连接到的 Multus NetworkAttachmentDefinition。保留：尚未经过 Multus 测试。 |
-| `sidecar.image` | 当前版本的镜像 | 每个工作空间旁 [sidecar](../architecture/worker.md#the-sidecar) 的镜像；chart 设置为其发布版本的镜像。工作空间会保留启动时使用的镜像。 |
+| `sidecar.image` | 工作节点 Agent 的版本 | 每个工作空间旁 [sidecar](../architecture/worker.md#the-sidecar) 的镜像；留空时使用与该工作节点 Agent 版本一致的 sidecar（未知时回退到控制平面版本）。自定义 `sidecar.image` 或 `global.imageRegistry` 时，chart 会显式设置该项。工作空间会保留启动时使用的镜像。 |
 | `sidecar.run_as_user` | `1000` | sidecar 运行时使用的用户：工作空间镜像的用户。 |
 | `dns` | `kube-system`、`k8s-app: kube-dns` | 集群的 DNS 服务器：DNS Pod 的命名空间和标签，以及用于这些 Pod 之外服务器的 `cidrs`，例如位于 `169.254.20.10/32` 的节点本地缓存。网络受限的工作空间只能通过 53 端口访问这些服务器。 |
 | `agent.auto_upgrade` | `false` | 在 chart 允许的情况下（`agent.selfUpgrade`），工作节点的 agent 会自动滚动升级到控制平面的发布版本；见[升级](workers.md#upgrades)。 |
@@ -232,7 +232,7 @@ agent 会在几秒内收到更改后的设置。工作空间在下次启动时�
 
 ## 进程配置 {#process-configuration}
 
-这些环境变量在启动时读取一次。chart 会设置它们；它们主要用于开发。
+这些环境变量在启动时读取一次。chart 和 Docker Compose 文件会设置它们；它们主要用于开发。
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|

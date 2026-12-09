@@ -12,7 +12,9 @@ import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import SearchSelect from '@/components/common/SearchSelect.vue'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
+import { errorText } from '@/i18n/errors'
 import { traffic } from './text'
 
 // Who of its team reaches a workspace, or every node of a cluster alike,
@@ -40,6 +42,14 @@ const ofCluster = useQuery({
 const network = computed(() =>
   props.owner.kind === 'workspace' ? ofWorkspace.data.value : ofCluster.data.value,
 )
+const networkError = computed(() =>
+  props.owner.kind === 'workspace' ? ofWorkspace.error.value : ofCluster.error.value,
+)
+const networkPending = computed(() =>
+  props.owner.kind === 'workspace' ? ofWorkspace.isPending.value : ofCluster.isPending.value,
+)
+const refetchNetwork = () =>
+  props.owner.kind === 'workspace' ? ofWorkspace.refetch() : ofCluster.refetch()
 
 const peerSearch = ref('')
 const debouncedPeerSearch = refDebounced(peerSearch, 200)
@@ -91,7 +101,7 @@ const reaching = computed(() => ahead.value.filter((rule) => rule.direction === 
 const enforced = computed(() => network.value?.network_policies?.state === 'enforced')
 
 const save = useAction(
-  (rules: Schemas['AllowIn'][]) =>
+  ({ rules }: { rules: Schemas['AllowIn'][]; kind: 'add' | 'remove' }) =>
     props.owner.kind === 'workspace'
       ? unwrap(
           api.PUT('/v1/workspaces/{workspace_id}/network', {
@@ -105,7 +115,11 @@ const save = useAction(
             body: { rules },
           }),
         ),
-  { invalidate: ['workspaces', 'clusters'] },
+  {
+    invalidate: ['workspaces', 'clusters'],
+    success: ({ kind }) =>
+      t(kind === 'remove' ? 'modules.network.ruleRemoved' : 'modules.network.ruleSaved'),
+  },
 )
 const own = computed<Schemas['AllowIn'][]>(() =>
   (network.value?.rules ?? []).map(({ protocol, ports, peer, note }) => ({
@@ -121,118 +135,131 @@ const adding = reactive<Omit<Schemas['AllowIn'], 'note'>>({
   ports: '',
 })
 function add() {
-  save.mutate([...own.value, { ...adding, note: '' }], {
-    onSuccess: () => Object.assign(adding, { peer: 'team', protocol: 'tcp', ports: '' }),
-  })
+  save.mutate(
+    { rules: [...own.value, { ...adding, note: '' }], kind: 'add' },
+    {
+      onSuccess: () => Object.assign(adding, { peer: 'team', protocol: 'tcp', ports: '' }),
+    },
+  )
 }
-const remove = (index: number) => save.mutate(own.value.filter((_, i) => i !== index))
+const remove = (index: number) =>
+  save.mutate({ rules: own.value.filter((_, i) => i !== index), kind: 'remove' })
 </script>
 
 <template>
-  <section
-    v-if="network"
-    :class="['space-y-2.5', card && 'border-border bg-card rounded-xl border p-5']"
-  >
+  <section :class="['space-y-2.5', card && 'border-border bg-card rounded-xl border p-5']">
     <h3 class="font-semibold">{{ t('modules.network.title') }}</h3>
-    <p v-if="!network.isolation" class="text-muted-foreground text-xs" role="note">
-      {{ t('modules.network.notIsolated') }}
-    </p>
-    <template v-else>
-      <p
-        v-if="!enforced"
-        class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
-        role="note"
-      >
-        <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
-        {{
-          network.network_policies?.state === 'unenforced'
-            ? t('modules.network.unenforced')
-            : t('modules.network.unchecked')
-        }}
+    <div v-if="networkPending && !network" class="space-y-2" aria-busy="true">
+      <Skeleton class="h-4 w-48" />
+      <Skeleton class="h-9 w-full" />
+    </div>
+    <div v-else-if="networkError" class="flex flex-wrap items-center gap-3 text-sm">
+      <p class="text-destructive flex-1">{{ errorText(networkError) }}</p>
+      <Button variant="outline" size="sm" @click="refetchNetwork()">{{ t('common.retry') }}</Button>
+    </div>
+    <template v-else-if="network">
+      <p v-if="!network.isolation" class="text-muted-foreground text-xs" role="note">
+        {{ t('modules.network.notIsolated') }}
       </p>
-      <p class="text-muted-foreground text-xs">{{ t('modules.network.reachedBy') }}</p>
-      <ul class="space-y-1.5">
-        <li v-for="(rule, i) in reached" :key="`ahead-${i}`" class="flex items-center gap-2">
-          <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
-            {{ t(`modules.network.action.${rule.action}`) }}
-          </Badge>
-          <span class="flex-1">
-            {{ t(`modules.network.from.${rule.peer}`) }} · {{ traffic(t, rule) }}
-          </span>
-          <span class="text-muted-foreground text-xs">{{
-            t(`modules.network.by.${rule.by}`)
-          }}</span>
-        </li>
-        <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
-          <Badge variant="soft">{{ t('modules.network.action.allow') }}</Badge>
-          <span class="flex-1">
-            {{ rule.peer === 'team' ? t('modules.network.from.team') : rule.peer_name }}
-            · {{ traffic(t, rule) }}
-          </span>
-          <IconButton
-            v-if="!locked"
-            :label="t('modules.network.remove')"
-            :disabled="save.isPending.value"
-            @click="remove(i)"
-          >
-            <X />
-          </IconButton>
-        </li>
-        <li v-if="!reached.length && !network.rules.length" class="text-muted-foreground">
-          {{ t('modules.network.isolated') }}
-        </li>
-      </ul>
-      <form v-if="!locked" class="flex flex-wrap items-center gap-2" @submit.prevent="add">
-        <div class="min-w-36 flex-1">
-          <SearchSelect
-            v-model="adding.peer"
-            :aria-label="t('modules.network.peer')"
-            :search-placeholder="t('workspace.search')"
-            :pinned="[{ value: 'team', label: t('modules.network.wholeTeam') }]"
-            :options="peers"
-            :selected-label="knownPeers.get(adding.peer)"
-            server-search
-            :loading="peersQuery.isFetching.value"
-            :has-more="!!peersQuery.hasNextPage.value"
-            @search="(q) => (peerSearch = q)"
-            @load-more="() => peersQuery.fetchNextPage()"
-          />
-        </div>
-        <OptionSelect
-          v-model="adding.protocol"
-          class="w-28"
-          :aria-label="t('modules.network.protocol')"
-          :options="[
-            { value: 'tcp', label: 'TCP' },
-            { value: 'udp', label: 'UDP' },
-            { value: 'any', label: t('modules.network.anyProtocol') },
-          ]"
-        />
-        <Input
-          v-model="adding.ports"
-          class="w-32"
-          :aria-label="t('modules.network.ports')"
-          :placeholder="t('modules.network.everyPort')"
-          pattern="\d{1,5}(-\d{1,5})?"
-        />
-        <Button variant="outline" type="submit" :loading="save.isPending.value"
-          ><Plus />{{ t('modules.network.allow') }}</Button
+      <template v-else>
+        <p
+          v-if="!enforced"
+          class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
+          role="note"
         >
-      </form>
-      <template v-if="reaching.length">
-        <p class="text-muted-foreground text-xs">{{ t('modules.network.reaching') }}</p>
+          <TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
+          {{
+            network.network_policies?.state === 'unenforced'
+              ? t('modules.network.unenforced')
+              : t('modules.network.unchecked')
+          }}
+        </p>
+        <p class="text-muted-foreground text-xs">{{ t('modules.network.reachedBy') }}</p>
         <ul class="space-y-1.5">
-          <li v-for="(rule, i) in reaching" :key="`egress-${i}`" class="flex items-center gap-2">
+          <li v-for="(rule, i) in reached" :key="`ahead-${i}`" class="flex items-center gap-2">
             <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
               {{ t(`modules.network.action.${rule.action}`) }}
             </Badge>
-            <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>
-            <span class="text-muted-foreground text-xs">{{ traffic(t, rule) }}</span>
+            <span class="flex-1">
+              {{ t(`modules.network.from.${rule.peer}`) }} · {{ traffic(t, rule) }}
+            </span>
             <span class="text-muted-foreground text-xs">{{
               t(`modules.network.by.${rule.by}`)
             }}</span>
           </li>
+          <li v-for="(rule, i) in network.rules" :key="`own-${i}`" class="flex items-center gap-2">
+            <Badge variant="soft">{{ t('modules.network.action.allow') }}</Badge>
+            <span class="flex-1">
+              {{ rule.peer === 'team' ? t('modules.network.from.team') : rule.peer_name }}
+              · {{ traffic(t, rule) }}
+            </span>
+            <IconButton
+              v-if="!locked"
+              :label="t('modules.network.remove')"
+              :disabled="save.isPending.value"
+              @click="remove(i)"
+            >
+              <X />
+            </IconButton>
+          </li>
+          <li v-if="!reached.length && !network.rules.length" class="text-muted-foreground">
+            {{ t('modules.network.isolated') }}
+          </li>
         </ul>
+        <form v-if="!locked" class="flex flex-wrap items-center gap-2" @submit.prevent="add">
+          <div class="min-w-36 flex-1">
+            <SearchSelect
+              v-model="adding.peer"
+              :aria-label="t('modules.network.peer')"
+              :search-placeholder="t('workspace.search')"
+              :pinned="[{ value: 'team', label: t('modules.network.wholeTeam') }]"
+              :options="peers"
+              :selected-label="knownPeers.get(adding.peer)"
+              server-search
+              :loading="peersQuery.isFetching.value"
+              :has-more="!!peersQuery.hasNextPage.value"
+              :error="peersQuery.error.value"
+              @search="(q) => (peerSearch = q)"
+              @load-more="() => peersQuery.fetchNextPage()"
+              @retry="() => peersQuery.refetch()"
+            />
+          </div>
+          <OptionSelect
+            v-model="adding.protocol"
+            class="w-28"
+            :aria-label="t('modules.network.protocol')"
+            :options="[
+              { value: 'tcp', label: 'TCP' },
+              { value: 'udp', label: 'UDP' },
+              { value: 'any', label: t('modules.network.anyProtocol') },
+            ]"
+          />
+          <Input
+            v-model="adding.ports"
+            class="w-32"
+            :aria-label="t('modules.network.ports')"
+            :placeholder="t('modules.network.everyPort')"
+            pattern="\d{1,5}(-\d{1,5})?"
+          />
+          <Button variant="outline" type="submit" :loading="save.isPending.value"
+            ><Plus />{{ t('modules.network.allow') }}</Button
+          >
+        </form>
+        <template v-if="reaching.length">
+          <p class="text-muted-foreground text-xs">{{ t('modules.network.reaching') }}</p>
+          <ul class="space-y-1.5">
+            <li v-for="(rule, i) in reaching" :key="`egress-${i}`" class="flex items-center gap-2">
+              <Badge :variant="rule.action === 'allow' ? 'soft' : 'danger'">
+                {{ t(`modules.network.action.${rule.action}`) }}
+              </Badge>
+              <span class="flex-1 font-mono text-xs">{{ rule.peer }}</span>
+              <span class="text-muted-foreground text-xs">{{ traffic(t, rule) }}</span>
+              <span class="text-muted-foreground text-xs">{{
+                t(`modules.network.by.${rule.by}`)
+              }}</span>
+            </li>
+          </ul>
+        </template>
       </template>
     </template>
   </section>

@@ -38,7 +38,7 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,
 		Phase: w.Phase, StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
-		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys,
+		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys, StopReason: w.StopReason,
 	})
 }
 
@@ -64,7 +64,7 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,
 		Phase: w.Phase, StatusMessage: w.StatusMessage, AccessToken: w.AccessToken, SidecarImage: w.SidecarImage,
 		SidecarToken: w.SidecarToken, AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision,
-		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys,
+		BandwidthMbps: w.BandwidthMbps, DisconnectedAt: w.DisconnectedAt, SshKeys: w.SshKeys, StopReason: w.StopReason,
 	}); err != nil {
 		return err
 	}
@@ -361,7 +361,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return Workspace{}, IdleOut{}, err
 	}
 	if start {
-		w.SidecarImage = workers.SidecarImage(on.Sidecar.Image)
+		w.SidecarImage = on.Sidecar.Image
 	}
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
@@ -611,8 +611,8 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 		return ws, err
 	}
 	now := time.Now()
-	w.Desired, w.StartedAt, w.LastActiveAt, w.DisconnectedAt = "running", &now, now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	w.Desired, w.StopReason, w.StartedAt, w.LastActiveAt, w.DisconnectedAt = "running", "", &now, now, nil
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -665,8 +665,8 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if w.StartedAt == nil {
 		w.StartedAt = &now
 	}
-	w.LastActiveAt, w.DisconnectedAt = now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), workers.SidecarImage(on.Sidecar.Image)
+	w.StopReason, w.LastActiveAt, w.DisconnectedAt = "", now, nil
+	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -713,7 +713,7 @@ func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	}
 	// What its worker last said of it, which tells why it did not run.
 	message := w.StatusMessage
-	w.Desired, w.DisconnectedAt = "stopped", nil
+	w.Desired, w.StopReason, w.DisconnectedAt = "stopped", reason, nil
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -840,7 +840,7 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 				if err != nil {
 					return done, err
 				}
-				image = workers.SidecarImage(cfg.Sidecar.Image)
+				image = workers.SidecarImage(cfg.Sidecar.Image, ws.Worker.AgentVersion)
 				sidecarImages[ws.Worker.ID] = image
 			}
 			w.SidecarImage = image
@@ -1074,7 +1074,9 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 	}
 	stoppedIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		stopped, err := q.StopDrainingWorkspace(ctx, id)
+		stopped, err := q.StopDrainingWorkspace(ctx, store.StopDrainingWorkspaceParams{
+			ID: id, StopReason: ReasonWorkerDrain,
+		})
 		if db.IsNotFound(err) {
 			continue
 		}

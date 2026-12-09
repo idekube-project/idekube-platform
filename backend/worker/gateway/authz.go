@@ -416,12 +416,15 @@ func stripTicket(rawPath string) string {
 	pathPart, query, _ := strings.Cut(clean, "?")
 	if !strings.HasPrefix(pathPart, "/") || strings.HasPrefix(pathPart, "//") || strings.HasPrefix(pathPart, "/\\") ||
 		strings.ContainsAny(pathPart, "\r\n") {
-		pathPart = "/"
+		return "/"
 	}
 	if query == "" {
 		return pathPart
 	}
-	values, _ := url.ParseQuery(query)
+	values, err := url.ParseQuery(query)
+	if err == nil && !values.Has(worker.TicketParam) && !strings.ContainsAny(query, "\r\n") {
+		return pathPart + "?" + query
+	}
 	values.Del(worker.TicketParam)
 	if encoded := values.Encode(); encoded != "" {
 		return pathPart + "?" + encoded

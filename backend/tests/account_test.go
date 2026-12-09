@@ -559,15 +559,37 @@ func TestAuth_IdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	p.add("a2", map[string]any{"id": 7, "account": "alice-upstream", "org": map[string]any{"id": "26000"}})
 	p.add("m1", map[string]any{"id": 8, "account": "mallory", "org": map[string]any{"id": "26000"}})
 	expect(t, e.GET("/v1/auth/confirm", alice).get("methods", 1).(string), "sso:sso")
-	for code, landing := range map[string]string{"m1": "/login", "a2": "/profile/tokens"} {
+	for code, wantErr := range map[string]string{"m1": "reauth_mismatch", "a2": ""} {
 		confirming := e.POST("/v1/auth/confirm/sso", alice, map[string]any{"provider": "sso", "next": "/profile/tokens"})
 		expect(t, confirming.status, http.StatusOK, confirming.body)
 		asked, _ := url.Parse(confirming.get("url").(string))
 		expect(t, asked.Query().Get("prompt"), "login")
 		back := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {code}, "state": {asked.Query().Get("state")}}.Encode(), browser(confirming))
 		landed, _ := url.Parse(back.header.Get("Location"))
-		expect(t, landed.Path, landing)
+		expect(t, landed.Path, "/profile/tokens")
+		expect(t, landed.Query().Get("error"), wantErr)
 	}
+	// Cancelling at the IdP during SSO re-auth also returns to flow.Next with oidc_denied.
+	cancelled := e.POST("/v1/auth/confirm/sso", alice, map[string]any{"provider": "sso", "next": "/profile?tab=developer"})
+	expect(t, cancelled.status, http.StatusOK, cancelled.body)
+	cancelledAsked, _ := url.Parse(cancelled.get("url").(string))
+	cancelledBack := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"error": {"access_denied"}, "state": {cancelledAsked.Query().Get("state")}}.Encode(), browser(cancelled))
+	cancelledLanded, _ := url.Parse(cancelledBack.header.Get("Location"))
+	expect(t, cancelledLanded.Path, "/profile")
+	expect(t, cancelledLanded.Query().Get("tab"), "developer")
+	expect(t, cancelledLanded.Query().Get("error"), "oidc_denied")
+
+	// Linking an identity already owned by another account redirects back to the profile security tab.
+	bob := e.user("bob")
+	e.confirm(bob, "bob-password")
+	bobStart := e.POST("/v1/users/me/identities/sso", bob, nil)
+	expect(t, bobStart.status, http.StatusOK, bobStart.body)
+	bobAuth, _ := url.Parse(bobStart.get("url").(string))
+	bobBack := e.GET("/v1/auth/oidc/sso/callback?"+url.Values{"code": {"a1"}, "state": {bobAuth.Query().Get("state")}}.Encode(), browser(bobStart))
+	bobLanded, _ := url.Parse(bobBack.header.Get("Location"))
+	expect(t, bobLanded.Path, "/profile")
+	expect(t, bobLanded.Query().Get("tab"), "security")
+	expect(t, bobLanded.Query().Get("error"), "oidc_identity_taken")
 	expect(t, e.GET("/v1/auth/confirm", alice).get("until") != nil, true)
 
 	// The upstream account now signs in as alice, whatever its name.

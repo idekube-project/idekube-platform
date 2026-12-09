@@ -9,7 +9,7 @@ sidebar_label: Setup
 backend/    Go: Huma, pgx + sqlc, goose, client-go; PostgreSQL, Valkey
 frontend/   Vue 3 + TypeScript + Vite single-page application
 proto/      Control plane to worker contract (protobuf)
-deploy/     Helm chart, Dockerfiles, local development stack
+deploy/     Helm chart, Docker Compose deployment, Dockerfiles, local development stack
 docs/       This site (Docusaurus)
 scripts/    Developer scripts by purpose (test/, cluster/), not part of the product
 ```

@@ -22,11 +22,7 @@ test(
     const forget = (id: string) =>
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${id}`)
-        await until(
-          'gone',
-          async () => (await admin.api.get(`/v1/workspaces/${id}`, { headers: admin.headers })).status() === 404,
-          180,
-        )
+        await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${id}`)).status() === 404, 180)
       })
     const chooseWorker = async (title: string) => {
       await page.getByLabel('工作节点').click()

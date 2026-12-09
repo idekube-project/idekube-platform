@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Plus, X } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -26,10 +26,22 @@ const { t } = useI18n()
 
 const toRows = (value: Entries): [string, Value | null][] =>
   Array.isArray(value) ? value.map((item) => [item, '']) : Object.entries(value)
-const fromRows = (rows: [string, Value | null][]): Entries =>
-  props.pairs
-    ? Object.fromEntries(rows.filter(([key]) => key).map(([key, value]) => [key, value ?? 0]))
-    : rows.map(([item]) => item).filter(Boolean)
+
+const fromRows = (list: [string, Value | null][]): Entries => {
+  if (!props.pairs) return list.map(([item]) => item.trim()).filter(Boolean)
+  const result: Record<string, Value> = {}
+  for (const [rawKey, rawValue] of list) {
+    const key = rawKey.trim()
+    if (!key || key in result) continue
+    if (props.numeric) {
+      if (typeof rawValue !== 'number' || Number.isNaN(rawValue)) continue
+      result[key] = rawValue
+    } else {
+      result[key] = typeof rawValue === 'string' ? rawValue.trim() : (rawValue ?? '')
+    }
+  }
+  return result
+}
 
 const rows = ref(toRows(model.value))
 
@@ -37,6 +49,43 @@ watch(rows, (value) => (model.value = fromRows(value)), { deep: true })
 watch(model, (value) => {
   if (JSON.stringify(value) !== JSON.stringify(fromRows(rows.value))) rows.value = toRows(value)
 })
+
+const duplicateKeys = computed(() => {
+  if (!props.pairs) return new Set<string>()
+  const seen = new Set<string>()
+  const dupes = new Set<string>()
+  for (const [rawKey] of rows.value) {
+    const key = rawKey.trim()
+    if (!key) continue
+    if (seen.has(key)) dupes.add(key)
+    else seen.add(key)
+  }
+  return dupes
+})
+
+const isDuplicate = (index: number) => {
+  if (!props.pairs) return false
+  const key = rows.value[index]?.[0].trim() ?? ''
+  return key !== '' && duplicateKeys.value.has(key)
+}
+
+const fieldset = useTemplateRef<HTMLFieldSetElement>('fieldset')
+watchEffect(
+  () => {
+    const el = fieldset.value
+    const dupes = duplicateKeys.value
+    const currentRows = rows.value
+    if (!el || useKeySelect.value) return
+    const keyInputs = el.querySelectorAll<HTMLInputElement>('input[data-entry-key]')
+    keyInputs.forEach((input, index) => {
+      const key = currentRows[index]?.[0].trim() ?? ''
+      input.setCustomValidity(
+        props.pairs && key !== '' && dupes.has(key) ? t('form.duplicateKey') : '',
+      )
+    })
+  },
+  { flush: 'post' },
+)
 
 const useKeySelect = computed(() => Boolean(props.pairs && props.keyOptions?.length))
 const unusedKeyOptions = computed(() => {
@@ -71,39 +120,48 @@ function add() {
 </script>
 
 <template>
-  <fieldset :disabled class="space-y-2" :aria-label="label">
-    <div v-for="(row, index) in rows" :key="index" class="flex items-center gap-2">
-      <OptionSelect
-        v-if="useKeySelect"
-        :model-value="row[0]"
-        :options="keyOptionsFor(index)"
-        :disabled
-        :aria-label="t('form.key')"
-        :placeholder="t('form.key')"
-        class="text-xs"
-        @update:model-value="(value) => (row[0] = value)"
-      />
-      <Input
-        v-else
-        :model-value="row[0]"
-        class="font-mono text-xs"
-        :aria-label="pairs ? t('form.key') : t('form.value')"
-        :placeholder="pairs ? t('form.key') : undefined"
-        @update:model-value="(value) => (row[0] = String(value ?? '').trim())"
-      />
-      <Input
-        v-if="pairs"
-        v-model="row[1]"
-        :type="numeric ? 'number' : 'text'"
-        :step="numeric ? 'any' : undefined"
-        :required="numeric"
-        class="font-mono text-xs"
-        :aria-label="t('form.value')"
-        :placeholder="t('form.value')"
-      />
-      <IconButton v-if="!disabled" :label="t('form.remove')" @click="rows.splice(index, 1)">
-        <X />
-      </IconButton>
+  <fieldset ref="fieldset" :disabled class="space-y-2" :aria-label="label">
+    <div v-for="(row, index) in rows" :key="index" class="space-y-1">
+      <div class="flex items-center gap-2">
+        <OptionSelect
+          v-if="useKeySelect"
+          :model-value="row[0]"
+          :options="keyOptionsFor(index)"
+          :disabled
+          :aria-label="t('form.key')"
+          :placeholder="t('form.key')"
+          class="text-xs"
+          @update:model-value="(value) => (row[0] = value)"
+        />
+        <Input
+          v-else
+          data-entry-key
+          :model-value="row[0]"
+          :aria-invalid="isDuplicate(index) || undefined"
+          class="font-mono text-xs"
+          :aria-label="pairs ? t('form.key') : t('form.value')"
+          :placeholder="pairs ? t('form.key') : undefined"
+          @update:model-value="(value) => (row[0] = String(value ?? ''))"
+          @blur="row[0] = row[0].trim()"
+        />
+        <Input
+          v-if="pairs"
+          v-model="row[1]"
+          :type="numeric ? 'number' : 'text'"
+          :step="numeric ? 'any' : undefined"
+          :required="numeric"
+          class="font-mono text-xs"
+          :aria-label="t('form.value')"
+          :placeholder="t('form.value')"
+          @blur="!numeric && typeof row[1] === 'string' && (row[1] = row[1].trim())"
+        />
+        <IconButton v-if="!disabled" :label="t('form.remove')" @click="rows.splice(index, 1)">
+          <X />
+        </IconButton>
+      </div>
+      <p v-if="isDuplicate(index)" role="alert" class="text-destructive text-xs">
+        {{ t('form.duplicateKey') }}
+      </p>
     </div>
     <Button v-if="!disabled && canAdd" variant="outline" size="sm" @click="add">
       <Plus />{{ t('form.add') }}

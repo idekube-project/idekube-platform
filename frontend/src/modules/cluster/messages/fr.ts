@@ -10,6 +10,8 @@ export default {
   size: 'Nœuds',
   sizeHint:
     'Chaque nœud est un espace issu de ce modèle. Tous les nœuds démarrent ensemble ou pas du tout.',
+  sizeHintMax:
+    'Chaque nœud est un espace issu de ce modèle ({max} nœuds au plus). Tous les nœuds démarrent ensemble ou pas du tout.',
   perNode: 'Chaque nœud',
   shared: 'Volumes partagés',
   sharedHint:

@@ -5,7 +5,7 @@ title: Introduction
 
 IDEKube Platform is a control plane that gives each user browser-accessible development workspaces on Kubernetes. A workspace is a container, typically from the `idekube-container` image family, served on its own host name and protected by the platform's sign-in.
 
-The platform consists of a control plane — API server replicas (Go), a web UI (Vue 3 single-page application), PostgreSQL and Valkey — and one or more **workers**, each running stateless worker agents, an Envoy gateway and a native sidecar per workspace. It is installed with Helm charts.
+The platform consists of a control plane — API server replicas (Go), a web UI (Vue 3 single-page application), PostgreSQL and Valkey — and one or more **workers**, each running stateless worker agents, an Envoy gateway and a native sidecar per workspace. It is installed with Helm charts, or its control plane on one host with Docker Compose.
 
 ## Concepts
 
@@ -61,6 +61,7 @@ flowchart LR
 
 - Try it on a laptop: [Local cluster](getting-started/local-cluster.md).
 - Install it on a real cluster: [Install with Helm](getting-started/install.md).
+- Run the control plane on one host: [Install with Docker Compose](getting-started/install-docker.md).
 - Operate it: [Runtime settings](administration/settings.md).
 - Use it: [Workspaces](using/workspaces.md).
 - Change it: [Development setup](development/setup.md).

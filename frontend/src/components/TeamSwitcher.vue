@@ -13,22 +13,32 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import TeamPicker, { type TeamPickerItem } from '@/components/common/TeamPicker.vue'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useMe } from '@/composables/me'
 import { ALL, useTeam, useTeamSearch } from '@/composables/team'
 
 const { t } = useI18n()
 const router = useRouter()
-const { can } = useMe()
-const { current, select, overseer, everyone } = useTeam()
-const { search, items: searchedTeams, hasMore, loading, loadMore } = useTeamSearch()
+const { me, can } = useMe()
+const { current, select, overseer, everyone, loading: teamsLoading } = useTeam()
+const { search, items: searchedTeams, hasMore, loading, error, loadMore, refetch } = useTeamSearch()
 
-const label = (team: { personal: boolean; name: string }) =>
-  team.personal ? t('team.personal') : team.name
+const isOwnPersonal = (team: { id: string; personal: boolean; my_role?: string | null }) =>
+  team.personal &&
+  (me.value?.personal_team_id ? team.id === me.value.personal_team_id : team.my_role != null)
 
-const toItem = (team: { id: string; name: string; personal: boolean }): TeamPickerItem => ({
+const label = (team: { id: string; personal: boolean; name: string; my_role?: string | null }) =>
+  isOwnPersonal(team) ? t('team.personal') : team.name
+
+const toItem = (team: {
+  id: string
+  name: string
+  personal: boolean
+  my_role?: string | null
+}): TeamPickerItem => ({
   id: team.id,
   name: team.name,
-  personal: team.personal,
+  personal: isOwnPersonal(team),
   label: label(team),
 })
 
@@ -67,18 +77,21 @@ function openCreate(close: () => void) {
     server-search
     :loading
     :has-more
+    :error
     @select="select"
     @search="(q) => (search = q)"
     @load-more="loadMore"
+    @retry="refetch()"
   >
     <template #trigger>
       <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">
         <component
-          :is="everyone ? Globe : current?.personal ? UserRound : UsersRound"
+          :is="everyone ? Globe : current && isOwnPersonal(current) ? UserRound : UsersRound"
           aria-hidden="true"
         />
-        <span class="min-w-0 flex-1 truncate font-medium">{{
-          everyone ? t('team.all') : current && label(current)
+        <Skeleton v-if="!everyone && !current && teamsLoading" class="h-4 flex-1" />
+        <span v-else class="min-w-0 flex-1 truncate font-medium">{{
+          everyone ? t('team.all') : current ? label(current) : t('team.switch')
         }}</span>
         <ChevronsUpDown class="text-muted-foreground ml-auto" aria-hidden="true" />
       </SidebarMenuButton>

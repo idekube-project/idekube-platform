@@ -10,10 +10,17 @@ export default {
   primaryHint: 'Dans le thème clair.',
   primary_dark: 'Couleur dans le sombre',
   primary_darkHint: 'Vide éclaircit la couleur du thème clair.',
+  colourPicker: 'Choisir : {name}',
   platformColour: 'Celle de la plateforme',
   reset: 'Revenir à celle de la plateforme',
   light: 'Clair',
   dark: 'Sombre',
+  previewButton: 'Bouton',
+  previewLink: 'Lien actif',
+  lowContrastLight:
+    'Contraste faible sur fond clair ({ratio}:1 ; visez au moins 4.5:1 pour les liens et accents).',
+  lowContrastDark:
+    'Contraste faible sur fond sombre ({ratio}:1 ; visez au moins 4.5:1 pour les liens et accents).',
   saved: 'Enregistré.',
   images: 'Images',
   imagesHint:
@@ -38,6 +45,8 @@ export default {
   faviconFollowsTheme:
     'Suit automatiquement le logo par défaut et la couleur du thème actif. Téléversez une image pour le remplacer.',
   default: 'Par défaut',
+  imageLoadFailed:
+    'Impossible de charger cette image. Vérifiez son URL ou son CDN, ou téléversez-en une nouvelle.',
   upload: 'Téléverser',
   uploaded: 'Image enregistrée.',
   fileTooLarge: 'Cette image dépasse la limite navigateur de {max}.',

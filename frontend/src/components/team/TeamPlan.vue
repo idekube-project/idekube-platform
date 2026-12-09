@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/vue-query'
 import { CalendarClock, HandCoins, Package } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import ExpiryPicker from '@/components/billing/ExpiryPicker.vue'
@@ -31,7 +32,10 @@ const { t, locale } = useI18n()
 const { can } = useMe()
 const { quota, teamLimit, policy, durationText } = useBillingText()
 
-const { data: plans } = useQuery({ ...apiQuery('/v1/plans'), enabled: () => can('billing:manage') })
+const { data: plans, isFetched: plansFetched } = useQuery({
+  ...apiQuery('/v1/plans'),
+  enabled: () => can('billing:manage'),
+})
 const plan = computed(() => props.team.plan)
 const baselinePlan = computed(() => props.team.baseline_plan)
 const planOverride = computed(() => props.team.plan_override)
@@ -197,6 +201,16 @@ async function confirmRevoke() {
         ]"
       />
     </FormField>
+    <p v-if="plansFetched && !plans?.length" class="text-muted-foreground text-xs">
+      {{ t('billing.noPlansAvailable') }}
+      <RouterLink
+        :to="{ name: 'billing' }"
+        class="text-primary font-medium hover:underline"
+        @click="assigning.open = false"
+      >
+        {{ t('billing.managePlans') }}
+      </RouterLink>
+    </p>
     <FormField
       v-if="assigning.plan_id"
       :label="t('billing.validityLabel')"

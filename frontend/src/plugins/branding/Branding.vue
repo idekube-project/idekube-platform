@@ -1,24 +1,40 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { Crop, ImageUp, RotateCcw } from 'lucide-vue-next'
-import { computed, reactive, ref, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import { CircleAlert, Crop, ImageUp, RotateCcw, TriangleAlert } from 'lucide-vue-next'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { onBeforeRouteLeave } from 'vue-router'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import BrandMark from '@/components/BrandMark.vue'
+import CheckedInput from '@/components/common/CheckedInput.vue'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import ImageCropDialog from '@/components/common/ImageCropDialog.vue'
+import State from '@/components/common/State.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { useModules } from '@/composables/modules'
 import { activeFavicon } from '@/composables/theme'
 import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
 import { MAX_SOURCE_BYTES, formatBytes, type AspectPreset } from '@/lib/imageCrop'
-import { foreground, lightened, type Brand } from './brand'
+import type { Rule } from '@/lib/rules'
+import {
+  DARK_SURFACES,
+  LIGHT_SURFACES,
+  MIN_SURFACE_CONTRAST,
+  foreground,
+  isHexColor,
+  lightened,
+  surfaceContrast,
+  type Brand,
+} from './brand'
 
 type Image = 'logo' | 'favicon' | 'login_background' | 'background'
 const IMAGES: Image[] = ['logo', 'favicon', 'login_background', 'background']
@@ -29,9 +45,12 @@ const ACCEPT_ICON =
 const ACCEPT_BACKDROP = 'image/png,image/jpeg,image/webp,image/gif,.svg,image/svg+xml'
 const DEFAULT_SITE_NAME = 'IDEKube'
 const ICO_TYPES = new Set(['image/x-icon', 'image/vnd.microsoft.icon'])
+const colourRule: Rule = { pattern: '^(#[0-9a-fA-F]{6})?$', maxLength: 7 }
 
 const { t } = useI18n()
 const { can } = useMe()
+const fieldId = useId()
+const colourId = (key: 'primary' | 'primary_dark') => `${fieldId}-${key}`
 const { told } = useModules()
 const brand = computed(() => told<Brand>('branding'))
 const broken = reactive<Partial<Record<Image, boolean>>>({})
@@ -45,7 +64,12 @@ watch(
 )
 
 // The colours and site name, as the settings hold them.
-const { data: stored } = useQuery({
+const {
+  data: stored,
+  error,
+  isPending,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/settings'),
   select: (all) => {
     const section = (name: string) => all.find((s) => s.name === name)
@@ -66,13 +90,21 @@ const { data: stored } = useQuery({
 const form = reactive({ site_name: '', primary: '', primary_dark: '' })
 watch(
   stored,
-  (s) =>
-    s &&
-    Object.assign(form, {
-      site_name: s.site_name,
-      primary: s.primary,
-      primary_dark: s.primary_dark,
-    }),
+  (next, prev) => {
+    if (!next) return
+    if (!prev) {
+      Object.assign(form, {
+        site_name: next.site_name,
+        primary: next.primary,
+        primary_dark: next.primary_dark,
+      })
+      return
+    }
+    // Preserve unsaved edits across background refetches and partial-save syncs.
+    for (const key of ['site_name', 'primary', 'primary_dark'] as const) {
+      if (form[key] === prev[key]) form[key] = next[key]
+    }
+  },
   { immediate: true },
 )
 const dirty = computed(
@@ -80,15 +112,62 @@ const dirty = computed(
     !!stored.value &&
     (['site_name', 'primary', 'primary_dark'] as const).some((k) => form[k] !== stored.value![k]),
 )
+const hasInvalidColour = computed(
+  () =>
+    (form.primary !== '' && !isHexColor(form.primary)) ||
+    (form.primary_dark !== '' && !isHexColor(form.primary_dark)),
+)
 const canResetSiteName = computed(
   () => form.site_name !== DEFAULT_SITE_NAME || !!stored.value?.site_name_overridden,
 )
 
-// What a colour picker shows for an empty colour: the one in use.
+onBeforeRouteLeave(
+  () =>
+    !dirty.value ||
+    confirm({
+      title: t('form.discardTitle'),
+      body: t('form.discardBody'),
+      action: t('form.discard'),
+    }),
+)
+useEventListener(window, 'beforeunload', (event) => dirty.value && event.preventDefault())
+
+// What a colour picker and live preview show for an empty or incomplete colour: the one in use.
 const shown = (key: 'primary' | 'primary_dark') =>
-  form[key] ||
-  (key === 'primary_dark' && form.primary ? lightened(form.primary) : '') ||
+  (isHexColor(form[key]) ? form[key] : '') ||
+  (key === 'primary_dark' && isHexColor(form.primary) ? lightened(form.primary) : '') ||
   (key === 'primary' ? '#26707f' : '#4fb3c4')
+
+const previews = computed(() =>
+  (
+    [
+      {
+        key: 'primary' as const,
+        theme: 'light' as const,
+        surface: LIGHT_SURFACES[0],
+        text: '#0f172a',
+        border: '#e2e8f0',
+      },
+      {
+        key: 'primary_dark' as const,
+        theme: 'dark' as const,
+        surface: DARK_SURFACES[0],
+        text: '#e7ecef',
+        border: '#30373f',
+      },
+    ] as const
+  ).map((item) => {
+    const colour = shown(item.key)
+    const ratio = surfaceContrast(colour, item.theme)
+    return {
+      ...item,
+      colour,
+      onColour: foreground(colour),
+      ratio: ratio.toFixed(1),
+      lowContrast: ratio < MIN_SURFACE_CONTRAST,
+    }
+  }),
+)
 
 const patchSetting = (name: string, body: object) =>
   unwrap(api.PATCH('/v1/settings/{name}', { params: { path: { name } }, body: body as never }))
@@ -99,12 +178,19 @@ const save = useAction(
     if (form.site_name !== stored.value?.site_name)
       await patchSetting('platform', { site_name: form.site_name })
   },
-  { invalidate: ['settings', 'meta'], success: () => t('modules.branding.saved') },
+  {
+    invalidate: ['settings', 'meta'],
+    invalidateOnError: true,
+    success: () => t('modules.branding.saved'),
+  },
 )
 
 const resetSite = useAction(() => patchSetting('platform', { site_name: null }), {
   invalidate: ['settings', 'meta'],
   success: () => t('modules.branding.siteNameReset'),
+  done: () => {
+    form.site_name = stored.value?.site_name ?? DEFAULT_SITE_NAME
+  },
 })
 function resetSiteName() {
   if (stored.value?.site_name_overridden) resetSite.mutate()
@@ -114,8 +200,17 @@ function resetSiteName() {
 const cropping = ref(false)
 const cropTarget = ref<Image>('logo')
 const cropFile = ref<File | null>(null)
+const uploadingImage = ref<Image | null>(null)
 const loadingImage = ref<Image | null>(null)
 const removing = ref<Image | null>(null)
+const fileInputs = new Map<Image, HTMLInputElement>()
+function setFileInput(name: Image, el: unknown) {
+  if (el instanceof HTMLInputElement) fileInputs.set(name, el)
+  else fileInputs.delete(name)
+}
+function openFilePicker(name: Image) {
+  fileInputs.get(name)?.click()
+}
 
 const backdropPresets = computed<AspectPreset[]>(() => [
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
@@ -205,21 +300,27 @@ function canAdjust(name: Image): boolean {
 }
 
 const upload = useAction(
-  ({ name, file }: { name: Image; file: File }) =>
-    unwrap(
+  ({ name, file }: { name: Image; file: File }) => {
+    uploadingImage.value = name
+    return unwrap(
       api.PUT('/v1/branding/images/{name}', {
         params: { path: { name } },
         body: file as never,
         bodySerializer: (body) => body as never,
         headers: { 'content-type': contentTypeOf(file) },
       }),
-    ),
+    )
+  },
   {
     invalidate: ['meta'],
     success: () => t('modules.branding.uploaded'),
     done: () => {
+      uploadingImage.value = null
       cropping.value = false
       cropFile.value = null
+    },
+    onError: () => {
+      uploadingImage.value = null
     },
   },
 )
@@ -232,6 +333,7 @@ const remove = useAction(
     invalidate: ['meta'],
     success: () => t('modules.branding.removed'),
     done: () => (removing.value = null),
+    onError: () => (removing.value = null),
   },
 )
 
@@ -280,7 +382,11 @@ const loadImage = useAction(
     cropFile.value = new File([blob], `${name}.${ext}`, { type })
     cropping.value = true
   },
-  { invalidate: [], done: () => (loadingImage.value = null) },
+  {
+    invalidate: [],
+    done: () => (loadingImage.value = null),
+    onError: () => (loadingImage.value = null),
+  },
 )
 
 async function confirmResetImage(name: Image) {
@@ -294,10 +400,23 @@ async function confirmResetImage(name: Image) {
 </script>
 
 <template>
-  <div class="max-w-3xl space-y-4">
+  <State
+    v-if="error && !stored"
+    :icon="CircleAlert"
+    tone="danger"
+    :title="t('table.loadFailed')"
+    :body="errorText(error)"
+  >
+    <Button variant="outline" size="sm" @click="refetch()">{{ t('common.retry') }}</Button>
+  </State>
+  <div v-else-if="isPending && !stored" class="max-w-3xl space-y-4" aria-busy="true">
+    <Skeleton class="h-72 rounded-xl" />
+    <Skeleton class="h-80 rounded-xl" />
+  </div>
+  <div v-else class="max-w-3xl space-y-4">
     <form
       class="border-border bg-card space-y-4 rounded-xl border p-5"
-      @submit.prevent="save.mutate()"
+      @submit.prevent="!hasInvalidColour && save.mutate()"
     >
       <header>
         <h2 class="text-base font-semibold">{{ t('modules.branding.identity') }}</h2>
@@ -320,26 +439,32 @@ async function confirmResetImage(name: Image) {
         <FormField
           v-for="key in ['primary', 'primary_dark'] as const"
           :key
+          :for="colourId(key)"
           :label="t(`modules.branding.${key}`)"
           :hint="t(`modules.branding.${key}Hint`)"
         >
-          <div class="flex items-center gap-2">
+          <div class="flex items-start gap-2">
             <input
               type="color"
-              class="border-border h-9 w-12 cursor-pointer rounded-md border bg-transparent p-1"
+              class="border-border h-9 w-12 shrink-0 cursor-pointer rounded-md border bg-transparent p-1"
               :value="shown(key)"
-              :aria-label="t(`modules.branding.${key}`)"
+              :aria-label="
+                t('modules.branding.colourPicker', { name: t(`modules.branding.${key}`) })
+              "
               @input="form[key] = ($event.target as HTMLInputElement).value"
             />
-            <Input
-              v-model="form[key]"
-              class="font-mono"
-              :placeholder="t('modules.branding.platformColour')"
-              pattern="#[0-9a-fA-F]{6}"
-              maxlength="7"
-            />
+            <div class="min-w-0 flex-1 space-y-1">
+              <CheckedInput
+                :id="colourId(key)"
+                v-model="form[key]"
+                class="font-mono"
+                :placeholder="t('modules.branding.platformColour')"
+                :rule="colourRule"
+              />
+            </div>
             <IconButton
               v-if="form[key]"
+              class="mt-0.5 shrink-0"
               :label="t('modules.branding.reset')"
               @click="form[key] = ''"
             >
@@ -348,15 +473,61 @@ async function confirmResetImage(name: Image) {
           </div>
         </FormField>
       </div>
-      <div class="flex items-center gap-3">
-        <span
-          v-for="key in ['primary', 'primary_dark'] as const"
-          :key
-          class="rounded-md px-3 py-1.5 text-xs font-medium"
-          :style="{ background: shown(key), color: foreground(shown(key)) }"
-          >{{ t(`modules.branding.${key === 'primary' ? 'light' : 'dark'}`) }}</span
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div
+          v-for="preview in previews"
+          :key="preview.key"
+          class="space-y-2 rounded-lg border p-3"
+          :style="{
+            background: preview.surface,
+            color: preview.text,
+            borderColor: preview.border,
+          }"
         >
-        <Button class="ml-auto" type="submit" :disabled="!dirty" :loading="save.isPending.value">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="text-xs font-medium opacity-75">
+              {{ t(`modules.branding.${preview.theme}`) }}
+            </span>
+            <span
+              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              :style="{ background: preview.colour, color: preview.onColour }"
+            >
+              {{ t('modules.branding.previewButton') }}
+            </span>
+            <span
+              class="text-xs font-medium underline underline-offset-4"
+              :style="{ color: preview.colour }"
+            >
+              {{ t('modules.branding.previewLink') }}
+            </span>
+          </div>
+        </div>
+      </div>
+      <div v-if="previews.some((p) => p.lowContrast)" class="space-y-1.5" role="status">
+        <p
+          v-for="preview in previews.filter((p) => p.lowContrast)"
+          :key="preview.key"
+          class="text-warning flex items-start gap-2 text-xs"
+        >
+          <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {{
+              t(
+                preview.theme === 'light'
+                  ? 'modules.branding.lowContrastLight'
+                  : 'modules.branding.lowContrastDark',
+                { ratio: preview.ratio },
+              )
+            }}
+          </span>
+        </p>
+      </div>
+      <div class="flex items-center justify-end gap-3">
+        <Button
+          type="submit"
+          :disabled="!dirty || hasInvalidColour"
+          :loading="save.isPending.value"
+        >
           {{ t('common.save') }}
         </Button>
       </div>
@@ -370,8 +541,11 @@ async function confirmResetImage(name: Image) {
       <ul class="divide-border divide-y">
         <li v-for="name in IMAGES" :key="name" class="flex flex-wrap items-center gap-4 py-3">
           <div
-            class="bg-muted flex shrink-0 items-center justify-center overflow-hidden rounded-lg"
-            :class="wide(name) ? 'h-16 w-28' : 'size-16'"
+            class="flex shrink-0 items-center justify-center overflow-hidden rounded-lg"
+            :class="[
+              wide(name) ? 'h-16 w-28' : 'size-16',
+              brand?.[name] && broken[name] ? 'bg-warning/10 text-warning' : 'bg-muted',
+            ]"
           >
             <img
               v-if="brand?.[name] && !broken[name]"
@@ -380,6 +554,11 @@ async function confirmResetImage(name: Image) {
               class="size-full"
               :class="wide(name) ? 'object-cover' : 'object-contain p-1'"
               @error="broken[name] = true"
+            />
+            <TriangleAlert
+              v-else-if="brand?.[name] && broken[name]"
+              class="size-5"
+              aria-hidden="true"
             />
             <img
               v-else-if="
@@ -404,7 +583,15 @@ async function confirmResetImage(name: Image) {
               {{ t(`modules.branding.imageHint.${name}`) }}
             </p>
             <p
-              v-if="name === 'favicon' && !brand?.favicon"
+              v-if="brand?.[name] && broken[name]"
+              role="alert"
+              class="text-warning mt-1 flex items-center gap-1.5 text-xs"
+            >
+              <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('modules.branding.imageLoadFailed') }}</span>
+            </p>
+            <p
+              v-else-if="name === 'favicon' && !brand?.favicon"
               class="text-muted-foreground mt-0.5 text-xs"
             >
               {{
@@ -415,17 +602,23 @@ async function confirmResetImage(name: Image) {
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" as-child>
-              <label class="cursor-pointer">
-                <ImageUp />{{ t('modules.branding.upload') }}
-                <input
-                  type="file"
-                  class="sr-only"
-                  :accept="wide(name) ? ACCEPT_BACKDROP : ACCEPT_ICON"
-                  :aria-label="t(`modules.branding.image.${name}`)"
-                  @change="picked(name, $event)"
-                />
-              </label>
+            <input
+              :ref="(el) => setFileInput(name, el)"
+              type="file"
+              class="sr-only"
+              tabindex="-1"
+              :accept="wide(name) ? ACCEPT_BACKDROP : ACCEPT_ICON"
+              :aria-label="t(`modules.branding.image.${name}`)"
+              @change="picked(name, $event)"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              :loading="uploadingImage === name && upload.isPending.value && !cropping"
+              :disabled="upload.isPending.value"
+              @click="openFilePicker(name)"
+            >
+              <ImageUp />{{ t('modules.branding.upload') }}
             </Button>
             <Button
               v-if="canAdjust(name)"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { Mail, Plus, Trash2, UsersRound } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -58,6 +58,9 @@ const pendingInvitations = computed(() => invitations.value?.length ?? 0)
 // Shared teams deleted many at once, each as alone; those it could not
 // delete stay selected.
 const selected = ref<string[]>([])
+watch([scope, kind, q], () => {
+  selected.value = []
+})
 const nameOf = (id: string) => data.value?.items.find((team) => team.id === id)?.name ?? id
 const batch = useAction(
   async () => {
@@ -169,7 +172,11 @@ const columns = computed(() => [
       <span class="text-muted-foreground">{{ dateTime(row.created_at, locale) }}</span>
     </template>
     <template #empty>
-      <State :icon="UsersRound" :title="t('team.emptyTitle')" />
+      <State :icon="UsersRound" :title="t('team.emptyTitle')">
+        <Button v-if="can('team:create')" :as="RouterLink" :to="{ name: 'team-new' }">
+          <Plus />{{ t('team.create') }}
+        </Button>
+      </State>
     </template>
   </DataTable>
 </template>

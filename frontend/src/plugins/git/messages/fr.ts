@@ -24,6 +24,7 @@ export default {
   },
   tokenAdded: 'Jeton ajouté.',
   connected: 'Votre compte {provider} est connecté.',
+  connectionFailed: 'Impossible de connecter le compte Git. Réessayez.',
   removed: 'Le compte pour {host} est retiré.',
   removedRevoked: 'Le compte pour {host} a été déconnecté et son jeton révoqué en amont.',
   removedManualRevokeGitea:
@@ -64,6 +65,15 @@ export default {
   customPathPlaceholder: '/mnt/data/repo',
   addByURL: 'Ajouter par URL',
   addRepository: 'Ajouter un dépôt',
+  accountLabel: 'Compte Git',
+  manageAccounts: 'Gérer les comptes Git',
+  alreadyAdded: 'Ajouté',
+  selectedToFill: 'Sélectionné',
+  useInForm: 'Choisir',
+  repositoryLimit: 'Un espace de travail peut contenir au plus {max} dépôts.',
+  removeRepositoryTitle: 'Retirer {repo} ?',
+  cloneFailureDetails: 'Détails de l’échec du clonage',
+  viewTasks: 'Ouvrir les tâches de l’espace',
   noRepositories: 'Aucun dépôt ajouté.',
   repositoryAdded: 'Dépôt ajouté.',
   repositoryUpdated: 'Dépôt mis à jour.',
@@ -78,12 +88,16 @@ export default {
   kinds: { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea' },
   clientID: 'ID client',
   clientSecret: 'Secret client',
+  secretKeepHint:
+    'Un secret est enregistré. Laissez-le tel quel pour le conserver, ou saisissez une nouvelle valeur pour le remplacer.',
   address: 'Adresse',
   addressHint: 'Où l’hébergeur est servi, p. ex. https://github.com ou https://gitlab.example.org.',
   shownAs: 'Affiché comme',
   name: 'Identifiant',
   nameHint:
     'Minuscules, chiffres et tirets ; il ne change plus ensuite. Tiré de l’adresse s’il est vide.',
+  nameRequired: 'Indiquez un identifiant pour cet hébergeur Git.',
+  nameDuplicate: 'Un autre hébergeur Git utilise déjà cet identifiant.',
   addHost: 'Ajouter un hébergeur Git',
   editHost: 'Modifier l’hébergeur Git',
   hostsSaved: 'Hébergeurs Git enregistrés.',
@@ -98,6 +112,7 @@ export default {
   callbackHint: 'Enregistrez chaque application OAuth avec cette URL de rappel.',
   externalUnset:
     'L’URL publique n’est pas réglée dans les paramètres de la plateforme : l’adresse ci-dessus est celle où vous voyez cette page.',
+  configureExternalURL: 'Configurer l’URL publique',
   register: {
     github:
       'Sur GitHub : Settings → Developer settings → OAuth Apps. Les portées repo, read:user et user:email sont demandées.',
@@ -107,13 +122,19 @@ export default {
       'Sur Gitea : paramètres utilisateur → Applications → applications OAuth2, en client confidentiel. Les portées write:repository et read:user sont demandées.',
   },
   viaHosts: 'Se connecter par un hébergeur',
+  noOAuthHosts:
+    'Aucun hébergeur Git OAuth n’est encore configuré. Vous pouvez ajouter des jetons personnels ci-dessous.',
+  configureHosts: 'Configurer les hébergeurs Git',
   connectedAs: 'Connecté en tant que {login} · {date}',
   notConnected: 'Non connecté',
   disconnect: 'Déconnecter',
   tokens: 'Jetons',
   tokensHint: 'Pour tout autre hébergeur Git, git se connecte avec un jeton d’accès personnel.',
+  tokensHintNoHosts: 'Connectez-vous à n’importe quel hébergeur Git avec un jeton personnel.',
   noTokens: 'Aucun jeton ajouté.',
   connectToPick: 'Connectez un compte dans votre profil pour choisir les dépôts dans une liste.',
+  addTokenToClone:
+    'Pour les dépôts privés, ajoutez un jeton d’accès personnel dans vos comptes Git.',
   cloning: 'Clonage',
   cloned: 'Cloné',
   cloneFailed: 'Échec du clonage',

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { useEventListener } from '@vueuse/core'
 import {
   Clock,
   Coins,
@@ -8,13 +9,14 @@ import {
   LogOut,
   Plus,
   Trash2,
+  TriangleAlert,
   UserMinus,
   UserRound,
   UsersRound,
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
 import ExpiryPicker from '@/components/billing/ExpiryPicker.vue'
@@ -87,7 +89,9 @@ const tabs = computed(() => [
     : []),
   { value: 'quota', label: t('team.quotaTab') },
   { value: 'credits', label: t('team.credits') },
-  ...(admin.value ? [{ value: 'settings', label: t('team.settings') }] : []),
+  ...(admin.value && (shared.value || can('team:manage'))
+    ? [{ value: 'settings', label: t('team.settings') }]
+    : []),
 ])
 const active = computed({
   get: () => {
@@ -198,6 +202,8 @@ const assignable = computed(() =>
     label: t(`team.role.${value}`),
   })),
 )
+const canManageMember = (member: Member) =>
+  admin.value && member.user_id !== me.value?.id && (owner.value || member.role !== 'owner')
 const memberPath = (member: Member) => ({
   params: { path: { team_id: id, user_id: member.user_id } },
 })
@@ -243,6 +249,12 @@ const granting = reactive({
   note: '',
 })
 const isClawback = computed(() => (granting.credits ?? 0) < 0)
+const grantAmountInvalid = computed(
+  () => granting.credits == null || !Number.isFinite(granting.credits) || granting.credits === 0,
+)
+const grantAmountError = computed(() =>
+  granting.credits === 0 ? t('team.grantZeroError') : undefined,
+)
 function openGrant() {
   Object.assign(granting, { open: true, credits: null, expiry: emptyExpiry(), note: '' })
 }
@@ -253,14 +265,14 @@ const grant = useAction(
         ...path,
         body: {
           credits: granting.credits ?? 0,
-          note: granting.note,
+          note: granting.note.trim(),
           ...(!isClawback.value ? expiryPayload(granting.expiry) : {}),
         },
       }),
     ),
   {
     invalidate,
-    success: () => t('team.granted'),
+    success: () => t(isClawback.value ? 'team.clawedBack' : 'team.granted'),
     done: () =>
       Object.assign(granting, { open: false, credits: null, expiry: emptyExpiry(), note: '' }),
   },
@@ -287,34 +299,96 @@ const tierLimits = ref<Record<string, number | null>>({})
 const policy = ref<Record<string, unknown>>({})
 // A team's credit policy reads as the billing settings' do.
 const policyText = useSettingsText().fieldText(() => 'billing')
-// The forms take the team's baseline values when another team is shown, not
-// whenever it is read again, e.g. as the window gets focus: what is being
-// edited stays until it is saved.
+
+const settingsSnapshot = () =>
+  JSON.stringify({ name: settings.name, description: settings.description })
+const quotaSnapshot = () => JSON.stringify({ quota: quota.value, tierLimits: tierLimits.value })
+const maxTeamsSnapshot = () => JSON.stringify(maxOwnedTeams.value)
+const policySnapshot = () => JSON.stringify(policy.value)
+
+const settingsBase = ref('')
+const quotaBase = ref('')
+const maxTeamsBase = ref('')
+const policyBase = ref('')
+const loadedTeamId = ref('')
+
+const settingsDirty = computed(
+  () => !!settingsBase.value && settingsSnapshot() !== settingsBase.value,
+)
+const quotaDirty = computed(() => !!quotaBase.value && quotaSnapshot() !== quotaBase.value)
+const maxTeamsDirty = computed(
+  () => !!maxTeamsBase.value && maxTeamsSnapshot() !== maxTeamsBase.value,
+)
+const policyDirty = computed(() => !!policyBase.value && policySnapshot() !== policyBase.value)
+const anyDirty = computed(
+  () => settingsDirty.value || quotaDirty.value || maxTeamsDirty.value || policyDirty.value,
+)
+
+function syncSettings(value: Schemas['TeamDetail']) {
+  Object.assign(settings, { name: value.name, description: value.description })
+  settingsBase.value = settingsSnapshot()
+}
+function syncQuota(value: Schemas['TeamDetail']) {
+  quota.value = { ...value.baseline_quota }
+  tierLimits.value = { ...value.baseline_quota.accelerators }
+  quotaBase.value = quotaSnapshot()
+}
+function syncMaxTeams(value: Schemas['TeamDetail']) {
+  const custom = value.team_limit?.custom
+  const limit = value.team_limit?.limit
+  if (custom != null) maxOwnedTeams.value = custom
+  else if (limit != null && value.team_limit?.source !== 'override') maxOwnedTeams.value = limit
+  else maxOwnedTeams.value = custom ?? limit ?? null
+  maxTeamsBase.value = maxTeamsSnapshot()
+}
+function syncPolicy(value: Schemas['TeamDetail']) {
+  policy.value = clone(value.credit.policy)
+  policyBase.value = policySnapshot()
+}
+
+// Keep unsaved inline edits intact across background refetches; sync only
+// clean forms or when switching to a different team.
 watch(
-  () => team.value?.id,
-  () => {
-    const value = team.value
+  team,
+  (value) => {
     if (!value) return
-    Object.assign(settings, { name: value.name, description: value.description })
-    quota.value = { ...value.baseline_quota }
-    maxOwnedTeams.value = value.team_limit?.custom ?? value.team_limit?.limit ?? null
-    tierLimits.value = { ...value.baseline_quota.accelerators }
-    policy.value = clone(value.credit.policy)
+    const switched = value.id !== loadedTeamId.value
+    if (switched || !settingsDirty.value) syncSettings(value)
+    if (switched || !quotaDirty.value) syncQuota(value)
+    if (switched || !maxTeamsDirty.value) syncMaxTeams(value)
+    if (switched || !policyDirty.value) syncPolicy(value)
+    loadedTeamId.value = value.id
   },
   { immediate: true },
 )
-watch(
-  () => [team.value?.team_limit?.custom, team.value?.team_limit?.limit] as const,
-  ([custom, limit]) => {
-    if (custom != null) maxOwnedTeams.value = custom
-    else if (limit != null && team.value?.team_limit?.source !== 'override')
-      maxOwnedTeams.value = limit
-  },
+
+onBeforeRouteLeave(
+  () =>
+    !anyDirty.value ||
+    confirm({
+      title: t('form.discardTitle'),
+      body: t('form.discardBody'),
+      action: t('form.discard'),
+    }),
 )
+useEventListener(window, 'beforeunload', (event) => anyDirty.value && event.preventDefault())
+
 const update = useAction(
   (body: Schemas['TeamUpdate']) => unwrap(api.PATCH('/v1/teams/{team_id}', { ...path, body })),
   { invalidate, success: () => t('team.saved') },
 )
+
+async function saveAndSync(
+  body: Schemas['TeamUpdate'],
+  sync: (value: Schemas['TeamDetail']) => void,
+) {
+  try {
+    await update.mutateAsync(body)
+    if (team.value) sync(team.value)
+  } catch {
+    // Error toast is already surfaced by useAction.
+  }
+}
 const remove = useAction(() => unwrap(api.DELETE('/v1/teams/{team_id}', path)), {
   invalidate,
   success: () => t('team.deleted', { name: team.value?.name }),
@@ -358,7 +432,7 @@ function saveQuota() {
       Number.isFinite(entry[1]),
     ),
   )
-  update.mutate({ quota: { ...quota.value, accelerators } as Schemas['Quota'] })
+  void saveAndSync({ quota: { ...quota.value, accelerators } as Schemas['Quota'] }, syncQuota)
 }
 const dimension = (key: string) =>
   key.startsWith('gpu:') ? tierTitle(key.slice(4)) : t(`resources.${key}`)
@@ -514,7 +588,7 @@ const breakdown = (detail: Record<string, number>) =>
             </p>
           </template>
           <template #cell-role="{ row }">
-            <div v-if="admin && row.user_id !== me?.id" class="w-36">
+            <div v-if="canManageMember(row)" class="w-36">
               <OptionSelect
                 :model-value="row.role"
                 :aria-label="t('team.roleOf', { name: row.username })"
@@ -546,7 +620,7 @@ const breakdown = (detail: Record<string, number>) =>
               <Gauge />
             </IconButton>
             <IconButton
-              v-if="row.user_id !== me?.id"
+              v-if="canManageMember(row)"
               :label="t('team.remove')"
               @click="confirmRemove(row)"
             >
@@ -655,8 +729,9 @@ const breakdown = (detail: Record<string, number>) =>
                 }}</Button>
                 <Button
                   v-if="team.custom_quota"
+                  type="button"
                   variant="outline"
-                  @click="update.mutate({ quota: null })"
+                  @click="saveAndSync({ quota: null }, syncQuota)"
                   >{{ t('team.useInherited') }}</Button
                 >
               </div>
@@ -665,7 +740,7 @@ const breakdown = (detail: Record<string, number>) =>
             <form
               v-if="team.personal && team.team_limit"
               class="border-border bg-card space-y-4 rounded-xl border p-5"
-              @submit.prevent="update.mutate({ max_owned_teams: maxOwnedTeams })"
+              @submit.prevent="saveAndSync({ max_owned_teams: maxOwnedTeams }, syncMaxTeams)"
             >
               <div class="space-y-1">
                 <h3 class="font-semibold">{{ t('team.ownedTeams') }}</h3>
@@ -683,8 +758,9 @@ const breakdown = (detail: Record<string, number>) =>
                 }}</Button>
                 <Button
                   v-if="team.team_limit.custom != null"
+                  type="button"
                   variant="outline"
-                  @click="update.mutate({ max_owned_teams: null })"
+                  @click="saveAndSync({ max_owned_teams: null }, syncMaxTeams)"
                   >{{ t('team.ownedTeamsUseInherited') }}</Button
                 >
               </div>
@@ -799,7 +875,9 @@ const breakdown = (detail: Record<string, number>) =>
           <form
             v-if="canManageQuota"
             class="border-border bg-card max-w-2xl space-y-4 rounded-xl border p-5"
-            @submit.prevent="update.mutate({ credit_policy: policy as Schemas['Policy'] })"
+            @submit.prevent="
+              saveAndSync({ credit_policy: policy as Schemas['Policy'] }, syncPolicy)
+            "
           >
             <h3 class="font-semibold">{{ t('team.policy') }}</h3>
             <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
@@ -810,8 +888,9 @@ const breakdown = (detail: Record<string, number>) =>
               }}</Button>
               <Button
                 v-if="team.credit.custom"
+                type="button"
                 variant="outline"
-                @click="update.mutate({ credit_policy: null })"
+                @click="saveAndSync({ credit_policy: null }, syncPolicy)"
                 >{{ t('team.useInherited') }}</Button
               >
             </div>
@@ -825,7 +904,7 @@ const breakdown = (detail: Record<string, number>) =>
             v-if="shared"
             class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="
-              update.mutate({ name: settings.name, description: settings.description })
+              saveAndSync({ name: settings.name, description: settings.description }, syncSettings)
             "
           >
             <FormField :label="t('common.name')">
@@ -896,15 +975,28 @@ const breakdown = (detail: Record<string, number>) =>
 
     <FormDialog
       v-model:open="granting.open"
-      :title="t('team.grant')"
+      :title="t(isClawback ? 'team.clawback' : 'team.grant')"
       :description="t('team.grantHint')"
-      :action="t('team.grant')"
+      :action="t(isClawback ? 'team.clawback' : 'team.grant')"
       :loading="grant.isPending.value"
-      @submit="grant.mutate()"
+      :disabled="grantAmountInvalid || !granting.note.trim()"
+      @submit="!grantAmountInvalid && granting.note.trim() && grant.mutate()"
     >
-      <FormField :label="t('team.amount')">
+      <FormField
+        :label="t('team.amount')"
+        :error="grantAmountError"
+        :hint="t('team.grantAmountHint')"
+      >
         <Input v-model="granting.credits" type="number" step="any" required />
       </FormField>
+      <div
+        v-if="isClawback"
+        role="status"
+        class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
+      >
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p>{{ t('team.clawbackNotice') }}</p>
+      </div>
       <FormField
         v-if="!isClawback"
         :label="t('billing.validityLabel')"

@@ -1,24 +1,26 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { Copy, KeySquare, Plus, Trash2 } from 'lucide-vue-next'
+import { KeySquare, Plus, Trash2 } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import { permissionNameValues } from '@/api/schema'
+import CopyBlock from '@/components/CopyBlock.vue'
+import FormDialog from '@/components/common/FormDialog.vue'
+import FormField from '@/components/common/FormField.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import Modal from '@/components/common/Modal.vue'
+import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import Modal from '@/components/common/Modal.vue'
-import FormField from '@/components/common/FormField.vue'
-import FormDialog from '@/components/common/FormDialog.vue'
-import IconButton from '@/components/common/IconButton.vue'
-import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
-import { toast } from '@/composables/toast'
+import { errorText } from '@/i18n/errors'
 import { dateTime, relativeTime } from '@/lib/format'
 
 type Token = Schemas['APIToken']
@@ -130,10 +132,6 @@ async function confirmRemove(token: Token) {
   )
     remove.mutate(token)
 }
-async function copy() {
-  await navigator.clipboard.writeText(created.value)
-  toast.success(t('common.copied'))
-}
 </script>
 
 <template>
@@ -147,10 +145,17 @@ async function copy() {
         ><Plus />{{ t('profile.newToken') }}</Button
       >
     </header>
-    <p v-if="!tokens.data.value?.length" class="text-muted-foreground">
+    <div v-if="tokens.isPending.value && !tokens.data.value" class="space-y-2" aria-busy="true">
+      <Skeleton v-for="n in 2" :key="n" class="h-12 w-full rounded-md" />
+    </div>
+    <div v-else-if="tokens.error.value" class="flex flex-wrap items-center gap-3 text-sm">
+      <p class="text-destructive flex-1">{{ errorText(tokens.error.value) }}</p>
+      <Button variant="outline" size="sm" @click="tokens.refetch()">{{ t('common.retry') }}</Button>
+    </div>
+    <p v-else-if="!tokens.data.value?.length" class="text-muted-foreground">
       {{ t('profile.noTokens') }}
     </p>
-    <ul class="space-y-2">
+    <ul v-else class="space-y-2">
       <li
         v-for="token in tokens.data.value"
         :key="token.id"
@@ -253,14 +258,10 @@ async function copy() {
     :open="!!created"
     :title="t('profile.tokenCreated')"
     :description="t('profile.tokenOnce')"
+    :persistent="true"
     @update:open="(open) => !open && (created = '')"
   >
-    <div class="flex items-center gap-2">
-      <code class="bg-muted min-w-0 flex-1 rounded-md p-2 font-mono text-xs break-all select-all">{{
-        created
-      }}</code>
-      <IconButton :label="t('common.copy')" @click="copy"><Copy /></IconButton>
-    </div>
+    <CopyBlock :text="created" inline />
     <footer class="mt-4 flex justify-end">
       <Button @click="created = ''">{{ t('common.close') }}</Button>
     </footer>

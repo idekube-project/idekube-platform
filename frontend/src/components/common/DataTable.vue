@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { ChevronLeft, ChevronRight, CircleAlert, SearchX } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, CircleAlert, Inbox, SearchX } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorText } from '@/i18n/errors'
@@ -50,16 +50,22 @@ defineSlots<
 
 const { t } = useI18n()
 
-const keys = computed(
-  () => props.rows?.filter((row) => props.canSelect?.(row) ?? true).map(props.rowKey) ?? [],
+const keys = computed(() =>
+  props.selectable
+    ? (props.rows?.filter((row) => props.canSelect?.(row) ?? true).map(props.rowKey) ?? [])
+    : [],
 )
 const pages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
 const first = computed(() => (page.value - 1) * props.pageSize + 1)
 
-watch(keys, (visible) => {
-  const kept = selected.value.filter((key) => visible.includes(key))
-  if (kept.length !== selected.value.length) selected.value = kept
-})
+watch(
+  keys,
+  (visible) => {
+    const kept = selected.value.filter((key) => visible.includes(key))
+    if (kept.length !== selected.value.length) selected.value = kept
+  },
+  { immediate: true },
+)
 // A page past the last, e.g. from a link, turns into the last once rows arrive.
 watch([pages, () => props.rows], ([count, rows]) => {
   if (rows && page.value > count) page.value = count
@@ -67,7 +73,7 @@ watch([pages, () => props.rows], ([count, rows]) => {
 
 const allSelected = computed({
   get: () =>
-    selected.value.length === 0
+    keys.value.length === 0 || selected.value.length === 0
       ? false
       : selected.value.length === keys.value.length || 'indeterminate',
   set: (value) => (selected.value = value === true ? keys.value : []),
@@ -81,7 +87,7 @@ function toggle(key: string, checked: boolean) {
 <template>
   <section class="border-border bg-card overflow-hidden rounded-xl border">
     <div
-      v-if="selected.length"
+      v-if="selectable && selected.length"
       class="bg-primary/10 flex min-h-14 flex-wrap items-center gap-2 px-4 py-2.5"
       role="region"
       :aria-label="t('table.selection')"
@@ -98,8 +104,21 @@ function toggle(key: string, checked: boolean) {
       <slot name="toolbar" />
     </div>
 
+    <div
+      v-if="error && rows?.length"
+      role="alert"
+      class="bg-destructive/10 text-destructive border-border flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-sm"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+        <span class="shrink-0 font-medium">{{ t('table.refreshFailed') }}</span>
+        <span class="min-w-0 truncate opacity-90">{{ errorText(error) }}</span>
+      </div>
+      <Button variant="outline" size="sm" @click="$emit('retry')">{{ t('common.retry') }}</Button>
+    </div>
+
     <State
-      v-if="error && !rows"
+      v-if="error && !rows?.length"
       :icon="CircleAlert"
       tone="danger"
       :title="t('table.loadFailed')"
@@ -115,12 +134,18 @@ function toggle(key: string, checked: boolean) {
     >
       <Button variant="outline" @click="$emit('reset')">{{ t('table.clearFilters') }}</Button>
     </State>
-    <slot v-else-if="rows?.length === 0" name="empty" />
+    <slot v-else-if="rows?.length === 0" name="empty">
+      <State :icon="Inbox" :title="t('table.empty')" />
+    </slot>
     <Table v-else class="border-t">
       <TableHeader>
         <TableRow class="hover:bg-transparent">
           <TableHead v-if="selectable" class="w-10 pl-4">
-            <Checkbox v-model="allSelected" :aria-label="t('table.selectAll')" />
+            <Checkbox
+              v-model="allSelected"
+              :disabled="keys.length === 0"
+              :aria-label="t('table.selectAll')"
+            />
           </TableHead>
           <TableHead
             v-for="column in columns"
@@ -171,7 +196,7 @@ function toggle(key: string, checked: boolean) {
             <!-- Out of the way until the row is pointed at or focused, where
                  there is a pointer to point with. -->
             <div
-              class="flex items-center justify-end gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-focus-within:opacity-100 pointer-fine:group-hover:opacity-100"
+              class="flex items-center justify-end gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-focus-within:opacity-100 pointer-fine:group-hover:opacity-100 pointer-fine:has-[[data-state=open]]:opacity-100"
             >
               <slot name="actions" :row />
             </div>

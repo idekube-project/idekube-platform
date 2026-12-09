@@ -111,3 +111,16 @@ title: 备份
    ```
 
 6. **检查并恢复工作节点。**恢复期间工作节点会继续运行。当其 Agent 重新连接并检测到数据库纪元回退时，会自动进入**维护中**安全保持状态，以免备份之后创建的工作空间和存储卷被停止或删除。打开**工作节点**页面，核实每个工作节点的状态；准备好继续协调后，点击**恢复**（恢复为**启用**或**已封锁**）；请参阅[维护](workers.md#maintenance)。
+
+### 使用 Docker Compose {#with-docker-compose}
+
+在 [Docker Compose](../getting-started/install-docker.md) 安装中，用相同的 `IDEKUBE_SECRET_KEY`（以及 `IDEKUBE_PREVIOUS_SECRET_KEYS`）启动同一发布版本，从**备份**页面下载备份，然后在 `compose.yaml` 所在目录中执行第 2 到第 5 步：
+
+```shell
+docker compose stop apiserver
+docker compose run --rm --no-deps -T apiserver restore - < <backup>.idekube.zst
+docker compose exec valkey valkey-cli FLUSHDB
+docker compose start apiserver
+```
+
+然后按第 6 步检查并恢复工作节点。

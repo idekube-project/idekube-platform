@@ -14,11 +14,47 @@ const { t } = useI18n()
 const list = useId()
 const typed = ref('')
 
+function addTags(raw: string) {
+  const parts = raw
+    .split(/[,，]/)
+    .map((part) => part.trim().slice(0, 32))
+    .filter(Boolean)
+  if (!parts.length) return
+  const next = [...tags.value]
+  let changed = false
+  for (const tag of parts) {
+    if (!next.includes(tag)) {
+      next.push(tag)
+      changed = true
+    }
+  }
+  if (changed) tags.value = next
+}
+
 function add() {
-  const tag = typed.value.trim().replace(/,/g, '').slice(0, 32)
-  if (tag && !tags.value.includes(tag)) tags.value = [...tags.value, tag]
+  addTags(typed.value)
   typed.value = ''
 }
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.key === 'Process') return
+  if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+    event.preventDefault()
+    add()
+  }
+}
+
+function onPaste(event: ClipboardEvent) {
+  const pasted = event.clipboardData?.getData('text') ?? ''
+  if (!/[,，]/.test(pasted)) return
+  event.preventDefault()
+  const target = event.target as HTMLInputElement | null
+  const start = target?.selectionStart ?? typed.value.length
+  const end = target?.selectionEnd ?? typed.value.length
+  addTags(`${typed.value.slice(0, start)}${pasted}${typed.value.slice(end)}`)
+  typed.value = ''
+}
+
 const remove = (tag: string) => (tags.value = tags.value.filter((kept) => kept !== tag))
 </script>
 
@@ -45,8 +81,8 @@ const remove = (tag: string) => (tags.value = tags.value.filter((kept) => kept !
       :list
       maxlength="32"
       :placeholder="t('tags.add')"
-      @keydown.enter.prevent="add"
-      @keydown="(event: KeyboardEvent) => event.key === ',' && (event.preventDefault(), add())"
+      @keydown="onKeydown"
+      @paste="onPaste"
       @blur="add"
     />
     <datalist :id="list">

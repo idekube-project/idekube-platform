@@ -108,6 +108,10 @@ production, serve both hosts over HTTPS by passing `ingress.tls.enabled=true`,
 `worker.workspaces.scheme=https`). The [documentation](https://docs.idekube.io)
 covers TLS, single sign-on, high availability, backups and air-gapped clusters.
 
+The control plane alone also runs on one host with Docker Compose
+(`deploy/compose`), with workers in Kubernetes clusters of their own; see
+[Install with Docker Compose](https://docs.idekube.io/getting-started/install-docker/).
+
 ## Command line
 
 `idkctl` is attached to every release for Linux, macOS and Windows. On Linux
@@ -134,6 +138,7 @@ provenance, shell completion and every command.
 | PostgreSQL | `17` |
 | Valkey | `8` |
 | Helm | `>= 3.8` (OCI registry support) |
+| Docker Compose (control plane on one host) | `>= 2.24` |
 | Go (development / Go client) | `1.26` |
 | Node.js (development) | `22` (`pnpm 12.8`) |
 

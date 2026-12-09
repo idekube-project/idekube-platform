@@ -95,7 +95,7 @@ export class Scene {
   private async gone(path: string) {
     await this.platform.admin.call('DELETE', path)
     await until(`${path} gone`, async () => {
-      const r = await this.platform.admin.api.get(path, { headers: this.platform.admin.headers })
+      const r = await this.platform.admin.raw('GET', path)
       return r.status() === 404
     })
   }

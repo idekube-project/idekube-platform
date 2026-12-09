@@ -95,12 +95,7 @@ test(
       )
       platform.later(async () => {
         await platform.admin.delete(`/v1/workspaces/${ws.id}`)
-        await until(
-          'gone',
-          async () =>
-            (await platform.admin.api.get(`/v1/workspaces/${ws.id}`, { headers: platform.admin.headers })).status() ===
-            404,
-        )
+        await until('gone', async () => (await platform.admin.raw('GET', `/v1/workspaces/${ws.id}`)).status() === 404)
       })
       expect(ws.extensions.git?.repositories?.[0]?.url).toBe(repository)
       await platform.running(gia.client, ws.id)

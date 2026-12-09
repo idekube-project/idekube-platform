@@ -607,4 +607,66 @@ func TestVolumeCloneTOCTOUAndBidirectionalLockOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAPIError(t, <-errCh, http.StatusForbidden, "forbidden")
+
+	// 6. Reconciler recording phase=ready + MarkBound (second UPDATE on volumes in
+	// one tx, which triggers PostgreSQL's FK FOR KEY SHARE check on teams) must not
+	// deadlock with a concurrent team.Lock -> LockVolumes caller (e.g. workspace create).
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, worker_id, phase, bound_at, claims, lease_until, reconcile_at)
+		VALUES ('vol-markbound', $1, $2, 'mb', 512, 'standard', false, $3, 'pending', NULL, 1, now() + interval '60 seconds', NULL)
+	`, teamA, aliceID, workerID); err != nil {
+		t.Fatal(err)
+	}
+	txTeam := db.Begin(pool)
+	defer txTeam.Rollback(ctx)
+	if _, err := team.Lock(ctx, txTeam, teamA); err != nil {
+		t.Fatal(err)
+	}
+
+	txRec := db.Begin(pool)
+	defer txRec.Rollback(ctx)
+	var recPID int
+	if err := txRec.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&recPID); err != nil {
+		t.Fatal(err)
+	}
+	var claims int32
+	if err := txRec.QueryRow(ctx, `SELECT claims FROM volumes WHERE id = 'vol-markbound' FOR NO KEY UPDATE`).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txRec.Exec(ctx, `
+		UPDATE volumes SET phase = 'ready', observed_generation = 1, lease_until = NULL, reconcile_at = NULL
+		WHERE id = 'vol-markbound'
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	teamErr := make(chan error, 1)
+	go func() {
+		_, err := store.New(txTeam).LockVolumes(ctx, store.LockVolumesParams{Ids: []string{"vol-markbound"}})
+		if err != nil {
+			teamErr <- err
+			return
+		}
+		teamErr <- txTeam.Commit(ctx)
+	}()
+	// Wait until txTeam (holding teamA) is genuinely blocked on txRec (holding vol-markbound).
+	waitStorageBlockedOnPID(t, pool, recPID)
+
+	if err := v.changed(ctx, txRec, "vol-markbound", "pending", "ready"); err != nil {
+		t.Fatalf("MarkBound deadlocked or failed against concurrent team.Lock: %v", err)
+	}
+	if err := txRec.Commit(ctx); err != nil {
+		t.Fatalf("reconcile commit failed: %v", err)
+	}
+	if err := <-teamErr; err != nil {
+		t.Fatalf("team.Lock -> LockVolumes failed: %v", err)
+	}
+	var phase string
+	var hasBound, hasLease bool
+	if err := pool.QueryRow(ctx, `SELECT phase, bound_at IS NOT NULL, lease_until IS NOT NULL FROM volumes WHERE id = 'vol-markbound'`).Scan(&phase, &hasBound, &hasLease); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "ready" || !hasBound || hasLease {
+		t.Fatalf("vol-markbound = (phase=%q bound=%v leased=%v), want (ready, true, false)", phase, hasBound, hasLease)
+	}
 }

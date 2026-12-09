@@ -43,6 +43,7 @@ type WorkspaceOut struct {
 	GPU                   int64                `json:"gpu"`
 	Desired               string               `json:"desired"`
 	Phase                 string               `json:"phase" enum:"pending,starting,running,stopping,stopped,failed,deleting,unreachable"`
+	StopReason            string               `json:"stop_reason" doc:"Why the platform last stopped the workspace (e.g. idle, credit, volume_lost, unschedulable, disconnected, max_runtime, worker_drain, or a module name); empty when stopped by a user or running."`
 	StatusCode            string               `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage         string               `json:"status_message"`
 	IdleTimeoutS          int64                `json:"idle_timeout_s"`
@@ -96,7 +97,7 @@ func out(ws Workspace) (WorkspaceOut, error) {
 		CreatorName: ws.CreatorName, Name: w.Name, Description: w.Description,
 		TemplateID: w.TemplateID, TemplateRevision: w.TemplateRevision, LatestRevision: ws.LatestRevision,
 		AutoUpgrade: w.AutoUpgrade, RequiredRevision: w.RequiredRevision, Image: spec.Image, CPUm: int64(w.CPUm),
-		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase,
+		MemoryMB: int64(w.MemoryMB), GPU: int64(w.GPU), Desired: w.Desired, Phase: w.Phase, StopReason: w.StopReason,
 		StatusCode: w.StatusCode, StatusMessage: w.StatusMessage, IdleTimeoutS: int64(w.IdleTimeoutS), LastActiveAt: w.LastActiveAt,
 		StartedAt: w.StartedAt, CreatedAt: w.CreatedAt, URL: URL(w.ID, ws.Worker), Endpoints: []EndpointOut{},
 		ShmMB: int64(w.ShmMB), BandwidthMbps: int64(w.BandwidthMbps), Accelerator: w.Accelerator, Accelerators: spec.Resources.Accelerators,

@@ -1,23 +1,16 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
-import { Plus, Server } from 'lucide-vue-next'
+import { Plus, Server, Terminal } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { RouterLink, useRouter } from 'vue-router'
 import { apiQuery } from '@/api/query'
-import WorkerInstall from '@/components/WorkerInstall.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import IconButton from '@/components/common/IconButton.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import State from '@/components/common/State.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import DataTable from '@/components/common/DataTable.vue'
-import FormField from '@/components/common/FormField.vue'
-import FormDialog from '@/components/common/FormDialog.vue'
-import { Input } from '@/components/ui/input'
-import CheckedInput from '@/components/common/CheckedInput.vue'
-import { rules } from '@/lib/rules'
-import State from '@/components/common/State.vue'
-import { useAction } from '@/composables/action'
-import SearchInput from '@/components/common/SearchInput.vue'
 import { useMe } from '@/composables/me'
 import { useFilter } from '@/composables/urlState'
 import { size } from '@/lib/format'
@@ -44,24 +37,6 @@ const columns = computed(() => [
 ])
 
 const page = ref(1)
-const enrolling = ref(false)
-const draft = ref({ name: '', title: '' })
-const installing = ref(false)
-const enrolled = ref({ id: '', name: '', token: '' })
-const enroll = useAction(() => unwrap(api.POST('/v1/workers', { body: draft.value })), {
-  invalidate: ['workers'],
-  success: () => t('worker.created'),
-})
-function submit() {
-  enroll.mutate(undefined, {
-    onSuccess: (created) => {
-      enrolling.value = false
-      enrolled.value = { id: created.worker.id, name: created.worker.name, token: created.token }
-      installing.value = true
-      draft.value = { name: '', title: '' }
-    },
-  })
-}
 </script>
 
 <template>
@@ -82,7 +57,12 @@ function submit() {
   >
     <template #toolbar>
       <SearchInput v-model="q" :placeholder="t('worker.search')" />
-      <Button v-if="can('worker:manage')" class="ml-auto" @click="enrolling = true">
+      <Button
+        v-if="can('worker:manage')"
+        :as="RouterLink"
+        :to="{ name: 'worker-new' }"
+        class="ml-auto"
+      >
         <Plus aria-hidden="true" />{{ t('worker.enroll') }}
       </Button>
     </template>
@@ -91,12 +71,28 @@ function submit() {
       <p class="text-muted-foreground font-mono text-xs">{{ row.name }}</p>
     </template>
     <template #cell-status="{ row }">
-      <Badge :variant="workerStatus(row).tone">{{ t(`worker.${workerStatus(row).key}`) }}</Badge>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <Badge v-if="!row.seen_at" variant="warning">{{ t('worker.neverConnected') }}</Badge>
+        <Badge v-else :variant="workerStatus(row).tone">
+          {{ t(`worker.${workerStatus(row).key}`) }}
+        </Badge>
+        <Button
+          v-if="!row.seen_at && can('worker:manage')"
+          variant="link"
+          size="xs"
+          class="h-auto p-0 text-xs"
+          :as="RouterLink"
+          :to="{ name: 'worker-install', params: { id: row.id } }"
+          @click.stop
+        >
+          {{ t('worker.finishSetup') }}
+        </Button>
+      </div>
     </template>
     <template #cell-domain="{ row }">
-      <span class="text-muted-foreground font-mono text-xs">{{
-        row.domain || t('worker.noDomain')
-      }}</span>
+      <span class="text-muted-foreground font-mono text-xs">
+        {{ row.domain || row.install_config?.workspace_domain || t('worker.noDomain') }}
+      </span>
     </template>
     <template #cell-workspaces="{ row }">
       <span class="text-muted-foreground tabular-nums">
@@ -113,31 +109,20 @@ function submit() {
     <template #cell-version="{ row }">
       <span class="text-muted-foreground font-mono text-xs">{{ row.agent_version || '—' }}</span>
     </template>
+    <template v-if="can('worker:manage')" #actions="{ row }">
+      <IconButton
+        :label="t('worker.openInstall')"
+        @click="router.push({ name: 'worker-install', params: { id: row.id } })"
+      >
+        <Terminal aria-hidden="true" />
+      </IconButton>
+    </template>
     <template #empty>
-      <State :icon="Server" :title="t('worker.emptyTitle')" :body="t('worker.enrollHint')" />
+      <State :icon="Server" :title="t('worker.emptyTitle')" :body="t('worker.enrollHint')">
+        <Button v-if="can('worker:manage')" :as="RouterLink" :to="{ name: 'worker-new' }">
+          <Plus aria-hidden="true" />{{ t('worker.enroll') }}
+        </Button>
+      </State>
     </template>
   </DataTable>
-
-  <FormDialog
-    v-model:open="enrolling"
-    :title="t('worker.enroll')"
-    :description="t('worker.enrollHint')"
-    :action="t('worker.enroll')"
-    :loading="enroll.isPending.value"
-    @submit="submit"
-  >
-    <FormField :label="t('worker.name')">
-      <CheckedInput v-model="draft.name" required :rule="rules.label" />
-    </FormField>
-    <FormField :label="t('worker.title')">
-      <Input v-model="draft.title" maxlength="128" />
-    </FormField>
-  </FormDialog>
-  <WorkerInstall
-    v-model:open="installing"
-    :name="enrolled.name"
-    :token="enrolled.token"
-    domain=""
-    @done="router.push({ name: 'worker', params: { id: enrolled.id } })"
-  />
 </template>

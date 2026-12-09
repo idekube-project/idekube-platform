@@ -174,8 +174,9 @@ func TestRequestsAreSentToSignInOrRefused(t *testing.T) {
 		location != "https://idekube.example.org/workspaces/zzz/open?rd=%2Fcoder%2F%3Fa%3Db" {
 		t.Errorf("a workspace that does not run: got %d %s", code, location)
 	}
-	if code, _ := got("abc.ws.example.org", "/coder/", html); code != 302 {
-		t.Errorf("a page without credentials signs in: got %d", code)
+	if code, location := got("abc.ws.example.org", "/coder/?folder=/x", html); code != 302 ||
+		location != "https://idekube.example.org/workspaces/abc/open?rd=%2Fcoder%2F%3Ffolder%3D%2Fx" {
+		t.Errorf("a page without credentials signs in: got %d %s", code, location)
 	}
 	if code, _ := got("abc.ws.example.org", "/api", nil); code != 401 {
 		t.Errorf("anything else is refused: got %d", code)
@@ -379,12 +380,24 @@ func TestTicketNeverCachedOrCoalescedAndStripsSafely(t *testing.T) {
 	// Open-redirect paths must be normalized to same-origin "/".
 	for _, evil := range []string{
 		"//evil.example/?idekube_ticket=t1",
+		"//evil.example/?a=1",
 		"/\\evil.example/?idekube_ticket=t1",
 		"/ok\r\nX-Injected: 1?idekube_ticket=t1",
 	} {
 		if got := stripTicket(evil); got != "/" {
 			t.Errorf("stripTicket(%q) = %q, want /", evil, got)
 		}
+	}
+	// Queries without a ticket are kept verbatim unless they carry CRLF, while
+	// percent-encoded ticket keys are still stripped.
+	if got := stripTicket("/coder/?folder=/x#top"); got != "/coder/?folder=/x" {
+		t.Errorf("stripTicket verbatim query = %q, want /coder/?folder=/x", got)
+	}
+	if got := stripTicket("/coder/?idekube%5Fticket=once&a=1"); got != "/coder/?a=1" {
+		t.Errorf("stripTicket encoded ticket key = %q, want /coder/?a=1", got)
+	}
+	if got := stripTicket("/coder/?a=1\r\nX-Injected: 1"); strings.ContainsAny(got, "\r\n") {
+		t.Errorf("stripTicket preserved CRLF in query: %q", got)
 	}
 }
 
@@ -632,6 +645,20 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 	}
 	if g.routes.GetResources()[RouteConfig] == firstRoute {
 		t.Fatal("Serve did not rebuild RDS RouteConfiguration after AccessToken changed")
+	}
+	// Non-ready route churn (e.g. a starting pod receiving an IP before passing
+	// readiness) does not affect Envoy clusters, routes, or Authorizer.running.
+	starting := Route{ID: "pending", Host: "pending.ws.example.org", Address: "", Ready: false, Port: 80, AccessToken: "t0"}
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changedToken, starting}); err != nil {
+		t.Fatal(err)
+	}
+	afterToken := g.Version()
+	starting.Address = "10.0.0.10"
+	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changedToken, starting}); err != nil {
+		t.Fatal(err)
+	}
+	if g.Version() != afterToken {
+		t.Fatalf("Serve bumped Version from %d to %d for a non-ready route IP update", afterToken, g.Version())
 	}
 }
 
@@ -899,13 +926,14 @@ func TestCoalesceDebouncesBurstWithinMaxWait(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Coalesce(ctx, trigger, nil, 40*time.Millisecond, 120*time.Millisecond, func() {
+		Coalesce(ctx, trigger, nil, 40*time.Millisecond, 120*time.Millisecond, func() bool {
 			flushes.Add(1)
+			return true
 		})
 	}()
 
 	// Send continuous triggers faster than quiet (every 10ms for ~160ms):
-	// maxWait must force a flush without flushing on every trigger.
+	// the leading trigger flushes at once, and subsequent bursts coalesce within maxWait.
 	for range 16 {
 		select {
 		case trigger <- struct{}{}:
@@ -919,7 +947,51 @@ func TestCoalesceDebouncesBurstWithinMaxWait(t *testing.T) {
 	<-done
 
 	got := flushes.Load()
-	if got < 1 || got > 4 {
-		t.Fatalf("coalesced flushes = %d for 16 rapid triggers, want between 1 and 4", got)
+	if got < 2 || got > 4 {
+		t.Fatalf("coalesced flushes = %d for 16 rapid triggers, want between 2 and 4", got)
 	}
+}
+
+func TestCoalesceFlushesIdleImmediatelyAndSkipsNoopCooldown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	trigger := make(chan struct{}, 1)
+	applied := make(chan time.Duration, 4)
+	var returnChanged atomic.Bool
+	var triggeredAt atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Coalesce(ctx, trigger, nil, 250*time.Millisecond, time.Second, func() bool {
+			changed := returnChanged.Load()
+			if changed {
+				applied <- time.Since(time.Unix(0, triggeredAt.Load()))
+			}
+			return changed
+		})
+	}()
+
+	// A no-op trigger (e.g. non-ready pod IP update) runs immediately and must
+	// not arm the 250ms cooldown window.
+	returnChanged.Store(false)
+	trigger <- struct{}{}
+	time.Sleep(15 * time.Millisecond)
+
+	// The workspace becoming Ready 15ms later must still flush immediately rather
+	// than waiting 250ms behind the no-op event.
+	returnChanged.Store(true)
+	triggeredAt.Store(time.Now().UnixNano())
+	trigger <- struct{}{}
+
+	select {
+	case delay := <-applied:
+		if delay >= 100*time.Millisecond {
+			t.Fatalf("idle ready transition waited %s, want immediate flush (<100ms)", delay)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for immediate flush")
+	}
+
+	cancel()
+	<-done
 }

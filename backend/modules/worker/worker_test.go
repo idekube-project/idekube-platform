@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
+	"github.com/idekube-project/idekube-platform/backend/core/config"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
@@ -1130,4 +1131,71 @@ func TestPlacementLoadNonDetachedCancelNoTxRace(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSidecarImageResolution(t *testing.T) {
+	prev := config.Version
+	t.Cleanup(func() { config.Version = prev })
+
+	cases := []struct {
+		name         string
+		cpVersion    string
+		named        string
+		agentVersion string
+		want         string
+	}{
+		{
+			name:         "explicit setting wins",
+			cpVersion:    "tmp-123",
+			named:        "registry.internal/idekube/sidecar:v0.1.0",
+			agentVersion: "v0.1.0",
+			want:         "registry.internal/idekube/sidecar:v0.1.0",
+		},
+		{
+			name:         "temporary control plane tag uses worker agent release",
+			cpVersion:    "v0.1.0-2-g8f617d91",
+			agentVersion: "v0.1.0",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:v0.1.0",
+		},
+		{
+			name:         "dev control plane uses worker agent release",
+			cpVersion:    "dev",
+			agentVersion: "v0.1.0",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:v0.1.0",
+		},
+		{
+			name:         "rolling upgrade keeps older worker on its own sidecar",
+			cpVersion:    "v0.2.0",
+			agentVersion: "v0.1.0",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:v0.1.0",
+		},
+		{
+			name:         "unknown agent version falls back to control plane release",
+			cpVersion:    "v0.1.0",
+			agentVersion: "",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:v0.1.0",
+		},
+		{
+			name:         "dev agent falls back to released control plane",
+			cpVersion:    "v0.1.0",
+			agentVersion: "dev",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:v0.1.0",
+		},
+		{
+			name:         "both dev falls back to dev",
+			cpVersion:    "dev",
+			agentVersion: "dev",
+			want:         "ghcr.io/idekube-project/idekube-platform-sidecar:dev",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config.Version = tc.cpVersion
+			if got := SidecarImage(tc.named, tc.agentVersion); got != tc.want {
+				t.Fatalf("SidecarImage(%q, %q) with cp=%q = %q, want %q",
+					tc.named, tc.agentVersion, tc.cpVersion, got, tc.want)
+			}
+		})
+	}
 }

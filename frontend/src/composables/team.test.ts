@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createApp, defineComponent } from 'vue'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { resetSessionState } from '@/api/auth'
 import { api } from '@/api/client'
-import { useTeamRoles, useWorkspaceAccess } from './team'
+import {
+  resetTeamSelection,
+  useTeam,
+  useTeamRoles,
+  useTeamSearch,
+  useWorkspaceAccess,
+} from './team'
 
 function mockGet(handler: (path: string, init?: unknown) => unknown) {
   return vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: unknown) => ({
@@ -35,6 +42,11 @@ function mountComposable<T>(setup: () => T) {
     },
   }
 }
+
+beforeEach(() => {
+  localStorage.clear()
+  resetTeamSelection()
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -95,4 +107,111 @@ test('does not fetch team details on demand when the initial teams page is not t
   await Promise.resolve()
   expect(getMock).not.toHaveBeenCalledWith('/v1/teams/{team_id}', expect.anything())
   unmount()
+})
+
+test('resetSessionState resets team selection back to the personal default', async () => {
+  mockGet((path) => {
+    if (path === '/v1/users/me') return { id: 'user-1', permissions: [] }
+    if (path === '/v1/teams') {
+      return {
+        items: [
+          { id: 'personal-1', name: 'Personal', personal: true, members: 1, my_role: 'owner' },
+          { id: 'shared-1', name: 'Shared', personal: false, members: 3, my_role: 'member' },
+        ],
+        total: 2,
+      }
+    }
+    throw new Error(`unexpected GET ${path}`)
+  })
+
+  const { value: team, unmount } = mountComposable(() => useTeam())
+  await vi.waitFor(() => expect(team.current.value?.id).toBe('personal-1'))
+
+  team.select('shared-1')
+  await vi.waitFor(() => {
+    expect(team.current.value?.id).toBe('shared-1')
+    expect(localStorage.getItem('idekube.team')).toBe('shared-1')
+  })
+
+  resetSessionState()
+  await vi.waitFor(() => {
+    expect(team.current.value?.id).toBe('personal-1')
+    expect(localStorage.getItem('idekube.team')).toBeNull()
+  })
+  unmount()
+})
+
+test('clears stale persisted team selection when team detail returns 404', async () => {
+  vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+    if (path === '/v1/users/me') {
+      return {
+        data: { id: 'user-2', permissions: [] },
+        response: new Response(null, { status: 200 }),
+      }
+    }
+    if (path === '/v1/teams') {
+      return {
+        data: {
+          items: [
+            { id: 'personal-2', name: 'User 2', personal: true, members: 1, my_role: 'owner' },
+          ],
+          total: 1,
+        },
+        response: new Response(null, { status: 200 }),
+      }
+    }
+    if (path === '/v1/teams/{team_id}') {
+      return {
+        error: { code: 'not_found', message: 'team not found' },
+        response: new Response(null, { status: 404 }),
+      }
+    }
+    throw new Error(`unexpected GET ${path}`)
+  }) as never)
+
+  const { value: team, unmount } = mountComposable(() => useTeam())
+  team.select('stale-other-user-team')
+
+  await vi.waitFor(() => {
+    expect(localStorage.getItem('idekube.team')).toBeNull()
+    expect(team.current.value?.id).toBe('personal-2')
+  })
+  unmount()
+})
+
+test('useTeamSearch exposes error and recovers via refetch', async () => {
+  let fail = true
+  vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+    if (path === '/v1/teams') {
+      if (fail) {
+        return {
+          error: { code: 'internal', message: 'temporarily unavailable' },
+          response: new Response(null, { status: 500 }),
+        }
+      }
+      return {
+        data: {
+          items: [{ id: 'team-1', name: 'Alpha', personal: false, members: 2, my_role: 'member' }],
+          total: 1,
+        },
+        response: new Response(null, { status: 200 }),
+      }
+    }
+    throw new Error(`unexpected GET ${path}`)
+  }) as never)
+
+  const { value, unmount } = mountComposable(() => useTeamSearch())
+  try {
+    await vi.waitFor(() => expect(value.error.value).toBeTruthy())
+    expect(value.items.value).toEqual([])
+
+    fail = false
+    await value.refetch()
+    await vi.waitFor(() => {
+      expect(value.error.value).toBeNull()
+      expect(value.items.value.map((t) => t.id)).toEqual(['team-1'])
+    })
+  } finally {
+    unmount()
+  }
 })

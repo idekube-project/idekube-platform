@@ -148,7 +148,7 @@
       "SidecarConfig": {
         "properties": {
           "image": {
-            "description": "Empty runs the sidecar of the control plane's release. Applies to workspaces as they start.",
+            "description": "Empty runs the sidecar matching the worker's agent release (or the control plane's when unknown). Applies to workspaces as they start.",
             "title": "Image",
             "type": "string"
           },

@@ -201,7 +201,7 @@ func (w *Workers) ExpectedSidecarImages(ctx context.Context, q db.DBTX) ([]uuid.
 			return nil, nil, err
 		}
 		ids = append(ids, row.Worker.ID)
-		images = append(images, SidecarImage(cfg.Sidecar.Image))
+		images = append(images, SidecarImage(cfg.Sidecar.Image, row.Worker.AgentVersion))
 	}
 	return ids, images, nil
 }
@@ -644,6 +644,7 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	if err != nil {
 		return cfg, err
 	}
+	cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image, row.AgentVersion)
 	if unmet := need.unmet(cfg); unmet != "" {
 		if unmet == worker.AcceleratorConflict {
 			return cfg, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
@@ -807,6 +808,7 @@ func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]ma
 		if !need.Volume {
 			score = float64(running.CPUm) / (float64(max(inv.CPUm, 1)) * weight)
 		}
+		cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image, row.Worker.AgentVersion)
 		candidates = append(candidates, candidate{
 			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, online: row.Online, score: score,
 		})
@@ -1161,7 +1163,9 @@ func (w *Workers) setup(ctx context.Context) error {
 		q := store.New(tx)
 		local, err := q.GetWorkerByName(ctx, Local)
 		if db.IsNotFound(err) {
-			local, err = q.CreateWorker(ctx, store.CreateWorkerParams{Name: Local, Title: "Local"})
+			local, err = q.CreateWorker(ctx, store.CreateWorkerParams{
+				Name: Local, Title: "Local", InstallConfig: json.RawMessage("{}"),
+			})
 		}
 		if err != nil {
 			return err

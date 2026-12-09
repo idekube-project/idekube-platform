@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { CircleAlert, FileText, KeyRound, Link2, LoaderCircle } from 'lucide-vue-next'
+import { CircleAlert, ExternalLink, FileText, KeyRound, Link2, LoaderCircle } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import { api, unwrap } from '@/api/client'
+import { ApiError, api, unwrap } from '@/api/client'
 import { apiQuery, queriesOf } from '@/api/query'
 import ResourceFields from '@/components/ResourceFields.vue'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import FormField from '@/components/common/FormField.vue'
-import { Input } from '@/components/ui/input'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import State from '@/components/common/State.vue'
-import { workspaceFloor } from '@/composables/resourceForm'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
+import { workspaceFloor } from '@/composables/resourceForm'
 import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
 import { bytes } from '@/lib/format'
@@ -24,6 +25,7 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const queryClient = useQueryClient()
 const id = String(route.params.id)
+const connectHref = `/lti/launches/${encodeURIComponent(id)}`
 
 // The picker's link stands for the teacher, once they connected an account
 // of IDEKube: in a window of its own, where they sign in.
@@ -32,17 +34,32 @@ const session = useQuery({
   refetchInterval: ({ state: { data } }) => (data && !data.connected ? 3000 : false),
 })
 const connected = computed(() => !!session.data.value?.connected)
-const { data: templates } = useQuery({
+const {
+  data: templates,
+  error: templatesError,
+  isPending: templatesPending,
+  refetch: refetchTemplates,
+} = useQuery({
   ...apiQuery('/v1/canvas/deep-links/{id}/templates', () => ({ params: { path: { id } } })),
   select: (list) => list.filter((template) => template.published),
   enabled: connected,
 })
-const connect = () =>
-  window.open(`/lti/launches/${id}`, 'idekube-canvas-connect', 'popup,width=640,height=720')
+const connectPopupBlocked = ref(false)
+function connect() {
+  const win = window.open(connectHref, 'idekube-canvas-connect', 'popup,width=640,height=720')
+  connectPopupBlocked.value = !win
+}
+watch(connected, (isConnected) => {
+  if (isConnected) connectPopupBlocked.value = false
+})
+
 const files = useQuery({
   ...apiQuery('/v1/canvas/deep-links/{id}/files', () => ({ params: { path: { id } } })),
   enabled: () => !!session.data.value?.authorized,
 })
+const filesUnauthorized = computed(
+  () => files.error.value instanceof ApiError && files.error.value.code === 'lms_unauthorized',
+)
 
 const draft = reactive({
   title: '',
@@ -62,14 +79,24 @@ watch(
   },
   { immediate: true },
 )
-watch(templates, (list) => {
-  if (!draft.template && list?.[0]) draft.template = list[0].id
-})
+watch(
+  templates,
+  (list) => {
+    if (!list?.length) {
+      draft.template = ''
+      return
+    }
+    if (!list.some((template) => template.id === draft.template)) {
+      draft.template = list[0]!.id
+    }
+  },
+  { immediate: true },
+)
 watch(
   () => draft.template,
-  (id) => {
-    const resources = templates.value?.find((template) => template.id === id)?.published?.spec
-      .resources
+  (templateId) => {
+    const resources = templates.value?.find((template) => template.id === templateId)?.published
+      ?.spec.resources
     if (resources) draft.resources = { cpu_m: resources.cpu_m, memory_mb: resources.memory_mb }
   },
 )
@@ -89,24 +116,29 @@ const sessionBaseUrl = computed(
 
 // The teacher allows reading their files in a window of the LMS, which tells
 // this page once it is done.
+const authPopupUrl = ref<string | null>(null)
 const authorize = useAction(
   () => unwrap(api.POST('/v1/canvas/deep-links/{id}/authorize', { params: { path: { id } } })),
   { invalidate: [] },
 )
 function allow() {
+  authPopupUrl.value = null
   authorize.mutate(undefined, {
     onSuccess: ({ url }) => {
       if (!isSafeLmsUrl(url, sessionBaseUrl.value)) {
         toast.error(t('modules.canvas.errors.lms_failed'))
         return
       }
-      window.open(url, 'idekube-canvas', 'popup,width=640,height=720')
+      const win = window.open(url, 'idekube-canvas', 'popup,width=640,height=720')
+      if (!win) authPopupUrl.value = url
     },
   })
 }
 function told(event: MessageEvent) {
-  if (event.origin === location.origin && event.data?.source === 'idekube-canvas')
+  if (event.origin === location.origin && event.data?.source === 'idekube-canvas') {
+    authPopupUrl.value = null
     queryClient.invalidateQueries(queriesOf('canvas'))
+  }
 }
 window.addEventListener('message', told)
 onBeforeUnmount(() => window.removeEventListener('message', told))
@@ -163,7 +195,9 @@ function submit() {
       tone="danger"
       :title="t('modules.canvas.placeFailed')"
       :body="errorText(session.error.value)"
-    />
+    >
+      <Button variant="outline" @click="session.refetch()">{{ t('common.retry') }}</Button>
+    </State>
     <div
       v-else-if="!session.data.value || placing"
       class="text-muted-foreground flex items-center gap-2"
@@ -179,6 +213,18 @@ function submit() {
         </p>
       </header>
       <Button @click="connect"><Link2 />{{ t('modules.canvas.connectAccount') }}</Button>
+      <div
+        v-if="connectPopupBlocked"
+        role="alert"
+        class="border-warning/30 bg-warning/10 text-warning flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"
+      >
+        <span class="min-w-0 flex-1">{{ t('modules.canvas.popupBlocked') }}</span>
+        <Button variant="outline" size="sm" as-child>
+          <a :href="connectHref" target="_blank" rel="noopener noreferrer">
+            <ExternalLink />{{ t('modules.canvas.openWindow') }}
+          </a>
+        </Button>
+      </div>
     </section>
     <form v-else class="space-y-5" @submit.prevent="submit">
       <header>
@@ -200,9 +246,28 @@ function submit() {
         />
       </FormField>
       <FormField :label="t('workspace.template')">
+        <div
+          v-if="templatesError"
+          role="alert"
+          class="border-destructive/30 bg-destructive/10 text-destructive flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"
+        >
+          <span class="min-w-0 flex-1">{{ errorText(templatesError) }}</span>
+          <Button variant="outline" size="sm" @click="refetchTemplates()">
+            {{ t('common.retry') }}
+          </Button>
+        </div>
+        <Skeleton v-else-if="templatesPending" class="h-9 w-full rounded-md" aria-busy="true" />
+        <p
+          v-else-if="!templates?.length"
+          role="note"
+          class="border-warning/30 bg-warning/10 text-warning rounded-lg border p-3 text-sm"
+        >
+          {{ t('modules.canvas.noTemplates') }}
+        </p>
         <OptionSelect
+          v-else
           v-model="draft.template"
-          :options="(templates ?? []).map((tpl) => ({ value: tpl.id, label: tpl.name }))"
+          :options="templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))"
         />
       </FormField>
       <ResourceFields
@@ -221,9 +286,34 @@ function submit() {
             <KeyRound />{{ t('modules.canvas.allow') }}
           </Button>
         </div>
-        <p v-else-if="files.error.value" class="text-destructive">
-          {{ errorText(files.error.value) }}
-        </p>
+        <div
+          v-else-if="files.error.value"
+          role="alert"
+          class="border-destructive/30 bg-destructive/10 space-y-2 rounded-lg border p-3 text-sm"
+        >
+          <p class="text-destructive">{{ errorText(files.error.value) }}</p>
+          <div class="flex flex-wrap gap-2">
+            <Button
+              v-if="filesUnauthorized"
+              variant="outline"
+              size="sm"
+              :loading="authorize.isPending.value"
+              @click="allow"
+            >
+              <KeyRound />{{ t('modules.canvas.reauthorize') }}
+            </Button>
+            <Button variant="outline" size="sm" @click="files.refetch()">
+              {{ t('common.retry') }}
+            </Button>
+          </div>
+        </div>
+        <div
+          v-else-if="files.isPending.value"
+          class="border-border text-muted-foreground flex items-center gap-2 rounded-md border px-3 py-4 text-sm"
+          role="status"
+        >
+          <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{{ t('common.loading') }}
+        </div>
         <template v-else>
           <ul class="border-border max-h-72 overflow-y-auto rounded-md border p-1">
             <li v-for="file in files.data.value" :key="file.id">
@@ -251,6 +341,18 @@ function submit() {
             {{ t('modules.canvas.chosenFiles', { n: chosen.length, size: bytes(size, locale) }) }}
           </p>
         </template>
+        <div
+          v-if="authPopupUrl"
+          role="alert"
+          class="border-warning/30 bg-warning/10 text-warning flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"
+        >
+          <span class="min-w-0 flex-1">{{ t('modules.canvas.popupBlocked') }}</span>
+          <Button variant="outline" size="sm" as-child>
+            <a :href="authPopupUrl" target="_blank" rel="noopener noreferrer">
+              <ExternalLink />{{ t('modules.canvas.openWindow') }}
+            </a>
+          </Button>
+        </div>
       </section>
       <footer class="flex justify-end">
         <Button type="submit" :loading="place.isPending.value" :disabled="!draft.template">

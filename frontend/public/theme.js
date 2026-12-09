@@ -1,20 +1,34 @@
 // Applies the theme and palette, and what modules painted the pages with last time, before the first paint; a file, not inline, so the CSP need not allow inline scripts.
 {
+  const get = (k) => {
+    try {
+      return localStorage.getItem(k)
+    } catch {
+      return null
+    }
+  }
+  const remove = (k) => {
+    try {
+      localStorage.removeItem(k)
+    } catch {
+      // Storage unavailable (e.g. third-party iframe).
+    }
+  }
   const html = document.documentElement
-  const theme = localStorage.getItem('idekube.theme')
+  const theme = get('idekube.theme')
   const dark = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
   html.classList.toggle('dark', dark)
-  const palette = localStorage.getItem('idekube.palette')
+  const palette = get('idekube.palette')
   if (palette) html.dataset.palette = palette
   let painted
   try {
-    painted = JSON.parse(localStorage.getItem('idekube.paint') || 'null')
+    painted = JSON.parse(get('idekube.paint') || 'null')
     if (painted) {
       for (const [p, v] of Object.entries((dark ? painted.dark : painted.light) || {}))
         html.style.setProperty(p, v)
     }
   } catch {
-    localStorage.removeItem('idekube.paint')
+    remove('idekube.paint')
     painted = null
   }
   const icon = document.querySelector('link[rel="icon"]')

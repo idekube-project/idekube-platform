@@ -1,25 +1,27 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { GitBranch, Pencil, Plus, Trash2 } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { Eye, EyeOff, GitBranch, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { computed, reactive, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import CopyBlock from '@/components/CopyBlock.vue'
-import { Button } from '@/components/ui/button'
+import CheckedInput from '@/components/common/CheckedInput.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
 import FormField from '@/components/common/FormField.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import Segmented from '@/components/common/Segmented.vue'
 import State from '@/components/common/State.vue'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import CheckedInput from '@/components/common/CheckedInput.vue'
-import { brandOf, mark } from '@/lib/brands'
-import { rules } from '@/lib/rules'
 import { useAction } from '@/composables/action'
 import { confirm } from '@/composables/confirm'
+import { useMe } from '@/composables/me'
+import { brandOf, mark } from '@/lib/brands'
+import { rules, violation, type Rule } from '@/lib/rules'
+import { suggestHostSlug } from './hostSlug'
 
 // A provider as the git settings section holds it; the secret comes masked.
 interface Provider {
@@ -31,6 +33,7 @@ interface Provider {
   client_secret: string
 }
 
+const SECRET_MASK = '**********'
 const KINDS = ['github', 'gitlab', 'gitea'] as const
 // Where the public hosts of a kind are, to start from.
 const PUBLIC: Record<string, string> = {
@@ -39,6 +42,7 @@ const PUBLIC: Record<string, string> = {
 }
 
 const { t } = useI18n()
+const { can } = useMe()
 const page = ref(1)
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/settings'),
@@ -97,7 +101,12 @@ const blank = (): Provider => ({
 // The provider being edited, and which one it was: its name stays, since
 // the stored secret and the connected accounts are matched by it.
 const editing = reactive({ open: false, was: '', provider: blank() })
+const secretShown = ref(false)
+const secretInputId = useId()
+const submitted = ref(false)
 function edit(p?: Provider) {
+  secretShown.value = false
+  submitted.value = false
   Object.assign(editing, { open: true, was: p?.name ?? '', provider: { ...(p ?? blank()) } })
 }
 function pickKind(kind: string) {
@@ -105,18 +114,35 @@ function pickKind(kind: string) {
   if (!p.base_url || Object.values(PUBLIC).includes(p.base_url)) p.base_url = PUBLIC[kind] ?? ''
   p.kind = kind as Provider['kind']
 }
+const existingNames = computed(() =>
+  (providers.value ?? []).filter((o) => o.name !== editing.was).map((o) => o.name),
+)
 // A name from the host, for a provider that has none yet.
-const suggested = computed(() => {
-  try {
-    return new URL(editing.provider.base_url).hostname.split('.').slice(-2, -1)[0] ?? ''
-  } catch {
-    return ''
-  }
+const suggested = computed(() =>
+  suggestHostSlug(editing.provider.base_url, editing.provider.kind, existingNames.value),
+)
+const effectiveName = computed(() =>
+  (editing.was || editing.provider.name || suggested.value).trim(),
+)
+const nameRule = computed<Rule>(() => ({
+  ...rules.slug,
+  check: (value: string) =>
+    existingNames.value.includes(value.trim()) ? t('modules.git.nameDuplicate') : undefined,
+}))
+const fallbackNameError = computed(() => {
+  if (editing.was || editing.provider.name) return undefined
+  if (!effectiveName.value) return submitted.value ? t('modules.git.nameRequired') : undefined
+  return existingNames.value.includes(effectiveName.value)
+    ? t('modules.git.nameDuplicate')
+    : undefined
 })
 function submit() {
+  submitted.value = true
+  const name = effectiveName.value
+  if (!editing.was && (!name || violation(name, nameRule.value))) return
   const p = {
     ...editing.provider,
-    name: editing.was || editing.provider.name || suggested.value,
+    name,
     title: editing.provider.title || t(`modules.git.kinds.${editing.provider.kind}`),
   }
   const others = (providers.value ?? []).filter((o) => o.name !== editing.was)
@@ -143,8 +169,18 @@ async function remove(p: Provider) {
       <h2 class="text-base font-semibold">{{ t('modules.git.callbackTitle') }}</h2>
       <p class="text-muted-foreground">{{ t('modules.git.callbackHint') }}</p>
       <CopyBlock :text="callback" />
-      <p v-if="data && !data.external" class="text-warning text-xs">
-        {{ t('modules.git.externalUnset') }}
+      <p
+        v-if="data && !data.external"
+        class="text-warning flex flex-wrap items-center gap-x-2 text-xs"
+      >
+        <span>{{ t('modules.git.externalUnset') }}</span>
+        <RouterLink
+          v-if="can('settings:read')"
+          :to="{ name: 'settings', query: { section: 'platform' } }"
+          class="underline underline-offset-4"
+        >
+          {{ t('modules.git.configureExternalURL') }}
+        </RouterLink>
       </p>
     </section>
 
@@ -206,7 +242,9 @@ async function remove(p: Provider) {
           :icon="GitBranch"
           :title="t('modules.git.noHosts')"
           :body="t('modules.git.noHostsBody')"
-        />
+        >
+          <Button @click="edit()"><Plus />{{ t('modules.git.addHost') }}</Button>
+        </State>
       </template>
     </DataTable>
   </div>
@@ -238,14 +276,43 @@ async function remove(p: Provider) {
         maxlength="64"
       />
     </FormField>
-    <FormField v-if="!editing.was" :label="t('modules.git.name')" :hint="t('modules.git.nameHint')">
-      <CheckedInput v-model="editing.provider.name" :placeholder="suggested" :rule="rules.slug" />
+    <FormField
+      v-if="!editing.was"
+      :label="t('modules.git.name')"
+      :hint="t('modules.git.nameHint')"
+      :error="fallbackNameError"
+    >
+      <CheckedInput v-model="editing.provider.name" :placeholder="suggested" :rule="nameRule" />
     </FormField>
     <FormField :label="t('modules.git.clientID')">
       <Input v-model="editing.provider.client_id" required autocomplete="off" />
     </FormField>
-    <FormField :label="t('modules.git.clientSecret')">
-      <Input v-model="editing.provider.client_secret" type="password" required autocomplete="off" />
+    <FormField
+      :for="secretInputId"
+      :label="t('modules.git.clientSecret')"
+      :hint="
+        editing.was && editing.provider.client_secret === SECRET_MASK
+          ? t('modules.git.secretKeepHint')
+          : undefined
+      "
+    >
+      <div class="relative">
+        <Input
+          :id="secretInputId"
+          v-model="editing.provider.client_secret"
+          :type="secretShown ? 'text' : 'password'"
+          required
+          autocomplete="off"
+          class="pr-9"
+        />
+        <IconButton
+          class="absolute top-1/2 right-1 -translate-y-1/2"
+          :label="secretShown ? t('common.hide') : t('common.show')"
+          @click="secretShown = !secretShown"
+        >
+          <EyeOff v-if="secretShown" /><Eye v-else />
+        </IconButton>
+      </div>
     </FormField>
     <p class="text-muted-foreground text-xs">
       {{ t(`modules.git.register.${editing.provider.kind}`) }}

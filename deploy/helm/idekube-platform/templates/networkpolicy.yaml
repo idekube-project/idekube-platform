@@ -11,13 +11,25 @@ spec:
   podSelector:
     matchLabels: {{- include "idekube.selector" $apiserver | nindent 6 }}
   policyTypes: [Ingress]
-  ingress:
+  {{- $apiserverIngress := or .Values.ingress.enabled (not (empty $np.ingressNamespace)) }}
+  {{- $hasApiserverHttp := or $apiserverIngress .Values.worker.enabled $np.apiserverFrom }}
+  {{- $hasApiserverOps := or .Values.prometheus.enabled $np.opsFrom }}
+  ingress:{{- if not (or $hasApiserverHttp $hasApiserverOps) }} []{{- end }}
+    {{- if $hasApiserverHttp }}
     # Business traffic (:8080): ingress controller, local worker agents, and
     # explicit apiserverFrom peers. Prometheus is intentionally blocked here.
     - ports: [{port: http}]
       from:
+        {{- if $np.ingressNamespace }}
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | default "ingress-nginx" }}}
+            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}}
+        {{- else if .Values.ingress.enabled }}
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: NotIn
+                values: [{{ include "idekube.workspaceNamespace" . | quote }}]
+        {{- end }}
         {{- if .Values.worker.enabled }}
         - podSelector:
             matchLabels: {{- include "worker.selector" . | nindent 14 }}
@@ -25,6 +37,7 @@ spec:
         {{- with $np.apiserverFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+    {{- end }}
     {{- if or .Values.prometheus.enabled $np.opsFrom }}
     # Internal ops/metrics plane (:9090): Prometheus and explicit opsFrom peers only.
     - ports: [{port: ops}]
@@ -82,8 +95,16 @@ spec:
     - ports: [{port: gateway}]
       from:
         {{- if $ingressEnabled }}
+        {{- if $np.ingressNamespace }}
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | default "ingress-nginx" }}}
+            matchLabels: {kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}}
+        {{- else }}
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: NotIn
+                values: [{{ include "idekube.workspaceNamespace" . | quote }}]
+        {{- end }}
         {{- end }}
         {{- with $np.gatewayFrom }}
         {{- toYaml . | nindent 8 }}

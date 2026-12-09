@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { Check, Inbox, Undo2, X } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
@@ -30,6 +30,9 @@ const { asked } = useBillingText()
 const status = ref<Status>(props.teamId ? '' : 'pending')
 const page = ref(1)
 const pageSize = 20
+watch([status, () => props.teamId], () => {
+  page.value = 1
+})
 const query = () => ({
   status: status.value,
   limit: pageSize,

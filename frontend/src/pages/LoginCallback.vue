@@ -10,17 +10,22 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
-unwrap(api.POST('/v1/auth/exchange', { body: { ticket: String(route.query.ticket ?? '') } })).then(
-  (tokens) => {
-    setTokens(tokens)
-    router.replace(safeNext(route.query.next))
-  },
-  (error) =>
-    router.replace({
-      name: 'login',
-      query: { error: error instanceof ApiError ? error.code : 'network' },
-    }),
-)
+const ticket = typeof route.query.ticket === 'string' ? route.query.ticket.trim() : ''
+if (!ticket) {
+  void router.replace({ name: 'login', query: { error: 'oidc_state' } })
+} else {
+  unwrap(api.POST('/v1/auth/exchange', { body: { ticket } })).then(
+    (tokens) => {
+      setTokens(tokens)
+      void router.replace(safeNext(route.query.next))
+    },
+    (error) =>
+      void router.replace({
+        name: 'login',
+        query: { error: error instanceof ApiError ? error.code : 'network' },
+      }),
+  )
+}
 </script>
 
 <template>

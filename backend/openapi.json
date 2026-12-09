@@ -2606,6 +2606,152 @@
         ],
         "type": "object"
       },
+      "InstallConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_replicas": {
+            "description": "Number of agent and gateway replicas (1-10; defaults to 2 when unset or 0).",
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ca_bundle": {
+            "description": "Inline PEM CA certificate bundle to trust when connecting to the control plane.",
+            "maxLength": 65536,
+            "type": "string"
+          },
+          "control_plane_insecure": {
+            "description": "Allow plaintext http:// control plane connections (sends the worker token unencrypted).",
+            "type": "boolean"
+          },
+          "control_plane_url": {
+            "description": "Control plane URL the worker agents dial; defaults to platform.external_url.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "existing_ca_secret": {
+            "description": "Existing Secret in the release namespace holding ca.crt for the control plane CA bundle.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "existing_secret": {
+            "description": "Existing Secret name in the release namespace holding the worker token under key 'token'.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "exposure_mode": {
+            "description": "How users reach the worker's Envoy workspace gateway; defaults to ingress.",
+            "enum": [
+              "ingress",
+              "loadbalancer",
+              "nodeport",
+              "clusterip",
+              ""
+            ],
+            "type": "string"
+          },
+          "gateway_from": {
+            "description": "Allowed source CIDRs (ipBlock) for NetworkPolicy ingress to the Envoy gateway port.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "image_pull_secret": {
+            "description": "Optional imagePullSecrets name in the release namespace.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "image_registry": {
+            "description": "Optional image registry override for air-gapped clusters (global.imageRegistry).",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "ingress_annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Annotations applied to the workspace gateway Ingress resource.",
+            "type": "object"
+          },
+          "ingress_class": {
+            "description": "Kubernetes IngressClass name; empty omits spec.ingressClassName so the cluster default applies.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "ingress_namespace": {
+            "description": "Namespace of the ingress controller for NetworkPolicy; empty permits any non-workspace namespace.",
+            "maxLength": 63,
+            "type": "string"
+          },
+          "ingress_preset": {
+            "description": "Ingress controller preset when exposure_mode is ingress; defaults to cluster_default.",
+            "enum": [
+              "cluster_default",
+              "nginx",
+              "traefik",
+              "contour",
+              "alb",
+              "custom",
+              ""
+            ],
+            "type": "string"
+          },
+          "kubelet_insecure_tls": {
+            "description": "Skip TLS verification when scraping kubelet :10250/stats/summary on clusters with self-signed kubelet certificates.",
+            "type": "boolean"
+          },
+          "network_policy_enabled": {
+            "description": "Whether to deploy the worker NetworkPolicy; defaults to true when unset.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "release_namespace": {
+            "description": "Kubernetes namespace where the worker agent and gateway run; defaults to idekube-<name>.",
+            "maxLength": 63,
+            "type": "string"
+          },
+          "tls_secret": {
+            "description": "TLS Secret name in the release namespace holding the wildcard certificate for *.<workspace_domain>.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "trusted_hops": {
+            "description": "Number of reverse proxies in front of Envoy appending to X-Forwarded-For; null uses mode default (1 for ingress, 0 otherwise).",
+            "format": "int64",
+            "maximum": 10,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "workspace_domain": {
+            "description": "Wildcard DNS domain serving workspaces at <id>.<domain>.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "workspace_namespace": {
+            "description": "Kubernetes namespace where workspace pods run; defaults to <name>-workspaces.",
+            "maxLength": 63,
+            "type": "string"
+          },
+          "workspace_scheme": {
+            "description": "URL scheme for workspace links; defaults to https.",
+            "enum": [
+              "https",
+              "http",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Inventory": {
         "additionalProperties": false,
         "properties": {
@@ -7449,13 +7595,18 @@
       "TokenOut": {
         "additionalProperties": false,
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/WorkerInstallArtifacts",
+            "description": "Rendered Helm upgrade command, values.yaml, and kubectl manifest embedding the rotated token."
+          },
           "token": {
             "description": "Shown once.",
             "type": "string"
           }
         },
         "required": [
-          "token"
+          "token",
+          "artifacts"
         ],
         "type": "object"
       },
@@ -8361,6 +8512,10 @@
       "WorkerCreate": {
         "additionalProperties": false,
         "properties": {
+          "install_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Optional non-secret deployment configuration to persist and render install artifacts with."
+          },
           "name": {
             "maxLength": 63,
             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
@@ -8380,6 +8535,10 @@
       "WorkerCreated": {
         "additionalProperties": false,
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/WorkerInstallArtifacts",
+            "description": "Rendered Helm command, values.yaml, and kubectl manifest embedding the new token."
+          },
           "token": {
             "description": "Shown once: the worker's agents connect with it.",
             "type": "string"
@@ -8390,8 +8549,92 @@
         },
         "required": [
           "worker",
-          "token"
+          "token",
+          "artifacts"
         ],
+        "type": "object"
+      },
+      "WorkerInstallArtifacts": {
+        "additionalProperties": false,
+        "properties": {
+          "effective_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Resolved deployment configuration with all defaults applied."
+          },
+          "helm_command": {
+            "description": "Multiline helm upgrade --install command tailored to effective_config.",
+            "type": "string"
+          },
+          "manifest_yaml": {
+            "description": "Standalone multi-document Kubernetes YAML aligned with the idekube-worker chart templates.",
+            "type": "string"
+          },
+          "values_yaml": {
+            "description": "Complete Helm values.yaml matching the idekube-worker chart structure.",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Typed advisory warning codes for the rendered configuration.",
+            "items": {
+              "enum": [
+                "control_plane_unset",
+                "control_plane_localhost",
+                "control_plane_http",
+                "domain_missing",
+                "tls_secret_missing",
+                "ingress_namespace_missing",
+                "csp_connect_src_required",
+                "gateway_unreachable_clusterip",
+                "gateway_from_missing",
+                "version_unpinned"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "helm_command",
+          "values_yaml",
+          "manifest_yaml",
+          "warnings",
+          "effective_config"
+        ],
+        "type": "object"
+      },
+      "WorkerInstallPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "install_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Draft deployment configuration to preview."
+          },
+          "name": {
+            "description": "Planned worker name; defaults to 'worker' when omitted.",
+            "maxLength": 63,
+            "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkerInstallRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "install_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Deployment configuration to render; when omitted, uses the worker's saved install_config."
+          },
+          "save": {
+            "description": "When true and install_config is provided, persists install_config on the worker in the same transaction.",
+            "type": "boolean"
+          },
+          "token": {
+            "description": "Optional worker token to embed in the rendered output; never stored or logged. Defaults to existing_secret or <YOUR_TOKEN>.",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "WorkerNetworkOut": {
@@ -8464,6 +8707,10 @@
           },
           "id": {
             "type": "string"
+          },
+          "install_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Saved non-secret deployment configuration used to render install and upgrade artifacts."
           },
           "inventory": {
             "$ref": "#/components/schemas/Inventory"
@@ -8545,6 +8792,7 @@
           "weight",
           "token_prefix",
           "overrides",
+          "install_config",
           "bootstrapped",
           "domain",
           "scheme",
@@ -8608,6 +8856,10 @@
       "WorkerUpdate": {
         "additionalProperties": false,
         "properties": {
+          "install_config": {
+            "$ref": "#/components/schemas/InstallConfig",
+            "description": "Replaces the saved non-secret deployment configuration."
+          },
           "overrides": {
             "additionalProperties": {},
             "description": "Replaces every override; {} inherits all the worker settings.",
@@ -9206,6 +9458,10 @@
           "status_message": {
             "type": "string"
           },
+          "stop_reason": {
+            "description": "Why the platform last stopped the workspace (e.g. idle, credit, volume_lost, unschedulable, disconnected, max_runtime, worker_drain, or a module name); empty when stopped by a user or running.",
+            "type": "string"
+          },
           "strict_idle": {
             "description": "Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections).",
             "type": "boolean"
@@ -9264,6 +9520,7 @@
           "gpu",
           "desired",
           "phase",
+          "stop_reason",
           "status_code",
           "status_message",
           "idle_timeout_s",
@@ -21635,6 +21892,56 @@
         ]
       }
     },
+    "/v1/workers/install/preview": {
+      "post": {
+        "description": "Render Helm command, values.yaml, and kubectl manifest for a draft worker enrollment configuration without creating a worker.",
+        "operationId": "preview_worker_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstallPreview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInstallArtifacts"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
     "/v1/workers/locations": {
       "get": {
         "operationId": "list_locations",
@@ -21954,6 +22261,66 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request cannot be served as it stands; code says why."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The server or what it depends on failed; trying again may help."
+          }
+        },
+        "tags": [
+          "Workers"
+        ]
+      }
+    },
+    "/v1/workers/{worker_id}/install": {
+      "post": {
+        "description": "Render Helm command, values.yaml, and kubectl manifest for an enrolled worker, optionally saving an updated install_config.",
+        "operationId": "render_worker_install",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstallRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInstallArtifacts"
+                }
+              }
+            },
+            "description": "OK"
           },
           "4XX": {
             "content": {

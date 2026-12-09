@@ -120,7 +120,7 @@ test(
     const page = await platform.page(administrator.username, administrator.password, { locale: 'zh-CN' })
     await page.goto('/')
     await page.getByRole('button', { name: '切换团队' }).click()
-    await page.getByRole('menuitem', { name: '所有团队' }).click()
+    await page.getByRole('dialog', { name: '切换团队' }).getByRole('button', { name: '所有团队' }).click()
     await page.getByRole('columnheader', { name: '团队 / 创建者' }).waitFor()
     await page.goto('/volumes')
     await page.getByRole('columnheader', { name: '团队' }).waitFor()

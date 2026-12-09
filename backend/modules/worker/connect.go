@@ -2,7 +2,6 @@ package worker
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -485,14 +484,22 @@ func (w *Workers) settingsOf(row store.Worker) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image)
+	cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image, row.AgentVersion)
 	return json.Marshal(cfg)
 }
 
 // SidecarImage is the sidecar a workspace starts with: the one the worker's
-// settings name, or that of this release.
-func SidecarImage(named string) string {
-	return cmp.Or(named, "ghcr.io/idekube-project/idekube-platform-sidecar:"+config.Version)
+// settings name, else the sidecar matching the worker's agent release when
+// known, else that of this control plane's release.
+func SidecarImage(named, agentVersion string) string {
+	if named != "" {
+		return named
+	}
+	tag := agentVersion
+	if tag == "" || (tag == "dev" && config.Version != "" && config.Version != "dev") {
+		tag = config.Version
+	}
+	return "ghcr.io/idekube-project/idekube-platform-sidecar:" + tag
 }
 
 func (s *session) handle(ctx context.Context, in *workerv1.Frame) (*workerv1.Frame, error) {

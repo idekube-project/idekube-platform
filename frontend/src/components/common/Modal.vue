@@ -21,6 +21,7 @@ const props = defineProps<{
   description?: string
   side?: 'center' | 'right'
   size?: 'md' | 'lg' | 'xl'
+  persistent?: boolean
 }>()
 
 const width = computed(() => {
@@ -28,13 +29,22 @@ const width = computed(() => {
   if (props.size === 'lg') return 'sm:max-w-2xl'
   return undefined
 })
+
+function guardDismiss(event: Event) {
+  if (props.persistent) event.preventDefault()
+}
 </script>
 
 <!-- A titled panel over the page: a dialog, or a sheet from the right for
      details that are read beside the list they came from. -->
 <template>
   <Sheet v-if="side === 'right'" v-model:open="open">
-    <SheetContent class="w-full gap-0 sm:max-w-xl" :aria-describedby="description ? undefined : ''">
+    <SheetContent
+      class="w-full gap-0 sm:max-w-xl"
+      :aria-describedby="description ? undefined : ''"
+      @interact-outside="guardDismiss"
+      @escape-key-down="guardDismiss"
+    >
       <SheetHeader>
         <SheetTitle class="truncate pr-6">{{ title }}</SheetTitle>
         <SheetDescription v-if="description">{{ description }}</SheetDescription>
@@ -43,7 +53,12 @@ const width = computed(() => {
     </SheetContent>
   </Sheet>
   <Dialog v-else v-model:open="open">
-    <DialogContent :class="width" :aria-describedby="description ? undefined : ''">
+    <DialogContent
+      :class="width"
+      :aria-describedby="description ? undefined : ''"
+      @interact-outside="guardDismiss"
+      @escape-key-down="guardDismiss"
+    >
       <DialogHeader class="min-w-0">
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription v-if="description">{{ description }}</DialogDescription>
