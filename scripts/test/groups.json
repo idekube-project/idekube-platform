@@ -60,7 +60,7 @@
     "description": "Worker registry, agent, gateway, Kubernetes driver, link protocol, sidecar runtime, reconciler, failover",
     "prefix": "TestWorkers_",
     "backend": ["./modules/worker/...", "./worker/..."],
-    "frontend": []
+    "frontend": ["src/pages/WorkerEnroll.test.ts"]
   },
   "ops": {
     "description": "Notifications, webhooks, observability, usage, backups, audit, jobs",

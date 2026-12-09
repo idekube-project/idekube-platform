@@ -2028,18 +2028,281 @@ export default {
     lastSeen: 'Dernier contact',
     never: 'Jamais',
     emptyTitle: 'Aucun nœud pour l’instant',
-    installTitle: 'Installer le nœud',
-    installBody:
-      'Exécutez ceci dans le cluster du nœud. Le jeton n’est affiché qu’une fois ; gardez-le secret. Remplacez le domaine par le domaine générique de ses espaces.',
+    neverConnected: 'Jamais connecté',
+    enrollPageTitle: 'Enregistrer un nœud',
+    installPageTitle: 'Déploiement du nœud',
+    enrollPageHint:
+      'Parcourez la liste ci-dessous pour générer une commande Helm, un fichier values.yaml et un manifeste Kubernetes adaptés à votre cluster.',
+    installPageHint:
+      'Consultez ou modifiez la configuration de déploiement de ce nœud, enregistrez vos choix et copiez les commandes Helm ou kubectl à tout moment sans renouveler le jeton.',
+    backToWorker: 'Retour à {name}',
+    openWorker: 'Ouvrir le nœud',
+    openInstall: 'Installation et déploiement',
+    finishSetup: 'Terminer l’installation',
+    onboardingTitle: 'En attente du premier agent',
+    onboardingBody:
+      'Aucun agent ne s’est encore connecté pour ce nœud. Ouvrez la page de déploiement pour vérifier les options et copier la commande Helm ou le manifeste Kubernetes.',
+    onboardingAction: 'Ouvrir les commandes d’installation',
+    connectionStatus: 'Connexion des agents',
+    waitingForAgent: 'En attente d’un agent…',
+    waitingForAgentHint:
+      'Exécutez la commande dans votre cluster. Cette page vérifie toutes les 3 secondes et se met à jour dès qu’un agent se connecte.',
+    connectedNow: 'Le nœud est en ligne',
+    connectedAgentsCount: '{n} connecté(s)',
+    offlineNotice:
+      'Aucun agent n’est actuellement connecté. Ouvrez la page du nœud pour consulter les journaux récents.',
+    checklistLabel: 'Liste d’enregistrement',
+    stepStatus: {
+      complete: 'Prêt',
+      attention: 'À vérifier',
+      incomplete: 'Requis',
+    },
+    steps: {
+      identity: 'Identité et espaces de noms',
+      runtime: 'Plan de contrôle et exécution',
+      exposure: 'Exposition des espaces',
+      domain: 'Domaine et TLS',
+      artifacts: 'Enregistrer et installer',
+    },
+    step1Title: '1. Identité du nœud et espaces de noms',
+    step1Hint:
+      'Nommez le nœud de travail, choisissez ses espaces de noms Kubernetes et le nombre de répliques d’agent.',
+    nameHint:
+      'Étiquette DNS en minuscules utilisée comme nom de déploiement Helm (ex. gpu-lab). Non modifiable après l’enregistrement.',
+    nameLocked: 'Le nom du nœud ne peut pas être modifié après l’enregistrement.',
+    titleHint: 'Libellé lisible facultatif affiché dans l’interface et le sélecteur de nœud.',
+    releaseNamespace: 'Espace de noms du déploiement',
+    releaseNamespaceHint:
+      'Espace de noms où tournent l’agent et la passerelle Envoy. Par défaut : {name}.',
+    workspaceNamespace: 'Espace de noms des espaces de travail',
+    workspaceNamespaceHint:
+      'Espace de noms où tournent les pods et PVC des espaces de travail. Par défaut : {name}.',
+    replicas: 'Disponibilité des agents',
+    replicasSingle: 'Réplique unique (1)',
+    replicasSingleHint:
+      'Adapté aux clusters de développement ou de test. Brève interruption lors du redémarrage de l’agent.',
+    replicasHa: 'Haute disponibilité (2 — recommandé)',
+    replicasHaHint:
+      'Maintient les espaces accessibles pendant les mises à jour et maintenances de nœuds.',
+    replicasCustom: 'Nombre personnalisé',
+    replicasCustomHint: 'Choisissez entre 1 et 10 répliques d’agent et de passerelle.',
+    customReplicas: 'Nombre de répliques (1–10)',
+    step2Title: '2. Plan de contrôle et environnement du cluster',
+    step2Hint:
+      'Configurez comment les agents joignent le plan de contrôle et collectent l’utilisation des ressources.',
+    controlPlaneUrl: 'URL du plan de contrôle',
+    controlPlaneUrlHint:
+      'Adresse HTTPS joignable depuis le cluster du nœud. Préremplie depuis platform.external_url si définie.',
+    controlPlaneUrlPlaceholder: 'https://idekube.example.com',
+    openPlatformSettings: 'Configurer l’URL publique de la plateforme',
+    controlPlaneTls: 'Vérification TLS du plan de contrôle',
+    tlsTrusted: 'Autorité reconnue (par défaut)',
+    tlsTrustedHint:
+      'Le certificat du plan de contrôle est signé par une autorité publique ou déjà reconnue par le cluster.',
+    tlsCustomPem: 'Bundle CA personnalisé (PEM en ligne)',
+    tlsCustomPemHint: 'Collez un ou plusieurs blocs PEM CERTIFICATE pour une autorité privée.',
+    tlsExistingSecret: 'Secret CA existant',
+    tlsExistingSecretHint:
+      'Référencez un Secret Kubernetes existant contenant ca.crt dans l’espace de noms du déploiement.',
+    tlsInsecure: 'Autoriser HTTP en clair (dev uniquement)',
+    tlsInsecureHint:
+      'Active controlPlane.insecure=true et transmet le jeton en clair. À réserver au développement local ou isolé.',
+    caBundle: 'Bundle de certificats CA (PEM)',
+    caBundleHint: 'Seuls les blocs PEM CERTIFICATE sont acceptés.',
+    existingCaSecret: 'Nom du Secret CA existant',
+    existingCaSecretHint:
+      'Secret dans l’espace de noms du déploiement contenant le certificat CA sous la clé ca.crt.',
+    kubeletTls: 'TLS des métriques kubelet',
+    kubeletVerified: 'Certificat kubelet vérifié',
+    kubeletVerifiedHint:
+      'Clusters Kubernetes managés ou cloud (EKS, GKE, AKS) dotés de certificats kubelet reconnus.',
+    kubeletSelfSigned: 'Certificat kubelet autosigné',
+    kubeletSelfSignedHint:
+      'Active agent.kubeletInsecureTLS=true pour kubeadm, k3s et minikube afin de remonter l’utilisation.',
+    runtimeAdvanced: 'Registre d’images et Secret de jeton existant',
+    imageRegistry: 'Registre d’images privé',
+    imageRegistryHint:
+      'Surcharge facultative global.imageRegistry pour les clusters isolés ou miroirs (host[:port][/path]).',
+    imagePullSecret: 'Secret de téléchargement d’images',
+    imagePullSecretHint:
+      'Nom facultatif dans imagePullSecrets au sein de l’espace de noms du déploiement.',
+    existingSecret: 'Secret de jeton existant',
+    existingSecretHint:
+      'Secret facultatif dans l’espace de noms du déploiement contenant le jeton sous la clé « token ». Omet le jeton en clair des commandes.',
+    step3Title: '3. Mode d’exposition des espaces de travail',
+    step3Hint:
+      'Choisissez comment les navigateurs atteignent la passerelle Envoy du nœud. Rien ne suppose ingress-nginx sauf si vous le choisissez.',
+    exposureMode: 'Accès des utilisateurs aux espaces',
+    exposure: {
+      ingress: 'Contrôleur Ingress',
+      ingressHint:
+        'Achemine votre domaine générique via un contrôleur Ingress Kubernetes existant qui termine le TLS.',
+      loadbalancer: 'LoadBalancer direct',
+      loadbalancerHint:
+        'Expose Envoy via un Service LoadBalancer (cloud ou MetalLB) ; Envoy termine le TLS directement.',
+      nodeport: 'NodePort direct',
+      nodeportHint:
+        'Expose Envoy sur un Service NodePort derrière votre propre répartiteur de charge.',
+      clusterip: 'Interne / Passerelle personnalisée',
+      clusteripHint:
+        'Garde Envoy en ClusterIP pour Gateway API, un maillage de services ou un routage externe personnalisé.',
+    },
+    ingressPreset: 'Contrôleur Ingress',
+    presets: {
+      cluster_default: 'Défaut du cluster',
+      cluster_defaultHint:
+        'Omet ingressClassName afin d’utiliser la classe Ingress par défaut du cluster.',
+      nginx: 'NGINX',
+      nginxHint:
+        'Définit ingressClassName à nginx avec les annotations de délai WebSocket et de taille de corps.',
+      traefik: 'Traefik',
+      traefikHint: 'Définit ingressClassName à traefik.',
+      contour: 'Contour',
+      contourHint: 'Définit ingressClassName à contour.',
+      alb: 'AWS ALB',
+      albHint: 'Définit ingressClassName à alb.',
+      custom: 'Personnalisé',
+      customHint: 'Saisissez un nom d’IngressClass et des annotations facultatives.',
+    },
+    ingressClass: 'Nom de l’IngressClass',
+    ingressClassHint: 'Omis lorsque Défaut du cluster est sélectionné.',
+    ingressAnnotations: 'Annotations Ingress',
+    ingressAnnotationsHint: 'Annotations facultatives ajoutées à l’Ingress de la passerelle.',
+    networkPolicy: 'Déployer la NetworkPolicy du nœud',
+    networkPolicyHint:
+      'Restreint le trafic entrant vers la passerelle Envoy et isole les pods des espaces.',
+    ingressNamespace: 'Espace de noms du contrôleur Ingress',
+    ingressNamespaceHint:
+      'Limite l’accès entrant à la passerelle aux pods de cet espace de noms. Laissez vide pour autoriser tout espace de noms hors espaces de travail.',
+    ingressNamespaceAny: 'Tout espace de noms hors espaces de travail (laisser vide)',
+    gatewayFrom: 'CIDR sources autorisés vers la passerelle',
+    gatewayFromHint:
+      'Lorsque NetworkPolicy est activée sans contrôleur Ingress, indiquez les CIDR clients ou répartiteurs autorisés (ex. 0.0.0.0/0 ou 10.0.0.0/8).',
+    trustedHops: 'Sauts proxy de confiance',
+    trustedHopsHint:
+      'Nombre de proxys devant Envoy ajoutant X-Forwarded-For. Laissez vide pour la valeur par défaut du mode ({count}).',
+    step4Title: '4. Domaine des espaces de travail et TLS',
+    step4Hint:
+      'Chaque espace est servi sur un sous-domaine de ce domaine. Faites pointer un enregistrement DNS générique vers votre Ingress ou passerelle.',
+    workspaceDomain: 'Domaine générique des espaces',
+    workspaceDomainPlaceholder: 'ws.example.com',
+    workspaceDomainHint: 'Domaine DNS de base sans *. ni protocole (par exemple ws.example.com).',
+    workspaceDomainPreview: 'Les espaces seront accessibles sur {example}',
+    workspaceDomainInvalid:
+      'Saisissez un domaine DNS valide sans protocole, port, préfixe générique ni adresse IP.',
+    workspaceScheme: 'Protocole des espaces de travail',
+    schemes: {
+      https: 'HTTPS (recommandé)',
+      httpsHint:
+        'Requis pour les onglets Fichiers et Tâches lorsque le plan de contrôle utilise HTTPS.',
+      http: 'HTTP (dev / local uniquement)',
+      httpHint:
+        'Les navigateurs avertissent en HTTP et bloquent Fichiers et Tâches depuis un plan de contrôle HTTPS.',
+    },
+    tlsSecret: 'Secret TLS générique',
+    tlsSecretPlaceholder: 'ws-wildcard-tls',
+    tlsSecretHint:
+      'Secret TLS dans l’espace de noms {ns} contenant le certificat pour *.{domain}. Créez-le (ou configurez cert-manager DNS-01) avant l’installation.',
+    tlsSecretHintGeneric:
+      'Secret TLS dans l’espace de noms {ns} contenant le certificat générique du domaine des espaces.',
+    step5Title: '5. Enregistrer et commandes d’installation générées',
+    step5HintCreate:
+      'Aperçu en direct rendu par le plan de contrôle. Cliquez sur Enregistrer pour créer le nœud, sauvegarder vos choix et intégrer le jeton unique.',
+    step5HintEdit:
+      'Rendu par le plan de contrôle à partir de vos choix. Enregistrez vos modifications et copiez les commandes de mise à jour à tout moment sans renouveler le jeton.',
+    enrollSubmit: 'Enregistrer le nœud et générer la commande',
+    saveAndRegenerate: 'Enregistrer les choix et régénérer',
+    configSaved: 'Configuration de déploiement enregistrée',
+    unsavedChanges: 'Modifications de déploiement non enregistrées.',
+    previewErrorTitle: 'Impossible de rendre l’aperçu pour les valeurs actuelles',
+    previewUpdating: 'Mise à jour de l’aperçu…',
+    rotateAndEmbed: 'Renouveler le jeton et l’intégrer',
+    rotateAndEmbedConfirm:
+      'Génère un nouveau jeton et l’intègre dans les commandes ci-dessous. Les agents utilisant le jeton actuel seront déconnectés après la fenêtre d’une heure s’ils ne sont pas mis à jour.',
+    oneTimeTokenTitle: 'Jeton du nœud — affiché une seule fois',
+    oneTimeTokenBody:
+      'Copiez ou exécutez les commandes ci-dessous maintenant. Quitter ou recharger cette page efface le jeton brut de la mémoire, tandis que vos choix enregistrés et commandes de mise à jour restent disponibles à tout moment.',
+    oneTimeTokenExistingSecretNote:
+      'Le Secret de jeton existant « {secret} » est configuré : les commandes y font référence au lieu d’intégrer le jeton en clair.',
     installMethod: 'Méthode d’installation',
     installHelm: 'Helm',
-    installKubectl: 'kubectl YAML',
+    installValues: 'values.yaml',
+    installKubectl: 'YAML Kubernetes',
     installHelmHint:
-      'Installe le chart du nœud avec Helm 3 (recommandé pour les mises à jour et les valeurs du chart).',
+      'Commande Helm 3 idempotente pour la première installation et les mises à jour ultérieures.',
+    installValuesHint:
+      'Téléchargez sous le nom {file}, puis installez ou mettez à jour avec la commande Helm ci-dessous.',
     installKubectlHint:
-      'Manifeste Kubernetes autonome avec les mêmes valeurs par défaut que le chart Helm ; remplacez le domaine avant de l’appliquer.',
-    downloadYaml: 'Télécharger le YAML',
-    done: 'Terminé',
+      'Manifeste Kubernetes autonome aligné sur le chart Helm, généré par le plan de contrôle. Téléchargez sous le nom {file} et appliquez avec kubectl.',
+    caFileHint:
+      'Enregistrez ce bundle CA sous le nom ca.crt avant d’exécuter Helm, ou utilisez values.yaml qui l’intègre directement.',
+    dnsReminderTitle: 'Configurer le DNS générique',
+    dnsReminderBody:
+      'Faites pointer un enregistrement DNS générique *.{domain} vers {target} du nœud.',
+    dnsTargets: {
+      ingress: 'le contrôleur Ingress',
+      loadbalancer: 'l’adresse externe du Service LoadBalancer Envoy',
+      nodeport: 'les nœuds NodePort ou votre répartiteur externe',
+      clusterip: 'votre passerelle ou proxy inverse personnalisé',
+    },
+    warnings: {
+      control_plane_unset: {
+        title: 'L’URL du plan de contrôle n’est pas définie',
+        body: 'Configurez platform.external_url dans les Réglages ou saisissez une URL HTTPS à l’étape 2 pour que les agents puissent joindre le serveur.',
+      },
+      control_plane_localhost: {
+        title: 'L’URL du plan de contrôle pointe vers localhost',
+        body: 'Un cluster Kubernetes distant ne peut pas joindre une adresse locale. Remplacez-la par une adresse joignable depuis le cluster du nœud.',
+      },
+      control_plane_http: {
+        title: 'Connexion HTTP en clair vers le plan de contrôle',
+        body: 'controlPlane.insecure=true envoie le jeton du nœud en clair sur HTTP. Utilisez HTTPS en dehors du développement local ou isolé.',
+      },
+      domain_missing: {
+        title: 'Domaine des espaces manquant',
+        body: 'Saisissez un domaine générique à l’étape 4 ; laisser workspaces.domain vide rend les espaces inaccessibles.',
+      },
+      tls_secret_missing: {
+        title: 'HTTPS activé sans Secret TLS générique',
+        body: 'Indiquez un Secret TLS à l’étape 4 contenant le certificat de votre domaine générique, ou passez en HTTP pour des tests locaux.',
+      },
+      ingress_namespace_missing: {
+        title: 'Espace de noms du contrôleur Ingress non restreint',
+        body: 'La NetworkPolicy autorisera le trafic vers Envoy depuis tout espace de noms hors espaces de travail. Indiquez l’espace de noms du contrôleur Ingress à l’étape 3 pour restreindre cette règle.',
+      },
+      csp_connect_src_required: {
+        title: 'Autoriser ce domaine dans la CSP du plan de contrôle',
+        body: 'Ajoutez {origin} à frontend.connectSources du chart de la plateforme (ou IDEKUBE_CONNECT_SRC sous Docker Compose) afin que Fichiers et Tâches fonctionnent pour les espaces de ce nœud.',
+      },
+      gateway_unreachable_clusterip: {
+        title: 'Le Service de passerelle est uniquement ClusterIP',
+        body: 'Le chart du nœud n’expose pas Envoy à l’extérieur. Acheminez *.{domain} vers le Service de passerelle via votre Gateway API, maillage ou proxy inverse.',
+      },
+      gateway_from_missing: {
+        title: 'La NetworkPolicy bloque le trafic direct vers la passerelle',
+        body: 'NetworkPolicy est activée sans contrôleur Ingress et gatewayFrom est vide : l’accès à Envoy est refusé par défaut. Ajoutez des CIDR sources à l’étape 3 ou désactivez NetworkPolicy.',
+      },
+      version_unpinned: {
+        title: 'Version du chart non figée',
+        body: 'Cette version du serveur ne porte pas d’étiquette de publication : la commande Helm omet --version. Figez --version en production.',
+      },
+    },
+    deployment: 'Déploiement',
+    deploymentHint:
+      'Configuration de déploiement enregistrée pour ce nœud. Consultez, modifiez ou copiez les commandes Helm et kubectl à tout moment sans renouveler le jeton.',
+    deploymentAction: 'Modifier et voir les commandes',
+    namespaces: 'Espaces de noms',
+    exposureLabel: 'Exposition',
+    replicasLabel: 'Répliques d’agent',
+    sidecarCa: 'CA mTLS des sidecars',
+    sidecarCaHint:
+      'Renouvelle l’autorité de certification des sidecars tout en conservant la précédente pour une transition sans interruption et un renouvellement échelonné des espaces.',
+    rotateCa: 'Renouveler la CA sidecar',
+    rotateCaConfirm:
+      'Génère une nouvelle CA sidecar pour ce nœud tout en conservant la confiance envers l’ancienne pendant la bascule, et planifie le renouvellement échelonné des certificats des espaces en cours.',
+    caRotated: 'CA sidecar renouvelée ({count} espace(s) en file de renouvellement)',
+    unsaved: 'Modifications non enregistrées',
+    discard: 'Annuler',
     scheduling: 'Planification',
     schedulingHint:
       'Un nœud isolé garde ce qu’il a mais n’accepte plus de nouveaux espaces ni volumes. Le poids est sa part des nouveaux.',

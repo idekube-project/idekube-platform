@@ -1987,18 +1987,272 @@ export default {
     lastSeen: 'Last seen',
     never: 'Never',
     emptyTitle: 'No workers yet',
-    installTitle: 'Install the worker',
-    installBody:
-      'Run this in the cluster the worker stands for. The token is shown only now; keep it secret. Replace the domain with the wildcard domain its workspaces will be served on.',
+    neverConnected: 'Never connected',
+    enrollPageTitle: 'Enroll worker',
+    installPageTitle: 'Worker deployment',
+    enrollPageHint:
+      'Complete the checklist below to generate a tailored Helm command, values.yaml, and Kubernetes manifest for your cluster.',
+    installPageHint:
+      'Review or adjust how this worker is deployed, save changes, and copy updated Helm or kubectl commands anytime without rotating its token.',
+    backToWorker: 'Back to {name}',
+    openWorker: 'Open worker',
+    openInstall: 'Install & deployment',
+    finishSetup: 'Finish setup',
+    onboardingTitle: 'Waiting for the first agent to connect',
+    onboardingBody:
+      'No agent has connected for this worker yet. Open the deployment checklist to review settings and copy the Helm command or Kubernetes YAML.',
+    onboardingAction: 'Open install commands',
+    connectionStatus: 'Agent connection',
+    waitingForAgent: 'Waiting for agent to connect…',
+    waitingForAgentHint:
+      'Run the command in your cluster. This page checks every 3 seconds and updates automatically once an agent connects.',
+    connectedNow: 'Worker is online',
+    connectedAgentsCount: '{n} connected',
+    offlineNotice:
+      'No agent is currently connected. Open the worker page to inspect recent agent logs.',
+    checklistLabel: 'Enrollment checklist',
+    stepStatus: {
+      complete: 'Ready',
+      attention: 'Review',
+      incomplete: 'Required',
+    },
+    steps: {
+      identity: 'Identity & namespaces',
+      runtime: 'Control plane & runtime',
+      exposure: 'Workspace exposure',
+      domain: 'Domain & TLS',
+      artifacts: 'Save & install',
+    },
+    step1Title: '1. Worker identity & namespaces',
+    step1Hint:
+      'Name the worker cluster, choose its Kubernetes namespaces, and set how many agent replicas to run.',
+    nameHint:
+      'Lower-case DNS label used as the Helm release name, e.g. gpu-lab. Cannot be changed after enrollment.',
+    nameLocked: 'The worker name cannot be changed after enrollment.',
+    titleHint: 'Optional human-friendly label shown in the UI and location picker.',
+    releaseNamespace: 'Release namespace',
+    releaseNamespaceHint: 'Namespace where the agent and Envoy gateway run. Defaults to {name}.',
+    workspaceNamespace: 'Workspace namespace',
+    workspaceNamespaceHint: 'Namespace where workspace pods and PVCs run. Defaults to {name}.',
+    replicas: 'Agent availability',
+    replicasSingle: 'Single replica (1)',
+    replicasSingleHint:
+      'Best for development or test clusters. Brief interruption while the agent restarts.',
+    replicasHa: 'High availability (2 — recommended)',
+    replicasHaHint: 'Keeps workspaces reachable across rollouts and node maintenance.',
+    replicasCustom: 'Custom replica count',
+    replicasCustomHint: 'Specify between 1 and 10 agent and gateway replicas.',
+    customReplicas: 'Replica count (1–10)',
+    step2Title: '2. Control plane & cluster runtime',
+    step2Hint:
+      'Configure how the worker’s agents reach the control plane and scrape cluster resource usage.',
+    controlPlaneUrl: 'Control plane URL',
+    controlPlaneUrlHint:
+      'HTTPS address reachable from inside the worker cluster. Pre-filled from platform.external_url when configured.',
+    controlPlaneUrlPlaceholder: 'https://idekube.example.com',
+    openPlatformSettings: 'Configure platform external URL',
+    controlPlaneTls: 'Control plane TLS verification',
+    tlsTrusted: 'Trusted CA (default)',
+    tlsTrustedHint:
+      'The control plane certificate is issued by a publicly trusted or cluster-trusted CA.',
+    tlsCustomPem: 'Custom CA bundle (inline PEM)',
+    tlsCustomPemHint: 'Paste PEM CERTIFICATE block(s) for a private or internal CA.',
+    tlsExistingSecret: 'Existing CA Secret',
+    tlsExistingSecretHint: 'Reference an existing Secret holding ca.crt in the release namespace.',
+    tlsInsecure: 'Allow plain HTTP (dev only)',
+    tlsInsecureHint:
+      'Sets controlPlane.insecure=true and sends the worker token in plaintext. Use only for local or isolated dev.',
+    caBundle: 'CA certificate bundle (PEM)',
+    caBundleHint: 'Only PEM CERTIFICATE blocks are accepted.',
+    existingCaSecret: 'Existing CA Secret name',
+    existingCaSecretHint:
+      'Secret in the release namespace holding the CA certificate under ca.crt.',
+    kubeletTls: 'Kubelet metrics TLS',
+    kubeletVerified: 'Verified kubelet certificate',
+    kubeletVerifiedHint:
+      'Managed and cloud Kubernetes (EKS, GKE, AKS) with trusted kubelet serving certificates.',
+    kubeletSelfSigned: 'Self-signed kubelet certificate',
+    kubeletSelfSignedHint:
+      'Sets agent.kubeletInsecureTLS=true for kubeadm, k3s, and minikube so resource usage metrics report.',
+    runtimeAdvanced: 'Registry & existing token Secret',
+    imageRegistry: 'Private image registry',
+    imageRegistryHint:
+      'Optional global.imageRegistry override for air-gapped or mirrored clusters (host[:port][/path]).',
+    imagePullSecret: 'Image pull Secret',
+    imagePullSecretHint: 'Optional imagePullSecrets name in the release namespace.',
+    existingSecret: 'Existing token Secret',
+    existingSecretHint:
+      'Optional Secret in the release namespace holding the worker token under key “token”. Omits inline tokens from commands.',
+    step3Title: '3. Workspace exposure mode',
+    step3Hint:
+      'Choose how browsers reach the worker’s Envoy workspace gateway. Nothing assumes ingress-nginx unless you explicitly select it.',
+    exposureMode: 'How users reach workspaces',
+    exposure: {
+      ingress: 'Ingress Controller',
+      ingressHint:
+        'Route your wildcard domain through an existing Kubernetes Ingress controller that terminates TLS.',
+      loadbalancer: 'Direct LoadBalancer',
+      loadbalancerHint:
+        'Expose Envoy via a LoadBalancer Service (cloud LB or MetalLB); Envoy terminates TLS directly.',
+      nodeport: 'Direct NodePort',
+      nodeportHint: 'Expose Envoy on a NodePort Service behind an external load balancer.',
+      clusterip: 'Internal / Custom Gateway',
+      clusteripHint:
+        'Keep Envoy as ClusterIP for Gateway API, a service mesh, or custom external routing.',
+    },
+    ingressPreset: 'Ingress controller',
+    presets: {
+      cluster_default: 'Cluster default',
+      cluster_defaultHint:
+        'Omit ingressClassName so the cluster’s default IngressClass handles routing.',
+      nginx: 'NGINX',
+      nginxHint: 'Set ingressClassName to nginx with WebSocket and upload timeout annotations.',
+      traefik: 'Traefik',
+      traefikHint: 'Set ingressClassName to traefik.',
+      contour: 'Contour',
+      contourHint: 'Set ingressClassName to contour.',
+      alb: 'AWS ALB',
+      albHint: 'Set ingressClassName to alb.',
+      custom: 'Custom',
+      customHint: 'Enter a custom IngressClass name and optional annotations.',
+    },
+    ingressClass: 'IngressClass name',
+    ingressClassHint: 'Omitted when Cluster default is selected.',
+    ingressAnnotations: 'Ingress annotations',
+    ingressAnnotationsHint: 'Optional annotations applied to the workspace gateway Ingress.',
+    networkPolicy: 'Deploy worker NetworkPolicy',
+    networkPolicyHint:
+      'Restricts ingress traffic to the Envoy gateway and isolates workspace pods.',
+    ingressNamespace: 'Ingress controller namespace',
+    ingressNamespaceHint:
+      'Restricts gateway ingress to pods in this namespace. Leave empty to permit any non-workspace namespace.',
+    ingressNamespaceAny: 'Any non-workspace namespace (leave empty)',
+    gatewayFrom: 'Allowed gateway source CIDRs',
+    gatewayFromHint:
+      'When NetworkPolicy is enabled without an Ingress controller, list the client or load-balancer CIDRs allowed to reach Envoy (e.g. 0.0.0.0/0 or 10.0.0.0/8).',
+    trustedHops: 'Trusted proxy hops',
+    trustedHopsHint:
+      'Reverse proxies in front of Envoy appending to X-Forwarded-For. Leave empty for the mode default ({count}).',
+    step4Title: '4. Workspace domain & TLS',
+    step4Hint:
+      'Every workspace is served on a subdomain of this domain. Point a wildcard DNS record at your ingress or gateway.',
+    workspaceDomain: 'Wildcard workspace domain',
+    workspaceDomainPlaceholder: 'ws.example.com',
+    workspaceDomainHint: 'Base DNS domain without *. or scheme (for example ws.example.com).',
+    workspaceDomainPreview: 'Workspaces will be served at {example}',
+    workspaceDomainInvalid:
+      'Enter a valid DNS domain without a scheme, port, wildcard prefix, or IP address.',
+    workspaceScheme: 'Workspace URL scheme',
+    schemes: {
+      https: 'HTTPS (recommended)',
+      httpsHint:
+        'Required for workspace Files and Tasks when the control plane is served over HTTPS.',
+      http: 'HTTP (dev / local only)',
+      httpHint:
+        'Browsers warn on HTTP workspaces and block Files and Tasks from HTTPS control planes.',
+    },
+    tlsSecret: 'Wildcard TLS Secret',
+    tlsSecretPlaceholder: 'ws-wildcard-tls',
+    tlsSecretHint:
+      'TLS Secret in namespace {ns} holding the wildcard certificate for *.{domain}. Create it (or configure cert-manager DNS-01) before installing.',
+    tlsSecretHintGeneric:
+      'TLS Secret in namespace {ns} holding the wildcard certificate for your workspace domain.',
+    step5Title: '5. Save & generated install commands',
+    step5HintCreate:
+      'Live preview rendered by the control plane. Click Enroll to create the worker, persist your choices, and embed its one-time token.',
+    step5HintEdit:
+      'Rendered by the control plane from your choices. Save updates anytime and re-copy upgrade commands without rotating the token.',
+    enrollSubmit: 'Enroll worker & generate command',
+    saveAndRegenerate: 'Save choices & regenerate',
+    configSaved: 'Deployment configuration saved',
+    unsavedChanges: 'Unsaved deployment changes.',
+    previewErrorTitle: 'Could not render preview for the current input',
+    previewUpdating: 'Updating preview…',
+    rotateAndEmbed: 'Rotate token & embed',
+    rotateAndEmbedConfirm:
+      'Generates a new worker token and embeds it in the commands below. Agents using the current token will disconnect after the 1-hour overlap window unless updated.',
+    oneTimeTokenTitle: 'Worker token — shown once',
+    oneTimeTokenBody:
+      'Copy or run the commands below now. Leaving or reloading this page clears the raw token from memory, while your saved checklist choices and upgrade commands remain available anytime.',
+    oneTimeTokenExistingSecretNote:
+      'Existing token Secret “{secret}” is configured, so the commands reference that Secret instead of embedding the raw token.',
     installMethod: 'Install method',
     installHelm: 'Helm',
-    installKubectl: 'kubectl YAML',
+    installValues: 'values.yaml',
+    installKubectl: 'Kubernetes YAML',
     installHelmHint:
-      'Installs the worker chart with Helm 3 (recommended for upgrades and chart values).',
+      'Idempotent Helm 3 command for initial installation and future configuration upgrades.',
+    installValuesHint: 'Download as {file} and install or upgrade with the Helm command below.',
     installKubectlHint:
-      'Standalone Kubernetes manifest with the same defaults as the Helm chart; replace the workspace domain before applying.',
-    downloadYaml: 'Download YAML',
-    done: 'Done',
+      'Chart-aligned standalone Kubernetes YAML rendered by the control plane. Download as {file} and apply with kubectl.',
+    caFileHint:
+      'Save this CA bundle as ca.crt before running the Helm command, or use values.yaml which embeds it inline.',
+    dnsReminderTitle: 'Configure wildcard DNS',
+    dnsReminderBody: 'Point a wildcard DNS record for *.{domain} at your worker’s {target}.',
+    dnsTargets: {
+      ingress: 'ingress controller',
+      loadbalancer: 'Envoy LoadBalancer Service external address',
+      nodeport: 'NodePort nodes or external load balancer',
+      clusterip: 'custom gateway or reverse proxy',
+    },
+    warnings: {
+      control_plane_unset: {
+        title: 'Control plane URL is not set',
+        body: 'Configure platform.external_url in Settings or enter an HTTPS control plane URL in Step 2 so agents can reach the server.',
+      },
+      control_plane_localhost: {
+        title: 'Control plane URL points to localhost',
+        body: 'Remote Kubernetes clusters cannot dial a loopback address. Replace it with an address reachable from the worker cluster.',
+      },
+      control_plane_http: {
+        title: 'Plaintext HTTP control plane connection',
+        body: 'controlPlane.insecure=true sends the worker token unencrypted over HTTP. Use HTTPS outside local or isolated development.',
+      },
+      domain_missing: {
+        title: 'Workspace domain is missing',
+        body: 'Enter a wildcard workspace domain in Step 4; leaving workspaces.domain empty makes workspaces unreachable.',
+      },
+      tls_secret_missing: {
+        title: 'HTTPS enabled without a wildcard TLS Secret',
+        body: 'Specify a TLS Secret in Step 4 holding a certificate for your wildcard domain, or switch to HTTP for local testing.',
+      },
+      ingress_namespace_missing: {
+        title: 'Ingress controller namespace is not pinned',
+        body: 'NetworkPolicy will allow ingress to the Envoy gateway from any non-workspace namespace. Set the ingress controller namespace in Step 3 to tighten this rule.',
+      },
+      csp_connect_src_required: {
+        title: 'Allow this worker domain in control plane CSP',
+        body: 'Add {origin} to the platform chart’s frontend.connectSources (or IDEKUBE_CONNECT_SRC in Docker Compose) so browser Files and Tasks work for workspaces on this worker.',
+      },
+      gateway_unreachable_clusterip: {
+        title: 'Gateway Service is ClusterIP only',
+        body: 'The worker chart will not expose Envoy externally. Route *.{domain} to the gateway Service through your own Gateway API, mesh, or reverse proxy.',
+      },
+      gateway_from_missing: {
+        title: 'NetworkPolicy blocks direct gateway traffic',
+        body: 'NetworkPolicy is enabled without an Ingress controller and gatewayFrom is empty, so Envoy ingress is denied by default. Add allowed source CIDRs in Step 3 or disable NetworkPolicy.',
+      },
+      version_unpinned: {
+        title: 'Chart version is not pinned',
+        body: 'This server build does not carry a release tag, so the Helm command omits --version. Pin --version to your platform release in production.',
+      },
+    },
+    deployment: 'Deployment',
+    deploymentHint:
+      'Saved installation checklist for this worker. Revisit, edit, or copy Helm and kubectl commands anytime without rotating the token.',
+    deploymentAction: 'Edit & view install commands',
+    namespaces: 'Namespaces',
+    exposureLabel: 'Exposure',
+    replicasLabel: 'Agent replicas',
+    sidecarCa: 'Sidecar mTLS CA',
+    sidecarCaHint:
+      'Rotates the worker’s sidecar certificate authority while retaining the previous CA for zero-downtime rollover and staggered workspace certificate renewal.',
+    rotateCa: 'Rotate sidecar CA',
+    rotateCaConfirm:
+      'Generates a new sidecar CA for this worker while keeping the previous CA trusted during rollover, and queues running workspaces for staggered certificate refreshes.',
+    caRotated: 'Sidecar CA rotated ({count} workspaces queued for certificate refresh)',
+    unsaved: 'Unsaved changes',
+    discard: 'Discard',
     scheduling: 'Scheduling',
     schedulingHint:
       'A cordoned worker keeps what it has but takes no new workspaces or volumes. The weight is its share of new ones.',

@@ -209,10 +209,22 @@ export const pages: RouteRecordRaw[] = [
     },
   },
   {
+    path: 'workers/new',
+    name: 'worker-new',
+    component: () => import('./pages/WorkerEnroll.vue'),
+    meta: { permission: 'worker:manage', nav: 'workers', title: 'worker.enrollPageTitle' },
+  },
+  {
     path: 'workers/:id',
     name: 'worker',
     component: () => import('./pages/Worker.vue'),
     meta: { permission: 'worker:read', nav: 'workers' },
+  },
+  {
+    path: 'workers/:id/install',
+    name: 'worker-install',
+    component: () => import('./pages/WorkerEnroll.vue'),
+    meta: { permission: 'worker:manage', nav: 'workers', title: 'worker.installPageTitle' },
   },
   {
     path: 'plugins',
