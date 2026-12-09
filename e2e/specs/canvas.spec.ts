@@ -33,6 +33,8 @@ test(
       process.env.CANVAS_URL ??
       `https://${execFileSync('kubectl', ['--context', context, '-n', 'idekube-dev', 'get', 'ingress', 'canvas', '-o', 'jsonpath={.spec.rules[0].host}'], { encoding: 'utf8' }).trim()}`
     await platform.plugin('canvas', true)
+    // The development Canvas runs on the local cluster's private address.
+    await platform.settings('canvas', { allow_private_networks: true })
     for (const p of await admin.get('/v1/canvas/platforms')) await admin.delete(`/v1/canvas/platforms/${p.id}`)
     // What earlier runs registered in Canvas goes too.
     execFileSync(
