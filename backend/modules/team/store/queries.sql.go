@@ -2205,7 +2205,7 @@ const lockActiveTeams = `-- name: LockActiveTeams :many
 SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle, settled_at FROM teams
 WHERE id = ANY($1::uuid[]) AND status = 'active'
 ORDER BY id
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockActiveTeams(ctx context.Context, ids []uuid.UUID) ([]Team, error) {
@@ -2322,7 +2322,7 @@ func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (TeamRequest, e
 }
 
 const lockTeam = `-- name: LockTeam :one
-SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle, settled_at FROM teams WHERE id = $1 FOR UPDATE
+SELECT id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle, settled_at FROM teams WHERE id = $1 FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockTeam(ctx context.Context, id uuid.UUID) (Team, error) {
@@ -2359,7 +2359,7 @@ WHERE id = ANY($1::uuid[])
     OR (metered_idle AND metered_at <= $3::timestamptz)
   )
 ORDER BY id
-FOR UPDATE SKIP LOCKED
+FOR NO KEY UPDATE SKIP LOCKED
 `
 
 type LockTeamsForMeteringParams struct {

@@ -351,7 +351,7 @@ func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error)
 		var due bool
 		var phase string
 		err := tx.QueryRow(ctx, fmt.Sprintf(
-			"SELECT claims, reconcile_at IS NOT NULL, phase, failures FROM %s WHERE id = $1 FOR UPDATE", table),
+			"SELECT claims, reconcile_at IS NOT NULL, phase, failures FROM %s WHERE id = $1 FOR NO KEY UPDATE", table),
 			claimed.ID).Scan(&claims, &due, &phase, &failures)
 		switch {
 		case db.IsNotFound(err):

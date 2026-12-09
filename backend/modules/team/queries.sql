@@ -2,7 +2,7 @@
 SELECT * FROM teams WHERE id = $1;
 
 -- name: LockTeam :one
-SELECT * FROM teams WHERE id = $1 FOR UPDATE;
+SELECT * FROM teams WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: PersonalTeam :one
 SELECT * FROM teams WHERE personal_user_id = $1;
@@ -200,13 +200,13 @@ WHERE id = ANY(@ids::uuid[])
     OR (metered_idle AND metered_at <= @idle_before::timestamptz)
   )
 ORDER BY id
-FOR UPDATE SKIP LOCKED;
+FOR NO KEY UPDATE SKIP LOCKED;
 
 -- name: LockActiveTeams :many
 SELECT * FROM teams
 WHERE id = ANY(@ids::uuid[]) AND status = 'active'
 ORDER BY id
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: SetMetered :exec
 UPDATE teams SET metered_at = @metered_at, metered_idle = @idle, settled_at = @metered_at WHERE id = ANY(@ids::uuid[]);
