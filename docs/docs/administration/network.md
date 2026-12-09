@@ -12,7 +12,7 @@ With default rules:
 
 - other workspaces cannot reach a workspace (essential platform connectivity for serving the workspace, its files, tasks and agent transfers is always allowed);
 - a workspace can reach configured cluster DNS servers on port 53 and public external destinations;
-- egress to private/internal, link-local and cloud-metadata networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.100.100.200/32`, `fc00::/7`, `fe80::/10`, `fd00:ec2::254/128`) is blocked unless an administrator adds an explicit `allow` rule ahead of the defaults.
+- egress to private/internal, CGNAT, link-local and cloud-metadata networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `fd00:ec2::254/128`) is blocked unless an administrator adds an explicit `allow` rule ahead of the defaults.
 
 Rules come in three levels, read in this order:
 
@@ -69,7 +69,7 @@ The drawer also lists the platform's and the worker's rules that concern the wor
 
 ## Enforcement
 
-An agent checks whether its cluster enforces NetworkPolicy when it starts and every hour, or five minutes after a check that could not tell. It does this in the workspaces' namespace:
+The leading agent checks whether its cluster enforces NetworkPolicy once it connects and acquires leadership, and every hour thereafter, or five minutes after a check that could not tell (and at once if `worker.sidecar.image` changes after an `Unknown` check). It does this in the workspaces' namespace:
 
 1. it runs a pod of the sidecar's image, which that namespace pulls for every workspace anyway, and connects to it;
 2. it gives the pod a policy that admits nothing;

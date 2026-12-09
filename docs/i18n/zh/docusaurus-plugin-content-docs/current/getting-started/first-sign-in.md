@@ -28,9 +28,9 @@ docker compose logs migrate | grep 'bootstrap administrator'
 
 ## 后续步骤 {#then}
 
-1. 在**个人资料**页面的**安全**标签页**修改密码**。
+1. 在**个人资料**页面（通过侧栏底部的账户菜单打开）的**安全**标签页**修改密码**。
 2. **检查设置和本地工作节点。** 在**系统设置**页面（“平台”下）确认平台 URL（`platform.external_url`），并在**工作节点**页面（“运维”下）确认 `local` 工作节点在线且使用你的工作空间域名。在 Docker Compose 安装中，`local` 会一直离线：请[添加工作节点](install-docker.md#add-a-worker)并移除 `local`。参见[运行时设置](../administration/settings.md)和[工作节点](../administration/workers.md)。
-3. **发布几个模板。** 在**模板**页面**新建模板**，选择从 `idekube-container` 的一个示例开始，**提交审核**，在**待审核**标签页**通过**，并**分享给所有人**。没有模板，用户就无法创建工作空间。参见[模板](../administration/templates.md)。
+3. **发布几个模板。** 在**模板**页面**新建模板**，选择从 `idekube-container` 的一个示例开始并**提交审核**；在**待审核**标签页点开该模板并点击**通过**，然后在模板详情页右上角的**更多操作**（`…`）菜单中选择**分享给所有人**。没有模板，用户就无法创建工作空间。参见[模板](../administration/templates.md)。
 4. 在**用户**页面**创建用户**，或[配置单点登录](../administration/single-sign-on.md)，使账号在首次登录时创建。
 5. 如果内置默认配额不合适，**调整默认配额**。参见[配额](../administration/quotas.md)。
 
@@ -55,6 +55,6 @@ docker compose logs migrate | grep 'bootstrap administrator'
 | **备份** | 运维 | `backup:manage` | 创建、查看和下载数据库备份。 |
 | **插件** | 平台 | `settings:read` | 启用或禁用编译到平台中的插件（切换需要 `settings:write`）。 |
 | **系统设置** | 平台 | `settings:read` | 运行时设置（编辑需要 `settings:write`）。 |
-| **个人资料** | 顶栏菜单 | 所有人 | 自己的显示名称、邮箱、密码、两步验证、SSH 密钥、API 令牌和通知偏好。 |
+| **个人资料** | 侧栏底部账户菜单 | 所有人 | 自己的显示名称、邮箱、密码、两步验证、SSH 密钥、API 令牌和通知偏好。 |
 
 UI 提供英语、中文和法语版本，并有浅色和深色主题。

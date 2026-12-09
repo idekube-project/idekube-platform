@@ -85,7 +85,7 @@ When the [Git plugin](../plugins/git.md) is enabled, workspace credentials follo
 
 ## Workspace network isolation
 
-With workspace isolation enabled (the default), workspace `NetworkPolicy` rules block ingress from other workspaces and block default egress to private/internal networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local ranges (`169.254.0.0/16`, `fe80::/10`), and cloud metadata endpoints (`169.254.169.254/32`, `fd00:ec2::254/128`, `100.100.100.200/32`), while always allowing essential platform connectivity (the worker's agent on its control/transfer port and configured cluster DNS on port 53) and any explicit administrator `allow` rules. See [Network](network.md) for rule precedence and CNI enforcement checks.
+With workspace isolation enabled (the default), workspace `NetworkPolicy` rules block ingress from other workspaces and block default egress to private/internal networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), CGNAT and internal cluster ranges (`100.64.0.0/10`, which also covers Alibaba Cloud metadata at `100.100.100.200/32`), link-local ranges (`169.254.0.0/16`, including IPv4 cloud metadata at `169.254.169.254/32`, and `fe80::/10`), and AWS IPv6 instance metadata (`fd00:ec2::254/128`), while always allowing essential platform connectivity (the worker's agent on its control/transfer port and configured cluster DNS on port 53) and any explicit administrator `allow` rules. See [Network](network.md) for rule precedence and CNI enforcement checks.
 
 ## Rotating the secret key
 

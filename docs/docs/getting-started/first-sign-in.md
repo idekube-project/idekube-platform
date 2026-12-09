@@ -28,9 +28,9 @@ The secret is only used to create the account. Changing the password later, in t
 
 ## Then
 
-1. **Change the password** on the **Security** tab of the Profile page.
+1. **Change the password** on the **Security** tab of the **Profile** page (open the account menu at the bottom of the sidebar).
 2. **Check the settings and local worker.** Confirm the platform URL (`platform.external_url`) on the **Settings** page (under Platform) and verify that the `local` worker is online with your workspace domain on the **Workers** page (under Operations). On a Docker Compose installation, `local` stays offline: [add a worker](install-docker.md#add-a-worker) and remove `local`. See [Runtime settings](../administration/settings.md) and [Workers](../administration/workers.md).
-3. **Publish a few templates.** On the Templates page, start a new template from one of the `idekube-container` examples, submit it, approve it on the Review tab and share it with everyone. Users cannot create workspaces without one. See [Templates](../administration/templates.md).
+3. **Publish a few templates.** On the **Templates** page, start a new template from one of the `idekube-container` examples, submit it, open it from the **Review** tab to click **Approve**, and then choose **Share with everyone** from the **More actions** (`…`) menu at the top right of the template page. Users cannot create workspaces without one. See [Templates](../administration/templates.md).
 4. **Add users** on the Users page, or [configure single sign-on](../administration/single-sign-on.md) so that accounts are created on first sign-in.
 5. **Adjust the default quota** if the built-in one does not fit. See [Quotas](../administration/quotas.md).
 
@@ -55,6 +55,6 @@ The secret is only used to create the account. Changing the password later, in t
 | **Backups** | Operations | `backup:manage` | Take, inspect and download database backups. |
 | **Plugins** | Platform | `settings:read` | Enable or disable compiled-in plugins (`settings:write` to toggle). |
 | **Settings** | Platform | `settings:read` | Runtime settings (`settings:write` to edit). |
-| **Profile** | header menu | everyone | Own display name, email, password, two-step verification, SSH keys, API tokens and notification preferences. |
+| **Profile** | account menu (bottom of sidebar) | everyone | Own display name, email, password, two-step verification, SSH keys, API tokens and notification preferences. |
 
 The UI is available in English, Chinese and French, with a light and a dark theme.

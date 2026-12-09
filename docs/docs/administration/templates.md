@@ -6,7 +6,7 @@ Templates describe what workspaces run. They are written in the [template langua
 
 ## Reviewing
 
-The Templates page has a **Review** tab for holders of `template:review` (the built-in `template_reviewer` and `admin` roles). It lists the templates with a submitted revision. For each one it shows the document, its problems and its difference to the published revision.
+The **Templates** page has a **Review** tab for holders of `template:review` (the built-in `template_reviewer` and `admin` roles). It lists the templates with a submitted revision; click a template to open its detail page, where the pending revision card at the top shows the document, its problems, its difference to the published revision, and the **Approve** and **Reject** buttons.
 
 - **Approve** publishes the revision. A reviewer cannot approve a revision they wrote; another reviewer does, or someone with `template:manage`. New workspaces are created from it, and existing ones pick it up at their next start.
 - **Reject** needs a note telling the author why. The author's next edit starts a new draft.
@@ -17,9 +17,9 @@ A submitted revision never changes. If the author withdraws it, it stays withdra
 
 ## Sharing
 
-A template belongs to the team it was written in and only that team's members see and use it. A reviewer can share it with everyone (`visibility: public`) on its page or with `PATCH /v1/templates/{id}`; making it private again needs only write access to it.
+A template belongs to the team it was written in and only that team's members see and use it. To share it with everyone (`visibility: public`), open the template's detail page and choose **Share with everyone** from the **More actions** (`…`) menu at the top right (requires `template:review`), or call `PATCH /v1/templates/{id}`; to make it team-only again, choose **Limit to the team** from the same menu (requires write access to the template). **Global** templates belong to no team and are available to everyone once published, so they have no team-sharing toggle.
 
-**Disabling** a template hides it from everyone outside its team and stops new workspaces from it; existing workspaces keep running with their copy. **Deleting** it keeps existing workspaces too. Templates of a deleted team are deleted with it.
+**Disable** and **Delete template** live in the same **More actions** (`…`) menu on the template's detail page (and in the selection bar on the Templates list). **Disabling** a template hides it from everyone outside its team and stops new workspaces from it; existing workspaces keep running with their copy. **Deleting** it keeps existing workspaces too. Templates of a deleted team are deleted with it.
 
 ## Device classes and runtimes
 
