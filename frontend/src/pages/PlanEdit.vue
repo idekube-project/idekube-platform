@@ -67,7 +67,11 @@ const { data: meta } = useQuery(metaQuery)
 const { classes: tiers } = useAccelerators()
 const { quota: quotaText, teamLimit: teamLimitText, durationText } = useBillingText()
 
-const { data: plan, error } = useQuery({
+const {
+  data: plan,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/plans/{plan_id}', () => ({ params: { path: { plan_id: id! } } })),
   enabled: !!id,
 })
@@ -334,6 +338,7 @@ async function confirmRemove() {
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error
+    :retry="() => void refetch()"
     @submit="submit"
   >
     <template v-if="draft">

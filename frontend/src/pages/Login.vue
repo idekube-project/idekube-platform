@@ -82,7 +82,6 @@ const challenged = computed(
     (meta.value?.auth.captcha.mode === 'always' ||
       (meta.value?.auth.captcha.mode === 'failures' && asked.value)),
 )
-const captchaFailed = ref(false)
 const challenge = ref<Schemas['MFAChallenge']>()
 const accountError = ref('')
 const resumingId = ref<string | null>(null)
@@ -369,19 +368,14 @@ const providerUrl = (name: string) =>
           autocomplete="current-password"
         />
       </FormField>
-      <template v-if="challenged && meta">
-        <Captcha
-          ref="captcha"
-          v-model="credentials.captcha"
-          :provider="meta.auth.captcha.provider"
-          :site-key="meta.auth.captcha.site_key"
-          action="login"
-          @failed="captchaFailed = true"
-        />
-        <p v-if="captchaFailed" class="text-destructive text-xs">
-          {{ t('auth.challengeFailed') }}
-        </p>
-      </template>
+      <Captcha
+        v-if="challenged && meta"
+        ref="captcha"
+        v-model="credentials.captcha"
+        :provider="meta.auth.captcha.provider"
+        :site-key="meta.auth.captcha.site_key"
+        action="login"
+      />
       <Button
         type="submit"
         class="w-full"

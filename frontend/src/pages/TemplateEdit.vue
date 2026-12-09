@@ -36,17 +36,29 @@ const defaultTeam = computed(() =>
     : (creatable.value.find((team) => team.personal) ?? creatable.value[0]),
 )
 
-const { data: template, error } = useQuery({
+const {
+  data: template,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/templates/{template_id}', () => ({
     params: { path: { template_id: id ?? '' } },
   })),
   enabled: !!id,
 })
-const { data: language, error: languageError } = useQuery({
+const {
+  data: language,
+  error: languageError,
+  refetch: refetchLanguage,
+} = useQuery({
   ...apiQuery('/v1/template-language'),
   staleTime: 60_000,
 })
 const loadError = computed(() => error.value ?? languageError.value)
+function retryLoad() {
+  if (error.value) void refetch()
+  if (languageError.value) void refetchLanguage()
+}
 
 const underReview = computed(() => template.value?.open?.status === 'pending')
 const writable = computed(() => !id || !!template.value?.writable)
@@ -170,6 +182,7 @@ async function submitForm() {
     :loading="save.isPending.value || checkingBeforeSave"
     :disabled="blocked || !source.trim()"
     :error="loadError"
+    :retry="retryLoad"
     @submit="submitForm"
   >
     <template v-if="draft">

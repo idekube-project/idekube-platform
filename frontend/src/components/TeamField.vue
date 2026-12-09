@@ -7,7 +7,9 @@ import { atLeast, useTeamDetail, useTeamSearch } from '@/composables/team'
 
 const model = defineModel<string>({ required: true })
 const { t } = useI18n()
-const { search, items, hasMore, loading, loadMore } = useTeamSearch({ creatableOnly: true })
+const { search, items, hasMore, loading, error, loadMore, refetch } = useTeamSearch({
+  creatableOnly: true,
+})
 
 const toItem = (team: { id: string; name: string; personal: boolean }): TeamPickerItem => ({
   id: team.id,
@@ -35,7 +37,9 @@ watch(
   },
   { immediate: true },
 )
-const showField = computed(() => options.value.length > 1 || hasMore.value || !!search.value)
+const showField = computed(
+  () => options.value.length > 1 || hasMore.value || !!search.value || !!error.value,
+)
 </script>
 
 <template>
@@ -48,9 +52,11 @@ const showField = computed(() => options.value.length > 1 || hasMore.value || !!
       server-search
       :loading
       :has-more
+      :error
       @select="(id) => (model = id)"
       @search="(q) => (search = q)"
       @load-more="loadMore"
+      @retry="refetch()"
     />
   </FormField>
 </template>

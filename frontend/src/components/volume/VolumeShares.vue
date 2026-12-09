@@ -16,7 +16,15 @@ import { useTeamSearch } from '@/composables/team'
 // mount-by-clone works for any volume.
 const props = defineProps<{ volume: Schemas['VolumeOut'] }>()
 const { t } = useI18n()
-const { search, items: sharedTeams, hasMore, loading, loadMore } = useTeamSearch({ kind: 'shared' })
+const {
+  search,
+  items: sharedTeams,
+  hasMore,
+  loading,
+  error,
+  loadMore,
+  refetch,
+} = useTeamSearch({ kind: 'shared' })
 
 type Access = Schemas['ShareIn']['access']
 const accesses = computed(() => [
@@ -60,7 +68,9 @@ watch(
   { immediate: true },
 )
 const selectedCandidate = computed(() => (adding.team ? known.get(adding.team) : undefined))
-const showPicker = computed(() => candidates.value.length > 0 || hasMore.value || !!search.value)
+const showPicker = computed(
+  () => candidates.value.length > 0 || hasMore.value || !!search.value || !!error.value,
+)
 
 const path = (team: string) => ({
   params: { path: { volume_id: props.volume.id, team_id: team } },
@@ -129,9 +139,11 @@ const unshare = useAction(
           server-search
           :loading
           :has-more
+          :error
           @select="(id) => (adding.team = id)"
           @search="(q) => (search = q)"
           @load-more="loadMore"
+          @retry="refetch()"
         />
       </div>
       <div class="w-44">

@@ -532,9 +532,11 @@ const who = (name?: string | null) => name ?? t('template.someone')
         server-search
         :loading="moveTeams.loading.value"
         :has-more="moveTeams.hasMore.value"
+        :error="moveTeams.error.value"
         @select="(id) => (moving.to = id)"
         @search="(q) => (moveTeams.search.value = q)"
         @load-more="moveTeams.loadMore"
+        @retry="moveTeams.refetch()"
       />
     </FormField>
   </FormDialog>

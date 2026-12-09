@@ -21,7 +21,7 @@ const { t } = useI18n()
 const router = useRouter()
 const { me, can } = useMe()
 const { current, select, overseer, everyone, loading: teamsLoading } = useTeam()
-const { search, items: searchedTeams, hasMore, loading, loadMore } = useTeamSearch()
+const { search, items: searchedTeams, hasMore, loading, error, loadMore, refetch } = useTeamSearch()
 
 const isOwnPersonal = (team: { id: string; personal: boolean; my_role?: string | null }) =>
   team.personal &&
@@ -77,9 +77,11 @@ function openCreate(close: () => void) {
     server-search
     :loading
     :has-more
+    :error
     @select="select"
     @search="(q) => (search = q)"
     @load-more="loadMore"
+    @retry="refetch()"
   >
     <template #trigger>
       <SidebarMenuButton :aria-label="t('team.switch')" :tooltip="t('team.switch')" class="border">

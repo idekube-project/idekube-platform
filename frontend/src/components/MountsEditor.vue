@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, X } from 'lucide-vue-next'
+import { CircleAlert, Plus, X } from 'lucide-vue-next'
 import { computed, shallowReactive, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -12,6 +12,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import SearchSelect from '@/components/common/SearchSelect.vue'
 import { Button } from '@/components/ui/button'
 import CheckedInput from '@/components/common/CheckedInput.vue'
+import { errorText } from '@/i18n/errors'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 
@@ -28,10 +29,12 @@ const props = defineProps<{
   serverSearch?: boolean
   hasMore?: boolean
   loading?: boolean
+  error?: unknown
 }>()
 const emit = defineEmits<{
   search: [query: string]
   loadMore: []
+  retry: []
 }>()
 
 const { t } = useI18n()
@@ -133,8 +136,10 @@ function add() {
           :server-search
           :has-more
           :loading
+          :error
           @search="(q) => emit('search', q)"
           @load-more="emit('loadMore')"
+          @retry="emit('retry')"
         />
         <div class="order-3 space-y-1 sm:order-none">
           <CheckedInput
@@ -175,7 +180,18 @@ function add() {
         <span>{{ t('volume.share.cloneHint') }} {{ t('volume.subPathCloneDisabled') }}</span>
       </div>
     </div>
-    <Button v-if="canAdd" type="button" variant="outline" size="sm" @click="add">
+    <div
+      v-if="error && !volumes.length && !loading"
+      role="alert"
+      class="border-destructive/30 bg-destructive/10 text-destructive flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+    >
+      <CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+      <span class="min-w-0 flex-1">{{ errorText(error) }}</span>
+      <Button type="button" variant="outline" size="sm" @click="emit('retry')">
+        {{ t('common.retry') }}
+      </Button>
+    </div>
+    <Button v-else-if="canAdd" type="button" variant="outline" size="sm" @click="add">
       <Plus />{{ t('workspace.addVolume') }}
     </Button>
     <div

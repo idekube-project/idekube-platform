@@ -27,7 +27,6 @@ const resetDisabled = computed(() => meta.value !== undefined && !meta.value.aut
 const form = reactive({ login: '', captcha: '' })
 const sent = ref(false)
 const captcha = useTemplateRef<InstanceType<typeof Captcha>>('captcha')
-const captchaFailed = ref(false)
 const challenged = computed(
   () => meta.value?.auth.captcha.provider !== 'off' && meta.value?.auth.captcha.mode === 'always',
 )
@@ -72,19 +71,14 @@ const ask = useMutation({
       <FormField :label="t('auth.reset.login')">
         <Input v-model="form.login" required autofocus autocomplete="username" />
       </FormField>
-      <template v-if="challenged && meta">
-        <Captcha
-          ref="captcha"
-          v-model="form.captcha"
-          :provider="meta.auth.captcha.provider"
-          :site-key="meta.auth.captcha.site_key"
-          action="forgot"
-          @failed="captchaFailed = true"
-        />
-        <p v-if="captchaFailed" class="text-destructive text-xs">
-          {{ t('auth.challengeFailed') }}
-        </p>
-      </template>
+      <Captcha
+        v-if="challenged && meta"
+        ref="captcha"
+        v-model="form.captcha"
+        :provider="meta.auth.captcha.provider"
+        :site-key="meta.auth.captcha.site_key"
+        action="forgot"
+      />
       <Button
         type="submit"
         class="w-full"

@@ -53,7 +53,11 @@ watch(canAdopt, (ok) => {
 })
 
 const { data: meta, isFetched: metaSettled } = useQuery(metaQuery)
-const { data: volume, error } = useQuery({
+const {
+  data: volume,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/volumes/{volume_id}', () => ({ params: { path: { volume_id: id ?? '' } } })),
   enabled: !!id,
 })
@@ -309,6 +313,7 @@ const saveErrors = computed(() => fieldErrors(save.error.value))
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error
+    :retry="() => void refetch()"
     @submit="save.mutate()"
   >
     <template v-if="draft">

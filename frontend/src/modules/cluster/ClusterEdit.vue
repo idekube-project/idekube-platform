@@ -79,6 +79,10 @@ const nodeQuery = useQuery({
 })
 const node = nodeQuery.data
 const loadError = computed(() => clusterQuery.error.value ?? nodeQuery.error.value)
+function retryLoad() {
+  if (clusterQuery.error.value) void clusterQuery.refetch()
+  if (nodeQuery.error.value) void nodeQuery.refetch()
+}
 
 const { data: meta, isFetched: metaSettled } = useQuery(metaQuery)
 const { data: settingsSections } = useQuery({
@@ -547,6 +551,7 @@ async function submit() {
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error="loadError"
+    :retry="retryLoad"
     @submit="submit"
   >
     <template v-if="draft">
@@ -714,8 +719,10 @@ async function submit() {
           server-search
           :has-more="reachable.hasMore.value"
           :loading="reachable.loading.value"
+          :error="reachable.error.value"
           @search="(q) => (reachable.search.value = q)"
           @load-more="reachable.loadMore"
+          @retry="reachable.refetch()"
         />
       </FormSection>
 

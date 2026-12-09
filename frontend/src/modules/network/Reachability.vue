@@ -218,8 +218,10 @@ const remove = (index: number) =>
               server-search
               :loading="peersQuery.isFetching.value"
               :has-more="!!peersQuery.hasNextPage.value"
+              :error="peersQuery.error.value"
               @search="(q) => (peerSearch = q)"
               @load-more="() => peersQuery.fetchNextPage()"
+              @retry="() => peersQuery.refetch()"
             />
           </div>
           <OptionSelect

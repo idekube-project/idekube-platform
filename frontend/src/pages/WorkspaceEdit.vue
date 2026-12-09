@@ -62,7 +62,11 @@ const defaultTeam = computed(() =>
 const { data: meta, isFetched: metaSettled } = useQuery(metaQuery)
 // Where the platform limits what workspaces send and receive, each has a limit.
 const limited = computed(() => !!meta.value?.workspace.bandwidth_mbps)
-const { data: workspace, error } = useQuery({
+const {
+  data: workspace,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/workspaces/{workspace_id}', () => ({
     params: { path: { workspace_id: id ?? '' } },
   })),
@@ -561,6 +565,7 @@ function submit() {
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error
+    :retry="() => void refetch()"
     @submit="submit"
   >
     <template v-if="draft">
@@ -729,8 +734,10 @@ function submit() {
           server-search
           :has-more="teamVolumes.hasMore.value"
           :loading="teamVolumes.loading.value"
+          :error="teamVolumes.error.value"
           @search="(q) => (teamVolumes.search.value = q)"
           @load-more="teamVolumes.loadMore"
+          @retry="teamVolumes.refetch()"
         />
       </FormSection>
 

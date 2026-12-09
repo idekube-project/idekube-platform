@@ -36,7 +36,11 @@ const path = { user_id: id! }
 
 const canReadRoles = computed(() => can('role:read'))
 const { data: roles } = useQuery({ ...rolesQuery, enabled: canReadRoles })
-const { data: user, error } = useQuery({
+const {
+  data: user,
+  error,
+  refetch,
+} = useQuery({
   ...apiQuery('/v1/users/{user_id}', () => ({ params: { path } })),
   enabled: !!id,
 })
@@ -184,6 +188,7 @@ const save = useAction(
     :dirty
     :loading="save.isPending.value"
     :error
+    :retry="() => void refetch()"
     @submit="save.mutate()"
   >
     <template v-if="draft">
