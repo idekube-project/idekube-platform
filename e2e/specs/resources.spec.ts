@@ -69,10 +69,7 @@ resources:
     const forget = (id: string) =>
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${id}`)
-        await until(
-          'gone',
-          async () => (await admin.api.get(`/v1/workspaces/${id}`, { headers: admin.headers })).status() === 404,
-        )
+        await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${id}`)).status() === 404)
       })
 
     await test.step('an operator caps the dear tier for the team', async () => {

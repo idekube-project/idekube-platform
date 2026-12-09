@@ -6,6 +6,7 @@ import {
   expect,
   request,
   type APIRequestContext,
+  type APIResponse,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
@@ -51,12 +52,17 @@ export class Client {
     return { Authorization: `Bearer ${this.token}` }
   }
 
-  async call(method: string, path: string, data?: unknown, status?: number): Promise<Json> {
+  async raw(method: string, path: string, data?: unknown): Promise<APIResponse> {
     let r = await this.api.fetch(path, { method, headers: this.headers, data })
     if (r.status() === 401 && (await r.text()).includes('"invalid_token"')) {
       await this.renew()
       r = await this.api.fetch(path, { method, headers: this.headers, data })
     }
+    return r
+  }
+
+  async call(method: string, path: string, data?: unknown, status?: number): Promise<Json> {
+    const r = await this.raw(method, path, data)
     if (status !== undefined) expect(r.status(), `${method} ${path}: ${await r.text()}`).toBe(status)
     else expect(r.ok(), `${method} ${path}: ${r.status()} ${await r.text()}`).toBe(true)
     const text = await r.text()
@@ -144,7 +150,7 @@ export class Platform {
     this.later(async () => {
       await this.admin.call('DELETE', `/v1/workspaces/${ws.id}`)
       await until(`workspace ${ws.id} gone`, async () => {
-        const r = await this.admin.api.get(`/v1/workspaces/${ws.id}`, { headers: this.admin.headers })
+        const r = await this.admin.raw('GET', `/v1/workspaces/${ws.id}`)
         return r.status() === 404
       })
     })

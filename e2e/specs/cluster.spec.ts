@@ -10,7 +10,7 @@ const cluster = (client: Client, id: string): Promise<Json> => client.get(`/v1/c
 const sh = (workspace: string, command: string) => inWorkspace(workspace, 'sh', '-c', command)
 // Deletes a cluster unless the test did, and waits for its nodes to go.
 const forget = (admin: Client, id: string, nodes: string) => async () => {
-  const there = await admin.api.get(`/v1/clusters/${id}`, { headers: admin.headers })
+  const there = await admin.raw('GET', `/v1/clusters/${id}`)
   if (there.ok()) await admin.delete(`/v1/clusters/${id}`)
   await until('its nodes gone', async () => (await admin.get(`/v1/workspaces?all=true&q=${nodes}`)).total === 0)
 }

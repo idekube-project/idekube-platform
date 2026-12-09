@@ -120,8 +120,7 @@ x-note: kept as written
         await admin.delete(`/v1/workspaces/${workspaceId}`)
         await until(
           'the workspace gone',
-          async () =>
-            (await admin.api.get(`/v1/workspaces/${workspaceId}`, { headers: admin.headers })).status() === 404,
+          async () => (await admin.raw('GET', `/v1/workspaces/${workspaceId}`)).status() === 404,
         )
       })
       expect(created.template_revision).toBe(1)

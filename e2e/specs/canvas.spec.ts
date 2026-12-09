@@ -262,10 +262,7 @@ test(
       ws = psql(`select workspace_id from canvas_workspaces where activity_id = '${activity}'`)
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${ws}`)
-        await until(
-          'gone',
-          async () => (await admin.api.get(`/v1/workspaces/${ws}`, { headers: admin.headers })).status() === 404,
-        )
+        await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${ws}`)).status() === 404)
       })
       await open.click()
       await tab.waitForURL(/\/workspaces\/.+\/open/)
