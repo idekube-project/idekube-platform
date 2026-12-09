@@ -174,8 +174,9 @@ func TestRequestsAreSentToSignInOrRefused(t *testing.T) {
 		location != "https://idekube.example.org/workspaces/zzz/open?rd=%2Fcoder%2F%3Fa%3Db" {
 		t.Errorf("a workspace that does not run: got %d %s", code, location)
 	}
-	if code, _ := got("abc.ws.example.org", "/coder/", html); code != 302 {
-		t.Errorf("a page without credentials signs in: got %d", code)
+	if code, location := got("abc.ws.example.org", "/coder/?folder=/x", html); code != 302 ||
+		location != "https://idekube.example.org/workspaces/abc/open?rd=%2Fcoder%2F%3Ffolder%3D%2Fx" {
+		t.Errorf("a page without credentials signs in: got %d %s", code, location)
 	}
 	if code, _ := got("abc.ws.example.org", "/api", nil); code != 401 {
 		t.Errorf("anything else is refused: got %d", code)
@@ -379,12 +380,24 @@ func TestTicketNeverCachedOrCoalescedAndStripsSafely(t *testing.T) {
 	// Open-redirect paths must be normalized to same-origin "/".
 	for _, evil := range []string{
 		"//evil.example/?idekube_ticket=t1",
+		"//evil.example/?a=1",
 		"/\\evil.example/?idekube_ticket=t1",
 		"/ok\r\nX-Injected: 1?idekube_ticket=t1",
 	} {
 		if got := stripTicket(evil); got != "/" {
 			t.Errorf("stripTicket(%q) = %q, want /", evil, got)
 		}
+	}
+	// Queries without a ticket are kept verbatim unless they carry CRLF, while
+	// percent-encoded ticket keys are still stripped.
+	if got := stripTicket("/coder/?folder=/x#top"); got != "/coder/?folder=/x" {
+		t.Errorf("stripTicket verbatim query = %q, want /coder/?folder=/x", got)
+	}
+	if got := stripTicket("/coder/?idekube%5Fticket=once&a=1"); got != "/coder/?a=1" {
+		t.Errorf("stripTicket encoded ticket key = %q, want /coder/?a=1", got)
+	}
+	if got := stripTicket("/coder/?a=1\r\nX-Injected: 1"); strings.ContainsAny(got, "\r\n") {
+		t.Errorf("stripTicket preserved CRLF in query: %q", got)
 	}
 }
 
