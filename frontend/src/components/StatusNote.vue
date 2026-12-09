@@ -1,18 +1,30 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { stopReasonText } from '@/composables/workspaceActions'
 import { statusText } from '@/i18n/errors'
 
+const WARN_REASONS = new Set(['credit', 'volume_lost', 'unschedulable', 'worker_drain'])
+
 // What a reconciled resource's status says: why it cannot be got where it
-// should be, or what its worker said of it. A block stands on its own, e.g.
-// in a drawer; otherwise it is a line under the phase.
+// should be, what its worker said of it, or why the platform stopped it.
 const props = defineProps<{
-  resource: { phase: string; status_code?: string; status_message: string }
+  resource: { phase: string; status_code?: string; status_message: string; stop_reason?: string }
   block?: boolean
 }>()
 
-const text = computed(() => statusText(props.resource))
+const stopReason = computed(() =>
+  props.resource.phase === 'stopped' && props.resource.stop_reason
+    ? stopReasonText(props.resource.stop_reason)
+    : '',
+)
+const text = computed(() => {
+  const status = statusText(props.resource)
+  if (stopReason.value && status) return `${stopReason.value} ${status}`
+  return status || stopReason.value
+})
 const tone = computed(() => {
   if (props.resource.phase === 'failed') return 'danger'
+  if (stopReason.value && WARN_REASONS.has(props.resource.stop_reason ?? '')) return 'warn'
   return props.resource.status_code || props.block ? 'warn' : 'muted'
 })
 </script>

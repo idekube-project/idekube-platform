@@ -181,8 +181,12 @@ async function confirmArchive(volume: Volume) {
 }
 // Many at once, each as alone; those it could not do stay selected.
 const selected = ref<string[]>([])
-watch([view, teamId, everyone], () => {
+watch([view, teamId, everyone], ([nextView, nextTeam, nextAll], prev) => {
   selected.value = []
+  if (nextAll && nextView === 'shared') view.value = ''
+  if (prev && (prev[1] || prev[2]) && (nextTeam !== prev[1] || nextAll !== prev[2])) {
+    page.value = 1
+  }
 })
 const selectedVolumes = computed(() =>
   selected.value
@@ -479,7 +483,21 @@ async function confirmRemove(volume: Volume) {
                 : 'volume.emptyBody',
           )
         "
-      />
+      >
+        <div v-if="!archivedView && !sharedView" class="flex flex-wrap justify-center gap-2">
+          <Button :as="RouterLink" :to="{ name: 'volume-new' }">
+            <Plus />{{ t('volume.create') }}
+          </Button>
+          <Button
+            v-if="can('storage:manage')"
+            variant="outline"
+            :as="RouterLink"
+            :to="{ name: 'volume-new', query: { mode: 'external' } }"
+          >
+            <Link2 />{{ t('volume.adopt.action') }}
+          </Button>
+        </div>
+      </State>
     </template>
   </DataTable>
   <CloneDialog v-model="cloning" />

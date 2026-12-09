@@ -88,9 +88,19 @@ const invite = useAction(
     :description="t('team.invite.hint')"
     :action="form.direct ? t('team.add') : t('team.invite.send')"
     :loading="invite.isPending.value"
+    :disabled="!chosen && !address"
     @submit="(chosen || address) && invite.mutate()"
   >
-    <FormField :label="t('team.invite.who')">
+    <FormField
+      :label="t('team.invite.who')"
+      :hint="
+        typed && candidates?.length && !chosen
+          ? t('team.invite.pickHint')
+          : !typed
+            ? t(byEmail ? 'team.invite.startHint' : 'team.invite.startHintNoEmail')
+            : undefined
+      "
+    >
       <Input
         v-model="form.q"
         autocomplete="off"

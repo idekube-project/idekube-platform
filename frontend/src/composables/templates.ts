@@ -74,24 +74,32 @@ export function useUsableTemplates(
   watch(
     () => direct.data.value,
     (tpl) => {
-      if (tpl?.published) known.set(tpl.id, tpl)
+      if (tpl?.published && tpl.enabled) known.set(tpl.id, tpl)
     },
     { immediate: true },
   )
 
   const options = computed<UsableTemplate[]>(() => {
     const items = listed.value
-    const extra = direct.data.value?.published ? direct.data.value : undefined
+    const extra =
+      direct.data.value?.published && direct.data.value.enabled ? direct.data.value : undefined
     if (extra && !debounced.value && !items.some((tpl) => tpl.id === extra.id)) {
       return [extra, ...items]
     }
     return items
   })
 
+  const error = computed(() => query.error.value)
+  const refetch = () => query.refetch()
+
   const ready = computed(
     () =>
       query.isFetched.value &&
       (!needsDirect.value || direct.isFetched.value || direct.isError.value),
+  )
+
+  const requestedUnavailable = computed(
+    () => ready.value && !error.value && !!requestedId.value && !known.has(requestedId.value),
   )
 
   const preferred = computed<UsableTemplate | undefined>(
@@ -118,6 +126,9 @@ export function useUsableTemplates(
     setSearch,
     options,
     ready,
+    error,
+    refetch,
+    requestedUnavailable,
     preferred,
     byId,
     total,

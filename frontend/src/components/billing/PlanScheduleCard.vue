@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { refDebounced } from '@vueuse/core'
 import { Trash2 } from 'lucide-vue-next'
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -54,28 +55,38 @@ const CRON_PRESETS = [
 ] as const
 
 const schedule = defineModel<PlanScheduleDraft>({ required: true })
-const props = defineProps<{ index: number }>()
+const props = defineProps<{ index: number; showErrors?: boolean }>()
 const emit = defineEmits<{ remove: []; previewError: [hasError: boolean] }>()
 
 const { t, locale } = useI18n()
 const tzListId = computed(() => `plan-sched-tz-${schedule.value.key}`)
+const nameError = computed(() =>
+  (props.showErrors || schedule.value.name.length > 0) && !schedule.value.name.trim()
+    ? t('billing.planEdit.nameRequired')
+    : undefined,
+)
+
+const cronExpr = computed(() => schedule.value.cron_expr.trim())
+const timezone = computed(() => schedule.value.timezone.trim() || 'UTC')
+const debouncedCron = refDebounced(cronExpr, 300)
+const debouncedTimezone = refDebounced(timezone, 300)
 
 const preview = useQuery({
   ...apiQuery('/v1/billing/schedules/preview', () => ({
     params: {
       query: {
-        cron: schedule.value.cron_expr.trim(),
-        timezone: schedule.value.timezone.trim() || 'UTC',
+        cron: debouncedCron.value,
+        timezone: debouncedTimezone.value,
         count: 5,
       },
     },
   })),
-  enabled: () => schedule.value.cron_expr.trim().length > 0,
+  enabled: () => debouncedCron.value.length > 0,
   retry: false,
 })
 
 watch(
-  () => !!preview.error.value,
+  () => debouncedCron.value.length > 0 && !!preview.error.value,
   (hasErr) => emit('previewError', hasErr),
   { immediate: true },
 )
@@ -104,7 +115,7 @@ watch(
     </div>
 
     <div class="grid gap-4 sm:grid-cols-2">
-      <FormField :label="t('common.name')">
+      <FormField :label="t('common.name')" :error="nameError">
         <Input v-model="schedule.name" required maxlength="128" />
       </FormField>
       <FormField :label="t('team.note')" :hint="t('form.optional')">

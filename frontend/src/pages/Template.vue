@@ -87,6 +87,14 @@ const discard = useAction(
   () => unwrap(api.DELETE('/v1/templates/{template_id}/draft', { params: { path } })),
   { invalidate, success: () => t('template.discarded') },
 )
+async function confirmDiscard() {
+  const confirmed = await confirm({
+    title: t('template.discardTitle'),
+    body: t('template.discardBody'),
+    action: t('template.discard'),
+  })
+  if (confirmed) discard.mutate()
+}
 
 const review = reactive({ open: false, approve: true, note: '' })
 const decide = useAction(
@@ -367,7 +375,7 @@ const who = (name?: string | null) => name ?? t('template.someone')
             variant="outline"
             size="sm"
             :loading="discard.isPending.value"
-            @click="discard.mutate()"
+            @click="confirmDiscard"
           >
             <Undo2 />{{ t('template.discard') }}
           </Button>

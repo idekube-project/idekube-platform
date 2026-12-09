@@ -9,7 +9,7 @@ export type ResourceKey =
 export type ResourceValues = Partial<Record<ResourceKey, number | null>>
 
 const model = defineModel<ResourceValues>({ required: true })
-defineProps<{
+const props = defineProps<{
   keys: ResourceKey[]
   max?: ResourceValues
   min?: ResourceValues
@@ -45,9 +45,23 @@ const shapes = {
 const display = (key: ResourceKey, value: number | null | undefined) =>
   value == null ? null : shapes[key].show(value)
 
+function minAttr(key: ResourceKey) {
+  return display(key, props.min?.[key]) ?? shapes[key].floor
+}
+
+// Keep HTML5 max >= min even when a team is over-quota so non-growing edits
+// and forms with upfront quota warnings never hit impossible min > max inputs.
+function maxAttr(key: ResourceKey) {
+  const limit = props.max?.[key]
+  if (limit == null) return undefined
+  const floor = props.min?.[key] ?? shapes[key].floor
+  return shapes[key].show(Math.max(floor, limit))
+}
+
 function hint(key: ResourceKey, max: number | null | undefined) {
   if (max == null) return undefined
-  const text = key === 'cpu_m' ? cores(max, locale.value) : String(shapes[key].show(max))
+  const clamped = Math.max(0, max)
+  const text = key === 'cpu_m' ? cores(clamped, locale.value) : String(shapes[key].show(clamped))
   return t('resources.available', { amount: text })
 }
 </script>
@@ -65,8 +79,8 @@ function hint(key: ResourceKey, max: number | null | undefined) {
         :required="!optional"
         :placeholder="optional"
         :model-value="display(key, model[key])"
-        :min="display(key, min?.[key]) ?? shapes[key].floor"
-        :max="display(key, max?.[key]) ?? undefined"
+        :min="minAttr(key)"
+        :max="maxAttr(key)"
         :step="shapes[key].step"
         :suffix="shapes[key].unit"
         @update:model-value="

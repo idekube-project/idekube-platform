@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { refDebounced } from '@vueuse/core'
 import { CircleAlert, CircleCheck, TriangleAlert } from 'lucide-vue-next'
 import { computed, ref, useTemplateRef, watch } from 'vue'
@@ -16,17 +16,25 @@ import TemplateTasksEditor from '@/components/TemplateTasksEditor.vue'
 import FormField from '@/components/common/FormField.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Switch } from '@/components/ui/switch'
-import { useMe } from '@/composables/me'
 import { useAction } from '@/composables/action'
+import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
-import { useTeam } from '@/composables/team'
+import { useMe } from '@/composables/me'
+import { atLeast, useTeam } from '@/composables/team'
 
 const { t } = useI18n()
 const { can } = useMe()
 const route = useRoute()
 const router = useRouter()
-const { current: currentTeam } = useTeam()
+const queryClient = useQueryClient()
+const { current: currentTeam, creatable } = useTeam()
 const id = route.params.id as string | undefined
+
+const defaultTeam = computed(() =>
+  atLeast(currentTeam.value?.my_role, 'member')
+    ? currentTeam.value
+    : (creatable.value.find((team) => team.personal) ?? creatable.value[0]),
+)
 
 const { data: template, error } = useQuery({
   ...apiQuery('/v1/templates/{template_id}', () => ({
@@ -34,12 +42,15 @@ const { data: template, error } = useQuery({
   })),
   enabled: !!id,
 })
-const { data: language } = useQuery({
+const { data: language, error: languageError } = useQuery({
   ...apiQuery('/v1/template-language'),
   staleTime: 60_000,
 })
+const loadError = computed(() => error.value ?? languageError.value)
 
 const underReview = computed(() => template.value?.open?.status === 'pending')
+const writable = computed(() => !id || !!template.value?.writable)
+const blocked = computed(() => underReview.value || !writable.value)
 const submit = ref(true)
 const example = ref('')
 watch(
@@ -53,30 +64,50 @@ const { draft, dirty, settle } = useDraft(() => {
     const shown = template.value?.open ?? template.value?.published
     return shown && { team_id: template.value!.team_id ?? '', global: false, source: shown.source }
   }
-  const first = language.value?.examples[0]
   return (
-    first &&
-    currentTeam.value && { team_id: currentTeam.value.id, global: false, source: first.source }
+    language.value &&
+    defaultTeam.value && {
+      team_id: defaultTeam.value.id,
+      global: false,
+      source: language.value.examples[0]?.source ?? '',
+    }
   )
 })
 
-watch(example, (next, previous) => {
+async function selectExample(next: string) {
+  if (next === example.value) return
   const chosen = language.value?.examples.find(({ id }) => id === next)
-  if (previous && chosen && draft.value) draft.value.source = chosen.source
-})
+  if (!chosen || !draft.value) return
+  const previous = language.value?.examples.find(({ id }) => id === example.value)
+  const modified = draft.value.source !== (previous?.source ?? '')
+  if (modified) {
+    const confirmed = await confirm({
+      title: t('template.replaceExampleTitle'),
+      body: t('template.replaceExampleBody'),
+      action: t('template.replaceExampleAction'),
+    })
+    if (!confirmed) return
+  }
+  const wasClean = !dirty.value
+  example.value = next
+  draft.value.source = chosen.source
+  if (wasClean) settle()
+}
 
 const source = computed(() => draft.value?.source ?? '')
 const checked = refDebounced(source, 400)
 const { data: check } = useQuery({
   ...templateCheck(checked),
   enabled: () => !!checked.value.trim(),
-  placeholderData: keepPreviousData,
 })
-const problems = computed(() => check.value?.problems ?? [])
-const errors = computed(() => problems.value.filter(({ severity }) => severity === 'error'))
 const current = computed(() => checked.value === source.value)
+// Never show stale diagnostics or preview after the source changed or cleared.
+const activeCheck = computed(() => (current.value && source.value.trim() ? check.value : undefined))
+const problems = computed(() => activeCheck.value?.problems ?? [])
+const errors = computed(() => problems.value.filter(({ severity }) => severity === 'error'))
 
 const editor = useTemplateRef('editor')
+const checkingBeforeSave = ref(false)
 
 const save = useAction(
   async () => {
@@ -104,6 +135,28 @@ const save = useAction(
     success: () => t(submit.value ? 'template.submitted' : 'template.draftSaved'),
   },
 )
+
+async function submitForm() {
+  if (blocked.value || !source.value.trim()) return
+  if (errors.value.length) {
+    editor.value?.goto(errors.value[0]!.line)
+    return
+  }
+  if (!current.value) {
+    checkingBeforeSave.value = true
+    try {
+      const latest = await queryClient.fetchQuery(templateCheck(source.value))
+      const latestErrors = latest.problems.filter(({ severity }) => severity === 'error')
+      if (latestErrors.length) {
+        editor.value?.goto(latestErrors[0]!.line)
+        return
+      }
+    } finally {
+      checkingBeforeSave.value = false
+    }
+  }
+  save.mutate()
+}
 </script>
 
 <template>
@@ -114,17 +167,27 @@ const save = useAction(
     :action="submit ? t('template.saveSubmit') : t('template.saveDraft')"
     :ready="!!draft"
     :dirty
-    :loading="save.isPending.value"
-    :error
-    @submit="errors.length ? editor?.goto(errors[0]!.line) : save.mutate()"
+    :loading="save.isPending.value || checkingBeforeSave"
+    :disabled="blocked || !source.trim()"
+    :error="loadError"
+    @submit="submitForm"
   >
     <template v-if="draft">
       <p
         v-if="underReview"
+        role="alert"
         class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
       >
         <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         {{ t('template.underReviewNote', { number: template?.open?.number }) }}
+      </p>
+      <p
+        v-else-if="id && template && !writable"
+        role="alert"
+        class="bg-warning/10 text-warning flex items-start gap-2.5 rounded-lg p-3"
+      >
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        {{ t('template.readOnlyNote') }}
       </p>
 
       <FormSection v-if="!id" :title="t('form.basics')">
@@ -136,12 +199,17 @@ const save = useAction(
           <Switch v-model="draft.global" />
         </label>
         <TeamField v-if="!draft.global" v-model="draft.team_id" />
-        <FormField :label="t('template.startFrom')" :hint="t('template.startFromHint')">
+        <FormField
+          v-if="language?.examples.length"
+          :label="t('template.startFrom')"
+          :hint="t('template.startFromHint')"
+        >
           <OptionSelect
-            v-model="example"
+            :model-value="example"
             :options="
               (language?.examples ?? []).map(({ id, name }) => ({ value: id, label: name }))
             "
+            @update:model-value="selectExample"
           />
         </FormField>
       </FormSection>
@@ -151,7 +219,7 @@ const save = useAction(
           ref="editor"
           v-model="draft.source"
           :label="t('template.document')"
-          :problems="current ? problems : []"
+          :problems="problems"
         />
         <ul v-if="problems.length" class="space-y-1" aria-live="polite">
           <li v-for="(problem, i) in problems" :key="i">
@@ -176,21 +244,21 @@ const save = useAction(
             </button>
           </li>
         </ul>
-        <p v-else-if="check" class="text-primary flex items-center gap-2">
+        <p v-else-if="activeCheck" class="text-primary flex items-center gap-2">
           <CircleCheck class="size-4" aria-hidden="true" />{{ t('template.noProblems') }}
         </p>
       </FormSection>
 
       <FormSection :title="t('template.tasks.title')" :hint="t('template.tasks.hint')">
-        <TemplateTasksEditor v-model="draft.source" :problems="current ? problems : []" />
+        <TemplateTasksEditor v-model="draft.source" :problems="problems" />
       </FormSection>
     </template>
 
     <template #aside>
-      <section v-if="check?.spec" class="space-y-2">
+      <section v-if="activeCheck?.spec" class="space-y-2">
         <h3 class="text-muted-foreground text-xs">{{ t('template.preview') }}</h3>
-        <p class="font-medium">{{ check.spec.name }}</p>
-        <TemplateSummary :spec="check.spec" />
+        <p class="font-medium">{{ activeCheck.spec.name }}</p>
+        <TemplateSummary :spec="activeCheck.spec" />
       </section>
       <section v-if="language" class="space-y-2">
         <h3 class="text-muted-foreground text-xs">{{ t('template.offered') }}</h3>
@@ -213,7 +281,7 @@ const save = useAction(
       </section>
       <label v-if="draft" class="flex items-center justify-between gap-4">
         <span class="text-[13px] font-medium">{{ t('template.submitWhenSaved') }}</span>
-        <Switch v-model="submit" :disabled="underReview" />
+        <Switch v-model="submit" :disabled="blocked" />
       </label>
       <p v-if="submit" class="text-muted-foreground text-xs">{{ t('template.submitHint') }}</p>
     </template>

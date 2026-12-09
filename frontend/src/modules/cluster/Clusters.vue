@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { Boxes, CircleStop, Pencil, Play, Plus, Trash2 } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -25,19 +25,26 @@ const { page, pageSize, offset } = usePaging()
 const { current, everyone } = useTeam()
 const { canAccess, canMaintain } = useWorkspaceAccess()
 const selected = useFilter('c')
+const teamId = computed(() => (everyone.value ? undefined : current.value?.id))
+watch([teamId, everyone], ([nextTeam, nextAll], [prevTeam, prevAll]) => {
+  if (!prevAll && !prevTeam) return
+  if (nextTeam === prevTeam && nextAll === prevAll) return
+  selected.value = ''
+  page.value = 1
+})
 
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/clusters', () => ({
     params: {
       query: {
-        team_id: everyone.value ? undefined : current.value?.id,
+        team_id: teamId.value,
         all: everyone.value,
         limit: pageSize,
         offset: offset.value,
       },
     },
   })),
-  enabled: () => everyone.value || !!current.value,
+  enabled: () => everyone.value || !!teamId.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
     state.data?.items.some(({ phase }) => TRANSITIONAL.has(phase)) ? 3_000 : 15_000,
@@ -140,7 +147,11 @@ async function confirmRemove(cluster: Cluster) {
         :icon="Boxes"
         :title="t('modules.cluster.emptyTitle')"
         :body="t('modules.cluster.emptyBody')"
-      />
+      >
+        <Button :as="RouterLink" :to="{ name: 'cluster-new' }">
+          <Plus />{{ t('modules.cluster.create') }}
+        </Button>
+      </State>
     </template>
   </DataTable>
   <ClusterDetail

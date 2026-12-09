@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Plus, Trash2 } from 'lucide-vue-next'
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, unwrap, type Schemas } from '@/api/client'
@@ -129,10 +129,64 @@ function setScheduleError(key: string, hasErr: boolean) {
 }
 const hasSchedulePreviewError = computed(() => Object.keys(scheduleErrors).length > 0)
 
-function addLimit() {
+const duplicateLimitPeriods = computed(() => {
+  const seen = new Set<LimitPeriod>()
+  const dupes = new Set<LimitPeriod>()
+  if (!draft.value?.hasLimits) return dupes
+  for (const limit of draft.value.limits) {
+    if (seen.has(limit.period)) dupes.add(limit.period)
+    else seen.add(limit.period)
+  }
+  return dupes
+})
+const hasDuplicateLimitPeriods = computed(() => duplicateLimitPeriods.value.size > 0)
+const canAddLimit = computed(() => (draft.value?.limits.length ?? 0) < limitPeriodValues.length)
+function periodOptionsFor(index: number) {
+  const taken = new Set(
+    (draft.value?.limits ?? []).filter((_, i) => i !== index).map((l) => l.period),
+  )
+  return limitPeriodValues.map((value) => ({
+    value,
+    label: t(`billing.periods.${value}`),
+    disabled: taken.has(value),
+  }))
+}
+
+const triedSubmit = ref(false)
+const planNameBlank = computed(() => !draft.value?.name.trim())
+const planNameError = computed(() =>
+  draft.value && (triedSubmit.value || draft.value.name.length > 0) && planNameBlank.value
+    ? t('billing.planEdit.nameRequired')
+    : undefined,
+)
+const hasBlankScheduleName = computed(() =>
+  (draft.value?.schedules ?? []).some((s) => !s.name.trim()),
+)
+const hasWhitespaceOnlyName = computed(
+  () =>
+    !!draft.value &&
+    ((draft.value.name.length > 0 && !draft.value.name.trim()) ||
+      draft.value.schedules.some((s) => s.name.length > 0 && !s.name.trim())),
+)
+const submitDisabled = computed(
+  () =>
+    hasSchedulePreviewError.value || hasDuplicateLimitPeriods.value || hasWhitespaceOnlyName.value,
+)
+
+function submit() {
   if (!draft.value) return
+  if (planNameBlank.value || hasBlankScheduleName.value || submitDisabled.value) {
+    triedSubmit.value = true
+    return
+  }
+  save.mutate()
+}
+
+function addLimit() {
+  if (!draft.value || !canAddLimit.value) return
   const used = new Set(draft.value.limits.map((l) => l.period))
-  const nextPeriod = limitPeriodValues.find((p) => !used.has(p)) ?? 'day'
+  const nextPeriod = limitPeriodValues.find((p) => !used.has(p))
+  if (!nextPeriod) return
   draft.value.limits.push({ period: nextPeriod, credits: 100 })
 }
 
@@ -256,7 +310,7 @@ const remove = useAction(
 )
 
 async function confirmRemove() {
-  if (!plan.value) return
+  if (!plan.value || plan.value.teams > 0) return
   if (
     await confirm({
       title: t('billing.deletePlan', { name: plan.value.name }),
@@ -267,13 +321,6 @@ async function confirmRemove() {
     remove.mutate()
   }
 }
-
-const periodOptions = computed(() =>
-  limitPeriodValues.map((value) => ({
-    value,
-    label: t(`billing.periods.${value}`),
-  })),
-)
 </script>
 
 <template>
@@ -285,13 +332,13 @@ const periodOptions = computed(() =>
     :ready="!!draft"
     :dirty
     :loading="save.isPending.value"
-    :disabled="hasSchedulePreviewError"
+    :disabled="submitDisabled"
     :error
-    @submit="save.mutate()"
+    @submit="submit"
   >
     <template v-if="draft">
       <FormSection :title="t('billing.planEdit.basics')" :hint="t('billing.planEdit.basicsHint')">
-        <FormField :label="t('common.name')">
+        <FormField :label="t('common.name')" :error="planNameError">
           <Input v-model="draft.name" required maxlength="64" />
         </FormField>
         <FormField :label="t('common.description')" :hint="t('form.optional')">
@@ -381,7 +428,7 @@ const periodOptions = computed(() =>
             <OptionSelect
               v-model="limit.period"
               :aria-label="t('billing.planEdit.period')"
-              :options="periodOptions"
+              :options="periodOptionsFor(index)"
             />
             <Input
               v-model="limit.credits"
@@ -395,7 +442,10 @@ const periodOptions = computed(() =>
               <Trash2 />
             </IconButton>
           </div>
-          <Button type="button" variant="outline" size="sm" @click="addLimit">
+          <p v-if="hasDuplicateLimitPeriods" role="alert" class="text-destructive text-xs">
+            {{ t('billing.planEdit.duplicatePeriod') }}
+          </p>
+          <Button v-if="canAddLimit" type="button" variant="outline" size="sm" @click="addLimit">
             <Plus />{{ t('billing.planEdit.addLimit') }}
           </Button>
         </div>
@@ -427,6 +477,7 @@ const periodOptions = computed(() =>
             :key="draft.schedules[index]!.key"
             v-model="draft.schedules[index]!"
             :index
+            :show-errors="triedSubmit"
             @remove="removeSchedule(index)"
             @preview-error="(err) => setScheduleError(draft!.schedules[index]!.key, err)"
           />
@@ -484,17 +535,22 @@ const periodOptions = computed(() =>
         </div>
       </div>
 
-      <Button
-        v-if="plan"
-        type="button"
-        variant="destructive"
-        size="sm"
-        class="w-full"
-        :loading="remove.isPending.value"
-        @click="confirmRemove"
-      >
-        <Trash2 />{{ t('common.delete') }}
-      </Button>
+      <div v-if="plan" class="space-y-1.5">
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          class="w-full"
+          :disabled="plan.teams > 0"
+          :loading="remove.isPending.value"
+          @click="confirmRemove"
+        >
+          <Trash2 />{{ t('common.delete') }}
+        </Button>
+        <p v-if="plan.teams > 0" class="text-muted-foreground text-xs">
+          {{ t('billing.planInUseBlocked', plan.teams) }}
+        </p>
+      </div>
     </template>
   </FormPage>
 </template>

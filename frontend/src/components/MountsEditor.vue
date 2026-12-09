@@ -2,6 +2,7 @@
 import { Plus, X } from 'lucide-vue-next'
 import { computed, shallowReactive, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import type { Schemas } from '@/api/client'
 import { useMe } from '@/composables/me'
 import { useTeamRoles } from '@/composables/team'
@@ -22,6 +23,8 @@ const rows = defineModel<Schemas['Mount'][]>({ required: true })
 const props = defineProps<{
   volumes: Volume[]
   team?: string
+  worker?: string | null
+  showErrors?: boolean
   serverSearch?: boolean
   hasMore?: boolean
   loading?: boolean
@@ -35,13 +38,14 @@ const { t } = useI18n()
 const { me, can } = useMe()
 const { roleOf } = useTeamRoles()
 
-// Retain previously seen volumes for the current team so searching in one row
-// never clears labels or access metadata for volumes already picked in other rows.
+// Retain previously seen volumes for the current (team, worker) filter so
+// searching in one row never clears labels for volumes picked in other rows,
+// while switching teams or workers evicts volumes from the previous scope.
 const known = shallowReactive(new Map<string, Volume>())
 watch(
-  [() => props.team, () => props.volumes] as const,
-  ([team, list], prev) => {
-    if (team !== prev?.[0]) known.clear()
+  [() => props.team, () => props.worker ?? '', () => props.volumes] as const,
+  ([team, worker, list], prev) => {
+    if (team !== prev?.[0] || worker !== prev?.[1]) known.clear()
     for (const volume of list) known.set(volume.id, volume)
   },
   { immediate: true },
@@ -160,6 +164,9 @@ function add() {
           ><X
         /></IconButton>
       </div>
+      <p v-if="showErrors && !mount.volume_id" role="alert" class="text-destructive text-xs">
+        {{ t('volume.pickRequired') }}
+      </p>
       <div
         v-if="cloneOnMount(mount.volume_id)"
         class="text-muted-foreground flex flex-wrap items-center gap-2 text-xs"
@@ -168,11 +175,17 @@ function add() {
         <span>{{ t('volume.share.cloneHint') }} {{ t('volume.subPathCloneDisabled') }}</span>
       </div>
     </div>
-    <Button v-if="canAdd" variant="outline" size="sm" @click="add">
+    <Button v-if="canAdd" type="button" variant="outline" size="sm" @click="add">
       <Plus />{{ t('workspace.addVolume') }}
     </Button>
-    <p v-else-if="!volumes.length && !loading && !hasMore" class="text-muted-foreground">
-      {{ t('workspace.noVolumes') }}
-    </p>
+    <div
+      v-else-if="!volumes.length && !loading && !hasMore"
+      class="flex flex-wrap items-center justify-between gap-2 text-sm"
+    >
+      <p class="text-muted-foreground">{{ t('workspace.noVolumes') }}</p>
+      <Button variant="outline" size="sm" :as="RouterLink" :to="{ name: 'volume-new' }">
+        <Plus />{{ t('volume.create') }}
+      </Button>
+    </div>
   </div>
 </template>

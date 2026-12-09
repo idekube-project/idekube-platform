@@ -129,7 +129,7 @@ export const pages: RouteRecordRaw[] = [
     path: 'teams/new',
     name: 'team-new',
     component: () => import('./pages/TeamNew.vue'),
-    meta: { nav: 'teams', title: 'team.create' },
+    meta: { permission: 'team:create', nav: 'teams', title: 'team.create' },
   },
   {
     path: 'teams/:id',

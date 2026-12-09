@@ -28,11 +28,16 @@ const shown = computed({
   get: () => props.fixed ?? model.value,
   set: (value) => (model.value = value),
 })
+const visible = computed(() =>
+  props.required
+    ? options.value.length > 0
+    : (locations.value?.length ?? 0) > 1 && (!!props.fixed || options.value.length > 1),
+)
 </script>
 
 <template>
   <FormField
-    v-if="required ? (locations?.length ?? 0) > 0 : (locations?.length ?? 0) > 1"
+    v-if="visible"
     :label="t('workspace.worker')"
     :hint="
       t(

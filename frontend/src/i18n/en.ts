@@ -149,9 +149,15 @@ export default {
     deletePlan: 'Delete {name}?',
     deletePlanBody:
       'Teams that have it as the default of their kind fall back to the platform’s, and its scheduled credit grants are removed; a plan assigned to teams cannot be deleted.',
+    planInUseBlocked:
+      '{n} team is assigned to this plan. Reassign it before deleting. | {n} teams are assigned to this plan. Reassign them before deleting.',
     noPlans: 'No plans yet',
     noPlansBody:
       'Make plans to give teams a quota, spending limits, and scheduled credits in one step, and let them ask for one.',
+    noPlansAvailable: 'No plans have been created yet.',
+    managePlans: 'Manage plans',
+    pendingRequestExists:
+      'This team already has a pending request. Withdraw it or wait for a decision before sending another.',
     gives: 'Gives',
     teams: 'Teams given it',
     defaultFor: 'Default of',
@@ -189,6 +195,8 @@ export default {
       setsLimits: 'Sets spending limits',
       period: 'Period',
       addLimit: 'Add spending limit',
+      nameRequired: 'Enter a non-empty name.',
+      duplicatePeriod: 'Each spending limit period can only be configured once.',
       legacyAllowancesTitle: 'Legacy periodic allowances present on this plan',
       legacyAllowancesHint:
         'These fixed UTC allowances are preserved for compatibility. Prefer Scheduled credit grants below for timezone-aware cron schedules and expiring credit lots.',
@@ -426,6 +434,7 @@ export default {
     workspace: {
       start: '{n} workspace starting | {n} workspaces starting',
       stop: '{n} workspace stopping | {n} workspaces stopping',
+      restart: '{n} workspace restarting | {n} workspaces restarting',
       delete: '{n} workspace deleted | {n} workspaces deleted',
     },
     user: {
@@ -458,15 +467,24 @@ export default {
     create: 'Create workspace',
     created: 'Workspace “{name}” created',
     saved: 'Workspace “{name}” updated',
+    starting: 'Workspace “{name}” starting',
+    stopping: 'Workspace “{name}” stopping',
+    restarting: 'Workspace “{name}” restarting',
     deleted: 'Workspace “{name}” deleted',
     editTitle: 'Edit “{name}”',
     details: 'Workspace',
     open: 'Open',
     opening: 'Opening workspace…',
     openFailed: 'Could not open the workspace',
+    openStarting: 'Starting workspace… You will be redirected automatically once it is ready.',
+    openStopping: 'This workspace is stopping. Once stopped, you can start it again.',
+    openStoppedBody: 'This workspace is currently stopped.',
+    startAndOpen: 'Start & open',
+    viewDetails: 'View details',
     backToList: 'Back to workspaces',
     start: 'Start',
     stop: 'Stop',
+    restart: 'Restart',
     delete: 'Delete workspace | Delete workspaces',
     deleteTitle: 'Delete “{name}”?',
     deleteManyTitle: 'Delete {n} workspace? | Delete {n} workspaces?',
@@ -476,6 +494,23 @@ export default {
     lastActive: 'Last active',
     template: 'Template',
     noTemplates: 'No templates available',
+    noTemplatesHint:
+      'Create a template, or wait for an existing draft to be reviewed and approved before creating workspaces.',
+    reviewTemplates: 'Open review queue',
+    viewTemplates: 'View templates',
+    requestedTemplateUnavailable:
+      'The requested template is unavailable, disabled, or has been removed.',
+    requestedTemplateUnavailableFallback:
+      'The requested template is unavailable, disabled, or has been removed. Another available template has been selected instead.',
+    noWorkers: 'No workers are enrolled yet. Enroll a worker cluster before creating resources.',
+    noAcceptingWorkers:
+      'No workers are currently accepting new workloads. Uncordon or connect a worker first.',
+    enrollWorker: 'Enroll worker',
+    manageWorkers: 'Manage workers',
+    manageCredits: 'View team credits',
+    manageQuota: 'View team quota',
+    quotaWorkspacesFull: 'This team has reached its workspace quota limit.',
+    quotaStorageLow: 'This team does not have enough free storage quota remaining.',
     image: 'Image',
     idleTimeout: 'Stop when idle for',
     idleHintCreate: 'Leave empty for the platform default. 0 keeps it running until you stop it.',
@@ -485,7 +520,7 @@ export default {
     restartNote: 'This workspace is running. Changing its resources restarts it.',
     connect: 'Connect',
     noDomain:
-      'Workspaces cannot be opened yet: an administrator needs to set the workspace domain in Settings.',
+      'Workspaces cannot be opened yet: an administrator needs to configure a workspace domain on the worker (under Workers).',
     shm: 'Shared memory',
     sshHint:
       'SSH and VS Code Remote-SSH: install the idkctl command line, add this to ~/.ssh/config, then connect to the host by name.',
@@ -498,11 +533,14 @@ export default {
     acceleratorsHint: 'Add one or more available accelerator classes.',
     addAccelerator: 'Add accelerator',
     noAccelerators: 'No accelerators requested.',
+    noAcceleratorQuota: 'No accelerator quota is available for a running workspace in this team.',
     acceleratorType: 'Accelerator class',
     acceleratorCount: 'Accelerator count',
     acceleratorFree: '{available}/{total} free',
     acceleratorUnoffered:
       'This accelerator class is not offered by the selected location or template.',
+    acceleratorQuotaExceeded:
+      'Exceeds available accelerator quota ({available} available). Lower the count, remove it, or create the workspace stopped.',
     acceleratorsNoCommonWorker:
       'No single available location offers all selected accelerator classes together.',
     liveSections: 'Applied without restart',
@@ -528,6 +566,17 @@ export default {
     maxRuntimeCountdown: 'Max runtime limit reached in {remaining}',
     stoppingSoon: 'less than a minute',
     requiredRevisionShort: 'revision {revision} required',
+    stopReason: {
+      idle: 'Stopped automatically after being idle.',
+      credit: 'Stopped because the team ran out of credit.',
+      volume_lost: 'Stopped because a mounted volume was lost.',
+      unschedulable:
+        'Stopped because the cluster did not have enough capacity to start it in time.',
+      disconnected: 'Stopped after all active connections closed.',
+      max_runtime: 'Stopped because it reached the maximum runtime limit.',
+      worker_drain: 'Stopped because its worker was drained.',
+      other: 'Stopped automatically ({reason}).',
+    },
   },
   volume: {
     deleteManyTitle: 'Delete {n} volume? | Delete {n} volumes?',
@@ -562,6 +611,8 @@ export default {
       hint: 'A new volume on the same worker, filled with a copy of what this one holds. It is pending until the copy is done, and counts against the chosen team’s quota.',
       name: 'Copy of {name}',
       started: 'Cloning into {name}',
+      quotaInsufficient:
+        'The chosen team does not have enough free storage quota to hold this clone.',
     },
     share: {
       title: 'Sharing',
@@ -619,6 +670,7 @@ export default {
     subPathValue: 'sub_path: {path}',
     subPathCloneDisabled: 'Sub-paths cannot be set on clone-shared mounts.',
     pick: 'Choose a volume',
+    pickRequired: 'Choose a volume or remove this row.',
     noneAttached: 'No volumes attached.',
     delete: 'Delete volume',
     deleteTitle: 'Delete volume “{name}”?',
@@ -737,8 +789,13 @@ export default {
     deleted: 'Template “{name}” deleted',
     underReviewNote:
       'Revision #{number} is under review. Withdraw it on the template page to make changes.',
+    readOnlyNote: 'You do not have permission to edit this template.',
     startFrom: 'Start from',
     startFromHint: 'An example for an idekube-container image. Replaces the document below.',
+    replaceExampleTitle: 'Replace current template document?',
+    replaceExampleBody:
+      'Switching to another starter example will overwrite your edits in the document below.',
+    replaceExampleAction: 'Replace document',
     document: 'Document',
     documentHint:
       'YAML in the IDEKube template language. Fields it does not know are kept and ignored.',
@@ -754,6 +811,9 @@ export default {
     submittedBy: 'submitted by {name} {when}',
     editedBy: 'edited by {name} {when}',
     discard: 'Discard draft',
+    discardTitle: 'Discard draft?',
+    discardBody:
+      'All unpublished draft changes will be permanently deleted, keeping the currently published revision.',
     submit: 'Submit for review',
     withdraw: 'Withdraw',
     approve: 'Approve',
@@ -1084,6 +1144,10 @@ export default {
       hint: 'Find people by username, display name or whole email address; an address nobody is found by is sent a link to join. Nobody joins until they accept.',
       who: 'Whom to invite',
       search: 'Username, display name or email',
+      pickHint: 'Select a person from the list above to enable inviting.',
+      startHint:
+        'Search for an account and select it, or enter a full email address to send an invite link.',
+      startHintNoEmail: 'Search for an account and select it from the results.',
       found: 'People found',
       byLink: 'Send a link to join to {address}',
       none: 'Nobody found. Type a whole email address to send a link.',
@@ -1181,6 +1245,12 @@ export default {
     grant: 'Grant credits',
     requestCredits: 'Request credits',
     grantHint: 'A negative amount takes credits back.',
+    grantAmountHint:
+      'Enter a positive number to add credits, or a negative number to claw credits back.',
+    grantZeroError: 'Amount cannot be 0.',
+    clawback: 'Claw back credits',
+    clawedBack: 'Credits clawed back',
+    clawbackNotice: 'This negative amount will deduct credits from the team’s balance immediately.',
     granted: 'Credits granted',
     quota: 'Quota',
     baselineQuota: 'Baseline resource quota',

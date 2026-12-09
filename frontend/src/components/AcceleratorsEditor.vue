@@ -8,7 +8,7 @@ import OptionSelect from '@/components/common/OptionSelect.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAccelerators } from '@/composables/accelerators'
-import { freeForClass, type Held, useTierLabel } from '@/composables/resourceForm'
+import { deviceMap, freeForClass, type Held, useTierLabel } from '@/composables/resourceForm'
 
 const rows = defineModel<Schemas['AcceleratorRequest'][]>({ required: true })
 const props = defineProps<{
@@ -28,8 +28,27 @@ const multiCluster = computed(() => (locations.value?.length ?? 0) > 1)
 const totalRequested = computed(() =>
   rows.value.reduce((sum, d) => sum + (d.count > 0 ? d.count : 0), 0),
 )
+const heldByTier = computed(() => (props.held ? deviceMap(props.held) : {}))
+const countScale = computed(() => Math.max(props.count ?? 1, 1))
+
+function freeQuotaFor(tier: string) {
+  return freeForClass(props.usage, props.held, rows.value, tier, countScale.value)
+}
+
 const availableToAdd = computed(() =>
-  props.tiers.filter((tier) => !rows.value.some((r) => r.class === tier)),
+  props.tiers.filter((tier) => {
+    if (rows.value.some((r) => r.class === tier)) return false
+    if (props.running && props.usage && freeQuotaFor(tier) <= 0) return false
+    return true
+  }),
+)
+const noQuotaToAdd = computed(
+  () =>
+    !rows.value.length &&
+    props.tiers.length > 0 &&
+    !!props.running &&
+    !!props.usage &&
+    availableToAdd.value.length === 0,
 )
 
 function optionLabel(tier: string) {
@@ -71,7 +90,9 @@ function maxFor(rowIndex: number) {
     )
     return Math.max(1, 64 - other)
   }
-  return Math.max(1, freeForClass(props.usage, props.held, rows.value, tier, props.count ?? 1))
+  const free = freeQuotaFor(tier)
+  const heldEach = Math.floor((heldByTier.value[tier] ?? 0) / countScale.value)
+  return Math.max(heldEach, free)
 }
 
 function rowHint(rowIndex: number) {
@@ -81,7 +102,7 @@ function rowHint(rowIndex: number) {
   const desc = description(tier)
   if (desc) parts.push(desc)
   if (props.running && props.usage) {
-    const cap = freeForClass(props.usage, props.held, rows.value, tier, props.count ?? 1)
+    const cap = maxFor(rowIndex)
     parts.push(t('resources.available', { amount: String(cap) }))
   }
   const avail = availability(tier, props.workerId)
@@ -99,6 +120,8 @@ function rowHint(rowIndex: number) {
 }
 
 const unofferedClass = (tier: string) => !!tier && !props.tiers.includes(tier)
+const overQuota = (rowIndex: number) =>
+  !!props.running && !!props.usage && (rows.value[rowIndex]?.count ?? 0) > maxFor(rowIndex)
 
 const noCommonCluster = computed(() => {
   if (props.workerId || !multiCluster.value) return false
@@ -140,7 +163,7 @@ function setCount(index: number, value: string | number | null) {
     </div>
 
     <p v-if="!rows.length" class="text-muted-foreground text-sm">
-      {{ t('workspace.noAccelerators') }}
+      {{ t(noQuotaToAdd ? 'workspace.noAcceleratorQuota' : 'workspace.noAccelerators') }}
     </p>
 
     <div v-else class="space-y-2.5">
@@ -171,6 +194,14 @@ function setCount(index: number, value: string | number | null) {
         >
           <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
           {{ t('workspace.acceleratorUnoffered') }}
+        </p>
+        <p
+          v-else-if="overQuota(index)"
+          role="alert"
+          class="text-destructive flex items-center gap-1.5 text-xs"
+        >
+          <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+          {{ t('workspace.acceleratorQuotaExceeded', { available: maxFor(index) }) }}
         </p>
         <p v-else-if="rowHint(index)" class="text-muted-foreground text-xs">
           {{ rowHint(index) }}

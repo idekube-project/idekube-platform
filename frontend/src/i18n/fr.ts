@@ -153,9 +153,15 @@ export default {
     deletePlan: 'Supprimer {name} ?',
     deletePlanBody:
       'Les équipes qui l’ont par défaut reprennent celle de la plateforme et ses octrois planifiés sont supprimés ; une offre donnée à des équipes ne peut être supprimée.',
+    planInUseBlocked:
+      '{n} équipe utilise cette offre. Changez son offre avant de la supprimer. | {n} équipes utilisent cette offre. Changez leur offre avant de la supprimer.',
     noPlans: 'Aucune offre',
     noPlansBody:
       'Créez des offres pour donner d’un coup un quota, des plafonds et des crédits planifiés aux équipes, et leur permettre d’en demander une.',
+    noPlansAvailable: 'Aucune offre n’a encore été créée.',
+    managePlans: 'Gérer les offres',
+    pendingRequestExists:
+      'Cette équipe a déjà une demande en attente. Retirez-la ou attendez une décision avant d’en envoyer une autre.',
     gives: 'Donne',
     teams: 'Équipes qui l’ont reçue',
     defaultFor: 'Par défaut pour',
@@ -198,6 +204,8 @@ export default {
       setsLimits: 'Fixe les plafonds de dépenses',
       period: 'Période',
       addLimit: 'Ajouter un plafond',
+      nameRequired: 'Saisissez un nom non vide.',
+      duplicatePeriod: 'Chaque période de plafond ne peut être configurée qu’une seule fois.',
       legacyAllowancesTitle: 'Anciennes allocations périodiques présentes sur cette offre',
       legacyAllowancesHint:
         'Ces allocations UTC fixes sont conservées par compatibilité. Préférez les octrois planifiés ci-dessous pour les expressions cron, fuseaux horaires et crédits temporaires.',
@@ -433,6 +441,7 @@ export default {
     workspace: {
       start: '{n} espace en cours de démarrage | {n} espaces en cours de démarrage',
       stop: '{n} espace en cours d’arrêt | {n} espaces en cours d’arrêt',
+      restart: '{n} espace en cours de redémarrage | {n} espaces en cours de redémarrage',
       delete: '{n} espace supprimé | {n} espaces supprimés',
     },
     user: {
@@ -466,15 +475,24 @@ export default {
     create: 'Créer un espace',
     created: 'Espace « {name} » créé',
     saved: 'Espace « {name} » mis à jour',
+    starting: 'Espace « {name} » en cours de démarrage',
+    stopping: 'Espace « {name} » en cours d’arrêt',
+    restarting: 'Espace « {name} » en cours de redémarrage',
     deleted: 'Espace « {name} » supprimé',
     editTitle: 'Modifier « {name} »',
     details: 'Espace de travail',
     open: 'Ouvrir',
     opening: 'Ouverture de l’espace…',
     openFailed: 'Impossible d’ouvrir l’espace',
+    openStarting: 'Démarrage de l’espace… Vous serez redirigé automatiquement dès qu’il sera prêt.',
+    openStopping: 'Cet espace s’arrête. Une fois arrêté, vous pourrez le redémarrer.',
+    openStoppedBody: 'Cet espace de travail est actuellement arrêté.',
+    startAndOpen: 'Démarrer et ouvrir',
+    viewDetails: 'Voir les détails',
     backToList: 'Retour aux espaces de travail',
     start: 'Démarrer',
     stop: 'Arrêter',
+    restart: 'Redémarrer',
     delete: 'Supprimer l’espace | Supprimer les espaces',
     deleteTitle: 'Supprimer « {name} » ?',
     deleteManyTitle: 'Supprimer {n} espace ? | Supprimer {n} espaces ?',
@@ -484,6 +502,24 @@ export default {
     lastActive: 'Dernière activité',
     template: 'Modèle',
     noTemplates: 'Aucun modèle disponible',
+    noTemplatesHint:
+      'Créez un modèle ou attendez qu’un brouillon soit relu et approuvé avant de créer des espaces de travail.',
+    reviewTemplates: 'Ouvrir la file de relecture',
+    viewTemplates: 'Voir les modèles',
+    requestedTemplateUnavailable:
+      'Le modèle demandé est indisponible, désactivé ou a été supprimé.',
+    requestedTemplateUnavailableFallback:
+      'Le modèle demandé est indisponible, désactivé ou a été supprimé. Un autre modèle disponible a été sélectionné à sa place.',
+    noWorkers:
+      'Aucun nœud n’est encore inscrit. Inscrivez un cluster nœud avant de créer des ressources.',
+    noAcceptingWorkers:
+      'Aucun nœud n’accepte actuellement de nouvelles charges. Réactivez ou connectez d’abord un nœud.',
+    enrollWorker: 'Inscrire un nœud',
+    manageWorkers: 'Gérer les nœuds',
+    manageCredits: 'Voir les crédits de l’équipe',
+    manageQuota: 'Voir le quota de l’équipe',
+    quotaWorkspacesFull: 'Cette équipe a atteint sa limite d’espaces de travail.',
+    quotaStorageLow: 'Cette équipe ne dispose pas d’assez de quota de stockage libre.',
     image: 'Image',
     idleTimeout: 'Arrêter après une inactivité de',
     idleHintCreate:
@@ -495,7 +531,7 @@ export default {
     restartNote: 'Cet espace est en marche. Modifier ses ressources le redémarre.',
     connect: 'Connexion',
     noDomain:
-      'Les espaces ne peuvent pas encore être ouverts : un administrateur doit définir le domaine des espaces dans les paramètres.',
+      'Les espaces ne peuvent pas encore être ouverts : un administrateur doit configurer un domaine d’espaces sur le nœud (dans Nœuds).',
     shm: 'Mémoire partagée',
     sshHint:
       'SSH et VS Code Remote-SSH : installez la ligne de commande idkctl, ajoutez ceci à ~/.ssh/config, puis connectez-vous à l’hôte par son nom.',
@@ -508,11 +544,15 @@ export default {
     acceleratorsHint: 'Ajoutez une ou plusieurs classes d’accélérateurs disponibles.',
     addAccelerator: 'Ajouter un accélérateur',
     noAccelerators: 'Aucun accélérateur demandé.',
+    noAcceleratorQuota:
+      'Aucun quota d’accélérateur n’est disponible pour un espace actif dans cette équipe.',
     acceleratorType: 'Classe d’accélérateur',
     acceleratorCount: 'Nombre d’accélérateurs',
     acceleratorFree: '{available}/{total} libres',
     acceleratorUnoffered:
       'Cette classe d’accélérateur n’est pas proposée par cet emplacement ou ce modèle.',
+    acceleratorQuotaExceeded:
+      'Dépasse le quota d’accélérateurs disponible ({available} libre(s)). Réduisez le nombre, supprimez-le ou créez l’espace arrêté.',
     acceleratorsNoCommonWorker:
       'Aucun emplacement disponible ne propose ensemble toutes les classes d’accélérateurs choisies.',
     liveSections: 'Appliqué sans redémarrage',
@@ -540,6 +580,16 @@ export default {
     maxRuntimeCountdown: 'Durée maximale atteinte dans {remaining}',
     stoppingSoon: 'moins d’une minute',
     requiredRevisionShort: 'révision {revision} requise',
+    stopReason: {
+      idle: 'Arrêté automatiquement après inactivité.',
+      credit: 'Arrêté car l’équipe n’a plus de crédit.',
+      volume_lost: 'Arrêté car un volume monté a été perdu.',
+      unschedulable: 'Arrêté faute de capacité suffisante sur le cluster à temps.',
+      disconnected: 'Arrêté après fermeture de toutes les connexions actives.',
+      max_runtime: 'Arrêté car la durée maximale d’exécution a été atteinte.',
+      worker_drain: 'Arrêté lors de la vidange de son nœud.',
+      other: 'Arrêté automatiquement ({reason}).',
+    },
   },
   volume: {
     deleteManyTitle: 'Supprimer {n} volume ? | Supprimer {n} volumes ?',
@@ -575,6 +625,8 @@ export default {
       hint: 'Un nouveau volume sur le même nœud, rempli d’une copie de celui-ci. Il est en attente jusqu’à la fin de la copie et compte dans le quota de l’équipe choisie.',
       name: 'Copie de {name}',
       started: 'Clonage vers {name}',
+      quotaInsufficient:
+        'L’équipe choisie ne dispose pas d’assez de quota de stockage libre pour ce clone.',
     },
     share: {
       title: 'Partage',
@@ -631,6 +683,7 @@ export default {
     subPathValue: 'sous-chemin : {path}',
     subPathCloneDisabled: 'Les sous-chemins ne sont pas pris en charge pour un montage par clone.',
     pick: 'Choisir un volume',
+    pickRequired: 'Choisissez un volume ou supprimez cette ligne.',
     noneAttached: 'Aucun volume attaché.',
     delete: 'Supprimer le volume',
     deleteTitle: 'Supprimer le volume « {name} » ?',
@@ -752,8 +805,13 @@ export default {
     deleted: 'Modèle « {name} » supprimé',
     underReviewNote:
       'La révision n°{number} est en relecture. Retirez-la depuis la page du modèle pour la modifier.',
+    readOnlyNote: 'Vous n’avez pas l’autorisation de modifier ce modèle.',
     startFrom: 'Partir de',
     startFromHint: 'Un exemple pour une image idekube-container. Remplace le document ci-dessous.',
+    replaceExampleTitle: 'Remplacer le document du modèle actuel ?',
+    replaceExampleBody:
+      'Changer d’exemple de départ écrasera vos modifications dans le document ci-dessous.',
+    replaceExampleAction: 'Remplacer le document',
     document: 'Document',
     documentHint:
       'YAML dans le langage de modèles IDEKube. Les champs inconnus sont conservés et ignorés.',
@@ -769,6 +827,9 @@ export default {
     submittedBy: 'soumise par {name} {when}',
     editedBy: 'modifiée par {name} {when}',
     discard: 'Abandonner le brouillon',
+    discardTitle: 'Abandonner le brouillon ?',
+    discardBody:
+      'Toutes les modifications non publiées du brouillon seront définitivement supprimées, en conservant la révision publiée.',
     submit: 'Soumettre à relecture',
     withdraw: 'Retirer',
     approve: 'Approuver',
@@ -1104,6 +1165,10 @@ export default {
       hint: 'Trouvez des personnes par nom d’utilisateur, nom affiché ou adresse e-mail complète ; une adresse sans compte reçoit un lien pour rejoindre. Personne ne rejoint sans accepter.',
       who: 'Qui inviter',
       search: 'Nom d’utilisateur, nom affiché ou e-mail',
+      pickHint: 'Sélectionnez une personne dans la liste ci-dessus pour activer l’invitation.',
+      startHint:
+        'Recherchez un compte et sélectionnez-le, ou saisissez une adresse e-mail complète pour envoyer un lien.',
+      startHintNoEmail: 'Recherchez un compte et sélectionnez-le dans les résultats.',
       found: 'Personnes trouvées',
       byLink: 'Envoyer un lien à {address}',
       none: 'Personne trouvée. Saisissez une adresse e-mail complète pour envoyer un lien.',
@@ -1206,6 +1271,12 @@ export default {
     grant: 'Accorder des crédits',
     requestCredits: 'Demander des crédits',
     grantHint: 'Un montant négatif retire des crédits.',
+    grantAmountHint:
+      'Saisissez un nombre positif pour ajouter des crédits, ou négatif pour en retirer.',
+    grantZeroError: 'Le montant ne peut pas être 0.',
+    clawback: 'Retirer des crédits',
+    clawedBack: 'Crédits retirés',
+    clawbackNotice: 'Ce montant négatif déduira immédiatement des crédits du solde de l’équipe.',
     granted: 'Crédits accordés',
     quota: 'Quota',
     baselineQuota: 'Quota de ressources de base',

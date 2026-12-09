@@ -36,13 +36,13 @@
     "description": "Template language, review workflow, revisions, upgrades",
     "prefix": "TestTemplates_",
     "backend": ["./modules/template/..."],
-    "frontend": []
+    "frontend": ["src/composables/templates.test.ts"]
   },
   "workspaces": {
     "description": "Workspaces, volumes, storage, mounts, archive/restore, lost volumes, resources, variables, sidecar integration",
     "prefix": "TestWorkspaces_",
     "backend": ["./modules/workspace/...", "./modules/storage/...", "./modules/variable/..."],
-    "frontend": []
+    "frontend": ["src/composables/workspaceActions.test.ts"]
   },
   "network": {
     "description": "Network policy compiler and platform/worker/workspace isolation rules",
