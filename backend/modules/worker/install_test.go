@@ -119,8 +119,8 @@ func TestRenderInstallDefaultsHaveZeroNginxAndZeroNodesProxy(t *testing.T) {
 	}
 
 	// Placeholder token and URL must be shell-quoted so < and > are never shell redirects.
-	if !strings.Contains(art.HelmCommand, "'token=<YOUR_TOKEN>'") {
-		t.Errorf("helm_command did not quote placeholder token:\n%s", art.HelmCommand)
+	if !strings.Contains(art.HelmCommand, "--set-string 'token=<YOUR_TOKEN>'") {
+		t.Errorf("helm_command did not quote placeholder token with --set-string:\n%s", art.HelmCommand)
 	}
 	if !strings.Contains(art.HelmCommand, "'controlPlane.url=<CONTROL_PLANE_URL>'") {
 		t.Errorf("helm_command did not quote placeholder control plane URL:\n%s", art.HelmCommand)
@@ -331,7 +331,7 @@ func TestRenderInstallAllExposureModes(t *testing.T) {
 		if !strings.Contains(art.HelmCommand, "--set gateway.service.type=LoadBalancer") {
 			t.Errorf("helm_command missing LoadBalancer:\n%s", art.HelmCommand)
 		}
-		if !strings.Contains(art.HelmCommand, "--set existingSecret=precreated-worker-token") || strings.Contains(art.HelmCommand, "--set token=") {
+		if !strings.Contains(art.HelmCommand, "--set existingSecret=precreated-worker-token") || strings.Contains(art.HelmCommand, "token=") {
 			t.Errorf("helm_command should use existingSecret:\n%s", art.HelmCommand)
 		}
 		if !strings.Contains(art.HelmCommand, "--set-file controlPlane.caBundle=ca.crt") {
@@ -546,6 +546,127 @@ func TestRenderedValuesYAMLPassesHelmTemplate(t *testing.T) {
 				t.Fatalf("helm template emitted ingressClassName when empty:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestRenderInstallEscapesHelmJSONAnnotationsAndToken(t *testing.T) {
+	t.Parallel()
+
+	wantAnnotations := map[string]string{
+		"example.com/json":                       `{"a":1}`,
+		"alb.ingress.kubernetes.io/listen-ports": `[{"HTTP": 80}, {"HTTPS": 443}]`,
+		"example.com/special":                    `a,b\c'd`,
+	}
+	wantToken := "012345"
+
+	art, err := RenderInstallArtifacts("esc", InstallConfig{
+		ControlPlaneURL:    "https://cp.example.com",
+		ExposureMode:       ExposureIngress,
+		IngressPreset:      IngressPresetALB,
+		IngressAnnotations: wantAnnotations,
+		WorkspaceDomain:    "ws.esc.example.com",
+		TLSSecret:          "esc-tls",
+	}, wantToken, "", "dev")
+	if err != nil {
+		t.Fatalf("RenderInstallArtifacts: %v", err)
+	}
+
+	if !strings.Contains(art.HelmCommand, "--set-string token="+wantToken) {
+		t.Errorf("helm_command should pass token via --set-string:\n%s", art.HelmCommand)
+	}
+	if !strings.Contains(art.HelmCommand, `\{`) || !strings.Contains(art.HelmCommand, `\}`) {
+		t.Errorf("helm_command must escape braces in annotation values:\n%s", art.HelmCommand)
+	}
+
+	helmPath, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm binary not installed")
+	}
+	chartDir := filepath.Join("..", "..", "..", "deploy", "helm", "idekube-platform", "charts", "idekube-worker")
+	if _, err := os.Stat(filepath.Join(chartDir, "Chart.yaml")); err != nil {
+		t.Skipf("worker chart not found at %s: %v", chartDir, err)
+	}
+
+	// Execute the rendered --set / --set-string flags verbatim through sh + helm template.
+	templateCmd := strings.Replace(art.HelmCommand, "helm upgrade --install ", shellArg(helmPath)+" template ", 1)
+	templateCmd = strings.Replace(templateCmd, workerChartOCI, shellArg(chartDir), 1)
+	templateCmd = strings.Replace(templateCmd, " --create-namespace", "", 1)
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", templateCmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template failed for rendered helm_command: %v\ncmd:\n%s\noutput:\n%s", err, templateCmd, out)
+	}
+
+	docs := decodeManifestDocs(t, string(out))
+	ing, ok := findDoc(docs, "Ingress", "esc-agent-gateway")
+	if !ok {
+		t.Fatalf("missing Ingress in helm template output:\n%s", out)
+	}
+	gotAnnotations, _ := ing.Metadata["annotations"].(map[string]any)
+	for k, want := range wantAnnotations {
+		got, _ := gotAnnotations[k].(string)
+		if got != want {
+			t.Errorf("Ingress annotation %q = %q, want %q", k, got, want)
+		}
+	}
+
+	sec, ok := findDoc(docs, "Secret", "esc-agent")
+	if !ok {
+		t.Fatalf("missing Secret in helm template output:\n%s", out)
+	}
+	if got, _ := sec.StringData["token"].(string); got != wantToken {
+		t.Errorf("Secret token = %q, want %q", got, wantToken)
+	}
+}
+
+func TestValidateCABundleNormalizesPreamble(t *testing.T) {
+	t.Parallel()
+
+	cert1, _, err := generateCA("ca-one", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("generateCA 1: %v", err)
+	}
+	cert2, _, err := generateCA("ca-two", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("generateCA 2: %v", err)
+	}
+
+	dirty := "Certificate:\r\n  Subject: CN=stray-preamble\r\n\r\n" +
+		strings.ReplaceAll(cert1, "\n", "\r\n") +
+		"\r\n# intermediate comment\r\n" +
+		strings.ReplaceAll(cert2, "\n", "\r\n") + "\r\n"
+
+	art, err := RenderInstallArtifacts("ca-norm", InstallConfig{
+		ControlPlaneURL: "https://cp.example.com",
+		CABundle:        dirty,
+		WorkspaceDomain: "ws.ca.example.com",
+	}, "idkw_tok", "", "v0.5.0")
+	if err != nil {
+		t.Fatalf("RenderInstallArtifacts: %v", err)
+	}
+
+	want := cert1 + cert2
+	if art.EffectiveConfig.CABundle != want {
+		t.Errorf("normalized ca_bundle mismatch:\ngot:\n%s\nwant:\n%s", art.EffectiveConfig.CABundle, want)
+	}
+	for name, blob := range map[string]string{
+		"effective_config": art.EffectiveConfig.CABundle,
+		"values_yaml":      art.ValuesYAML,
+		"manifest_yaml":    art.ManifestYAML,
+	} {
+		if strings.Contains(blob, "stray-preamble") || strings.Contains(blob, "intermediate comment") {
+			t.Errorf("%s retained non-PEM preamble text:\n%s", name, blob)
+		}
+	}
+
+	// Trailing garbage after a valid PEM block must still be rejected.
+	_, err = RenderInstallArtifacts("ca-junk", InstallConfig{
+		ControlPlaneURL: "https://cp.example.com",
+		CABundle:        cert1 + "\ntrailing-garbage\n",
+	}, "idkw_tok", "", "v0.5.0")
+	var aerr *apierr.Error
+	if !errors.As(err, &aerr) || aerr.Code != "invalid" {
+		t.Fatalf("trailing garbage after PEM: got err=%v, want apierr invalid", err)
 	}
 }
 

@@ -10,33 +10,32 @@ title: 工作节点
 
 ## 登记工作节点 {#enroll-a-worker}
 
-1. 在**工作节点**页面，选择**登记工作节点**并为其命名，例如 `gpu-lab`。
-2. 页面只显示一次工作节点令牌，同时提供 `helm install` 命令和独立的 **kubectl YAML** 清单（`kubectl apply -f ...`）。在工作节点的集群中运行其中任意一种，并指定其工作空间将使用的通配域名：
+1. 在**工作节点**页面，选择**登记工作节点**打开全屏登记清单（`/workers/new`），按步骤完成各部分配置：
+   - **标识与命名空间** — 工作节点名称（同时用作 Helm 发布名，例如 `gpu-lab`）、可选显示名称、发布命名空间与工作空间命名空间（默认为 `idekube-<name>` 与 `<name>-workspaces`）以及 Agent 副本数（默认为 `2` 以实现高可用）。
+   - **控制平面与集群运行时** — 控制平面地址（自动预填 `platform.external_url`）、TLS 校验方式（受信任 CA、内联 PEM `caBundle`、`controlPlane.existingCASecret` 或仅限开发环境的明文 HTTP）、kubelet 监控指标 TLS（对 kubeadm、k3s、minikube 等使用自签名 kubelet 证书的集群启用 `agent.kubeletInsecureTLS`），以及可选的私有镜像仓库、镜像拉取 Secret 或 `existingSecret`。
+   - **工作空间暴露方式** — 显式选择 **Ingress 控制器**（默认省略 `ingressClassName` 以沿用集群默认 `IngressClass`，也可选择 NGINX、Traefik、Contour、AWS ALB 或自定义类别）、**直连 LoadBalancer**、**直连 NodePort** 或**集群内部 / 自定义网关**（`ClusterIP`），并配置 `NetworkPolicy`（指定 Ingress 控制器命名空间或 `gatewayFrom` CIDR）与 `trustedHops`。
+   - **工作空间域名与 TLS** — 必填的工作空间通配域名（例如 `ws.gpu-lab.example.org`）、访问协议（推荐 `https`）以及通配符 TLS Secret 名称（`workspaces.tlsSecret`）。
+2. 随着选项调整，控制平面会实时渲染预览并给出可操作的风险提示（缺少域名或 TLS Secret、`localhost`/HTTP 地址、`NetworkPolicy` 缺口、所需 CSP 来源等）。选择**登记工作节点并生成命令**即可创建工作节点、保存其非敏感部署配置，并将一次性令牌嵌入生成的 **Helm**（`helm upgrade --install`）、**`values.yaml`** 以及与 chart 模板对齐的 **Kubernetes YAML**（`kubectl apply -f ...`）部署产物中：
 
    ```shell
-   helm install gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+   helm upgrade --install gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
+     --version <version> \
      --namespace idekube-gpu-lab --create-namespace \
      --set controlPlane.url=https://idekube.example.org \
-     --set token=idkw_... \
+     --set-string token=idkw_... \
      --set workspaces.domain=ws.gpu-lab.example.org \
      --set workspaces.tlsSecret=gpu-lab-ws-tls \
      --set gateway.ingress.enabled=true
    ```
 
-   *（要在没有入口控制器的情况下直接公开网关，请省略 `--set gateway.ingress.enabled=true`，改为传入 `--set gateway.service.type=LoadBalancer`。）*
+   *（若在没有入口控制器的情况下直接暴露网关，请在清单中选择**直连 LoadBalancer** 或**直连 NodePort**，生成的命令会自动设置 `gateway.service.type` 及所需的 `networkPolicy.gatewayFrom` CIDR。）*
 
    `workspaces.tlsSecret` 指定发布命名空间中保存 `*.<domain>` 证书的 Secret：请在安装发布之前创建该命名空间和 Secret。Let's Encrypt 只通过 DNS-01 挑战签发通配符证书。
 
-   页面上的 `helm install` 既没有设置 TLS secret，也没有设置网关的访问方式，而且会安装最新的 chart：请按上面的示例补全，并加上 `--version`，取平台的发布版本，不带 `v`。在 kubelet 使用自签名证书的集群上（kubeadm 和 minikube 默认如此），还要设置 `agent.kubeletInsecureTLS=true`，否则该工作节点不会报告用量。要修改已安装工作节点的值，请用 `--reuse-values` 升级它的发布：
+   部署清单中的选项会持久化保存在工作节点上（`install_config`），你随时可以从工作节点详情页的**部署配置**卡片进入 `/workers/<id>/install`，调整参数、保存并重新复制最新的 `helm upgrade --install`、`values.yaml` 或 `kubectl` 命令，无需轮换工作节点令牌。
 
-   ```shell
-   helm upgrade gpu-lab oci://ghcr.io/idekube-project/charts/idekube-worker \
-     --namespace idekube-gpu-lab --version <version> \
-     --reuse-values --set agent.kubeletInsecureTLS=true
-   ```
-
-3. 工作节点会在几秒内显示为在线。
-4. 将其工作空间域名添加到平台 chart 的 `frontend.connectSources`，例如 `https://*.ws.gpu-lab.example.org`，使平台页面可以显示其工作空间的文件和任务。请通过 HTTPS 提供工作节点服务：浏览器在打开通过纯 HTTP 提供的工作空间前会发出警告，并且不允许通过 HTTPS 提供的平台显示其文件和任务。如果工作空间域名解析到私有地址，而平台域名解析到公网地址，浏览器还会先请每个人允许平台访问其本地网络中的设备，平台页面才能显示工作空间的文件和任务。
+3. 登记页面会自动轮询直到首个 Agent 连接；工作节点会在几秒内显示为在线。
+4. 将其工作空间域名添加到平台 chart 的 `frontend.connectSources`（或 Docker Compose 中的 `IDEKUBE_CONNECT_SRC`），例如 `https://*.ws.gpu-lab.example.org`，使平台页面可以显示其工作空间的文件和任务。请通过 HTTPS 提供工作节点服务：浏览器在打开通过纯 HTTP 提供的工作空间前会发出警告，并且不允许通过 HTTPS 提供的平台显示其文件和任务。如果工作空间域名解析到私有地址，而平台域名解析到公网地址，浏览器还会先请每个人允许平台访问其本地网络中的设备，平台页面才能显示工作空间的文件和任务。
 
 工作节点的集群必须运行 Kubernetes 1.29 或更高版本：每个工作空间都运行一个原生 sidecar 容器。
 
@@ -53,16 +52,18 @@ title: 工作节点
 |---|---|---|
 | `controlPlane.url` | 必填 | Agent 访问控制平面的地址。 |
 | `controlPlane.caBundle` | `""` | 要信任的 PEM 证书包，用于证书来自私有 CA 的控制平面：此后只信任其证书。 |
+| `controlPlane.existingCASecret` | `""` | 发布命名空间中已有的 Secret，以键 `ca.crt` 保存私有控制平面 CA 证书。 |
 | `controlPlane.insecure` | `false` | 允许使用 `http://` URL，这会以明文发送令牌；仅适用于在集群内部访问的控制平面。否则 Agent 会拒绝纯 HTTP。 |
 | `token` 或 `existingSecret` | 必填 | 工作节点的令牌，或在 `token` 键下保存该令牌的 Secret。 |
 | `workspaces.namespace` | `<release>-workspaces` | 工作空间运行的命名空间，与 Agent 分开；除非它就是发布命名空间，否则由 chart 创建。Agent 只能更改此命名空间中的对象。 |
 | `workspaces.domain` | `""` | 工作空间通过 `<id>.<domain>` 提供服务。留空会使其无法访问。 |
 | `workspaces.scheme` | `https` | 工作空间 URL 的协议。 |
 | `workspaces.tlsSecret` | `""` | 发布命名空间中包含 `*.<domain>` 证书的 Secret。 |
-| `gateway.ingress.enabled`、`.className`、`.annotations` | `false`、`nginx`、ingress-nginx 的超时和请求体大小设置 | 通过入口控制器将域名路由到网关。 |
+| `gateway.ingress.enabled`、`.className`、`.annotations` | `false`、`""`、`{}` | 通过入口控制器将域名路由到网关；`className` 留空时会省略 `ingressClassName`，交由集群默认 IngressClass 处理。 |
 | `gateway.service.type` | `ClusterIP` | 使用 `LoadBalancer` 或 `NodePort` 直接访问网关。 |
-| `gateway.trustedHops` | 入口控制器（如果有） | 网关前面会向 `X-Forwarded-For` 追加地址的代理。 |
+| `gateway.trustedHops` | 启用 Ingress 时为 `1`，否则为 `0` | 网关前面会向 `X-Forwarded-For` 追加地址的代理数量。 |
 | `gateway.maxConnections` | `50000` | 网关同时接受的连接数。 |
+| `networkPolicy.enabled`、`.ingressNamespace`、`.gatewayFrom` | `true`、`""`、`[]` | 限制网关入站流量；启用 Ingress 时 `ingressNamespace` 留空表示允许除工作空间外的任意命名空间，直连模式使用 `gatewayFrom` CIDR。 |
 | `agent.replicas` | `2` | 请参阅 [Agent](#agents)。 |
 | `agent.sidecarPushers` | `48` | 每个 Agent 中配置工作空间 sidecar 的并发工作线程数（限制在 `1..512`，至少 25% / 最少 4 个槽位保留给 Pod 启动）。 |
 | `agent.kubeletInsecureTLS` | `false` | 读取用量时跳过对 kubelet 证书的校验，用于 kubelet 使用自签名证书的集群。不开启时，Agent 会记录校验失败，并且不报告这些节点的用量。 |
@@ -148,7 +149,8 @@ Agent 在其集群中创建的对象带有其工作节点 ID 和 chart 的发布
 
 ## 令牌和移除 {#tokens-and-removal}
 
-- 工作节点页面上的**轮换令牌**会签发新令牌；旧令牌在一小时内继续有效，以便给 Agent 换上新令牌：使用新令牌升级工作节点的 chart，或更改 Secret，Agent 会在每次连接时重新读取它。一小时结束时，其 Agent 会断开。对于已泄露的令牌，请改为**吊销令牌**：其 Agent 会在几秒内断开。本地工作节点的令牌就是部署的令牌：通过更改发布 Secret 的 `worker-token` 并重新部署来轮换它。
+- 工作节点页面上的**轮换令牌**（或部署页面上的**轮换令牌并嵌入**）会签发新令牌并将其嵌入生成的安装命令中；旧令牌在一小时内继续有效，以便给 Agent 换上新令牌：使用新令牌升级工作节点的 chart，或更改 Secret，Agent 会在每次连接时重新读取它。一小时结束时，其 Agent 会断开。对于已泄露的令牌，请改为**吊销令牌**：其 Agent 会在几秒内断开。本地工作节点的令牌就是部署的令牌：通过更改发布 Secret 的 `worker-token` 并重新部署来轮换它。
+- 工作节点页面上的**轮换 Sidecar CA**（`POST /v1/workers/{id}/rotate-ca`）会生成新的 sidecar mTLS 证书颁发机构，同时在过渡期间保留旧 CA 以实现零停机切换，并将运行中的工作空间加入分批证书续期队列。
 - **移除工作节点**会遗忘没有工作空间和存储卷的工作节点，包括仍在移除这些资源的工作节点。要遗忘其集群已不存在的工作节点，请勾选**同时清除其上的工作空间和存储卷**：每项都会按下述方式被遗忘，并且不会从集群中移除任何内容。请自行卸载其 chart。
 - 工作节点页面上的**等待移除**列出已删除并等待其集群移除所持内容的工作空间和存储卷；随这些资源一起删除的账号或团队也是如此，**用户**页面会将其状态显示为**删除中**。工作节点沉默五分钟后，可以对其中一项使用**遗弃**，只将其从控制平面移除。每项分别以 `workspace.forget` 或 `volume.forget` 审计，仅由被遗忘的工作空间挂载的卷会依次等待。
 

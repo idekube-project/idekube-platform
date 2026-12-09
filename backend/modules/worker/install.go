@@ -204,8 +204,8 @@ func validateCABundle(raw string) (string, error) {
 	if strings.ContainsRune(raw, '\x00') {
 		return "", apierr.Invalid("install_config.ca_bundle: must not contain NUL bytes")
 	}
-	normalized := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
-	rest := []byte(normalized)
+	rest := []byte(strings.ReplaceAll(raw, "\r\n", "\n"))
+	var out bytes.Buffer
 	blocks := 0
 	for len(rest) > 0 {
 		var blk *pem.Block
@@ -219,12 +219,15 @@ func validateCABundle(raw string) (string, error) {
 		if blk.Type != "CERTIFICATE" {
 			return "", apierr.Invalid("install_config.ca_bundle: unexpected PEM block %q (only CERTIFICATE is allowed)", blk.Type)
 		}
+		if err := pem.Encode(&out, &pem.Block{Type: blk.Type, Bytes: blk.Bytes}); err != nil {
+			return "", apierr.Invalid("install_config.ca_bundle: failed to encode PEM block")
+		}
 		blocks++
 	}
 	if blocks == 0 {
 		return "", apierr.Invalid("install_config.ca_bundle: must contain at least one PEM CERTIFICATE block")
 	}
-	return normalized + "\n", nil
+	return out.String(), nil
 }
 
 func validateAnnotationKey(key string) error {
@@ -572,7 +575,7 @@ func escapeHelmKey(k string) string {
 }
 
 func escapeHelmVal(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, `,`, `\,`)
+	r := strings.NewReplacer(`\`, `\\`, `,`, `\,`, `{`, `\{`, `}`, `\}`)
 	return r.Replace(v)
 }
 
@@ -611,7 +614,7 @@ func renderHelmCommand(name string, rawCfg, eff InstallConfig, token, chartVer s
 		lines = append(lines, "  --set "+shellArg("existingSecret="+escapeHelmVal(eff.ExistingSecret)))
 	} else {
 		tok := cmp.Or(token, tokenPlaceholder)
-		lines = append(lines, "  --set "+shellArg("token="+escapeHelmVal(tok)))
+		lines = append(lines, "  --set-string "+shellArg("token="+escapeHelmVal(tok)))
 	}
 
 	if eff.WorkspaceNamespace != defaultWorkspaceNamespace(name) {

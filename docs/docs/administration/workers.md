@@ -22,7 +22,7 @@ The platform's chart installs one worker in its own cluster, named `local`; on a
      --version <version> \
      --namespace idekube-gpu-lab --create-namespace \
      --set controlPlane.url=https://idekube.example.org \
-     --set token=idkw_... \
+     --set-string token=idkw_... \
      --set workspaces.domain=ws.gpu-lab.example.org \
      --set workspaces.tlsSecret=gpu-lab-ws-tls \
      --set gateway.ingress.enabled=true
