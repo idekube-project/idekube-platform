@@ -92,6 +92,7 @@ test(
       ).toBeVisible()
       const cdnField = admin.locator('[data-slot="field"]', { has: cdnInput })
       await cdnField.getByRole('button', { name: 'Reset' }).click()
+      await admin.getByRole('alertdialog').getByRole('button', { name: 'Reset' }).click()
       await until(
         'platform cdn_url reset to platform origin',
         async () => {

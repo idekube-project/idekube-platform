@@ -21,6 +21,7 @@ test('an operator edits settings as a form', { tag: ['@core'] }, async ({ platfo
 
   await test.step('what was set by hand resets', async () => {
     await page.getByRole('button', { name: '恢复默认' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '恢复默认' }).click()
     await until('the override gone', async () => !(await section('workspaces')).overridden.includes('idle_timeout_s'))
     await expect(page.getByRole('button', { name: '恢复默认' })).toBeHidden()
   })

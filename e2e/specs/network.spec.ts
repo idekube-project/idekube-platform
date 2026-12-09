@@ -39,6 +39,7 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
   await test.step('isolated, a workspace is reached by its worker alone', async () => {
     await operator.goto('/network')
     await operator.getByRole('switch', { name: 'Keep workspaces apart' }).click()
+    await operator.getByRole('alertdialog').getByRole('button', { name: 'Turn on isolation' }).click()
     await until('the isolation policies', () => isolatedPolicies().length >= 3 || isolatedPolicies().length, 60)
     await becomes('the outsider kept out', outsider, podIP(web), 80, 'blocked')
     await becomes('the team kept out', client, podIP(web), 80, 'blocked')

@@ -244,7 +244,7 @@ function resetFilters() {
     </template>
     <template #cell-owner="{ row }">
       <p v-if="everyone" class="font-medium">
-        {{ row.personal ? t('team.personal') : row.team_name }}
+        {{ row.personal ? t('team.personalOf', { name: row.team_name }) : row.team_name }}
       </p>
       <p :class="everyone && 'text-muted-foreground text-xs'">{{ row.creator_name || '—' }}</p>
     </template>

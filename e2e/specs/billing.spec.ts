@@ -27,7 +27,7 @@ test(
     await test.step('the administrator makes a plan for shared teams on the full-page editor', async () => {
       await operator.goto('/billing')
       await expect(operator.getByRole('tab', { name: '定时发放' })).toHaveCount(0)
-      await operator.getByRole('link', { name: '新建套餐' }).click()
+      await operator.getByRole('link', { name: '新建套餐' }).first().click()
       await operator.waitForURL('**/billing/plans/new')
       await operator.getByLabel('名称').fill(plan)
       await operator.getByRole('combobox').first().click()

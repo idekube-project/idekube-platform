@@ -91,12 +91,13 @@ test(
       await ours.waitForURL((url) => url.pathname === '/')
       await ours.goto('/canvas')
       await ours.getByText('No LMS registered').waitFor()
-      await ours.getByRole('button', { name: 'Register with an LMS' }).click()
+      await ours.getByRole('button', { name: 'Register with an LMS' }).first().click()
       const dialog = ours.getByRole('dialog')
       await dialog.getByText('/v1/canvas/register').first().waitFor()
       const link = (await dialog.locator('code, pre').first().innerText()).trim()
       expect(link.startsWith(`${baseURL()}/v1/canvas/register`)).toBe(true)
-      await ours.keyboard.press('Escape')
+      await dialog.getByRole('button', { name: 'Close' }).first().click()
+      await dialog.waitFor({ state: 'hidden' })
 
       const page = owner.page
       await page.goto(`${canvas}/accounts/1/developer_keys`)

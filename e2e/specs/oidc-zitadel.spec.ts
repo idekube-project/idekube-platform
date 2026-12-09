@@ -182,6 +182,7 @@ test(
       await page.goto('/profile?tab=security')
       const row = page.locator('li').filter({ hasText: 'Zitadel' })
       await row.getByRole('button', { name: 'Unlink' }).click()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Unlink' }).click()
       await expect(page.getByText('Provider unlinked')).toBeVisible()
       await expect(row.getByRole('button', { name: 'Link' })).toBeVisible()
       expect(await local.client.get('/v1/users/me/identities')).toHaveLength(0)
