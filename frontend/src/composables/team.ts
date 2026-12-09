@@ -135,6 +135,8 @@ export function useTeamSearch(options: TeamSearchOptions = {}) {
     total: computed(() => query.data.value?.pages[0]?.total ?? 0),
     hasMore: computed(() => !!query.hasNextPage.value),
     loading: computed(() => query.isFetching.value),
+    error: computed(() => query.error.value),
+    refetch: () => query.refetch(),
     loadMore: () => {
       if (query.hasNextPage.value && !query.isFetchingNextPage.value) void query.fetchNextPage()
     },

@@ -16,7 +16,7 @@ defineProps<{
     type="single"
     variant="outline"
     :aria-label="label"
-    class="shrink-0"
+    class="max-w-full overflow-x-auto"
     @update:model-value="(value) => value !== undefined && (model = String(value))"
   >
     <ToggleGroupItem

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { Check, ChevronsUpDown, LoaderCircle, Search } from 'lucide-vue-next'
-import { computed, nextTick, ref, watch } from 'vue'
+import { Check, ChevronsUpDown, CircleAlert, LoaderCircle, Search } from 'lucide-vue-next'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Separator } from '@/components/ui/separator'
+import { errorText } from '@/i18n/errors'
 import { cn } from '@/lib/utils'
 
 export interface SearchSelectOption {
@@ -28,6 +30,7 @@ const props = withDefaults(
     serverSearch?: boolean
     loading?: boolean
     hasMore?: boolean
+    error?: unknown
     align?: 'start' | 'center' | 'end'
     contentClass?: string
   }>(),
@@ -39,12 +42,16 @@ const props = withDefaults(
 const emit = defineEmits<{
   search: [query: string]
   loadMore: []
+  retry: []
 }>()
 
 const { t } = useI18n()
+const listId = useId()
+const optionId = (index: number) => `${listId}-opt-${index}`
+
 const open = ref(false)
 const query = ref('')
-const highlighted = ref(0)
+const highlighted = ref(-1)
 const searchBox = ref<HTMLElement>()
 const listRef = ref<HTMLElement>()
 
@@ -67,12 +74,32 @@ const filtered = computed(() => {
   return allOptions.value.filter((opt) => opt.label.toLowerCase().includes(needle))
 })
 
+const emptyMessage = computed(
+  () => props.emptyText ?? (query.value.trim() ? t('table.noMatches') : t('common.noItems')),
+)
+
+const activeOptionId = computed(() =>
+  open.value && highlighted.value >= 0 && highlighted.value < filtered.value.length
+    ? optionId(highlighted.value)
+    : undefined,
+)
+
+function firstEnabledIndex(list: SearchSelectOption[]) {
+  return list.findIndex((opt) => !opt.disabled)
+}
+
 watch(query, (next) => {
   if (props.serverSearch) emit('search', next)
 })
 
 watch(filtered, (list) => {
-  if (highlighted.value >= list.length) highlighted.value = Math.max(0, list.length - 1)
+  if (
+    highlighted.value < 0 ||
+    highlighted.value >= list.length ||
+    list[highlighted.value]?.disabled
+  ) {
+    highlighted.value = firstEnabledIndex(list)
+  }
 })
 
 watch(open, async (isOpen) => {
@@ -80,8 +107,8 @@ watch(open, async (isOpen) => {
     if (query.value) query.value = ''
     return
   }
-  const idx = filtered.value.findIndex((opt) => opt.value === model.value)
-  highlighted.value = idx >= 0 ? idx : 0
+  const idx = filtered.value.findIndex((opt) => opt.value === model.value && !opt.disabled)
+  highlighted.value = idx >= 0 ? idx : firstEnabledIndex(filtered.value)
   await nextTick()
   searchBox.value?.querySelector('input')?.focus()
 })
@@ -92,28 +119,52 @@ function choose(opt: SearchSelectOption) {
   open.value = false
 }
 
+function stepHighlight(delta: 1 | -1) {
+  const list = filtered.value
+  if (list.length === 0) {
+    highlighted.value = -1
+    return
+  }
+  const start =
+    highlighted.value < 0 || highlighted.value >= list.length
+      ? delta > 0
+        ? -1
+        : 0
+      : highlighted.value
+  for (let step = 1; step <= list.length; step++) {
+    const idx = (start + delta * step + list.length) % list.length
+    if (!list[idx]?.disabled) {
+      highlighted.value = idx
+      scrollToHighlighted()
+      return
+    }
+  }
+  highlighted.value = -1
+}
+
 function onKeydown(event: KeyboardEvent) {
   const list = filtered.value
   if (list.length === 0) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    highlighted.value = (highlighted.value + 1) % list.length
-    scrollToHighlighted()
+    stepHighlight(1)
   } else if (event.key === 'ArrowUp') {
     event.preventDefault()
-    highlighted.value = (highlighted.value - 1 + list.length) % list.length
-    scrollToHighlighted()
+    stepHighlight(-1)
   } else if (event.key === 'Enter') {
     event.preventDefault()
-    const item = list[highlighted.value]
-    if (item) choose(item)
+    if (highlighted.value >= 0) {
+      const item = list[highlighted.value]
+      if (item && !item.disabled) choose(item)
+    }
   }
 }
 
 function scrollToHighlighted() {
   nextTick(() => {
-    const el = listRef.value?.children[highlighted.value] as HTMLElement | undefined
-    el?.scrollIntoView({ block: 'nearest' })
+    const id = highlighted.value >= 0 ? optionId(highlighted.value) : undefined
+    const el = id ? listRef.value?.querySelector<HTMLElement>(`[id="${id}"]`) : undefined
+    el?.scrollIntoView?.({ block: 'nearest' })
   })
 }
 </script>
@@ -123,9 +174,13 @@ function scrollToHighlighted() {
     <PopoverTrigger as-child>
       <button
         type="button"
+        role="combobox"
         :disabled="disabled"
         :aria-label="ariaLabel"
         :aria-expanded="open"
+        aria-haspopup="listbox"
+        :aria-controls="listId"
+        :aria-activedescendant="activeOptionId"
         class="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50 flex h-9 w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <span
@@ -154,6 +209,12 @@ function scrollToHighlighted() {
           <InputGroupInput
             v-model="query"
             type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            :aria-expanded="open"
+            aria-haspopup="listbox"
+            :aria-controls="listId"
+            :aria-activedescendant="activeOptionId"
             :placeholder="searchPlaceholder ?? t('common.search')"
             :aria-label="searchPlaceholder ?? t('common.search')"
           />
@@ -161,6 +222,7 @@ function scrollToHighlighted() {
       </div>
       <Separator />
       <div
+        :id="listId"
         ref="listRef"
         role="listbox"
         :aria-label="ariaLabel"
@@ -168,20 +230,22 @@ function scrollToHighlighted() {
       >
         <button
           v-for="(opt, index) in filtered"
+          :id="optionId(index)"
           :key="opt.value"
           type="button"
           role="option"
           :disabled="opt.disabled"
+          :aria-disabled="opt.disabled || undefined"
           :aria-selected="opt.value === model"
           :class="
             cn(
               'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50',
-              index === highlighted
+              index === highlighted && !opt.disabled
                 ? 'bg-accent text-accent-foreground'
                 : 'hover:bg-accent hover:text-accent-foreground',
             )
           "
-          @mouseenter="highlighted = index"
+          @mouseenter="!opt.disabled && (highlighted = index)"
           @click="choose(opt)"
         >
           <span class="min-w-0 flex-1 truncate">{{ opt.label }}</span>
@@ -191,14 +255,47 @@ function scrollToHighlighted() {
             aria-hidden="true"
           />
         </button>
+        <div
+          v-if="loading && filtered.length === 0"
+          role="status"
+          aria-live="polite"
+          class="text-muted-foreground flex items-center justify-center gap-2 px-2 py-4 text-sm"
+        >
+          <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+          <span>{{ t('common.loading') }}</span>
+        </div>
+        <div
+          v-else-if="error && !loading && filtered.length === 0"
+          role="alert"
+          class="text-destructive space-y-2 px-2 py-3 text-center text-sm"
+        >
+          <div class="flex items-center justify-center gap-1.5 font-medium">
+            <CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+            <span>{{ t('table.loadFailed') }}</span>
+          </div>
+          <p class="text-muted-foreground text-xs">{{ errorText(error) }}</p>
+          <Button type="button" variant="outline" size="xs" @click="emit('retry')">
+            {{ t('common.retry') }}
+          </Button>
+        </div>
         <p
-          v-if="filtered.length === 0 && !loading"
+          v-else-if="filtered.length === 0 && !loading"
           class="text-muted-foreground px-2 py-4 text-center text-sm"
         >
-          {{ emptyText ?? t('table.noMatches') }}
+          {{ emptyMessage }}
         </p>
+        <div
+          v-if="error && !loading && filtered.length > 0"
+          role="alert"
+          class="bg-destructive/10 text-destructive mt-1 flex items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs"
+        >
+          <span class="min-w-0 truncate">{{ errorText(error) }}</span>
+          <Button type="button" variant="outline" size="xs" class="shrink-0" @click="emit('retry')">
+            {{ t('common.retry') }}
+          </Button>
+        </div>
         <button
-          v-if="hasMore"
+          v-if="hasMore && !error"
           type="button"
           :disabled="loading"
           class="text-primary hover:bg-accent mt-1 flex w-full items-center justify-center gap-1.5 rounded-sm px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"

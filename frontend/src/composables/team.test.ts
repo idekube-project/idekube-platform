@@ -4,7 +4,13 @@ import { createApp, defineComponent } from 'vue'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { resetSessionState } from '@/api/auth'
 import { api } from '@/api/client'
-import { resetTeamSelection, useTeam, useTeamRoles, useWorkspaceAccess } from './team'
+import {
+  resetTeamSelection,
+  useTeam,
+  useTeamRoles,
+  useTeamSearch,
+  useWorkspaceAccess,
+} from './team'
 
 function mockGet(handler: (path: string, init?: unknown) => unknown) {
   return vi.spyOn(api, 'GET').mockImplementation((async (path: string, init?: unknown) => ({
@@ -171,4 +177,41 @@ test('clears stale persisted team selection when team detail returns 404', async
     expect(team.current.value?.id).toBe('personal-2')
   })
   unmount()
+})
+
+test('useTeamSearch exposes error and recovers via refetch', async () => {
+  let fail = true
+  vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+    if (path === '/v1/teams') {
+      if (fail) {
+        return {
+          error: { code: 'internal', message: 'temporarily unavailable' },
+          response: new Response(null, { status: 500 }),
+        }
+      }
+      return {
+        data: {
+          items: [{ id: 'team-1', name: 'Alpha', personal: false, members: 2, my_role: 'member' }],
+          total: 1,
+        },
+        response: new Response(null, { status: 200 }),
+      }
+    }
+    throw new Error(`unexpected GET ${path}`)
+  }) as never)
+
+  const { value, unmount } = mountComposable(() => useTeamSearch())
+  try {
+    await vi.waitFor(() => expect(value.error.value).toBeTruthy())
+    expect(value.items.value).toEqual([])
+
+    fail = false
+    await value.refetch()
+    await vi.waitFor(() => {
+      expect(value.error.value).toBeNull()
+      expect(value.items.value.map((t) => t.id)).toEqual(['team-1'])
+    })
+  } finally {
+    unmount()
+  }
 })

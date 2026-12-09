@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { WifiOff } from 'lucide-vue-next'
+import { TriangleAlert, WifiOff } from 'lucide-vue-next'
 import { ConfigProvider } from 'reka-ui'
-import { computed, onScopeDispose, ref, watch, watchEffect } from 'vue'
+import { computed, onErrorCaptured, onScopeDispose, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -122,12 +122,55 @@ function clearAndSignIn() {
   clearTokens()
   void router.replace({ name: 'login', query: { next: route.fullPath } })
 }
+
+const renderError = ref<unknown>()
+
+onErrorCaptured((err) => {
+  renderError.value = err
+  console.error(err)
+  return false
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    renderError.value = undefined
+  },
+)
+
+function reloadPage() {
+  window.location.reload()
+}
+
+async function goHome() {
+  if (route.path !== '/') {
+    await router.push('/')
+  }
+  renderError.value = undefined
+}
 </script>
 
 <template>
   <ConfigProvider>
     <TooltipProvider :delay-duration="300">
-      <div v-if="restoreBlocked" class="flex min-h-dvh items-center justify-center p-6">
+      <div v-if="renderError" class="flex min-h-dvh items-center justify-center p-6">
+        <State
+          :icon="TriangleAlert"
+          tone="danger"
+          :title="t('errorBoundary.title')"
+          :body="t('errorBoundary.body')"
+        >
+          <div class="flex flex-wrap justify-center gap-2">
+            <Button @click="reloadPage">
+              {{ t('errorBoundary.reload') }}
+            </Button>
+            <Button variant="outline" @click="goHome">
+              {{ t('errorBoundary.goHome') }}
+            </Button>
+          </div>
+        </State>
+      </div>
+      <div v-else-if="restoreBlocked" class="flex min-h-dvh items-center justify-center p-6">
         <State
           :icon="WifiOff"
           tone="danger"
