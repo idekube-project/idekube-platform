@@ -212,8 +212,18 @@ test(
             .evaluateAll((inputs) => inputs.some((i) => (i as HTMLInputElement).value === 'Lab 1')),
         30,
       )
-      await adding.getByRole('button', { name: 'Add Item' }).click()
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === 'POST' &&
+            /\/courses\/\d+\/modules\/\d+\/items$/.test(new URL(r.url()).pathname) &&
+            r.ok(),
+        ),
+        adding.getByRole('button', { name: 'Add Item' }).click(),
+      ])
       await page.locator('.ig-title', { hasText: 'Lab 1' }).first().waitFor()
+      // Wait for Canvas to finish binding the new module item's Backbone model before Publish All.
+      await page.waitForLoadState('networkidle')
       // Students see only what is published.
       await page.getByRole('button', { name: /Publish All/ }).click()
       const all = page.getByRole('menuitem', { name: /Publish all modules and items/ })

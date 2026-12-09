@@ -240,11 +240,15 @@ export class Platform {
   watch(page: Page): Page {
     const workspaces = new Set<string>()
     const origin = (url: string) => (URL.canParse(url) ? new URL(url).origin : '')
-    page.on('framenavigated', (frame) => {
-      if (URL.canParse(frame.url()) && new URL(frame.url()).searchParams.has('idekube_ticket')) {
-        workspaces.add(origin(frame.url()))
+    const record = (url: string) => {
+      if (URL.canParse(url) && new URL(url).searchParams.has('idekube_ticket')) {
+        workspaces.add(origin(url))
       }
-    })
+    }
+    // The gateway strips ?idekube_ticket= via 302 before committing the document,
+    // so watch both the initial navigation request and committed frame URLs.
+    page.on('request', (request) => record(request.url()))
+    page.on('framenavigated', (frame) => record(frame.url()))
     page.on('pageerror', (e) => {
       if (!workspaces.has(origin(page.url()))) this.problems.push(`pageerror: ${e.message}`)
     })
