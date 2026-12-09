@@ -50,11 +50,32 @@ watchEffect(() => {
 // What reaches people outside of the platform, e.g. an email, is written in
 // the language their browser last read it in.
 const { data: me } = useQuery({ ...meQuery, enabled: signedIn })
-watch([() => me.value?.locale, locale], async ([remembered, reading]) => {
-  if (remembered === undefined || remembered === reading || me.value?.impersonator) return
-  const { data } = await api.PATCH('/v1/users/me', { body: { locale: reading } })
-  if (data) queryClient.setQueryData(meQuery.queryKey, data)
-})
+watch(
+  [() => me.value?.locale, locale, signedIn],
+  async ([remembered, reading, isSignedIn], _prev, onCleanup) => {
+    if (
+      !isSignedIn ||
+      remembered === undefined ||
+      remembered === reading ||
+      me.value?.impersonator
+    ) {
+      return
+    }
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const { data } = await api.PATCH('/v1/users/me', {
+        body: { locale: reading },
+        signal: controller.signal,
+      })
+      if (data && !controller.signal.aborted && signedIn.value) {
+        queryClient.setQueryData(meQuery.queryKey, data)
+      }
+    } catch {
+      // Best-effort preference sync; aborts on navigation/sign-out and retries on next load.
+    }
+  },
+)
 
 // The browser keeps the accounts it is signed in as, to switch among them.
 watch(me, (value) => value && signedIn.value && remember(value))
