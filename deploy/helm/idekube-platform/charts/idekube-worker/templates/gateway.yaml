@@ -172,7 +172,9 @@ metadata:
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  ingressClassName: {{ .Values.gateway.ingress.className }}
+  {{- with .Values.gateway.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
   {{- with .Values.workspaces.tlsSecret }}
   tls:
     - hosts: [{{ printf "*.%s" $.Values.workspaces.domain | quote }}]

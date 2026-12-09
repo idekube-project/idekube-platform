@@ -105,6 +105,13 @@ lint.chart: chart.check ## Lint the charts and render them with their defaults a
 	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
 		--set prometheus.enabled=true --set filebeat.enabled=true \
 		--set gateway.ingress.enabled=true --set workspaces.domain=ws.idekube.example.org > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
+		--set controlPlane.existingCASecret=cp-ca --set gateway.ingress.enabled=true \
+		--set gateway.ingress.className=nginx --set networkPolicy.ingressNamespace=ingress-nginx \
+		--set workspaces.domain=ws.idekube.example.org > /dev/null
+	helm template w $(WORKER_CHART) --set controlPlane.url=https://idekube.example.org --set token=idkw_lint \
+		--set gateway.service.type=LoadBalancer --set workspaces.domain=ws.idekube.example.org \
+		--set workspaces.tlsSecret=ws-tls --set 'networkPolicy.gatewayFrom[0].ipBlock.cidr=0.0.0.0/0' > /dev/null
 
 chart.check: ## Package charts into a temp dir and assert zero :dev tags or dev values
 	@set -euo pipefail; \
@@ -214,6 +221,8 @@ minikube.up: minikube.network ## Build, load and install everything into minikub
 		$(REGISTRY)/idekube-platform-sidecar:$(TAG) $(REGISTRY)/idekube-platform-frontend:$(TAG)
 	ip=$$($(MINIKUBE) ip) && helm upgrade --install idekube $(CHART) --namespace $(NAMESPACE) --create-namespace \
 		--kube-context $(PROFILE) --values $(CHART)/values-minikube.yaml \
+		--set ingress.className=nginx --set worker.gateway.ingress.className=nginx \
+		--set networkPolicy.ingressNamespace=ingress-nginx \
 		--set apiserver.image.tag=$(TAG) --set frontend.image.tag=$(TAG) --set worker.agent.image.tag=$(TAG) \
 		--set sidecar.image.tag=$(TAG) \
 		--set ingress.host=$(or $(DEV_HOST),idekube.$$ip.nip.io) \

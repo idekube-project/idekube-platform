@@ -15,6 +15,9 @@ controlPlane:
   # PEM bundle to trust, when the control plane's certificate comes from a
   # private CA: only its certificates are then trusted.
   caBundle: ""
+  # Or an existing Secret in the release namespace holding the PEM bundle under
+  # the key "ca.crt". Takes precedence over caBundle when set.
+  existingCASecret: ""
   # Allows an http:// url, which sends the token in the clear: only for a
   # control plane reached inside the cluster. The bundled worker does.
   insecure: false
@@ -64,11 +67,13 @@ gateway:
   # Route the workspace domain to the gateway through the cluster's ingress controller.
   ingress:
     enabled: false
-    className: nginx
-    annotations:
-      nginx.ingress.kubernetes.io/proxy-body-size: "0"
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # Empty omits spec.ingressClassName so the cluster's default IngressClass applies.
+    className: ""
+    # Controller-specific annotations. Example for ingress-nginx:
+    #   nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    annotations: {}
   # Proxies in front of the gateway that append to X-Forwarded-For. Empty
   # counts the ingress controller when there is one.
   trustedHops: ""
@@ -136,7 +141,11 @@ networkPolicy:
   # sidecar traffic (:8081). When bundled in idekube-platform, the parent chart's
   # networkPolicy settings apply instead.
   enabled: true
-  ingressNamespace: ingress-nginx
+  # Namespace of the ingress controller when gateway.ingress.enabled is true.
+  # Set explicitly (e.g. ingress-nginx, traefik, envoy-gateway-system) to restrict
+  # gateway ingress strictly to that namespace; empty permits any non-workspace
+  # namespace while continuing to block tenant workspace pods.
+  ingressNamespace: ""
   # NetworkPolicy peers allowed to reach the Envoy gateway port (required when
   # gateway.ingress.enabled is false, e.g. for a LoadBalancer or external ingress).
   gatewayFrom: []

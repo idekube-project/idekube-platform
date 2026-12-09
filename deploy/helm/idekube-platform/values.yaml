@@ -107,7 +107,8 @@ frontend:
 
 ingress:
   enabled: true
-  className: nginx
+  # Empty omits spec.ingressClassName so the cluster's default IngressClass applies.
+  className: ""
   # Where users reach the platform.
   host: idekube.example.org
   # CIDRs of reverse proxies / ingress controllers in front of the API server
@@ -118,10 +119,11 @@ ingress:
   # Maximum trusted proxy hops to unwrap from X-Forwarded-For (wired into
   # security.trusted_proxy_hops when non-empty; backend defaults to 1).
   trustedProxyHops: ""
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  # Controller-specific annotations. Example for ingress-nginx:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  annotations: {}
   tls:
     enabled: false
     secretName: ""
@@ -152,7 +154,8 @@ worker:
     # controller of the platform.
     ingress:
       enabled: true
-      className: nginx
+      # Empty omits spec.ingressClassName so the cluster's default IngressClass applies.
+      className: ""
 
 # Optional existing Secret name for the control plane (prefer global.existingSecret
 # when worker.enabled is true so the bundled worker reads the same Secret).
@@ -225,9 +228,10 @@ valkey:
   # Memory budget inside valkey-server; keep well below resources.limits.memory
   # to leave headroom for AOF rewrite copy-on-write forks.
   maxmemory: 256mb
-  # Eviction policy when maxmemory is reached. volatile-lru evicts expiring
-  # cache/rate-limit keys first while preserving non-TTL keys.
-  maxmemoryPolicy: volatile-lru
+  # Eviction policy when maxmemory is reached. Every session key carries an EX
+  # TTL, so volatile-* policies silently evict active user sessions under memory
+  # pressure. noeviction refuses new writes instead of logging users out.
+  maxmemoryPolicy: noeviction
   image:
     registry: docker.io
     repository: valkey/valkey
@@ -256,7 +260,11 @@ networkPolicy:
   # Takes effect where the cluster's CNI enforces NetworkPolicy.
   enabled: true
   # Namespace of the ingress controller in front of the API and workspace gateway.
-  ingressNamespace: ingress-nginx
+  # Set explicitly (e.g. ingress-nginx, traefik, envoy-gateway-system) to restrict
+  # ingress strictly to that namespace; empty permits any non-workspace namespace
+  # when ingress is enabled so non-nginx controllers work without blocking traffic
+  # while tenant workspace pods remain blocked from direct gateway/API access.
+  ingressNamespace: ""
   # More NetworkPolicy peers that reach the API servers' business port (:8080).
   apiserverFrom: []
   # NetworkPolicy peers allowed to reach the internal ops/metrics ports

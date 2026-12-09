@@ -3,6 +3,7 @@
 {{- $metricsPort := int (.Values.agent.metricsPort | default 0) -}}
 {{- $effectiveMetricsPort := int (include "worker.metricsPort" .) -}}
 {{- $envoyMetricsPort := int (dig "metricsPort" 9902 (.Values.gateway | default dict) | default 0) -}}
+{{- $hasCA := or .Values.controlPlane.caBundle .Values.controlPlane.existingCASecret -}}
 {{- $tracing := .Values.agent.tracing | default dict -}}
 # Where the sidecars of workspaces reach the agents.
 apiVersion: v1
@@ -64,7 +65,7 @@ spec:
       labels: {{- include "worker.selector" . | nindent 8 }}
       annotations:
         checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
-        {{- if .Values.controlPlane.caBundle }}
+        {{- if and .Values.controlPlane.caBundle (not .Values.controlPlane.existingCASecret) }}
         checksum/ca: {{ .Values.controlPlane.caBundle | sha256sum }}
         {{- end }}
         prometheus.io/scrape: "true"
@@ -196,7 +197,7 @@ spec:
               value: {{ .Values.agent.logLevel | quote }}
             - name: IDEKUBE_LOG_JSON
               value: "true"
-            {{- if .Values.controlPlane.caBundle }}
+            {{- if $hasCA }}
             - name: IDEKUBE_CA_FILE
               value: /etc/idekube/ca/ca.crt
             {{- end }}
@@ -243,7 +244,7 @@ spec:
             - name: token
               mountPath: /etc/idekube/token
               readOnly: true
-            {{- if .Values.controlPlane.caBundle }}
+            {{- if $hasCA }}
             - name: ca
               mountPath: /etc/idekube/ca
               readOnly: true
@@ -300,7 +301,12 @@ spec:
           secret:
             secretName: {{ .Values.workspaces.tlsSecret }}
         {{- end }}
-        {{- if .Values.controlPlane.caBundle }}
+        {{- if .Values.controlPlane.existingCASecret }}
+        - name: ca
+          secret:
+            secretName: {{ .Values.controlPlane.existingCASecret }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- else if .Values.controlPlane.caBundle }}
         - name: ca
           configMap:
             name: {{ $name }}-ca

@@ -8,12 +8,28 @@ apiserver:
 frontend:
   image:
     pullPolicy: Never
+# Minikube enables the ingress-nginx addon in namespace ingress-nginx.
+ingress:
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+networkPolicy:
+  ingressNamespace: ingress-nginx
 worker:
   agent:
     image:
       pullPolicy: Never
     # Minikube's kubelet serves a self-signed certificate on :10250.
     kubeletInsecureTLS: true
+  gateway:
+    ingress:
+      className: nginx
+      annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: "0"
+        nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+        nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 
 postgresql:
   storage:
