@@ -39,42 +39,112 @@ import (
 
 func TestSettingsValidateProviders(t *testing.T) {
 	t.Parallel()
-	valid := Settings{
-		Providers: []Provider{
-			{Name: "oidc", ClientID: "id", ClientSecret: "sec", Issuer: "https://idp.example.org"},
-			{
-				Name: "oauth", ClientID: "id2", ClientSecret: "sec2",
-				AuthorizationURL: "https://idp.example.org/auth",
-				TokenURL:         "https://idp.example.org/token",
-				UserinfoURL:      "https://idp.example.org/userinfo",
-			},
+	base := Section.Defaults()
+	valid := base
+	valid.Providers = []Provider{
+		{Name: "oidc", ClientID: "id", ClientSecret: "sec", Issuer: "https://idp.example.org"},
+		{
+			Name: "oauth", ClientID: "id2", ClientSecret: "sec2",
+			AuthorizationURL: "https://idp.example.org/auth",
+			TokenURL:         "https://idp.example.org/token",
+			UserinfoURL:      "https://idp.example.org/userinfo",
 		},
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid settings rejected: %v", err)
 	}
 
+	withProviders := func(p []Provider) Settings {
+		s := base
+		s.Providers = p
+		return s
+	}
+
 	cases := []struct {
 		name string
 		s    Settings
 	}{
-		{"duplicate name", Settings{Providers: []Provider{
+		{"duplicate name", withProviders([]Provider{
 			{Name: "dup", Issuer: "https://a.example.org"},
 			{Name: "dup", Issuer: "https://b.example.org"},
-		}}},
-		{"missing issuer and endpoints", Settings{Providers: []Provider{
+		})},
+		{"missing issuer and endpoints", withProviders([]Provider{
 			{Name: "empty", AuthorizationURL: "https://a.example.org/auth"},
-		}}},
-		{"bad scheme", Settings{Providers: []Provider{
+		})},
+		{"bad scheme", withProviders([]Provider{
 			{Name: "bad", Issuer: "javascript:alert(1)"},
-		}}},
-		{"missing host", Settings{Providers: []Provider{
+		})},
+		{"missing host", withProviders([]Provider{
 			{Name: "nohost", Issuer: "https:///path"},
-		}}},
+		})},
 	}
 	for _, tc := range cases {
 		if err := tc.s.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", tc.name)
+		}
+	}
+}
+
+func TestSettingsValidateTTLs(t *testing.T) {
+	t.Parallel()
+	valid := Settings{AccessTokenTTLS: minAccessTokenTTLS, RefreshTokenTTLS: minRefreshTokenTTLS}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("boundary TTLs rejected: %v", err)
+	}
+	cases := []struct {
+		name string
+		s    Settings
+	}{
+		{"zero access TTL", Settings{AccessTokenTTLS: 0, RefreshTokenTTLS: 3600}},
+		{"access TTL below minimum", Settings{AccessTokenTTLS: 59, RefreshTokenTTLS: 3600}},
+		{"zero refresh TTL", Settings{AccessTokenTTLS: 900, RefreshTokenTTLS: 0}},
+		{"refresh TTL below minimum", Settings{AccessTokenTTLS: 60, RefreshTokenTTLS: 299}},
+		{"refresh shorter than access", Settings{AccessTokenTTLS: 600, RefreshTokenTTLS: 300}},
+	}
+	for _, tc := range cases {
+		if err := tc.s.Validate(); err == nil {
+			t.Errorf("%s: expected TTL validation error", tc.name)
+		}
+	}
+}
+
+func TestOIDCErrorRedirect(t *testing.T) {
+	t.Parallel()
+	ui := "https://idekube.example.org"
+	cases := []struct {
+		name string
+		flow pending
+		code string
+		want string
+	}{
+		{
+			name: "sign-in failure goes to login",
+			flow: pending{Next: "/workspaces"},
+			code: "oidc_filtered",
+			want: ui + "/login?error=oidc_filtered",
+		},
+		{
+			name: "identity link failure returns to profile security tab",
+			flow: pending{Link: "user-1", Next: "/profile"},
+			code: "oidc_identity_taken",
+			want: ui + "/profile?error=oidc_identity_taken&tab=security",
+		},
+		{
+			name: "sso reauth failure returns to flow.Next preserving query",
+			flow: pending{Confirm: &confirming{User: "u", Session: "s"}, Next: "/profile?tab=developer"},
+			code: "reauth_mismatch",
+			want: ui + "/profile?error=reauth_mismatch&tab=developer",
+		},
+		{
+			name: "sso reauth blocks open redirect in flow.Next",
+			flow: pending{Confirm: &confirming{User: "u", Session: "s"}, Next: "//evil.example/phish"},
+			code: "reauth_mismatch",
+			want: ui + "/?error=reauth_mismatch",
+		},
+	}
+	for _, tc := range cases {
+		if got := errorRedirect(ui, tc.flow, tc.code); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

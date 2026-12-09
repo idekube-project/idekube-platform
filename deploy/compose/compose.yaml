@@ -162,7 +162,8 @@ configs:
       appendonly yes
       dir /data
       maxmemory 256mb
-      maxmemory-policy volatile-lru
+      # Refresh tokens and active sessions carry EX TTLs; never evict them under memory pressure.
+      maxmemory-policy noeviction
       requirepass "${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}"
   caddyfile:
     # Agents hold a WebSocket to /v1/workers/connect for hours, and the audit
