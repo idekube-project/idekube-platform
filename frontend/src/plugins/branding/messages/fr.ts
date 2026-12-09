@@ -10,6 +10,7 @@ export default {
   primaryHint: 'Dans le thème clair.',
   primary_dark: 'Couleur dans le sombre',
   primary_darkHint: 'Vide éclaircit la couleur du thème clair.',
+  colourPicker: 'Choisir : {name}',
   platformColour: 'Celle de la plateforme',
   reset: 'Revenir à celle de la plateforme',
   light: 'Clair',

@@ -10,6 +10,7 @@ export default {
   primaryHint: 'In the light theme.',
   primary_dark: 'Colour in the dark',
   primary_darkHint: 'Empty lightens the colour of the light theme.',
+  colourPicker: 'Pick {name}',
   platformColour: 'The platform’s',
   reset: 'Back to the platform’s',
   light: 'Light',

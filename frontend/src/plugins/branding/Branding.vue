@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { useEventListener } from '@vueuse/core'
 import { CircleAlert, Crop, ImageUp, RotateCcw, TriangleAlert } from 'lucide-vue-next'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -49,6 +49,8 @@ const colourRule: Rule = { pattern: '^(#[0-9a-fA-F]{6})?$', maxLength: 7 }
 
 const { t } = useI18n()
 const { can } = useMe()
+const fieldId = useId()
+const colourId = (key: 'primary' | 'primary_dark') => `${fieldId}-${key}`
 const { told } = useModules()
 const brand = computed(() => told<Brand>('branding'))
 const broken = reactive<Partial<Record<Image, boolean>>>({})
@@ -437,6 +439,7 @@ async function confirmResetImage(name: Image) {
         <FormField
           v-for="key in ['primary', 'primary_dark'] as const"
           :key
+          :for="colourId(key)"
           :label="t(`modules.branding.${key}`)"
           :hint="t(`modules.branding.${key}Hint`)"
         >
@@ -445,15 +448,17 @@ async function confirmResetImage(name: Image) {
               type="color"
               class="border-border h-9 w-12 shrink-0 cursor-pointer rounded-md border bg-transparent p-1"
               :value="shown(key)"
-              :aria-label="t(`modules.branding.${key}`)"
+              :aria-label="
+                t('modules.branding.colourPicker', { name: t(`modules.branding.${key}`) })
+              "
               @input="form[key] = ($event.target as HTMLInputElement).value"
             />
             <div class="min-w-0 flex-1 space-y-1">
               <CheckedInput
+                :id="colourId(key)"
                 v-model="form[key]"
                 class="font-mono"
                 :placeholder="t('modules.branding.platformColour')"
-                :aria-label="t(`modules.branding.${key}`)"
                 :rule="colourRule"
               />
             </div>

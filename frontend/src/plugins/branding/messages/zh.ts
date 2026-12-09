@@ -9,6 +9,7 @@ export default {
   primaryHint: '日间模式下的颜色。',
   primary_dark: '夜间主色',
   primary_darkHint: '留空则由日间主色调亮得到。',
+  colourPicker: '选择{name}',
   platformColour: '平台默认',
   reset: '恢复平台默认',
   light: '日间',
