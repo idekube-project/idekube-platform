@@ -1508,17 +1508,20 @@ func (a *Agent) serve(ctx context.Context) {
 	go a.Gateway.Count(ctx, a.active)
 	resync := time.NewTicker(inventoryEach)
 	defer resync.Stop()
-	gateway.Coalesce(ctx, a.reroute, resync.C, gateway.CoalesceQuiet, gateway.CoalesceMax, func() {
+	gateway.Coalesce(ctx, a.reroute, resync.C, gateway.CoalesceQuiet, gateway.CoalesceMax, func() bool {
 		routes, err := a.Cluster.Routes()
 		if err != nil {
-			return
+			return false
 		}
 		a.mu.Lock()
 		external := a.externalURL
 		a.mu.Unlock()
+		before := a.Gateway.Version()
 		if err := a.Gateway.Serve(ctx, a.Domain, a.Scheme, external, routes); err != nil {
 			a.Log.Error("configuring the gateway failed", "error", err)
+			return false
 		}
+		return a.Gateway.Version() != before
 	})
 }
 

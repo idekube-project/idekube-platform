@@ -89,14 +89,14 @@ func snapshotVersion(sorted []Route, platform string) string {
 	}
 	write(platform)
 	for _, r := range sorted {
+		if !r.Ready {
+			continue
+		}
 		write(r.ID)
 		write(r.Host)
 		write(r.Address)
-		var meta [5]byte
-		if r.Ready {
-			meta[0] = 1
-		}
-		binary.BigEndian.PutUint32(meta[1:], r.Port)
+		var meta [4]byte
+		binary.BigEndian.PutUint32(meta[:], r.Port)
 		h.Write(meta[:])
 		write(r.AccessToken)
 		var np [8]byte
