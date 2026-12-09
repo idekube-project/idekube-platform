@@ -187,8 +187,7 @@ test(
         frame!.getByRole('button', { name: 'Connect an IDEKube account' }).click(),
       ])
       platform.watch(connecting)
-      await connectAs(connecting, teacher.account!)
-      await connecting.waitForEvent('close')
+      await Promise.all([connecting.waitForEvent('close'), connectAs(connecting, teacher.account!)])
       await frame!.getByLabel('Title').fill('Lab 1')
       await frame!.getByLabel('Course team').click()
       await frame!.getByRole('option', { name: teamName }).click()
@@ -199,8 +198,7 @@ test(
         frame!.getByRole('button', { name: 'Allow access to course files' }).click(),
       ])
       await popup.waitForLoadState()
-      await popup.getByRole('button', { name: /Authorize/ }).click()
-      await popup.waitForEvent('close')
+      await Promise.all([popup.waitForEvent('close'), popup.getByRole('button', { name: /Authorize/ }).click()])
       await frame!.getByText('labs/lab1.py').waitFor()
       await frame!.getByText('2 files chosen').waitFor()
       await frame!.getByRole('button', { name: 'Add to the course' }).click()
