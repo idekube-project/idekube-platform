@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -838,6 +839,165 @@ func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
 		}
 		if calls != 1 {
 			t.Fatalf("calls = %d, want 1 (should memoize unsupported for the session)", calls)
+		}
+	})
+}
+
+type netcheckCluster struct {
+	remembering
+	mu      sync.Mutex
+	results []*workerv1.NetworkPolicyCheck
+	calls   chan string
+	sidecar string
+}
+
+func (n *netcheckCluster) Configure(cfg worker.Config) {
+	n.mu.Lock()
+	n.sidecar = cfg.Sidecar.Image
+	n.mu.Unlock()
+}
+
+func (n *netcheckCluster) Identify(string) {}
+
+func (n *netcheckCluster) CheckNetwork(context.Context) *workerv1.NetworkPolicyCheck {
+	n.mu.Lock()
+	img := n.sidecar
+	res := &workerv1.NetworkPolicyCheck{State: worker.NetworkEnforced, CheckedAt: time.Now().Unix()}
+	if len(n.results) > 0 {
+		res = n.results[0]
+		n.results = n.results[1:]
+	}
+	n.mu.Unlock()
+	n.calls <- img
+	return res
+}
+
+// Network policy checks must run immediately once settings arrive and the agent
+// leads (or leaves maintenance), and retry immediately when a failed check's
+// sidecar image changes, instead of sleeping for the 5-minute retry interval.
+func TestCheckNetworkRunsPromptlyOnLeadershipAndConfigChange(t *testing.T) {
+	t.Run("configured before leadership wakes immediately on becoming leader and on sidecar change", func(t *testing.T) {
+		cluster := &netcheckCluster{
+			results: []*workerv1.NetworkPolicyCheck{
+				{State: worker.NetworkUnknown, Message: "image pull failed"},
+				{State: worker.NetworkEnforced},
+			},
+			calls: make(chan string, 4),
+		}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.checkNetwork(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		cfgBytes := func(img string) []byte {
+			cfg := worker.DefaultConfig()
+			cfg.Sidecar.Image = img
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+
+		// Settings arrive while the agent is not yet the leader.
+		if err := a.apply(ctx, &workerv1.Configure{
+			Installation: "i1", WorkerId: "w1", Epoch: 1, Config: cfgBytes("sidecar:broken"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-cluster.calls:
+			t.Fatalf("CheckNetwork ran before leadership with image %q", got)
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		// Becoming leader wakes checkNetwork immediately instead of waiting 5 minutes.
+		a.leading.Store(true)
+		a.signalNetworkCheck()
+		select {
+		case got := <-cluster.calls:
+			if got != "sidecar:broken" {
+				t.Fatalf("first CheckNetwork image = %q, want sidecar:broken", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("CheckNetwork did not run promptly after acquiring leadership")
+		}
+		select {
+		case <-a.checked:
+		case <-time.After(time.Second):
+			t.Fatal("a.checked was not signalled after first check")
+		}
+
+		// Updating sidecar.image after an Unknown check triggers an immediate retry.
+		if err := a.apply(ctx, &workerv1.Configure{
+			Installation: "i1", WorkerId: "w1", Epoch: 1, Config: cfgBytes("sidecar:v0.1.0"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-cluster.calls:
+			if got != "sidecar:v0.1.0" {
+				t.Fatalf("retry CheckNetwork image = %q, want sidecar:v0.1.0", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("CheckNetwork did not retry promptly after sidecar image changed")
+		}
+		select {
+		case <-a.checked:
+		case <-time.After(time.Second):
+			t.Fatal("a.checked was not signalled after retry")
+		}
+		if got := a.network.Load(); got == nil || got.State != worker.NetworkEnforced {
+			t.Fatalf("network check = %+v, want enforced", got)
+		}
+	})
+
+	t.Run("leaving maintenance wakes checkNetwork immediately", func(t *testing.T) {
+		cluster := &netcheckCluster{calls: make(chan string, 2)}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		a.leading.Store(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.checkNetwork(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		cfg := worker.DefaultConfig()
+		cfg.Sidecar.Image = "sidecar:v0.1.0"
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.apply(ctx, &workerv1.Configure{
+			Installation: "i1", WorkerId: "w1", Epoch: 1, Maintenance: true, Config: raw,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-cluster.calls:
+			t.Fatalf("CheckNetwork ran during maintenance with image %q", got)
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		if err := a.resume(ctx, 2, ""); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-cluster.calls:
+		case <-time.After(time.Second):
+			t.Fatal("CheckNetwork did not run promptly after leaving maintenance")
 		}
 	})
 }

@@ -165,12 +165,13 @@ type Agent struct {
 	configure  sync.Once
 	// Signalled when the gateway's routes may have changed, when sidecars
 	// may have to be configured, and each routine when it may have work.
-	reroute      chan struct{}
-	residecar    chan struct{}
-	recheckTLS   chan struct{}
-	reconfigured chan struct{}
-	syncExt      chan struct{}
-	routines     []routine
+	reroute        chan struct{}
+	residecar      chan struct{}
+	recheckTLS     chan struct{}
+	recheckNetwork chan struct{}
+	reconfigured   chan struct{}
+	syncExt        chan struct{}
+	routines       []routine
 	// What each workspace's sidecar was configured with; under mu.
 	pushed          map[string]configured
 	sidecarDirty    sidecarDirty
@@ -243,7 +244,7 @@ func New(o Options) *Agent {
 	tlsState := &sidecarTLSState{}
 	a := &Agent{Options: o, configured: make(chan struct{}), reroute: make(chan struct{}, 1), checked: make(chan struct{}, 1), health: make(chan struct{}, 1), becameLeader: make(chan struct{}, 1), revisions: newRevisions(),
 		changed: map[ref]bool{}, boot: crand.Text(), strays: map[ref]time.Time{},
-		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
+		residecar: make(chan struct{}, 1), recheckTLS: make(chan struct{}, 1), recheckNetwork: make(chan struct{}, 1), reconfigured: make(chan struct{}, 1),
 		syncExt:         make(chan struct{}, 1),
 		pushed:          map[string]configured{},
 		sidecarDirty:    sidecarDirty{ids: map[string]struct{}{}},
@@ -375,6 +376,7 @@ func (a *Agent) Run(stop context.Context) {
 					case a.becameLeader <- struct{}{}:
 					default:
 					}
+					a.signalNetworkCheck()
 				}
 				a.Log.Info("leading the worker's agents in the cluster", "leading", leading)
 				a.signal()
@@ -492,6 +494,16 @@ func (a *Agent) tell() {
 func (a *Agent) signal() {
 	a.signalRoutesAndRoutines()
 	a.signalSidecars()
+}
+
+func (a *Agent) signalNetworkCheck() {
+	if a.recheckNetwork == nil {
+		return
+	}
+	select {
+	case a.recheckNetwork <- struct{}{}:
+	default:
+	}
 }
 
 func (a *Agent) signalRoutesAndRoutines() {
@@ -736,12 +748,16 @@ func (a *Agent) apply(ctx context.Context, configure *workerv1.Configure) error 
 	a.Cluster.Identify(configure.WorkerId)
 	a.mu.Lock()
 	configChanged := a.lastConfig != nil && !bytes.Equal(a.lastConfig, configure.Config)
+	sidecarChanged := a.lastConfig != nil && a.settings.Sidecar.Image != cfg.Sidecar.Image
 	a.lastConfig = bytes.Clone(configure.Config)
 	a.settings, a.release = cfg, configure.Version
 	a.externalURL = configure.ExternalUrl
 	a.mu.Unlock()
 	a.configure.Do(func() { close(a.configured) })
 	a.signal()
+	if sidecarChanged {
+		a.signalNetworkCheck()
+	}
 	if configChanged && a.reconfigured != nil {
 		select {
 		case a.reconfigured <- struct{}{}:
@@ -910,7 +926,7 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 }
 
 // checkNetwork checks whether network policies are enforced once the
-// settings arrive, which name the image it runs, and then periodically.
+// settings arrive and this agent leads, and then periodically.
 func (a *Agent) checkNetwork(ctx context.Context) {
 	select {
 	case <-ctx.Done():
@@ -924,8 +940,12 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(networkRetryEach):
+			case <-a.recheckNetwork:
 			}
+		}
+		select {
+		case <-a.recheckNetwork:
+		default:
 		}
 		check := a.Cluster.CheckNetwork(ctx)
 		a.network.Store(check)
@@ -934,14 +954,24 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 		case a.checked <- struct{}{}:
 		default:
 		}
-		next := networkCheckEach
 		if check.State == worker.NetworkUnknown {
-			next = networkRetryEach
+			timer := time.NewTimer(networkRetryEach)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-a.recheckNetwork:
+				timer.Stop()
+			case <-timer.C:
+			}
+			continue
 		}
+		timer := time.NewTimer(networkCheckEach)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(next):
+		case <-timer.C:
 		}
 	}
 }
@@ -1269,6 +1299,7 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 		a.Log.Warn("the worker is in maintenance: the cluster is held as it is", "reason", next.Maintenance)
 	} else {
 		a.Log.Info("the worker was resumed", "epoch", next.Epoch)
+		a.signalNetworkCheck()
 	}
 	a.signalSidecars()
 	if conn == nil {
@@ -1331,6 +1362,9 @@ func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error
 	}
 	if a.draining.Swap(draining) != draining {
 		a.signalSidecars()
+		if !draining {
+			a.signalNetworkCheck()
+		}
 	}
 	return nil
 }
