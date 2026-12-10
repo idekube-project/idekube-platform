@@ -9,7 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.10
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
 	github.com/caarlos0/env/v11 v11.4.2
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/distribution/reference v0.6.0
 	github.com/envoyproxy/go-control-plane v0.14.0
