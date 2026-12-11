@@ -183,7 +183,7 @@ func (l *lane) take() (*workerv1.Frame, bool) {
 }
 
 func notice(frame *workerv1.Frame) bool {
-	return frame.Id == 0 && frame.ReplyTo == 0 && frame.Cancel == 0
+	return classifyFrame(frame) == frameNotice
 }
 
 // frameOverhead reserves bytes for protobuf outer varint length growth when

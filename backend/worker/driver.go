@@ -87,6 +87,14 @@ func (outdated) Public() (code, message string) {
 	return "worker_outdated", "this compute environment needs an update to support this feature; contact an administrator"
 }
 
+type agentState uint8
+
+const (
+	agentActive agentState = iota
+	agentLeaving
+	agentHeld
+)
+
 type attached struct {
 	worker   uuid.UUID
 	instance string
@@ -97,6 +105,17 @@ type attached struct {
 	held bool
 	// The agent is stopping: it is sent nothing another agent can take.
 	leaving bool
+}
+
+func (a *attached) state() agentState {
+	switch {
+	case a.held:
+		return agentHeld
+	case a.leaving:
+		return agentLeaving
+	default:
+		return agentActive
+	}
 }
 
 // ErrMaintenance is returned for a worker whose agents here all hold their
@@ -241,16 +260,26 @@ func (r *Registry) pick(worker uuid.UUID, kind string, needs []Feature) (Driver,
 			continue
 		}
 		reached = true
-		missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) })
-		switch {
-		case a.held:
+		switch a.state() {
+		case agentHeld:
 			held = true
-		case !slices.Contains(a.kinds, kind):
-		case missing >= 0:
-			lacks = needs[missing].String()
-		case a.leaving:
+		case agentLeaving:
+			if !slices.Contains(a.kinds, kind) {
+				continue
+			}
+			if missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) }); missing >= 0 {
+				lacks = needs[missing].String()
+				continue
+			}
 			leaving = append(leaving, a.driver)
-		default:
+		case agentActive:
+			if !slices.Contains(a.kinds, kind) {
+				continue
+			}
+			if missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) }); missing >= 0 {
+				lacks = needs[missing].String()
+				continue
+			}
 			drivers = append(drivers, a.driver)
 		}
 	}
@@ -277,7 +306,7 @@ func (r *Registry) Held(kind string) []uuid.UUID {
 	defer r.mu.Unlock()
 	held := []uuid.UUID{}
 	for _, a := range r.drivers {
-		if !a.held && slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
+		if a.state() != agentHeld && slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
 			held = append(held, a.worker)
 		}
 	}
@@ -290,7 +319,7 @@ func (r *Registry) HasFeature(worker uuid.UUID, kind string, feature Feature) bo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, a := range r.drivers {
-		if a.worker == worker && !a.held && slices.Contains(a.kinds, kind) && slices.Contains(a.features, feature) {
+		if a.worker == worker && a.state() != agentHeld && slices.Contains(a.kinds, kind) && slices.Contains(a.features, feature) {
 			return true
 		}
 	}

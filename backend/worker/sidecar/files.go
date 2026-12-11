@@ -809,6 +809,29 @@ func openRootTasksDir(root *os.Root) (*os.Root, error) {
 	return root.OpenRoot("root")
 }
 
+// TaskStatus is the explicit lifecycle state of a workspace setup task.
+type TaskStatus string
+
+const (
+	TaskPending   TaskStatus = "pending"
+	TaskRunning   TaskStatus = "running"
+	TaskSucceeded TaskStatus = "succeeded"
+	TaskFailed    TaskStatus = "failed"
+)
+
+func classifyTaskStatus(exitCode *int, hasLog bool) TaskStatus {
+	if exitCode != nil {
+		if *exitCode == 0 {
+			return TaskSucceeded
+		}
+		return TaskFailed
+	}
+	if hasLog {
+		return TaskRunning
+	}
+	return TaskPending
+}
+
 func (f *Files) tasks() []TaskState {
 	out := []TaskState{}
 	var root, rootSub *os.Root
@@ -824,7 +847,7 @@ func (f *Files) tasks() []TaskState {
 	}
 	for _, name := range f.Tasks() {
 		isRoot := f.isRootTask(name)
-		state := TaskState{Name: name, State: "pending", Root: isRoot}
+		state := TaskState{Name: name, State: string(TaskPending), Root: isRoot}
 		// Root tasks strictly read from root/ and never fall back to the
 		// user-writable top-level tasks directory.
 		dir := root
@@ -835,20 +858,22 @@ func (f *Files) tasks() []TaskState {
 			out = append(out, state)
 			continue
 		}
+		var exitCode *int
 		if code, ok, err := readExitInRoot(dir, name); err == nil && ok {
-			state.ExitCode, state.State = &code, "failed"
-			if code == 0 {
-				state.State = "succeeded"
-			}
+			exitCode = &code
 		}
+		hasLog := false
 		if logFile, info, err := openRegularInRoot(dir, name+".log", os.O_RDONLY); err == nil {
-			if state.State == "pending" {
-				state.State = "running"
-			}
+			hasLog = true
 			tail, _, _ := readTailRegular(logFile, info.Size(), logTail)
 			_ = logFile.Close()
 			state.Log = string(tail)
+		} else if prevFile, _, err := openRegularInRoot(dir, name+".log.1", os.O_RDONLY); err == nil {
+			hasLog = true
+			_ = prevFile.Close()
 		}
+		state.ExitCode = exitCode
+		state.State = string(classifyTaskStatus(exitCode, hasLog))
 		out = append(out, state)
 	}
 	return out
@@ -859,7 +884,7 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 		return TaskLog{}, huma.Error404NotFound("no such task")
 	}
 	isRoot := f.isRootTask(name)
-	out := TaskLog{Name: name, State: "pending", Root: isRoot}
+	out := TaskLog{Name: name, State: string(TaskPending), Root: isRoot}
 	if f.TasksDir == "" {
 		return out, nil
 	}
@@ -888,16 +913,14 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 		dir = sub
 	}
 
+	var exitCode *int
 	if code, ok, err := readExitInRoot(dir, name); err != nil {
 		if errors.Is(err, errNotRegular) {
 			return TaskLog{}, huma.Error403Forbidden("invalid task state file")
 		}
 		return TaskLog{}, refused(err)
 	} else if ok {
-		out.ExitCode, out.State = &code, "failed"
-		if code == 0 {
-			out.State = "succeeded"
-		}
+		exitCode = &code
 	}
 
 	limit := tailBytes
@@ -927,9 +950,8 @@ func (f *Files) taskLog(name string, tailBytes int64) (TaskLog, error) {
 		defer func() { _ = prevFile.Close() }()
 	}
 
-	if (currFile != nil || prevFile != nil) && out.State == "pending" {
-		out.State = "running"
-	}
+	out.ExitCode = exitCode
+	out.State = string(classifyTaskStatus(exitCode, currFile != nil || prevFile != nil))
 
 	var currData []byte
 	if currFile != nil {

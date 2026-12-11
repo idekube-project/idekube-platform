@@ -73,11 +73,39 @@ func decisionHash(in *workerv1.Authorize) decisionKey {
 // control plane cannot be reached.
 type Asker func(ctx context.Context, in *workerv1.Authorize) (*workerv1.Authorized, error)
 
+type decisionState uint8
+
+const (
+	decisionExpired decisionState = iota
+	decisionFreshAllowed
+	decisionStaleAllowed
+	decisionFreshDenied
+)
+
 type decision struct {
 	authorized *workerv1.Authorized
 	until      time.Time
 	// Until when it still stands when the control plane does not answer.
 	stale time.Time
+}
+
+func (d decision) state(now time.Time) decisionState {
+	if d.authorized == nil {
+		return decisionExpired
+	}
+	if d.authorized.Allowed {
+		if !now.After(d.until) {
+			return decisionFreshAllowed
+		}
+		if now.Before(d.stale) {
+			return decisionStaleAllowed
+		}
+		return decisionExpired
+	}
+	if !now.After(d.until) {
+		return decisionFreshDenied
+	}
+	return decisionExpired
 }
 
 type authzState struct {
@@ -176,7 +204,7 @@ func (a *Authorizer) Forget(now time.Time) {
 		ds := &a.decided[i]
 		ds.mu.Lock()
 		for key, d := range ds.entries {
-			if now.After(d.until) && now.After(d.stale) {
+			if d.state(now) == decisionExpired {
 				delete(ds.entries, key)
 			}
 		}
@@ -305,34 +333,42 @@ func (a *Authorizer) check(ctx context.Context, req *authv3.CheckRequest) (*auth
 	shard.mu.RLock()
 	known, ok := shard.entries[key]
 	shard.mu.RUnlock()
-	cached := ok && !now.After(known.until)
-	if !cached {
-		if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, now) {
-			return deny(http.StatusTooManyRequests, nil), "limited", false
-		}
-		authorized, answered := a.decide(ctx, string(key[:]), in)
-		switch {
-		case !answered && ok && known.authorized.Allowed && now.Before(known.stale):
+	state := decisionExpired
+	if ok {
+		state = known.state(now)
+	}
+	switch state {
+	case decisionFreshAllowed:
+		return scrubResponse(rawCookie), "allowed", true
+	case decisionFreshDenied:
+		return refuse(headers, signin), "denied", true
+	case decisionStaleAllowed, decisionExpired:
+	}
+	if !a.allowMiss(client(headers["x-forwarded-for"], a.trustedHops), id, now) {
+		return deny(http.StatusTooManyRequests, nil), "limited", false
+	}
+	authorized, answered := a.decide(ctx, string(key[:]), in)
+	if !answered {
+		if state == decisionStaleAllowed {
 			return scrubResponse(rawCookie), "stale", true
-		case !answered:
-			// Unanswered, which is not remembered: the next request asks again.
-			return deny(http.StatusServiceUnavailable, nil), "unavailable", false
 		}
-		known = decision{authorized: authorized, until: now.Add(deniedFor)}
-		if authorized.Allowed {
-			known.until, known.stale = now.Add(allowedFor), now.Add(staleFor)
-			// What the credential no longer admits, no remembered decision does.
-			if authorized.ExpiresAt != 0 {
-				expires := time.UnixMilli(authorized.ExpiresAt)
-				known.until, known.stale = earliest(known.until, expires), earliest(known.stale, expires)
-			}
-		}
-		a.storeDecision(key, known, now)
+		// Unanswered, which is not remembered: the next request asks again.
+		return deny(http.StatusServiceUnavailable, nil), "unavailable", false
 	}
+	known = decision{authorized: authorized, until: now.Add(deniedFor)}
+	if authorized.Allowed {
+		known.until, known.stale = now.Add(allowedFor), now.Add(staleFor)
+		// What the credential no longer admits, no remembered decision does.
+		if authorized.ExpiresAt != 0 {
+			expires := time.UnixMilli(authorized.ExpiresAt)
+			known.until, known.stale = earliest(known.until, expires), earliest(known.stale, expires)
+		}
+	}
+	a.storeDecision(key, known, now)
 	if !known.authorized.Allowed {
-		return refuse(headers, signin), "denied", cached
+		return refuse(headers, signin), "denied", false
 	}
-	return scrubResponse(rawCookie), "allowed", cached
+	return scrubResponse(rawCookie), "allowed", false
 }
 
 func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Time) {
@@ -341,7 +377,7 @@ func (a *Authorizer) storeDecision(key decisionKey, known decision, now time.Tim
 	defer shard.mu.Unlock()
 	if _, exists := shard.entries[key]; !exists && len(shard.entries) >= maxDecidedPerShard {
 		for k, d := range shard.entries {
-			if now.After(d.until) && now.After(d.stale) {
+			if d.state(now) == decisionExpired {
 				delete(shard.entries, k)
 			}
 		}

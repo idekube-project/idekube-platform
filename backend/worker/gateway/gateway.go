@@ -216,19 +216,10 @@ func (m *xdsMetrics) dropStream(streamID int64) {
 	m.mu.Unlock()
 }
 
-// Gateway serves Envoy its configuration and its authorization decisions.
-type Gateway struct {
-	Authorizer *Authorizer
-	clusters   *cache.LinearCache
-	routes     *cache.LinearCache
-	cache      *cache.MuxCache
-	metrics    *xdsMetrics
-	log        *slog.Logger
-	// Whether xDS and ext_authz are served, for Envoy to have them.
-	serving atomic.Bool
-	// Last applied incremental xDS state, to skip identical rebuilds and update
-	// only changed clusters in O(delta) instead of re-hashing every cluster.
-	mu              sync.Mutex
+// xdsSyncState tracks what has actually been committed to Envoy's CDS and RDS
+// caches so a partial failure between steps never corrupts the diff baseline.
+type xdsSyncState struct {
+	initialized     bool
 	lastVersion     string
 	lastRDSVersion  string
 	lastDomain      string
@@ -241,6 +232,22 @@ type Gateway struct {
 	appliedVHosts   map[string]cachedVHost
 }
 
+// Gateway serves Envoy its configuration and its authorization decisions.
+type Gateway struct {
+	Authorizer *Authorizer
+	clusters   *cache.LinearCache
+	routes     *cache.LinearCache
+	cache      *cache.MuxCache
+	metrics    *xdsMetrics
+	log        *slog.Logger
+	// Whether xDS and ext_authz are served, for Envoy to have them.
+	serving atomic.Bool
+	// Last applied incremental xDS state, updated atomically per completed step
+	// so retries always diff against true Envoy cache state.
+	mu  sync.Mutex
+	xds xdsSyncState
+}
+
 // Serving tells whether Envoy is served its configuration and checks.
 func (g *Gateway) Serving() bool { return g.serving.Load() }
 
@@ -248,7 +255,7 @@ func (g *Gateway) Serving() bool { return g.serving.Load() }
 func (g *Gateway) Version() uint64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.versionSeq
+	return g.xds.versionSeq
 }
 
 func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.Logger) *Gateway {
@@ -275,14 +282,16 @@ func New(ask Asker, trustedHops int, registry prometheus.Registerer, log *slog.L
 		},
 	}
 	return &Gateway{
-		Authorizer:      NewAuthorizer(ask, trustedHops, registry),
-		clusters:        clusters,
-		routes:          routes,
-		cache:           mux,
-		metrics:         newXDSMetrics(registry),
-		log:             log,
-		appliedClusters: map[string]clusterTarget{},
-		appliedVHosts:   map[string]cachedVHost{},
+		Authorizer: NewAuthorizer(ask, trustedHops, registry),
+		clusters:   clusters,
+		routes:     routes,
+		cache:      mux,
+		metrics:    newXDSMetrics(registry),
+		log:        log,
+		xds: xdsSyncState{
+			appliedClusters: map[string]clusterTarget{},
+			appliedVHosts:   map[string]cachedVHost{},
+		},
 	}
 }
 
@@ -327,10 +336,10 @@ func (g *Gateway) Serve(_ context.Context, domain, scheme, externalURL string, r
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if version == g.lastVersion {
-		if domain != g.lastDomain || scheme != g.lastScheme {
+	if g.xds.initialized && version == g.xds.lastVersion {
+		if domain != g.xds.lastDomain || scheme != g.xds.lastScheme {
 			g.Authorizer.Serve(domain, scheme, externalURL, sorted)
-			g.lastDomain, g.lastScheme = domain, scheme
+			g.xds.lastDomain, g.xds.lastScheme = domain, scheme
 		}
 		return nil
 	}
@@ -339,6 +348,7 @@ func (g *Gateway) Serve(_ context.Context, domain, scheme, externalURL string, r
 
 	desiredClusters := make(map[string]clusterTarget, len(sorted)*2)
 	toUpdate := map[string]types.Resource{}
+	toUpdateTargets := map[string]clusterTarget{}
 	for _, r := range sorted {
 		if !r.Ready || r.Host == "" {
 			continue
@@ -349,75 +359,84 @@ func (g *Gateway) Serve(_ context.Context, domain, scheme, externalURL string, r
 		}{{ClusterName(r.ID), r.Port}, {SidecarCluster(r.ID), worker.SidecarPort}} {
 			target := clusterTarget{address: r.Address, port: upstream.port}
 			desiredClusters[upstream.name] = target
-			if prev, ok := g.appliedClusters[upstream.name]; !ok || prev != target {
+			if prev, ok := g.xds.appliedClusters[upstream.name]; !ok || prev != target {
 				c, err := cluster(upstream.name, r.Address, upstream.port)
 				if err != nil {
 					return err
 				}
 				toUpdate[upstream.name] = c
+				toUpdateTargets[upstream.name] = target
 			}
 		}
 	}
 	var toDelete []string
-	for name := range g.appliedClusters {
+	for name := range g.xds.appliedClusters {
 		if _, ok := desiredClusters[name]; !ok {
 			toDelete = append(toDelete, name)
 		}
 	}
 
 	rdsVer := rdsVersion(sorted, externalURL)
-	rdsChanged := g.lastVersion == "" || rdsVer != g.lastRDSVersion
+	rdsChanged := !g.xds.initialized || rdsVer != g.xds.lastRDSVersion
 	var (
 		routeCfg   *routev3.RouteConfiguration
 		nextVHosts map[string]cachedVHost
 	)
 	if rdsChanged {
-		cors := g.cachedCORS
-		if cors == nil || externalURL != g.lastPlatform {
+		cors := g.xds.cachedCORS
+		if cors == nil || externalURL != g.xds.lastPlatform {
 			var err error
 			cors, err = corsPolicy(externalURL)
 			if err != nil {
 				return err
 			}
-			g.cachedCORS = cors
-			g.lastPlatform = externalURL
+			g.xds.cachedCORS = cors
+			g.xds.lastPlatform = externalURL
 		}
 		var err error
-		routeCfg, nextVHosts, err = buildRouteConfig(sorted, externalURL, cors, g.appliedVHosts)
+		routeCfg, nextVHosts, err = buildRouteConfig(sorted, externalURL, cors, g.xds.appliedVHosts)
 		if err != nil {
 			return err
 		}
 	}
 
-	// Add/update clusters before pushing RDS so newly routed workspaces already
-	// have Envoy upstreams, then delete removed clusters after RDS drops them.
+	// Step 1: Add/update clusters before pushing RDS so newly routed workspaces
+	// already have Envoy upstreams. Commit appliedClusters immediately on success.
 	if len(toUpdate) > 0 {
 		if err := g.clusters.UpdateResources(toUpdate, nil); err != nil {
 			return err
 		}
+		for name, target := range toUpdateTargets {
+			g.xds.appliedClusters[name] = target
+		}
 	}
+	// Step 2: Push RDS routes and commit RDS baseline immediately on success.
 	if rdsChanged {
 		if err := g.routes.UpdateResource(RouteConfig, routeCfg); err != nil {
 			return err
 		}
-		g.appliedVHosts = nextVHosts
-		g.lastRDSVersion = rdsVer
-		g.lastRDSCount = len(routeCfg.VirtualHosts)
+		g.xds.appliedVHosts = nextVHosts
+		g.xds.lastRDSVersion = rdsVer
+		g.xds.lastRDSCount = len(routeCfg.VirtualHosts)
 	}
+	// Step 3: Delete removed clusters after RDS drops them.
 	if len(toDelete) > 0 {
 		if err := g.clusters.UpdateResources(nil, toDelete); err != nil {
 			return err
 		}
+		for _, name := range toDelete {
+			delete(g.xds.appliedClusters, name)
+		}
 	}
 
-	g.appliedClusters = desiredClusters
-	g.lastVersion, g.lastDomain, g.lastScheme = version, domain, scheme
-	g.versionSeq++
+	g.xds.initialized = true
+	g.xds.lastVersion, g.xds.lastDomain, g.xds.lastScheme = version, domain, scheme
+	g.xds.versionSeq++
 
 	g.metrics.snapshotBuildDuration.Observe(time.Since(started).Seconds())
-	g.metrics.version.Set(float64(g.versionSeq))
+	g.metrics.version.Set(float64(g.xds.versionSeq))
 	g.metrics.resources.WithLabelValues("cds").Set(float64(g.clusters.NumResources()))
-	g.metrics.resources.WithLabelValues("rds").Set(float64(g.lastRDSCount))
+	g.metrics.resources.WithLabelValues("rds").Set(float64(g.xds.lastRDSCount))
 	return nil
 }
 
