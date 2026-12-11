@@ -28,7 +28,7 @@ func (a *Agent) repeat(ctx context.Context, r routine) {
 		case <-r.wake:
 		case <-tick.C:
 		}
-		if !a.leading.Load() || a.Held() != "" || a.draining.Load() {
+		if !a.leading.Load() || !a.mode().allowsBackground() {
 			continue
 		}
 		if err := safe.Do("routine "+r.Name, func() error { return r.Do(ctx) }); err != nil && ctx.Err() == nil {

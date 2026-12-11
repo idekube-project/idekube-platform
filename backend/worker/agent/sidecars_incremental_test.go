@@ -815,10 +815,11 @@ func TestSidecarQueueApplyDeltaInvariants(t *testing.T) {
 	q.applyDelta(nil, []string{"ws-1"}, func(worker.SidecarTarget) bool { return true })
 	q.done(popped2, errors.New("pod gone"), now.Add(200*time.Millisecond))
 	q.mu.Lock()
-	activeLen, highLen, lowLen, retryLen := len(q.active), len(q.high), len(q.low), len(q.retry)
+	entriesLen := len(q.entries)
+	bgInFlight := q.bgInFlight
 	q.mu.Unlock()
-	if activeLen != 0 || highLen != 0 || lowLen != 0 || retryLen != 0 {
-		t.Fatalf("leaked queue state after remove+done: active=%d high=%d low=%d retry=%d", activeLen, highLen, lowLen, retryLen)
+	if entriesLen != 0 || bgInFlight != 0 {
+		t.Fatalf("leaked queue state after remove+done: entries=%d bgInFlight=%d", entriesLen, bgInFlight)
 	}
 }
 
@@ -873,7 +874,7 @@ func BenchmarkSidecarResidecar5000(b *testing.B) {
 
 	q := newSidecarQueue(48, nil)
 	syncer := newSidecarSyncer(a, q)
-	own := sidecarOwnership{active: true, shardPeers: 2, peers: peers}
+	own := sidecarOwnership{mode: ownershipSharded, shardPeers: 2, peers: peers}
 	syncer.runFullSweep(own)
 
 	b.Run("FullScan_5000", func(b *testing.B) {

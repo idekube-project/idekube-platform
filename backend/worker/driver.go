@@ -355,13 +355,39 @@ type SidecarLookup interface {
 // upgrade itself.
 var ErrNoSelfUpgrade = errors.New("the worker's chart does not let its agents upgrade themselves")
 
+// RolloutStatus is the mutually exclusive state of the agents' own Deployment rollout.
+type RolloutStatus uint8
+
+const (
+	RolloutProgressing RolloutStatus = iota
+	RolloutComplete
+	RolloutFailed
+)
+
 // Rollout is how the agents' own Deployment fares.
 type Rollout struct {
 	// The image the Deployment runs the agent of.
-	Image string
-	// Whether every agent runs it, and whether the rollout to it gave up.
-	Done, Failed bool
+	Image  string
+	Status RolloutStatus
 }
+
+// HoldKind classifies why an agent holds its cluster as it is.
+type HoldKind string
+
+const (
+	HoldNone        HoldKind = ""
+	HoldManual      HoldKind = "manual"
+	HoldSafetyFence HoldKind = "safety"
+)
+
+// UpgradePhase is the explicit lifecycle phase of an agent self-upgrade.
+type UpgradePhase string
+
+const (
+	UpgradeIdle        UpgradePhase = ""
+	UpgradeRollingOut  UpgradePhase = "rolling_out"
+	UpgradeRollingBack UpgradePhase = "rolling_back"
+)
 
 // ErrMemoryConflict is returned by Remember when another agent updated the
 // shared memory ConfigMap since Recall.
@@ -380,15 +406,45 @@ type Memory struct {
 	Epoch        uint64 `json:"epoch"`
 	// Durable fence rotated on every database restore so an agent detects a
 	// rollback even within the same periodic epoch window.
-	RestoreID   string `json:"restore_id,omitempty"`
-	Maintenance string `json:"maintenance,omitempty"`
+	RestoreID   string   `json:"restore_id,omitempty"`
+	Maintenance string   `json:"maintenance,omitempty"`
+	HoldKind    HoldKind `json:"hold_kind,omitempty"`
 	// An image the agents failed to roll out to, which they do not try again.
 	FailedImage string `json:"failed_image,omitempty"`
 	// What they ran before the rollout under way, to roll back to.
-	UpgradeFrom string `json:"upgrade_from,omitempty"`
+	UpgradeFrom   string       `json:"upgrade_from,omitempty"`
+	UpgradeTarget string       `json:"upgrade_target,omitempty"`
+	UpgradePhase  UpgradePhase `json:"upgrade_phase,omitempty"`
 	// Cluster optimistic-concurrency token (e.g. ConfigMap resourceVersion),
 	// excluded from the stored JSON payload.
 	Version string `json:"-"`
+}
+
+// EffectiveHoldKind returns HoldKind, falling back to classifying legacy
+// ConfigMaps written before hold_kind existed.
+func (m Memory) EffectiveHoldKind() HoldKind {
+	if m.Maintenance == "" {
+		return HoldNone
+	}
+	if m.HoldKind != HoldNone {
+		return m.HoldKind
+	}
+	if m.Maintenance == ManualMaintenance {
+		return HoldManual
+	}
+	return HoldSafetyFence
+}
+
+// EffectiveUpgradePhase returns UpgradePhase, falling back to inferring
+// UpgradeRollingOut for legacy ConfigMaps written with UpgradeFrom only.
+func (m Memory) EffectiveUpgradePhase() UpgradePhase {
+	if m.UpgradePhase != UpgradeIdle {
+		return m.UpgradePhase
+	}
+	if m.UpgradeFrom != "" {
+		return UpgradeRollingOut
+	}
+	return UpgradeIdle
 }
 
 // ExternalVolume is an adopted external PVC an agent observes read-only for

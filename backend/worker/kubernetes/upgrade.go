@@ -30,14 +30,17 @@ func (d *Driver) Rollout(ctx context.Context) (worker.Rollout, error) {
 	if i < 0 {
 		return worker.Rollout{}, errors.New("the agents' Deployment has no agent container")
 	}
-	out := worker.Rollout{Image: deployment.Spec.Template.Spec.Containers[i].Image}
+	out := worker.Rollout{Image: deployment.Spec.Template.Spec.Containers[i].Image, Status: worker.RolloutProgressing}
 	status := deployment.Status
-	out.Done = status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas == status.Replicas &&
-		status.AvailableReplicas == status.Replicas
 	for _, c := range status.Conditions {
 		if c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse && c.Reason == "ProgressDeadlineExceeded" {
-			out.Failed = true
+			out.Status = worker.RolloutFailed
+			return out, nil
 		}
+	}
+	if status.ObservedGeneration >= deployment.Generation && status.UpdatedReplicas == status.Replicas &&
+		status.AvailableReplicas == status.Replicas {
+		out.Status = worker.RolloutComplete
 	}
 	return out, nil
 }

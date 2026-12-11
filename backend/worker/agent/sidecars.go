@@ -520,7 +520,7 @@ func (a *Agent) checkSidecarTLS(ctx context.Context) {
 		case <-a.recheckTLS:
 		case <-tick.C:
 		}
-		if !a.leading.Load() || a.Held() != "" || a.draining.Load() {
+		if !a.leading.Load() || !a.mode().allowsBackground() {
 			continue
 		}
 		a.syncSidecarTLS(time.Now())
@@ -558,6 +558,31 @@ type pushBackoff struct {
 	next     time.Time
 }
 
+type pushLane uint8
+
+const (
+	laneStarting pushLane = iota
+	laneSteady
+)
+
+type entryState uint8
+
+const (
+	entryIdle             entryState = iota // active workspace, up-to-date (not queued, not in flight)
+	entryQueued                             // queued waiting for a pusher slot
+	entryInFlight                           // currently being pushed by a worker
+	entryInFlightRequeued                   // being pushed, and updated target queued to re-run on done()
+)
+
+type sidecarEntry struct {
+	state        entryState
+	active       bool
+	target       worker.SidecarTarget
+	inFlightLane pushLane
+	retry        pushBackoff
+	hasRetry     bool
+}
+
 // sidecarQueue schedules per-workspace sidecar pushes across a fixed pool of
 // concurrent workers without a batch barrier. Starting pods are always popped
 // before steady-state background probes and have reserved worker slots so slow
@@ -567,11 +592,7 @@ type sidecarQueue struct {
 	pushers    int
 	bgLimit    int
 	bgInFlight int
-	active     map[string]worker.SidecarTarget
-	high       map[string]worker.SidecarTarget
-	low        map[string]worker.SidecarTarget
-	inFlight   map[string]string
-	retry      map[string]pushBackoff
+	entries    map[string]*sidecarEntry
 	wake       chan struct{}
 	metrics    *sidecarMetrics
 }
@@ -579,27 +600,38 @@ type sidecarQueue struct {
 func newSidecarQueue(pushers int, metrics *sidecarMetrics) *sidecarQueue {
 	pushers = clampSidecarPushers(pushers)
 	q := &sidecarQueue{
-		pushers:  pushers,
-		bgLimit:  sidecarBgLimit(pushers),
-		active:   map[string]worker.SidecarTarget{},
-		high:     map[string]worker.SidecarTarget{},
-		low:      map[string]worker.SidecarTarget{},
-		inFlight: map[string]string{},
-		retry:    map[string]pushBackoff{},
-		wake:     make(chan struct{}, pushers),
-		metrics:  metrics,
+		pushers: pushers,
+		bgLimit: sidecarBgLimit(pushers),
+		entries: map[string]*sidecarEntry{},
+		wake:    make(chan struct{}, pushers),
+		metrics: metrics,
 	}
 	q.recordDepthLocked()
 	return q
 }
 
+func (q *sidecarQueue) countsLocked() (high, low int) {
+	for _, e := range q.entries {
+		if e.state == entryQueued || e.state == entryInFlightRequeued {
+			if e.target.Starting {
+				high++
+			} else {
+				low++
+			}
+		}
+	}
+	return high, low
+}
+
 func (q *sidecarQueue) recordDepthLocked() {
-	q.metrics.setQueueDepth(len(q.high), len(q.low))
+	high, low := q.countsLocked()
+	q.metrics.setQueueDepth(high, low)
 }
 
 func (q *sidecarQueue) wakeCountLocked() int {
+	high, low := q.countsLocked()
 	availBg := max(q.bgLimit-q.bgInFlight, 0)
-	return len(q.high) + min(len(q.low), availBg)
+	return high + min(low, availBg)
 }
 
 func (q *sidecarQueue) notify(n int) {
@@ -612,56 +644,58 @@ func (q *sidecarQueue) notify(n int) {
 	}
 }
 
-func targetChanged(a, b worker.SidecarTarget) bool {
-	return a.Container != b.Container ||
-		a.Address != b.Address ||
-		a.AgentAddress != b.AgentAddress ||
-		a.MTLS != b.MTLS ||
-		a.Token != b.Token ||
-		a.AccessToken != b.AccessToken ||
-		a.Starting != b.Starting
-}
-
 func (q *sidecarQueue) upsertLocked(target worker.SidecarTarget, needsPush bool) {
 	id := target.Workspace
-	prevActive, hadActive := q.active[id]
-	q.active[id] = target
+	e, ok := q.entries[id]
+	if !ok {
+		e = &sidecarEntry{}
+		q.entries[id] = e
+	}
+	prevContainer := e.target.Container
+	hadActive := e.active
+	e.active = true
+	e.target = target
 	if !needsPush {
-		delete(q.high, id)
-		delete(q.low, id)
-		delete(q.retry, id)
+		e.hasRetry = false
+		e.retry = pushBackoff{}
+		switch e.state {
+		case entryQueued:
+			e.state = entryIdle
+		case entryInFlightRequeued:
+			e.state = entryInFlight
+		}
 		return
 	}
 	// A fresh container resets any prior failure backoff, even while an
 	// earlier push for the replaced container is still in flight.
-	if hadActive && prevActive.Container != "" && prevActive.Container != target.Container {
-		delete(q.retry, id)
+	if hadActive && prevContainer != "" && prevContainer != target.Container {
+		e.hasRetry = false
+		e.retry = pushBackoff{}
 	}
-	dst, other := q.low, q.high
-	if target.Starting {
-		dst, other = q.high, q.low
-	}
-	if prevOther, moved := other[id]; moved {
-		delete(other, id)
-		if prevOther.Container != "" && prevOther.Container != target.Container {
-			delete(q.retry, id)
-		}
-		dst[id] = target
-		return
-	}
-	if prev, ok := dst[id]; !ok || targetChanged(prev, target) {
-		if prev.Container != "" && prev.Container != target.Container {
-			delete(q.retry, id)
-		}
-		dst[id] = target
+	switch e.state {
+	case entryIdle:
+		e.state = entryQueued
+	case entryInFlight:
+		e.state = entryInFlightRequeued
+	case entryQueued, entryInFlightRequeued:
 	}
 }
 
 func (q *sidecarQueue) removeLocked(id string) {
-	delete(q.active, id)
-	delete(q.high, id)
-	delete(q.low, id)
-	delete(q.retry, id)
+	e, ok := q.entries[id]
+	if !ok {
+		return
+	}
+	e.active = false
+	e.hasRetry = false
+	e.retry = pushBackoff{}
+	switch e.state {
+	case entryInFlight, entryInFlightRequeued:
+		// Keep the record strictly until done() accounts for inFlightLane/bgInFlight.
+		e.state = entryInFlight
+	default:
+		delete(q.entries, id)
+	}
 }
 
 func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(worker.SidecarTarget) bool) {
@@ -671,24 +705,9 @@ func (q *sidecarQueue) enqueue(targets []worker.SidecarTarget, needsPush func(wo
 		running[target.Workspace] = struct{}{}
 		q.upsertLocked(target, needsPush(target))
 	}
-	for id := range q.active {
+	for id := range q.entries {
 		if _, ok := running[id]; !ok {
 			q.removeLocked(id)
-		}
-	}
-	for id := range q.high {
-		if _, ok := running[id]; !ok {
-			delete(q.high, id)
-		}
-	}
-	for id := range q.low {
-		if _, ok := running[id]; !ok {
-			delete(q.low, id)
-		}
-	}
-	for id := range q.retry {
-		if _, ok := running[id]; !ok {
-			delete(q.retry, id)
 		}
 	}
 	q.recordDepthLocked()
@@ -717,10 +736,9 @@ func (q *sidecarQueue) applyDelta(upserts []worker.SidecarTarget, removes []stri
 
 func (q *sidecarQueue) clear() {
 	q.mu.Lock()
-	clear(q.active)
-	clear(q.high)
-	clear(q.low)
-	clear(q.retry)
+	for id := range q.entries {
+		q.removeLocked(id)
+	}
 	q.recordDepthLocked()
 	q.mu.Unlock()
 }
@@ -728,13 +746,13 @@ func (q *sidecarQueue) clear() {
 func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if target, wait, ok = q.popFromLocked(q.high, priorityStarting, now); ok {
+	if target, wait, ok = q.popLaneLocked(laneStarting, now); ok {
 		q.recordDepthLocked()
 		return target, 0, true
 	}
 	if q.bgInFlight < q.bgLimit {
 		var lowWait time.Duration
-		if target, lowWait, ok = q.popFromLocked(q.low, prioritySteady, now); ok {
+		if target, lowWait, ok = q.popLaneLocked(laneSteady, now); ok {
 			q.bgInFlight++
 			q.recordDepthLocked()
 			return target, 0, true
@@ -746,53 +764,56 @@ func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait tim
 	return worker.SidecarTarget{}, wait, false
 }
 
-func (q *sidecarQueue) popFromLocked(tier map[string]worker.SidecarTarget, lane string, now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
-	for id, candidate := range tier {
-		if _, busy := q.inFlight[id]; busy {
+func (q *sidecarQueue) popLaneLocked(lane pushLane, now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
+	wantStarting := lane == laneStarting
+	for _, e := range q.entries {
+		if e.state != entryQueued || e.target.Starting != wantStarting {
 			continue
 		}
-		if b, backed := q.retry[id]; backed && now.Before(b.next) {
-			rem := b.next.Sub(now)
+		if e.hasRetry && now.Before(e.retry.next) {
+			rem := e.retry.next.Sub(now)
 			if wait == 0 || rem < wait {
 				wait = rem
 			}
 			continue
 		}
-		delete(tier, id)
-		q.inFlight[id] = lane
-		return candidate, 0, true
+		e.state = entryInFlight
+		e.inFlightLane = lane
+		return e.target, 0, true
 	}
 	return worker.SidecarTarget{}, wait, false
 }
 
 func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Time) {
 	q.mu.Lock()
-	if lane, wasInFlight := q.inFlight[target.Workspace]; wasInFlight {
-		delete(q.inFlight, target.Workspace)
-		if lane == prioritySteady {
+	e, ok := q.entries[target.Workspace]
+	if ok && (e.state == entryInFlight || e.state == entryInFlightRequeued) {
+		if e.inFlightLane == laneSteady {
 			q.bgInFlight--
 		}
-	}
-	if err == nil {
-		delete(q.retry, target.Workspace)
-	} else if cur, stillRunning := q.active[target.Workspace]; stillRunning {
-		if cur.Container == target.Container && cur.Address == target.Address && cur.AgentAddress == target.AgentAddress {
-			b := q.retry[target.Workspace]
-			b.attempts++
-			delay := min(pushRetryMin<<min(b.attempts-1, 4), pushRetryMax)
-			b.next = now.Add(delay)
-			q.retry[target.Workspace] = b
-		} else {
-			delete(q.retry, target.Workspace)
-		}
-		if _, inHigh := q.high[target.Workspace]; !inHigh {
-			if _, inLow := q.low[target.Workspace]; !inLow {
-				if cur.Starting {
-					q.high[target.Workspace] = cur
-				} else {
-					q.low[target.Workspace] = cur
-				}
+		requeued := e.state == entryInFlightRequeued
+		if !e.active {
+			delete(q.entries, target.Workspace)
+		} else if err == nil {
+			e.hasRetry = false
+			e.retry = pushBackoff{}
+			if requeued {
+				e.state = entryQueued
+			} else {
+				e.state = entryIdle
 			}
+		} else {
+			cur := e.target
+			if cur.Container == target.Container && cur.Address == target.Address && cur.AgentAddress == target.AgentAddress {
+				e.retry.attempts++
+				delay := min(pushRetryMin<<min(e.retry.attempts-1, 4), pushRetryMax)
+				e.retry.next = now.Add(delay)
+				e.hasRetry = true
+			} else {
+				e.hasRetry = false
+				e.retry = pushBackoff{}
+			}
+			e.state = entryQueued
 		}
 	}
 	q.recordDepthLocked()
@@ -841,27 +862,35 @@ func sidecarOwner(workspaceID string, peers []string) string {
 	return bestPeer
 }
 
+type ownershipMode uint8
+
+const (
+	ownershipInactive ownershipMode = iota
+	ownershipAll
+	ownershipSharded
+)
+
 type sidecarOwnership struct {
-	active      bool
-	selfOwnsAll bool
-	shardPeers  int
-	peers       []string
+	mode       ownershipMode
+	shardPeers int
+	peers      []string
 }
 
+func (o sidecarOwnership) active() bool { return o.mode != ownershipInactive }
+
 func sameOwnership(a, b sidecarOwnership) bool {
-	return a.active == b.active &&
-		a.selfOwnsAll == b.selfOwnsAll &&
-		slices.Equal(a.peers, b.peers)
+	return a.mode == b.mode && slices.Equal(a.peers, b.peers)
 }
 
 func (o sidecarOwnership) owns(workspaceID, selfID string) bool {
-	if !o.active {
+	switch o.mode {
+	case ownershipAll:
+		return true
+	case ownershipSharded:
+		return sidecarOwner(workspaceID, o.peers) == selfID
+	default:
 		return false
 	}
-	if o.selfOwnsAll {
-		return true
-	}
-	return sidecarOwner(workspaceID, o.peers) == selfID
 }
 
 // sidecarOwnership resolves whether this agent actively pushes sidecars and
@@ -871,37 +900,39 @@ func (o sidecarOwnership) owns(workspaceID, selfID string) bool {
 // leaders cover 100% until all replicas roll over. Standalone agents, missing
 // RBAC, or empty peer rings fall back cleanly to leader-only pushing.
 func (a *Agent) sidecarOwnership() sidecarOwnership {
-	if a.Held() != "" || a.standing.left() || a.draining.Load() {
-		return sidecarOwnership{}
+	if !a.mode().allowsSidecarPush() || a.standing.left() {
+		return sidecarOwnership{mode: ownershipInactive}
 	}
 	if a.Peers != "" {
 		if src, ok := a.Cluster.(sidecarPeerSource); ok {
 			if peers, synced := src.SidecarPeers(); synced {
 				if a.link() == nil {
-					return sidecarOwnership{}
+					return sidecarOwnership{mode: ownershipInactive}
 				}
 				if len(peers) == 0 {
 					if a.leading.Load() {
-						return sidecarOwnership{active: true, selfOwnsAll: true, shardPeers: 1}
+						return sidecarOwnership{mode: ownershipAll, shardPeers: 1}
 					}
-					return sidecarOwnership{}
+					return sidecarOwnership{mode: ownershipInactive}
 				}
 				if !slices.Contains(peers, a.Instance) {
-					return sidecarOwnership{}
+					return sidecarOwnership{mode: ownershipInactive}
+				}
+				if len(peers) == 1 {
+					return sidecarOwnership{mode: ownershipAll, shardPeers: 1, peers: peers}
 				}
 				return sidecarOwnership{
-					active:      true,
-					selfOwnsAll: len(peers) == 1,
-					shardPeers:  len(peers),
-					peers:       peers,
+					mode:       ownershipSharded,
+					shardPeers: len(peers),
+					peers:      peers,
 				}
 			}
 		}
 	}
 	if !a.leading.Load() {
-		return sidecarOwnership{}
+		return sidecarOwnership{mode: ownershipInactive}
 	}
-	return sidecarOwnership{active: true, selfOwnsAll: true, shardPeers: 1}
+	return sidecarOwnership{mode: ownershipAll, shardPeers: 1}
 }
 
 func (a *Agent) clearPushed() {
@@ -917,16 +948,23 @@ func (a *Agent) needsSidecarPush(target worker.SidecarTarget) bool {
 	return !ok || done.container != target.Container || done.revision < max(a.revisions.of(target.Workspace), 1)
 }
 
+type syncerState uint8
+
+const (
+	syncerInactive syncerState = iota
+	syncerReady
+	syncerDebouncingFull
+)
+
 type sidecarSyncer struct {
-	agent       *Agent
-	q           *sidecarQueue
-	lookup      worker.SidecarLookup
-	canLookup   bool
-	debounce    time.Duration
-	wasActive   bool
-	lastOwn     sidecarOwnership
-	lastFull    time.Time
-	pendingFull bool
+	agent     *Agent
+	q         *sidecarQueue
+	lookup    worker.SidecarLookup
+	canLookup bool
+	debounce  time.Duration
+	state     syncerState
+	lastOwn   sidecarOwnership
+	lastFull  time.Time
 }
 
 func newSidecarSyncer(a *Agent, q *sidecarQueue) *sidecarSyncer {
@@ -941,6 +979,7 @@ func newSidecarSyncer(a *Agent, q *sidecarQueue) *sidecarSyncer {
 		lookup:    lookup,
 		canLookup: canLookup,
 		debounce:  debounce,
+		state:     syncerInactive,
 	}
 }
 
@@ -967,11 +1006,10 @@ func (s *sidecarSyncer) runFullSweep(own sidecarOwnership) bool {
 		}
 	}
 	s.agent.mu.Unlock()
-	s.wasActive = true
+	s.state = syncerReady
 	s.lastOwn = own
 	s.lastOwn.peers = slices.Clone(own.peers)
 	s.lastFull = time.Now()
-	s.pendingFull = false
 	return true
 }
 
@@ -1089,7 +1127,9 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 		case <-fullTimer.C:
 			full = true
 			fromFullTimer = true
-			syncer.pendingFull = false
+			if syncer.state == syncerDebouncingFull {
+				syncer.state = syncerReady
+			}
 		case <-a.residecar:
 			var tracked bool
 			dirty, full, tracked = a.sidecarDirty.drain()
@@ -1103,10 +1143,9 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 
 		own := a.sidecarOwnership()
 		a.sidecarMetrics.setShardPeers(own.shardPeers)
-		if !own.active {
-			syncer.pendingFull = false
+		if !own.active() {
+			syncer.state = syncerInactive
 			fullTimer.Stop()
-			syncer.wasActive = false
 			syncer.lastOwn = sidecarOwnership{}
 			a.sidecarDirty.clearPending()
 			q.clear()
@@ -1114,16 +1153,18 @@ func (a *Agent) pushToSidecars(ctx context.Context) {
 			continue
 		}
 
-		needFull := full || !syncer.wasActive || !sameOwnership(syncer.lastOwn, own) || !syncer.canLookup
+		needFull := full || syncer.state == syncerInactive || !sameOwnership(syncer.lastOwn, own) || !syncer.canLookup
 		if needFull {
-			if !syncer.canLookup || !syncer.wasActive || fromFullTimer || syncer.lastFull.IsZero() || syncer.debounce <= 0 || time.Since(syncer.lastFull) >= syncer.debounce {
+			immediate := !syncer.canLookup || syncer.state == syncerInactive || fromFullTimer ||
+				syncer.lastFull.IsZero() || syncer.debounce <= 0 || time.Since(syncer.lastFull) >= syncer.debounce
+			if immediate {
 				if syncer.runFullSweep(own) {
 					fullTimer.Stop()
 				}
 				continue
 			}
-			if !syncer.pendingFull {
-				syncer.pendingFull = true
+			if syncer.state != syncerDebouncingFull {
+				syncer.state = syncerDebouncingFull
 				fullTimer.Reset(syncer.debounce - time.Since(syncer.lastFull))
 			}
 		}
@@ -1144,8 +1185,8 @@ func (a *Agent) sidecarProbeTimeout(starting bool) time.Duration {
 }
 
 // pushTo configures one sidecar, unless it holds what the control plane
-// says already. In maintenance, a sidecar keeps what it has: the state the
-// control plane would send may be a restored database's.
+// says already. In maintenance or draining, a sidecar keeps what it has: the
+// state the control plane would send may be a restored database's.
 func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
@@ -1153,7 +1194,7 @@ func (a *Agent) pushTo(ctx context.Context, target worker.SidecarTarget) error {
 	if err != nil {
 		return err
 	}
-	if a.Held() != "" {
+	if !a.mode().allowsSidecarPush() {
 		if held > 0 {
 			a.remember(target, held)
 		}

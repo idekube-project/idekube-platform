@@ -71,17 +71,24 @@ type Standing struct {
 	Linked bool `json:"linked"`
 }
 
+// standingState is the explicit link & shutdown standing of an agent replica.
+type standingState uint8
+
+const (
+	standingBooting      standingState = iota // started, has never completed a link handshake
+	standingConnected                         // currently holds an active control-plane link
+	standingDisconnected                      // had a link previously; lost is set
+	standingLeaving                           // shutting down; never leads or serves peers
+)
+
 // standing tracks the agent's link, whether it leaves, and what its peers
 // said of theirs: an agent without a link neither leads nor serves the
 // gateway while another one has a link.
 type standing struct {
-	mu sync.Mutex
-	// When the link was lost; zero while it is up. An agent that never had
-	// one lost it when it started.
-	lost       time.Time
-	up         bool
-	everLinked bool
-	leaving    bool
+	mu    sync.Mutex
+	state standingState
+	// When the link was lost; strictly non-zero only in standingDisconnected.
+	lost time.Time
 	// What the peers said, and when it was asked.
 	peerLinked bool
 	asked      time.Time
@@ -91,14 +98,21 @@ type standing struct {
 func (s *standing) linked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.up || time.Since(s.lost) < linkGrace
+	switch s.state {
+	case standingConnected:
+		return true
+	case standingDisconnected:
+		return !s.lost.IsZero() && time.Since(s.lost) < linkGrace
+	default:
+		return false
+	}
 }
 
 // connected tells whether the agent currently holds an active link.
 func (s *standing) connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.up
+	return s.state == standingConnected
 }
 
 // hasLinked tells whether the agent has completed at least one successful
@@ -106,33 +120,42 @@ func (s *standing) connected() bool {
 func (s *standing) hasLinked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.everLinked
+	return s.state == standingConnected || s.state == standingDisconnected
 }
 
 func (s *standing) link(up bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state == standingLeaving {
+		return
+	}
 	if up {
-		s.everLinked = true
-	} else if s.up {
+		s.state = standingConnected
+		s.lost = time.Time{}
+	} else if s.state == standingConnected {
+		s.state = standingDisconnected
 		s.lost = time.Now()
 	}
-	s.up = up
 }
 
 func (s *standing) left() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.leaving
+	return s.state == standingLeaving
+}
+
+func (s *standing) beginLeave() {
+	s.mu.Lock()
+	s.state = standingLeaving
+	s.lost = time.Time{}
+	s.mu.Unlock()
 }
 
 // Leave has the agent leave: it no longer leads nor serves the gateway,
 // and its link is sent no more commands, while it goes on answering for
 // what Envoy still serves until its Run ends.
 func (a *Agent) Leave() {
-	a.standing.mu.Lock()
-	a.standing.leaving = true
-	a.standing.mu.Unlock()
+	a.standing.beginLeave()
 	a.Log.Info("leaving")
 	a.signalSidecars()
 	a.tell()
@@ -140,9 +163,7 @@ func (a *Agent) Leave() {
 
 // Standing is what the agent tells its peers.
 func (a *Agent) Standing() Standing {
-	a.standing.mu.Lock()
-	defer a.standing.mu.Unlock()
-	return Standing{Instance: a.Instance, Linked: a.standing.up && !a.standing.leaving}
+	return Standing{Instance: a.Instance, Linked: a.standing.connected()}
 }
 
 // StandingHandler serves Standing to the worker's other agents.
