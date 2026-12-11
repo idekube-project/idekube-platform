@@ -1289,7 +1289,9 @@ type Maintenance struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Reason string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	// The restore_id the agent remembers while holding the cluster.
-	RestoreId     string `protobuf:"bytes,2,opt,name=restore_id,json=restoreId,proto3" json:"restore_id,omitempty"`
+	RestoreId string `protobuf:"bytes,2,opt,name=restore_id,json=restoreId,proto3" json:"restore_id,omitempty"`
+	// The highest epoch the agent remembers while holding the cluster; 0 if unset.
+	Epoch         uint64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1336,6 +1338,13 @@ func (x *Maintenance) GetRestoreId() string {
 		return x.RestoreId
 	}
 	return ""
+}
+
+func (x *Maintenance) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
 }
 
 // What an agent logged, for the control plane to show its administrators.
@@ -2803,11 +2812,12 @@ const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\x0fSidecarAgentTLS\x12\x17\n" +
 	"\aca_cert\x18\x01 \x01(\tR\x06caCert\x12\x12\n" +
 	"\x04cert\x18\x02 \x01(\tR\x04cert\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\tR\x03key\"D\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\"Z\n" +
 	"\vMaintenance\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x1d\n" +
 	"\n" +
-	"restore_id\x18\x02 \x01(\tR\trestoreId\"R\n" +
+	"restore_id\x18\x02 \x01(\tR\trestoreId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x04R\x05epoch\"R\n" +
 	"\x04Logs\x120\n" +
 	"\x05lines\x18\x01 \x03(\v2\x1a.idekube.worker.v1.LogLineR\x05lines\x12\x18\n" +
 	"\adropped\x18\x02 \x01(\rR\adropped\"i\n" +

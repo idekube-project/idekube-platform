@@ -943,8 +943,16 @@ func TestCanReconnectRecoverRespectsRestoreFence(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := canReconnectRecover(tc.row, state, tc.agentEpoch, tc.agentMaint, tc.agentRestoreID); got != tc.want {
-				t.Fatalf("canReconnectRecover = %v, want %v", got, tc.want)
+			resumedAt := time.Now().Add(-time.Minute)
+			row := tc.row
+			row.ResumedAt = &resumedAt
+			reason := tc.agentMaint
+			if reason == "" {
+				reason = "held"
+			}
+			hold := classifyMaintenanceHold(reason, tc.agentEpoch, tc.agentRestoreID)
+			if got := ShouldResume(row, state, hold, time.Now(), time.Time{}); got != tc.want {
+				t.Fatalf("ShouldResume = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -454,22 +454,22 @@ func (n Need) devices() map[string]int64 {
 
 func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	b := effectiveCapacity(cfg, inv, true)
-	if n.StorageMB > 0 && b.hasStorage {
+	if n.StorageMB > 0 && b.storage.Known {
 		usedStorage := max(int64(0), running.StorageMB-n.Held.StorageMB)
-		if n.StorageMB > b.storageMB-usedStorage {
+		if n.StorageMB > b.storage.Limit-usedStorage {
 			return fmt.Sprintf("room for %d MiB of storage", n.StorageMB)
 		}
 	}
 	if n.Volume {
 		return ""
 	}
-	if !b.hasCPU && !b.hasMemory && !b.hasAnyAccBound(n.devices()) {
+	if !b.cpu.Known && !b.memory.Known && !b.hasAnyAccBound(n.devices()) {
 		return ""
 	}
 	cpu, memory := cfg.Requests(n.CPUm, n.MemoryMB)
 	running.CPUm, running.MemoryMB = running.CPUm-n.Held.CPUm, running.MemoryMB-n.Held.MemoryMB
 	busyCPU, busyMemory := requested(cfg, running)
-	if (b.hasCPU && cpu > b.largestCPU) || (b.hasMemory && memory > b.largestMemory) {
+	if (b.cpu.Known && cpu > b.cpu.Largest) || (b.memory.Known && memory > b.memory.Largest) {
 		return fmt.Sprintf("a node of %d mCPU and %d MiB", cpu, memory)
 	}
 	devs := n.devices()
@@ -487,7 +487,7 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 	if n.Count == 0 {
 		return ""
 	}
-	short := (b.hasCPU && cpu*n.Count > b.cpuM-busyCPU) || (b.hasMemory && memory*n.Count > b.memoryMB-busyMemory)
+	short := (b.cpu.Known && cpu*n.Count > b.cpu.Limit-busyCPU) || (b.memory.Known && memory*n.Count > b.memory.Limit-busyMemory)
 	if !short && len(devs) > 0 && b.hasAnyAccBound(devs) {
 		short = !b.extendedRoomOK(cfg, running, n.Held, devs, n.Count)
 	}
@@ -548,19 +548,19 @@ func hasVolumeClass(cfg worker.Config, name string) bool {
 // capacity limits.
 func shortfall(cfg worker.Config, inv Inventory, running Load) string {
 	b := effectiveCapacity(cfg, inv, false)
-	if !b.hasCPU && !b.hasMemory && !b.hasStorage && len(b.accCaps) == 0 && !b.invTrusted {
+	if !b.cpu.Known && !b.memory.Known && !b.storage.Known && len(b.accCaps) == 0 && !b.invTrusted {
 		return ""
 	}
 	var lacks []string
 	cpu, memory := requested(cfg, running)
-	if b.hasCPU && cpu > b.cpuM {
-		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, b.cpuM))
+	if b.cpu.Known && cpu > b.cpu.Limit {
+		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, b.cpu.Limit))
 	}
-	if b.hasMemory && memory > b.memoryMB {
-		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, b.memoryMB))
+	if b.memory.Known && memory > b.memory.Limit {
+		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, b.memory.Limit))
 	}
-	if b.hasStorage && running.StorageMB > b.storageMB {
-		lacks = append(lacks, fmt.Sprintf("%d MiB storage allocated of %d", running.StorageMB, b.storageMB))
+	if b.storage.Known && running.StorageMB > b.storage.Limit {
+		lacks = append(lacks, fmt.Sprintf("%d MiB storage allocated of %d", running.StorageMB, b.storage.Limit))
 	}
 	for _, class := range slices.Sorted(maps.Keys(running.Devices)) {
 		if !b.classKnown(class) {
@@ -660,7 +660,7 @@ func (w *Workers) Pick(ctx context.Context, q db.DBTX, id uuid.UUID, need Need) 
 	if err != nil {
 		return worker.Config{}, err
 	}
-	if row.State != "active" {
+	if !ClassifyWorker(row.State, row.MaintenanceReason).CanPlace() {
 		return worker.Config{}, apierr.Conflict("worker_cordoned", "the worker takes nothing new")
 	}
 	return w.Offers(ctx, q, id, need)
@@ -674,8 +674,8 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 	if err != nil {
 		return worker.Config{}, err
 	}
-	if row.State == "draining" {
-		return worker.Config{}, apierr.Conflict("worker_draining", "the worker is draining")
+	if err := ClassifyWorker(row.State, row.MaintenanceReason).CheckOffer(); err != nil {
+		return worker.Config{}, err
 	}
 	cfg, err := w.Effective(row.Overrides)
 	if err != nil {
@@ -931,15 +931,13 @@ func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]ma
 		weight := float64(row.Worker.Weight)
 		score := float64(volumes.Count) / weight
 		if need.Volume {
-			if b.hasStorage {
-				score = float64(volumes.StorageMB) / (float64(max(b.storageMB, 1)) * weight)
+			if b.storage.Known {
+				score = float64(volumes.StorageMB) / (float64(max(b.storage.Limit, 1)) * weight)
 			}
+		} else if b.cpu.Known {
+			score = float64(running.CPUm) / (float64(max(b.cpu.Limit, 1)) * weight)
 		} else {
-			capCPU := inv.CPUm
-			if b.hasCPU {
-				capCPU = b.cpuM
-			}
-			score = float64(running.CPUm) / (float64(max(capCPU, 1)) * weight)
+			score = float64(running.CPUm) / weight
 		}
 		cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image, row.Worker.AgentVersion)
 		candidates = append(candidates, candidate{

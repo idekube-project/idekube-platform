@@ -215,9 +215,9 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 	o.Capacity = b.summary(cfg)
 	o.Allocated = Amounts{CPUm: row.load.CPUm, MemoryMB: row.load.MemoryMB, StorageMB: row.storageMB}
 	o.Allocatable = Amounts{
-		CPUm:      int64(float64(b.cpuM) * cfg.CPUOvercommit),
-		MemoryMB:  int64(float64(b.memoryMB) * cfg.MemoryOvercommit),
-		StorageMB: b.storageMB,
+		CPUm:      int64(float64(b.cpu.Limit) * cfg.CPUOvercommit),
+		MemoryMB:  int64(float64(b.memory.Limit) * cfg.MemoryOvercommit),
+		StorageMB: b.storage.Limit,
 	}
 	return o, err
 }
@@ -564,13 +564,8 @@ func (w *Workers) routes(a *api.API) {
 				params.Title, fields = *in.Body.Title, append(fields, "title")
 			}
 			if in.Body.State != nil {
-				if row.State == "draining" {
-					return nil, apierr.Conflict("worker_draining",
-						"wait for the worker to finish draining before changing its state")
-				}
-				if row.State == "maintenance" && *in.Body.State != "maintenance" {
-					return nil, apierr.Conflict("worker_in_maintenance",
-						"resume the worker: its agents leave maintenance only when told so")
+				if err := ClassifyWorker(row.State, row.MaintenanceReason).CheckPatchState(WorkerState(*in.Body.State)); err != nil {
+					return nil, err
 				}
 				params.State, fields = *in.Body.State, append(fields, "state")
 			}
@@ -672,9 +667,17 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if row.State == "draining" {
-				return nil, apierr.Conflict("worker_draining",
-					"wait for the worker to finish draining before resuming it")
+			anyAgentHeld := false
+			if agents, err := q.ListWorkerAgents(ctx, row.ID); err == nil {
+				for _, a := range agents {
+					if a.Connected && a.WorkerAgent.Maintenance != "" {
+						anyAgentHeld = true
+						break
+					}
+				}
+			}
+			if err := ClassifyWorker(row.State, row.MaintenanceReason).CheckResume(anyAgentHeld); err != nil {
+				return nil, err
 			}
 			// The epoch moves past what this worker's agents saw of the state the
 			// database had before (bounded and isolated per worker).
@@ -899,7 +902,11 @@ func (w *Workers) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID); err != nil {
+			lockedRow, err := store.New(r.Tx).LockWorker(ctx, in.WorkerID)
+			if err != nil {
+				return nil, err
+			}
+			if err := ClassifyWorker(lockedRow.State, lockedRow.MaintenanceReason).CheckDelete(in.Force); err != nil {
 				return nil, err
 			}
 			if row.workspaces+row.volumes > 0 {

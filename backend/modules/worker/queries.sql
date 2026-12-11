@@ -87,12 +87,14 @@ ORDER BY w.name;
 
 -- name: AttachAgent :one
 -- A link of the instance is accepted: it is the current one from now on.
+-- Reset per-session health/maintenance fields so a reconnected agent never
+-- inherits stale state from an earlier session.
 INSERT INTO worker_agents (worker_id, instance, session, replica, version, protocol, features, boot, connected_at, seen_at)
 VALUES (@worker_id, @instance, @session, @replica, @version, @protocol, @features, @boot, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
     protocol = EXCLUDED.protocol, features = EXCLUDED.features, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
-    disconnected_at = NULL
+    disconnected_at = NULL, maintenance = '', unready = '', leads = false, leaving = false
 RETURNING connected_at;
 
 -- name: BeatAgent :execrows
@@ -173,6 +175,13 @@ UPDATE worker_state SET restore_id = gen_random_uuid() RETURNING restore_id;
 UPDATE workers
 SET state = 'maintenance',
     maintenance_reason = CASE WHEN maintenance_reason = '' THEN @reason ELSE maintenance_reason END,
+    drain_status = CASE
+        WHEN state = 'draining' THEN jsonb_set(
+            jsonb_set(coalesce(drain_status, '{}'::jsonb), '{phase}', '"failed"', true),
+            '{error}', to_jsonb(@reason::text), true
+        )
+        ELSE drain_status
+    END,
     resumed_restore_id = NULL;
 
 -- name: ListWorkerCAKeys :many
@@ -187,7 +196,19 @@ WHERE id = @id AND ca_key IS NOT DISTINCT FROM @old_ca_key;
 
 -- name: EnterMaintenance :exec
 -- The control plane found its own state behind the cluster's.
-UPDATE workers SET state = 'maintenance', maintenance_reason = @reason WHERE id = @id AND state <> 'maintenance';
+-- Also upgrades manual maintenance (maintenance_reason = '') to a safety hold
+-- and finalizes any in-flight drain.
+UPDATE workers
+SET state = 'maintenance',
+    maintenance_reason = @reason,
+    drain_status = CASE
+        WHEN state = 'draining' THEN jsonb_set(
+            jsonb_set(coalesce(drain_status, '{}'::jsonb), '{phase}', '"failed"', true),
+            '{error}', to_jsonb(@reason::text), true
+        )
+        ELSE drain_status
+    END
+WHERE id = @id AND (state <> 'maintenance' OR maintenance_reason = '');
 
 -- name: Resume :one
 UPDATE workers

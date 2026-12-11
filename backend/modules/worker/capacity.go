@@ -7,67 +7,71 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
+// InventoryState classifies the freshness of a worker's reported inventory.
+type InventoryState uint8
+
+const (
+	InventoryMissing InventoryState = iota
+	InventoryFresh
+	InventoryStale
+)
+
+func classifyInventory(inv Inventory, now time.Time) InventoryState {
+	if inv.ReportedAt.IsZero() {
+		return InventoryMissing
+	}
+	if now.Sub(inv.ReportedAt) > staleInventory {
+		return InventoryStale
+	}
+	return InventoryFresh
+}
+
+// Bound is an optional capacity ceiling for one resource dimension.
+type Bound struct {
+	Known   bool
+	Limit   int64
+	Largest int64
+}
+
+func combineBound(limit, invTotal, invLargest int64, invTrusted bool) Bound {
+	switch {
+	case limit > 0 && invTrusted:
+		return Bound{Known: true, Limit: min(invTotal, limit), Largest: min(invLargest, limit)}
+	case limit > 0:
+		return Bound{Known: true, Limit: limit, Largest: limit}
+	case invTrusted:
+		return Bound{Known: true, Limit: invTotal, Largest: invLargest}
+	default:
+		return Bound{}
+	}
+}
+
 // effectiveBounds combines a worker's configured logical capacity limits with
 // its cluster's reported inventory. Configured limits are always enforced
 // regardless of whether the agent has reported fresh inventory; when inventory
 // is trusted, the tighter of reported capacity and logical limit applies.
 type effectiveBounds struct {
-	hasCPU        bool
-	cpuM          int64
-	largestCPU    int64
-	hasMemory     bool
-	memoryMB      int64
-	largestMemory int64
-	hasStorage    bool
-	storageMB     int64
-	invTrusted    bool
-	inv           Inventory
-	accCaps       map[string]int64
+	cpu        Bound
+	memory     Bound
+	storage    Bound
+	invState   InventoryState
+	invTrusted bool
+	inv        Inventory
+	accCaps    map[string]int64
 }
 
 func effectiveCapacity(cfg worker.Config, inv Inventory, enforceFresh bool) effectiveBounds {
-	invTrusted := !inv.ReportedAt.IsZero()
-	if enforceFresh && invTrusted && time.Since(inv.ReportedAt) > staleInventory {
-		invTrusted = false
-	}
-	b := effectiveBounds{
+	state := classifyInventory(inv, time.Now())
+	invTrusted := state == InventoryFresh || (!enforceFresh && state == InventoryStale)
+	return effectiveBounds{
+		cpu:        combineBound(cfg.Capacity.CPUm, inv.CPUm, inv.LargestCPUm, invTrusted),
+		memory:     combineBound(cfg.Capacity.MemoryMB, inv.MemoryMB, inv.LargestMemoryMB, invTrusted),
+		storage:    combineBound(cfg.Capacity.StorageMB, 0, 0, false),
+		invState:   state,
 		invTrusted: invTrusted,
 		inv:        inv,
 		accCaps:    cfg.Capacity.Accelerators,
 	}
-	switch {
-	case cfg.Capacity.CPUm > 0 && invTrusted:
-		b.hasCPU = true
-		b.cpuM = min(inv.CPUm, cfg.Capacity.CPUm)
-		b.largestCPU = min(inv.LargestCPUm, cfg.Capacity.CPUm)
-	case cfg.Capacity.CPUm > 0:
-		b.hasCPU = true
-		b.cpuM = cfg.Capacity.CPUm
-		b.largestCPU = cfg.Capacity.CPUm
-	case invTrusted:
-		b.hasCPU = true
-		b.cpuM = inv.CPUm
-		b.largestCPU = inv.LargestCPUm
-	}
-	switch {
-	case cfg.Capacity.MemoryMB > 0 && invTrusted:
-		b.hasMemory = true
-		b.memoryMB = min(inv.MemoryMB, cfg.Capacity.MemoryMB)
-		b.largestMemory = min(inv.LargestMemoryMB, cfg.Capacity.MemoryMB)
-	case cfg.Capacity.MemoryMB > 0:
-		b.hasMemory = true
-		b.memoryMB = cfg.Capacity.MemoryMB
-		b.largestMemory = cfg.Capacity.MemoryMB
-	case invTrusted:
-		b.hasMemory = true
-		b.memoryMB = inv.MemoryMB
-		b.largestMemory = inv.LargestMemoryMB
-	}
-	if cfg.Capacity.StorageMB > 0 {
-		b.hasStorage = true
-		b.storageMB = cfg.Capacity.StorageMB
-	}
-	return b
 }
 
 func (b effectiveBounds) classKnown(className string) bool {
@@ -112,9 +116,9 @@ func (b effectiveBounds) summary(cfg worker.Config) EffectiveCapacity {
 		accs[cls] = b.classCap(cls)
 	}
 	return EffectiveCapacity{
-		CPUm:         b.cpuM,
-		MemoryMB:     b.memoryMB,
-		StorageMB:    b.storageMB,
+		CPUm:         b.cpu.Limit,
+		MemoryMB:     b.memory.Limit,
+		StorageMB:    b.storage.Limit,
 		Accelerators: accs,
 		Capped:       cfg.Capacity.HasLimits(),
 	}

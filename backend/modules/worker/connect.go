@@ -93,11 +93,9 @@ type session struct {
 	since, resumed time.Time
 	// Whether the agent says it holds its cluster as it is, and whether the
 	// worker is in maintenance as the database has it: either holds it here.
-	agentHolds, workerHeld bool
-	agentMaint             string
-	agentEpoch             int64
-	agentRestoreID         string
-	removed                atomic.Bool
+	agentHold  MaintenanceHold
+	workerHeld bool
+	removed    atomic.Bool
 	detach                 func()
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
@@ -368,19 +366,19 @@ func (s *session) beat(ctx context.Context) error {
 // fence match what the administrator resumed.
 func (s *session) resume(ctx context.Context, row store.Worker) error {
 	s.mu.Lock()
-	resumedNew := row.ResumedAt != nil && row.ResumedAt.After(s.resumed)
-	due := resumedNew && row.ResumedAt.After(s.since)
-	agentHolds, agentEpoch, agentMaint, agentRestoreID := s.agentHolds, s.agentEpoch, s.agentMaint, s.agentRestoreID
+	since, lastResumed, hold := s.since, s.resumed, s.agentHold
 	s.mu.Unlock()
-	maybeRecover := resumedNew && !due && row.State != "maintenance" && agentHolds
-	if !due && !maybeRecover {
+	if row.ResumedAt == nil || !row.ResumedAt.After(lastResumed) {
+		return nil
+	}
+	if !row.ResumedAt.After(since) && (WorkerState(row.State) == StateMaintenance || !hold.Active) {
 		return nil
 	}
 	state, err := s.workers.freshState(ctx)
 	if err != nil {
 		return err
 	}
-	if !due && !canReconnectRecover(row, state, agentEpoch, agentMaint, agentRestoreID) {
+	if !ShouldResume(row, state, hold, since, lastResumed) {
 		return nil
 	}
 	call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
@@ -395,20 +393,6 @@ func (s *session) resume(ctx context.Context, row store.Worker) error {
 	s.resumed = *row.ResumedAt
 	s.mu.Unlock()
 	return nil
-}
-
-func canReconnectRecover(row store.Worker, state store.StateRow, agentEpoch int64, agentMaint, agentRestoreID string) bool {
-	if row.State == "maintenance" {
-		return false
-	}
-	restoreMismatch := agentRestoreID != "" && agentRestoreID != state.RestoreID.String()
-	if restoreMismatch && (row.ResumedRestoreID == nil || *row.ResumedRestoreID != state.RestoreID) {
-		return false
-	}
-	if agentEpoch > 0 && state.Epoch <= agentEpoch {
-		return false
-	}
-	return restoreMismatch || agentEpoch > 0 || agentMaint == worker.ManualMaintenance
 }
 
 // configure is what the agent is told of its worker and the installation:
@@ -779,7 +763,14 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 	if reason != "" {
 		s.log.Warn("the agent holds its cluster as it is", "instance", s.instance, "reason", reason)
 	}
-	epoch, hasEpoch := parseAgentEpoch(reason)
+	var epoch int64
+	var hasEpoch bool
+	if m.GetEpoch() > 0 && m.GetEpoch() <= uint64(maxAgentEpoch) {
+		epoch, hasEpoch = int64(m.GetEpoch()), true
+	} else {
+		// Legacy fallback for agents that only report their remembered epoch in the reason text.
+		epoch, hasEpoch = parseAgentEpoch(reason)
+	}
 	var boundedEpoch int64
 	var maxAllowed int64
 	if hasEpoch {
@@ -799,17 +790,14 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 		}
 	}
 	s.mu.Lock()
-	s.agentHolds = reason != ""
-	s.agentMaint = reason
-	if reason != "" {
-		s.agentRestoreID = restoreID
+	if reason == "" {
+		s.agentHold = MaintenanceHold{}
 	} else {
-		s.agentRestoreID = ""
-	}
-	if boundedEpoch > 0 {
-		s.agentEpoch = boundedEpoch
-	} else if reason == "" {
-		s.agentEpoch = 0
+		heldEpoch := boundedEpoch
+		if heldEpoch == 0 {
+			heldEpoch = s.agentHold.Epoch
+		}
+		s.agentHold = classifyMaintenanceHold(reason, heldEpoch, restoreID)
 	}
 	s.mu.Unlock()
 	s.hold()
@@ -841,7 +829,7 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 // the database says the worker is in maintenance.
 func (s *session) hold() {
 	s.mu.Lock()
-	held := s.agentHolds || s.workerHeld
+	held := s.agentHold.Active || s.workerHeld
 	s.mu.Unlock()
 	s.workers.Registry.Hold(s.worker, s.instance, held)
 }

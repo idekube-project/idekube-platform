@@ -221,6 +221,8 @@ message Maintenance {
   string reason = 1;
   // The restore_id the agent remembers while holding the cluster.
   string restore_id = 2;
+  // The highest epoch the agent remembers while holding the cluster; 0 if unset.
+  uint64 epoch = 3;
 }
 
 // What an agent logged, for the control plane to show its administrators.

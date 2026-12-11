@@ -660,13 +660,15 @@ func (a *Agent) session(ctx context.Context) error {
 	a.told = reportState{conn: conn}
 	a.snap = snapshotState{conn: conn}
 	a.extSync = extSync{conn: conn, state: extPending}
-	held, heldRestoreID := a.memory.Maintenance, a.memory.RestoreID
+	held, heldRestoreID, heldEpoch := a.memory.Maintenance, a.memory.RestoreID, a.memory.Epoch
 	a.mu.Unlock()
 	close(ready)
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
 	a.attach(conn)
 	defer a.attach(nil)
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: held, RestoreId: heldRestoreID}}}); err != nil {
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{
+		Reason: held, RestoreId: heldRestoreID, Epoch: heldEpoch,
+	}}}); err != nil {
 		return err
 	}
 
@@ -1417,7 +1419,9 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 	if conn == nil {
 		return nil
 	}
-	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance, RestoreId: next.RestoreID}}})
+	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{
+		Reason: next.Maintenance, RestoreId: next.RestoreID, Epoch: next.Epoch,
+	}}})
 }
 
 // assess compares what the control plane says of its state with what the
