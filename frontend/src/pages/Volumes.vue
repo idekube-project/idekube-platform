@@ -33,6 +33,7 @@ import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { atLeast, useTeam, useTeamRoles } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
+import { classifyVolume } from '@/lib/volumes'
 import {
   isVolumeOwner,
   sharedAccess,
@@ -86,11 +87,7 @@ const { data, error, refetch } = useQuery({
   enabled: () => everyone.value || !!current.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
-    state.data?.items.some((volume) =>
-      ['deleting', 'archiving', 'restoring'].includes(volume.phase),
-    )
-      ? 3_000
-      : 15_000,
+    state.data?.items.some((volume) => classifyVolume(volume).isPolling) ? 3_000 : 15_000,
 })
 // The volume a clone is being made of, and the volumes being restored.
 const cloning = ref<Volume>()

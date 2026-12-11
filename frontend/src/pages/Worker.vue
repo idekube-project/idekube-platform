@@ -41,7 +41,7 @@ import { errorText } from '@/i18n/errors'
 import { relativeTime, size } from '@/lib/format'
 import { clone, type JsonSchema } from '@/lib/schemaForm'
 import { setWorkerTokenHandoff, summarizeInstallConfig } from '@/lib/workerInstall'
-import { workerStatus } from '@/lib/workers'
+import { classifyWorker, workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
 const cores = (m: number) => t('worker.cores', { n: Math.round(m / 100) / 10 })
@@ -332,21 +332,10 @@ function onStateSelect(next: string) {
   }
   scheduling.value.state = next
 }
-const held = computed(
-  () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
-)
-const draining = computed(() => worker.value?.state === 'draining')
-const MANUAL_MAINTENANCE = 'an administrator put the worker in maintenance'
-const safetyHeld = computed(
-  () =>
-    !!worker.value?.maintenance_reason ||
-    !!worker.value?.agents.some(
-      (a) => a.connected && a.maintenance && a.maintenance !== MANUAL_MAINTENANCE,
-    ),
-)
-const canDrain = computed(
-  () => worker.value?.state === 'maintenance' && !!worker.value.online && !safetyHeld.value,
-)
+const workerView = computed(() => (worker.value ? classifyWorker(worker.value) : null))
+const held = computed(() => workerView.value?.held ?? false)
+const draining = computed(() => workerView.value?.draining ?? false)
+const canDrain = computed(() => workerView.value?.canDrain ?? false)
 const drainAction = useAction(
   () =>
     unwrap(

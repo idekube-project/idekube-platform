@@ -88,23 +88,48 @@ const {
   refetchInterval: ({ state }) => (state.data && !state.data.seen_at ? 3_000 : 15_000),
 })
 
+type PreviewState =
+  | { status: 'idle' }
+  | { status: 'loading'; key: string; previous: WorkerInstallArtifacts | null }
+  | { status: 'ready'; key: string; artifacts: WorkerInstallArtifacts }
+  | { status: 'error'; key: string; error: unknown; previous: WorkerInstallArtifacts | null }
+
 const draft = ref<WorkerInstallDraft>(createDefaultInstallDraft())
 const baseline = ref(JSON.stringify(draft.value))
 const hydrated = ref(!isEdit.value)
 const cpUrlTouched = ref(false)
 const activeToken = ref('')
-const artifacts = ref<WorkerInstallArtifacts | null>(null)
-const previewError = ref<unknown>(null)
-const previewLoading = ref(false)
+const previewState = ref<PreviewState>({ status: 'idle' })
+const artifacts = computed<WorkerInstallArtifacts | null>(() => {
+  const s = previewState.value
+  if (s.status === 'ready') return s.artifacts
+  if (s.status === 'loading' || s.status === 'error') return s.previous
+  return null
+})
+const previewError = computed<unknown>(() =>
+  previewState.value.status === 'error' ? previewState.value.error : null,
+)
+const previewLoading = computed(() => previewState.value.status === 'loading')
 const artifactTab = ref('helm')
 const runtimeAdvancedOpen = ref(false)
 const annotationsOpen = ref(false)
 const artifactsAnchor = ref<HTMLElement | null>(null)
 
 let bypassingGuard = false
-let skipNextPreview = false
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let previewAbort: AbortController | undefined
+
+const previewKey = computed(() =>
+  JSON.stringify({
+    name: draft.value.name,
+    cfg: toInstallConfig(draft.value),
+    token: activeToken.value,
+  }),
+)
+
+function setReadyArtifacts(rendered: WorkerInstallArtifacts) {
+  previewState.value = { status: 'ready', key: previewKey.value, artifacts: rendered }
+}
 
 const dirty = computed(() => hydrated.value && JSON.stringify(draft.value) !== baseline.value)
 
@@ -132,8 +157,7 @@ const handoff = isEdit.value ? takeWorkerTokenHandoff(workerId.value) : undefine
 if (handoff) {
   activeToken.value = handoff.token
   if (handoff.artifacts) {
-    artifacts.value = handoff.artifacts
-    skipNextPreview = true
+    setReadyArtifacts(handoff.artifacts)
   }
 }
 
@@ -148,7 +172,10 @@ watch(
     annotationsOpen.value = Object.keys(draft.value.ingressAnnotations).length > 0
     hydrated.value = true
     settle()
-    if (!artifacts.value) {
+    if (previewState.value.status === 'ready') {
+      // Handoff artifacts already match the loaded worker; align rendered key so no duplicate fetch fires.
+      setReadyArtifacts(previewState.value.artifacts)
+    } else {
       void fetchPreview(false)
     }
   },
@@ -172,10 +199,16 @@ onBeforeUnmount(() => {
 
 async function fetchPreview(fromEdit: boolean) {
   if (!hydrated.value) return
+  if (previewTimer) {
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+  }
   previewAbort?.abort()
   const controller = new AbortController()
   previewAbort = controller
-  previewLoading.value = true
+  const requestKey = previewKey.value
+  const previous = artifacts.value
+  previewState.value = { status: 'loading', key: requestKey, previous }
   try {
     const installConfig = toInstallConfig(draft.value)
     let rendered: WorkerInstallArtifacts
@@ -205,8 +238,6 @@ async function fetchPreview(fromEdit: boolean) {
       )
     }
     if (controller.signal.aborted) return
-    artifacts.value = rendered
-    previewError.value = null
 
     if (
       !cpUrlTouched.value &&
@@ -222,36 +253,27 @@ async function fetchPreview(fromEdit: boolean) {
         draft.value.controlPlaneTls = 'insecure'
       }
       if (wasClean) {
-        skipNextPreview = true
         settle()
       }
     }
+    setReadyArtifacts(rendered)
   } catch (err) {
     if (controller.signal.aborted) return
-    previewError.value = err
+    previewState.value = { status: 'error', key: requestKey, error: err, previous }
   } finally {
     if (previewAbort === controller) {
-      previewLoading.value = false
+      previewAbort = undefined
     }
   }
 }
 
-const previewKey = computed(() =>
-  JSON.stringify({
-    name: draft.value.name,
-    cfg: toInstallConfig(draft.value),
-    token: activeToken.value,
-  }),
-)
-
-watch(previewKey, () => {
+watch(previewKey, (nextKey) => {
   if (!hydrated.value) return
-  if (skipNextPreview) {
-    skipNextPreview = false
-    return
-  }
+  if (previewState.value.status === 'ready' && previewState.value.key === nextKey) return
+  if (previewState.value.status === 'loading' && previewState.value.key === nextKey) return
   if (previewTimer) clearTimeout(previewTimer)
   previewTimer = setTimeout(() => {
+    previewTimer = undefined
     void fetchPreview(true)
   }, 300)
 })
@@ -500,10 +522,8 @@ function submitSave() {
   if (!canSaveEdit.value || saveAction.isPending.value) return
   saveAction.mutate(undefined, {
     onSuccess: (rendered) => {
-      artifacts.value = rendered
-      previewError.value = null
-      skipNextPreview = true
       settle()
+      setReadyArtifacts(rendered)
     },
   })
 }
@@ -537,11 +557,10 @@ async function rotateTokenAndEmbed() {
   if (!ok) return
   rotateAction.mutate(undefined, {
     onSuccess: (rotated) => {
+      const wasDirty = dirty.value
       activeToken.value = rotated.token
-      if (!dirty.value) {
-        artifacts.value = rotated.artifacts
-        previewError.value = null
-        skipNextPreview = true
+      if (!wasDirty) {
+        setReadyArtifacts(rotated.artifacts)
       } else {
         void fetchPreview(true)
       }
@@ -1493,7 +1512,7 @@ const CA_FILE_NAME = 'ca.crt'
               </div>
             </template>
           </TabPanels>
-          <div v-else class="bg-muted h-40 animate-pulse rounded-lg" aria-busy="true" />
+          <div v-else-if="previewLoading" class="bg-muted h-40 animate-pulse rounded-lg" aria-busy="true" />
         </section>
       </div>
     </div>

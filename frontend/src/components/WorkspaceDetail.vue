@@ -32,7 +32,7 @@ import { useWorkspaceAccess } from '@/composables/team'
 import { useWorkspaceActions } from '@/composables/workspaceActions'
 import { errorText } from '@/i18n/errors'
 import { cores, dateTime, duration, relativeTime, size } from '@/lib/format'
-import { TRANSITIONAL } from '@/lib/phase'
+import { classifyWorkspace, TRANSITIONAL } from '@/lib/phase'
 
 const id = defineModel<string>('id', { required: true })
 
@@ -295,14 +295,14 @@ async function remove() {
           <PhaseBadge :phase="workspace.phase" />
           <span class="flex-1" />
           <Button
-            v-if="workspace.phase === 'running' && workspace.url && canAccess"
+            v-if="classifyWorkspace(workspace).canOpen && canAccess"
             size="sm"
             @click="open(workspace)"
           >
             <ExternalLink />{{ t('workspace.open') }}
           </Button>
-          <template v-if="canMaintain">
-            <template v-if="workspace.desired === 'running'">
+          <template v-if="canMaintain && !classifyWorkspace(workspace).isDeleting">
+            <template v-if="classifyWorkspace(workspace).canStop">
               <Button
                 variant="outline"
                 size="sm"
@@ -323,7 +323,7 @@ async function remove() {
               </Button>
             </template>
             <Button
-              v-else
+              v-else-if="classifyWorkspace(workspace).canStart"
               variant="outline"
               size="sm"
               :disabled="!!managed || isPending(workspace.id)"
@@ -334,7 +334,7 @@ async function remove() {
             </Button>
           </template>
           <IconButton
-            v-if="canAccess"
+            v-if="canAccess && classifyWorkspace(workspace).canEdit"
             :as="RouterLink"
             :to="{ name: 'workspace-edit', params: { id: workspace.id } }"
             :label="t('common.edit')"
@@ -342,7 +342,7 @@ async function remove() {
             ><Pencil
           /></IconButton>
           <IconButton
-            v-if="canMaintain"
+            v-if="canMaintain && classifyWorkspace(workspace).canDelete"
             :label="t('common.delete')"
             :blocked="managed"
             @click="remove"

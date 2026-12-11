@@ -72,6 +72,18 @@ const isPasskeyCancelled = (err: unknown): boolean => {
   return false
 }
 
+type LoginStage =
+  | { kind: 'credentials' }
+  | { kind: 'mfa'; challenge: Schemas['MFAChallenge'] }
+
+type BusyAction =
+  | null
+  | { kind: 'login' }
+  | { kind: 'verify' }
+  | { kind: 'passkey' }
+  | { kind: 'retry_session' }
+  | { kind: 'resume'; accountId: string }
+
 const credentials = reactive({ username: '', password: '', captcha: '' })
 // Human verification is shown always, or once the server asks for it after failed attempts.
 const asked = ref(false)
@@ -82,73 +94,106 @@ const challenged = computed(
     (meta.value?.auth.captcha.mode === 'always' ||
       (meta.value?.auth.captcha.mode === 'failures' && asked.value)),
 )
-const challenge = ref<Schemas['MFAChallenge']>()
-const accountError = ref('')
-const resumingId = ref<string | null>(null)
-const retryingSession = ref(false)
+const stage = ref<LoginStage>({ kind: 'credentials' })
+const busy = ref<BusyAction>(null)
+const actionError = ref<string>('')
+let stageSeq = 0
 
+const challenge = computed(() => (stage.value.kind === 'mfa' ? stage.value.challenge : undefined))
 const factor = reactive({ method: 'totp' as 'totp' | 'recovery', code: '' })
 const methods = computed(() => challenge.value?.methods ?? [])
+const anyBusy = computed(() => busy.value !== null)
+const resumingId = computed(() => (busy.value?.kind === 'resume' ? busy.value.accountId : null))
+const retryingSession = computed(() => busy.value?.kind === 'retry_session')
 
 const verify = useMutation({
-  onMutate: () => {
-    login.reset()
-    passkey.reset()
-  },
-  mutationFn: () =>
-    unwrap(
+  mutationFn: async () => {
+    const seq = stageSeq
+    const ticket = challenge.value!.ticket
+    busy.value = { kind: 'verify' }
+    actionError.value = ''
+    const tokens = await unwrap(
       api.POST('/v1/auth/mfa/verify', {
-        body: { ticket: challenge.value!.ticket, method: factor.method, code: factor.code },
+        body: { ticket, method: factor.method, code: factor.code },
       }),
-    ),
-  onSuccess: setTokens,
-  onError: () => (factor.code = ''),
+    )
+    return { seq, tokens }
+  },
+  onSuccess: ({ seq, tokens }) => {
+    if (seq !== stageSeq) return
+    setTokens(tokens)
+  },
+  onError: (failure) => {
+    factor.code = ''
+    actionError.value = errorText(failure)
+  },
+  onSettled: () => {
+    if (busy.value?.kind === 'verify') busy.value = null
+  },
 })
 
 const passkey = useMutation({
-  onMutate: () => {
-    login.reset()
-    verify.reset()
-  },
   mutationFn: async () => {
+    const seq = stageSeq
     const ticket = challenge.value!.ticket
+    busy.value = { kind: 'passkey' }
+    actionError.value = ''
     const options = await unwrap(api.POST('/v1/auth/mfa/webauthn/options', { body: { ticket } }))
     const credential = await startAuthentication({
       optionsJSON: (options as { publicKey: PublicKeyCredentialRequestOptionsJSON }).publicKey,
     })
-    return unwrap(
+    const tokens = await unwrap(
       api.POST('/v1/auth/mfa/webauthn/verify', {
         body: { ticket, credential: credential as unknown as Record<string, unknown> },
       }),
     )
+    return { seq, tokens }
   },
-  onSuccess: setTokens,
+  onSuccess: ({ seq, tokens }) => {
+    if (seq !== stageSeq) return
+    setTokens(tokens)
+  },
+  onError: (failure) => {
+    actionError.value = isPasskeyCancelled(failure)
+      ? t('auth.passkeyCancelled')
+      : errorText(failure)
+  },
+  onSettled: () => {
+    if (busy.value?.kind === 'passkey') busy.value = null
+  },
 })
 
 const login = useMutation({
-  onMutate: () => {
-    accountError.value = ''
-    verify.reset()
-    passkey.reset()
+  mutationFn: async () => {
+    const seq = stageSeq
+    busy.value = { kind: 'login' }
+    actionError.value = ''
+    const result = await unwrap(api.POST('/v1/auth/login', { body: credentials }))
+    return { seq, result }
   },
-  mutationFn: () => unwrap(api.POST('/v1/auth/login', { body: credentials })),
   onError: (failure) => {
     if (failure instanceof ApiError && failure.code.startsWith('captcha_')) asked.value = true
+    actionError.value = errorText(failure)
   },
   // A token is good for one attempt.
-  onSettled: () => captcha.value?.reset(),
-  onSuccess: (result) => {
+  onSettled: () => {
+    captcha.value?.reset()
+    if (busy.value?.kind === 'login') busy.value = null
+  },
+  onSuccess: ({ seq, result }) => {
+    if (seq !== stageSeq) return
     if (result.tokens) setTokens(result.tokens)
-    else {
-      challenge.value = result.mfa ?? undefined
-      factor.method = methods.value.includes('totp') ? 'totp' : 'recovery'
+    else if (result.mfa) {
+      stage.value = { kind: 'mfa', challenge: result.mfa }
+      factor.method = result.mfa.methods.includes('totp') ? 'totp' : 'recovery'
+      factor.code = ''
     }
   },
 })
 
 function toggleFactor() {
-  verify.reset()
-  passkey.reset()
+  if (anyBusy.value) return
+  actionError.value = ''
   Object.assign(factor, {
     method: factor.method === 'totp' ? 'recovery' : 'totp',
     code: '',
@@ -156,7 +201,10 @@ function toggleFactor() {
 }
 
 function restart() {
-  challenge.value = undefined
+  stageSeq++
+  stage.value = { kind: 'credentials' }
+  busy.value = null
+  actionError.value = ''
   credentials.password = ''
   Object.assign(factor, { method: 'totp', code: '' })
   login.reset()
@@ -168,19 +216,18 @@ const showPassword = computed(() => meta.value?.auth.password_login || route.que
 const showRestoreRetry = computed(() => sessionRestoreError.value && hasStoredSession())
 
 async function retryStoredSession() {
-  retryingSession.value = true
-  accountError.value = ''
+  if (anyBusy.value) return
+  busy.value = { kind: 'retry_session' }
+  actionError.value = ''
   try {
     await refresh()
   } finally {
-    retryingSession.value = false
+    if (busy.value?.kind === 'retry_session') busy.value = null
   }
 }
 
 const error = computed(() => {
-  const failure = login.error.value ?? verify.error.value ?? passkey.error.value
-  if (failure) return isPasskeyCancelled(failure) ? t('auth.passkeyCancelled') : errorText(failure)
-  if (accountError.value) return accountError.value
+  if (actionError.value) return actionError.value
   const code = route.query.error
   if (typeof code !== 'string') return ''
   return te(`errors.${code}`) ? t(`errors.${code}`) : t('auth.providerFailed', { code })
@@ -192,24 +239,25 @@ const waiting = computed(() => accounts.value.filter((a) => a.refresh))
 const accountLabel = (a: Account) => a.name || a.username || t('auth.accounts.previous')
 
 async function continueAs(a: Account) {
-  if (resumingId.value) return
-  accountError.value = ''
-  resumingId.value = a.id
+  if (anyBusy.value) return
+  actionError.value = ''
+  busy.value = { kind: 'resume', accountId: a.id }
   try {
     const outcome = await resumeAccount(a.id)
     if (outcome === 'expired') {
-      accountError.value = t('auth.accounts.expired', { account: accountLabel(a) })
+      actionError.value = t('auth.accounts.expired', { account: accountLabel(a) })
       if (a.username && !credentials.username) credentials.username = a.username
     } else if (outcome === 'error') {
-      accountError.value = t('errors.network')
+      actionError.value = t('errors.network')
     }
   } finally {
-    resumingId.value = null
+    if (busy.value?.kind === 'resume') busy.value = null
   }
 }
 
 async function forgetAccount(id: string) {
-  accountError.value = ''
+  if (anyBusy.value) return
+  actionError.value = ''
   await removeAccount(id)
 }
 
@@ -299,6 +347,7 @@ const providerUrl = (name: string) =>
       <Button
         v-if="methods.includes('webauthn')"
         class="w-full"
+        :disabled="anyBusy"
         :loading="passkey.isPending.value"
         @click="passkey.mutate()"
       >
@@ -307,7 +356,7 @@ const providerUrl = (name: string) =>
       <form
         v-if="methods.includes('totp') || methods.includes('recovery')"
         class="space-y-4"
-        @submit.prevent="verify.mutate()"
+        @submit.prevent="!anyBusy && verify.mutate()"
       >
         <FormField :label="factor.method === 'totp' ? t('auth.totpCode') : t('auth.recoveryCode')">
           <Input
@@ -323,6 +372,7 @@ const providerUrl = (name: string) =>
           type="submit"
           :variant="methods.includes('webauthn') ? 'outline' : 'default'"
           class="w-full"
+          :disabled="anyBusy"
           :loading="verify.isPending.value"
         >
           {{ t('auth.verify') }}

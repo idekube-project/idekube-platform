@@ -67,14 +67,41 @@ const { t } = useI18n()
 const imgEl = useTemplateRef<HTMLImageElement>('imgEl')
 const viewportEl = useTemplateRef<HTMLElement>('viewportEl')
 
-const objectUrl = ref('')
-const natural = reactive({ width: 0, height: 0 })
+type ImageState =
+  | { status: 'empty' }
+  | { status: 'loading'; url: string }
+  | { status: 'load_error'; message: string }
+  | { status: 'ready'; url: string; width: number; height: number }
+
+type ExportState =
+  | { status: 'idle' }
+  | { status: 'exporting' }
+  | { status: 'error'; message: string }
+
+const imageState = ref<ImageState>({ status: 'empty' })
+const exportState = ref<ExportState>({ status: 'idle' })
 const state = reactive<CropState>({ ...DEFAULT_CROP })
 const selectedAspect = ref('')
-const error = ref('')
-const exporting = ref(false)
 const estimating = ref(false)
 const estimated = ref<{ key: string; result: ExportedImage } | null>(null)
+
+const objectUrl = computed(() =>
+  imageState.value.status === 'loading' || imageState.value.status === 'ready'
+    ? imageState.value.url
+    : '',
+)
+const natural = computed(() =>
+  imageState.value.status === 'ready'
+    ? { width: imageState.value.width, height: imageState.value.height }
+    : { width: 0, height: 0 },
+)
+const ready = computed(() => imageState.value.status === 'ready')
+const exporting = computed(() => exportState.value.status === 'exporting')
+const error = computed(() => {
+  if (imageState.value.status === 'load_error') return imageState.value.message
+  if (exportState.value.status === 'error') return exportState.value.message
+  return ''
+})
 
 let loadSeq = 0
 let estimateSeq = 0
@@ -85,7 +112,6 @@ const isSvg = computed(
     !!props.file &&
     (props.file.type === 'image/svg+xml' || props.file.name.toLowerCase().endsWith('.svg')),
 )
-const ready = computed(() => natural.width > 0 && natural.height > 0 && !error.value)
 const isDefault = computed(
   () => state.zoom === DEFAULT_CROP.zoom && state.offsetX === 0 && state.offsetY === 0,
 )
@@ -95,7 +121,8 @@ const activePreset = computed(
 const activeAspect = computed(() => {
   if (props.mode !== 'backdrop') return 1
   if (activePreset.value?.ratio) return activePreset.value.ratio
-  if (natural.width > 0 && natural.height > 0) return natural.width / natural.height
+  if (natural.value.width > 0 && natural.value.height > 0)
+    return natural.value.width / natural.value.height
   return 16 / 9
 })
 const viewport = computed(() =>
@@ -104,7 +131,9 @@ const viewport = computed(() =>
     : { width: SQUARE_BOX, height: SQUARE_BOX },
 )
 const style = computed(() =>
-  ready.value ? cropImageStyle(natural.width, natural.height, viewport.value, state) : undefined,
+  ready.value
+    ? cropImageStyle(natural.value.width, natural.value.height, viewport.value, state)
+    : undefined,
 )
 const zoomPercent = computed(() => `${Math.round(state.zoom * 100)}%`)
 
@@ -127,7 +156,7 @@ const exportOptions = computed(() =>
 
 const targetDimensions = computed(() => {
   if (!ready.value) return null
-  const rect = sourceCropRect(natural.width, natural.height, viewport.value, state)
+  const rect = sourceCropRect(natural.value.width, natural.value.height, viewport.value, state)
   return targetOutputDimensions(rect, exportOptions.value)
 })
 
@@ -167,9 +196,8 @@ function clearEstimateTimer() {
 }
 
 function revoke() {
-  if (objectUrl.value) {
-    URL.revokeObjectURL(objectUrl.value)
-    objectUrl.value = ''
+  if (imageState.value.status === 'loading' || imageState.value.status === 'ready') {
+    URL.revokeObjectURL(imageState.value.url)
   }
 }
 
@@ -211,17 +239,20 @@ watch(
   [open, () => props.file, () => props.defaultAspect, () => props.aspectPresets],
   ([isOpen, file, defaultAspect, presets]) => {
     clearEstimateTimer()
+    loadSeq++
     estimateSeq++
+    dragging = false
+    dragPointer = -1
     estimating.value = false
     estimated.value = null
+    exportState.value = { status: 'idle' }
     revoke()
-    natural.width = 0
-    natural.height = 0
-    error.value = ''
     selectedAspect.value = defaultAspect || presets?.[0]?.id || ''
     resetCrop()
     if (isOpen && file) {
-      objectUrl.value = URL.createObjectURL(file)
+      imageState.value = { status: 'loading', url: URL.createObjectURL(file) }
+    } else {
+      imageState.value = { status: 'empty' }
     }
   },
   { immediate: true },
@@ -245,6 +276,11 @@ onBeforeUnmount(() => {
 async function onLoad(event: Event) {
   const el = event.target as HTMLImageElement
   const seq = ++loadSeq
+  const currentUrl =
+    imageState.value.status === 'loading' || imageState.value.status === 'ready'
+      ? imageState.value.url
+      : ''
+  if (!currentUrl) return
   let w = el.naturalWidth
   let h = el.naturalHeight
   if ((!w || !h) && isSvg.value && props.file) {
@@ -255,20 +291,23 @@ async function onLoad(event: Event) {
       h = parsed.height
     }
   }
-  natural.width = w || 512
-  natural.height = h || 512
-  error.value = ''
+  imageState.value = { status: 'ready', url: currentUrl, width: w || 512, height: h || 512 }
+  exportState.value = { status: 'idle' }
   resetCrop()
   scheduleEstimate()
 }
 
 function onError() {
-  error.value = t('crop.loadFailed')
+  revoke()
+  imageState.value = { status: 'load_error', message: t('crop.loadFailed') }
 }
 
 function setZoom(next: number) {
   if (!ready.value) return
-  Object.assign(state, zoomAroundCenter(state, next, natural.width, natural.height, viewport.value))
+  Object.assign(
+    state,
+    zoomAroundCenter(state, next, natural.value.width, natural.value.height, viewport.value),
+  )
 }
 
 function onZoomInput(event: Event) {
@@ -309,8 +348,8 @@ function onPointerMove(event: PointerEvent) {
   const clamped = clampOffset(
     originX + (event.clientX - dragStartX) * dragScale,
     originY + (event.clientY - dragStartY) * dragScale,
-    natural.width,
-    natural.height,
+    natural.value.width,
+    natural.value.height,
     viewport.value,
     state.zoom,
   )
@@ -335,8 +374,8 @@ function onKeydown(event: KeyboardEvent) {
       clampOffset(
         state.offsetX - pan,
         state.offsetY,
-        natural.width,
-        natural.height,
+        natural.value.width,
+        natural.value.height,
         viewport.value,
         state.zoom,
       ),
@@ -348,8 +387,8 @@ function onKeydown(event: KeyboardEvent) {
       clampOffset(
         state.offsetX + pan,
         state.offsetY,
-        natural.width,
-        natural.height,
+        natural.value.width,
+        natural.value.height,
         viewport.value,
         state.zoom,
       ),
@@ -361,8 +400,8 @@ function onKeydown(event: KeyboardEvent) {
       clampOffset(
         state.offsetX,
         state.offsetY - pan,
-        natural.width,
-        natural.height,
+        natural.value.width,
+        natural.value.height,
         viewport.value,
         state.zoom,
       ),
@@ -374,8 +413,8 @@ function onKeydown(event: KeyboardEvent) {
       clampOffset(
         state.offsetX,
         state.offsetY + pan,
-        natural.width,
-        natural.height,
+        natural.value.width,
+        natural.value.height,
         viewport.value,
         state.zoom,
       ),
@@ -393,16 +432,16 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function confirmCrop() {
-  if (!ready.value || !imgEl.value) return
+  if (!ready.value || !imgEl.value || exportState.value.status === 'exporting') return
   clearEstimateTimer()
   estimateSeq++
   estimating.value = false
   if (currentEstimate.value) {
+    exportState.value = { status: 'idle' }
     emit('save', currentEstimate.value.file)
     return
   }
-  exporting.value = true
-  error.value = ''
+  exportState.value = { status: 'exporting' }
   try {
     const cropped = await exportCroppedImage(
       imgEl.value,
@@ -410,11 +449,10 @@ async function confirmCrop() {
       viewport.value,
       exportOptions.value,
     )
+    exportState.value = { status: 'idle' }
     emit('save', cropped.file)
   } catch {
-    error.value = t('crop.exportFailed')
-  } finally {
-    exporting.value = false
+    exportState.value = { status: 'error', message: t('crop.exportFailed') }
   }
 }
 
