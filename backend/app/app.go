@@ -70,7 +70,6 @@ type App struct {
 	ops                  *ops.Server
 	moduleChecks         []ops.DependencyCheck
 	objectsLeaderManaged atomic.Bool
-	ready                atomic.Bool
 	log                  *slog.Logger
 	metaCache            *metaCache
 	settingsChanged      atomic.Bool
@@ -398,7 +397,7 @@ func (app *App) probes() {
 	app.API.Mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		defer boundRawHandler(w)()
 		err := errors.New("shutting down")
-		if app.ready.Load() {
+		if app.ops != nil && app.ops.Ready() {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 			defer cancel()
 			err = app.Deps.Pool.Ping(ctx)
@@ -549,7 +548,6 @@ func (app *App) httpServer() *http.Server {
 
 // Handler serves the API and legacy business-port probes (/healthz, /readyz).
 func (app *App) Handler() http.Handler {
-	app.ready.Store(true)
 	return app.API.Handler(app.metrics.Observe, app.Deps.Guard)
 }
 
@@ -617,12 +615,10 @@ func (app *App) Serve(ctx context.Context) error {
 
 		select {
 		case err = <-failed:
-			app.ready.Store(false)
 			if app.ops != nil {
 				app.ops.SetReady(false)
 			}
 		case <-ctx.Done():
-			app.ready.Store(false)
 			if app.ops != nil {
 				app.ops.SetReady(false)
 			}
@@ -632,8 +628,8 @@ func (app *App) Serve(ctx context.Context) error {
 			err = server.Shutdown(drain)
 			cancel()
 		}
-	} else {
-		app.ready.Store(false)
+	} else if app.ops != nil {
+		app.ops.SetReady(false)
 	}
 	stopWorking()
 	work.Wait()

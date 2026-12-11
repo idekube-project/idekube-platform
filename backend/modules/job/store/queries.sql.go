@@ -9,44 +9,6 @@ import (
 	"context"
 )
 
-const cancelJob = `-- name: CancelJob :one
-UPDATE jobs SET status = 'cancelled', lease_until = NULL, finished_at = now(), error = 'cancelled by ' || $1::text
-WHERE id = $2
-RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority
-`
-
-type CancelJobParams struct {
-	Actor string
-	ID    int64
-}
-
-func (q *Queries) CancelJob(ctx context.Context, arg CancelJobParams) (Job, error) {
-	row := q.db.QueryRow(ctx, cancelJob, arg.Actor, arg.ID)
-	var i Job
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.Payload,
-		&i.Key,
-		&i.Status,
-		&i.Attempts,
-		&i.MaxAttempts,
-		&i.RunAt,
-		&i.LeaseUntil,
-		&i.Worker,
-		&i.Error,
-		&i.Result,
-		&i.CreatedBy,
-		&i.CreatedByName,
-		&i.CreatedAt,
-		&i.StartedAt,
-		&i.FinishedAt,
-		&i.UpdatedAt,
-		&i.Priority,
-	)
-	return i, err
-}
-
 const countJobs = `-- name: CountJobs :one
 SELECT count(*) FROM jobs
 WHERE ($1::text = '' OR status = $1)
@@ -218,39 +180,6 @@ SELECT id, kind, payload, key, status, attempts, max_attempts, run_at, lease_unt
 
 func (q *Queries) LockJob(ctx context.Context, id int64) (Job, error) {
 	row := q.db.QueryRow(ctx, lockJob, id)
-	var i Job
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.Payload,
-		&i.Key,
-		&i.Status,
-		&i.Attempts,
-		&i.MaxAttempts,
-		&i.RunAt,
-		&i.LeaseUntil,
-		&i.Worker,
-		&i.Error,
-		&i.Result,
-		&i.CreatedBy,
-		&i.CreatedByName,
-		&i.CreatedAt,
-		&i.StartedAt,
-		&i.FinishedAt,
-		&i.UpdatedAt,
-		&i.Priority,
-	)
-	return i, err
-}
-
-const requeueJob = `-- name: RequeueJob :one
-UPDATE jobs SET status = 'queued', attempts = 0, run_at = now(), error = '', finished_at = NULL
-WHERE id = $1
-RETURNING id, kind, payload, key, status, attempts, max_attempts, run_at, lease_until, worker, error, result, created_by, created_by_name, created_at, started_at, finished_at, updated_at, priority
-`
-
-func (q *Queries) RequeueJob(ctx context.Context, id int64) (Job, error) {
-	row := q.db.QueryRow(ctx, requeueJob, id)
 	var i Job
 	err := row.Scan(
 		&i.ID,

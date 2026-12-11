@@ -70,6 +70,38 @@ const (
 	traceparentPayloadKey = "_traceparent"
 )
 
+// Status is the explicit lifecycle state of a durable job row.
+type Status string
+
+const (
+	StatusQueued    Status = "queued"
+	StatusRunning   Status = "running"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+	StatusCancelled Status = "cancelled"
+)
+
+// IsTerminal reports whether the job has finished and will no longer run
+// unless explicitly retried.
+func (s Status) IsTerminal() bool {
+	return s == StatusSucceeded || s == StatusFailed || s == StatusCancelled
+}
+
+// CanTransition reports whether moving a job from s to next is a valid
+// lifecycle transition.
+func (s Status) CanTransition(next Status) bool {
+	switch s {
+	case StatusQueued:
+		return next == StatusRunning || next == StatusFailed || next == StatusCancelled
+	case StatusRunning:
+		return next == StatusQueued || next == StatusSucceeded || next == StatusFailed || next == StatusCancelled
+	case StatusFailed, StatusCancelled:
+		return next == StatusQueued
+	default:
+		return false
+	}
+}
+
 // Kind is one sort of job and how to run it.
 type Kind struct {
 	Name string
@@ -245,8 +277,8 @@ func (r *Runner) prune(ctx context.Context) error {
 		return nil
 	}
 	if _, err := r.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'failed', error = 'its plugin was turned off', finished_at = now()
-		WHERE status = 'queued' AND kind = ANY($1)`, off); err != nil {
+		UPDATE jobs SET status = $2, error = 'its plugin was turned off', finished_at = now()
+		WHERE status = $3 AND kind = ANY($1)`, off, string(StatusFailed), string(StatusQueued)); err != nil {
 		return err
 	}
 	r.schedMu.Lock()
@@ -472,18 +504,49 @@ func (r *Runner) Renew(ctx context.Context, held []claim) ([]claim, error) {
 // queued job at most.
 const superseded = "a job of its key, queued meanwhile, runs instead"
 
+// Requeue moves a failed or cancelled job back to queued, clearing prior run
+// state (attempts, worker, error, result, started_at, finished_at). It returns
+// false when the job was not in a retryable state.
+func (r *Runner) Requeue(ctx context.Context, tx *db.Tx, id int64) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'queued', attempts = 0, run_at = now(), worker = '', error = '',
+		    result = NULL, started_at = NULL, finished_at = NULL
+		WHERE id = $1 AND status IN ('failed', 'cancelled')`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// Cancel transitions a queued or running job to cancelled. A running job is
+// interrupted as soon as its replica's lease check notices. It returns false
+// when the job had already finished.
+func (r *Runner) Cancel(ctx context.Context, tx *db.Tx, id int64, actor string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'cancelled', lease_until = NULL, finished_at = now(), error = 'cancelled by ' || $2
+		WHERE id = $1 AND status IN ('queued', 'running')`, id, actor)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // Release hands jobs a stopping replica cut short back to the queue, the
 // attempt unspent; one whose key has a job queued meanwhile is cancelled
 // for it.
 func (r *Runner) Release(ctx context.Context, items []claim) error {
 	for _, c := range items {
 		_, err := r.pool.Exec(ctx, `
-			UPDATE jobs SET status = 'queued', attempts = attempts - 1, lease_until = NULL, run_at = now(), worker = ''
-			WHERE id = $1 AND attempts = $2 AND status = 'running'`, c.ID, c.Attempt)
+			UPDATE jobs SET status = $3, attempts = attempts - 1, lease_until = NULL, run_at = now(), worker = ''
+			WHERE id = $1 AND attempts = $2 AND status = $4`,
+			c.ID, c.Attempt, string(StatusQueued), string(StatusRunning))
 		if db.IsUniqueViolation(err) {
 			_, err = r.pool.Exec(ctx, `
-				UPDATE jobs SET status = 'cancelled', lease_until = NULL, finished_at = now(), error = $3
-				WHERE id = $1 AND attempts = $2 AND status = 'running'`, c.ID, c.Attempt, superseded)
+				UPDATE jobs SET status = $3, lease_until = NULL, finished_at = now(), error = $4
+				WHERE id = $1 AND attempts = $2 AND status = $5`,
+				c.ID, c.Attempt, string(StatusCancelled), superseded, string(StatusRunning))
 		}
 		if err != nil {
 			return err
@@ -614,30 +677,31 @@ func (r *Runner) Record(ctx context.Context, c claim, err error) error {
 	if c.Result != nil {
 		result, _ = json.Marshal(c.Result)
 	}
-	status, runAt, message := "succeeded", time.Now(), ""
+	status, runAt, message := StatusSucceeded, time.Now(), ""
 	if err != nil {
 		message = text.Clip(err.Error(), maxError)
-		status = "failed"
+		status = StatusFailed
 		if !r.errors.Classify(err).Permanent && c.Attempt < c.maxAttempts {
-			status, runAt = "queued", time.Now().Add(backoff(c.Attempt))
+			status, runAt = StatusQueued, time.Now().Add(backoff(c.Attempt))
 		}
 		r.log.Warn("job failed", "id", c.ID, "kind", c.Kind, "attempt", c.Attempt, "status", status, "error", err)
 	}
-	finished := (*time.Time)(nil)
-	if status != "queued" {
-		finished = &runAt
+	var finished *time.Time
+	if status.IsTerminal() {
+		now := runAt
+		finished = &now
 	}
-	record := func(status string, finished *time.Time, message string) error {
+	record := func(to Status, finished *time.Time, message string) error {
 		_, err := r.pool.Exec(ctx, `
 			UPDATE jobs SET status = $3, run_at = $4, error = $5, result = $6, finished_at = $7, lease_until = NULL
-			WHERE id = $1 AND attempts = $2 AND status = 'running'`,
-			c.ID, c.Attempt, status, runAt, message, result, finished)
+			WHERE id = $1 AND attempts = $2 AND status = $8`,
+			c.ID, c.Attempt, string(to), runAt, message, result, finished, string(StatusRunning))
 		return err
 	}
 	dbErr := record(status, finished, message)
-	if status == "queued" && db.IsUniqueViolation(dbErr) {
+	if status == StatusQueued && db.IsUniqueViolation(dbErr) {
 		now := time.Now()
-		dbErr = record("failed", &now, text.Clip(message+"; "+superseded, maxError))
+		dbErr = record(StatusFailed, &now, text.Clip(message+"; "+superseded, maxError))
 	}
 	return dbErr
 }

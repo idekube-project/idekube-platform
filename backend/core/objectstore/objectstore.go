@@ -117,6 +117,137 @@ func (s Settings) client(endpoint string, httpClient *http.Client) *s3.Client {
 	})
 }
 
+type breakerState uint8
+
+const (
+	breakerClosed breakerState = iota
+	breakerOpen
+	breakerHalfOpen
+)
+
+// circuitBreaker is an explicit 3-state circuit breaker (Closed -> Open -> HalfOpen).
+type circuitBreaker struct {
+	state     breakerState
+	failures  int
+	openUntil time.Time
+	probeID   uint64
+	nextProbe uint64
+}
+
+func (b *circuitBreaker) reset() {
+	b.state = breakerClosed
+	b.failures = 0
+	b.openUntil = time.Time{}
+	b.probeID = 0
+}
+
+func (b *circuitBreaker) available(now time.Time) bool {
+	switch b.state {
+	case breakerClosed:
+		return true
+	case breakerOpen:
+		return !now.Before(b.openUntil)
+	case breakerHalfOpen:
+		return false
+	default:
+		return false
+	}
+}
+
+func (b *circuitBreaker) acquire(now time.Time) (probeID uint64, ok bool) {
+	switch b.state {
+	case breakerClosed:
+		return 0, true
+	case breakerOpen:
+		if now.Before(b.openUntil) {
+			return 0, false
+		}
+		b.state = breakerHalfOpen
+		b.nextProbe++
+		b.probeID = b.nextProbe
+		return b.probeID, true
+	case breakerHalfOpen:
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func (b *circuitBreaker) onSuccess() {
+	b.reset()
+}
+
+func (b *circuitBreaker) onFailure(now time.Time, threshold int, cooldown time.Duration, probeID uint64) (open bool) {
+	switch b.state {
+	case breakerHalfOpen:
+		if probeID != 0 && probeID == b.probeID {
+			b.state = breakerOpen
+			b.probeID = 0
+			b.failures++
+			b.openUntil = now.Add(cooldown)
+			return true
+		}
+		// Non-probe failure (e.g. Check) while a half-open probe is in flight:
+		// do not corrupt HalfOpen into simultaneous Open + HalfOpen.
+		b.failures++
+		return false
+	case breakerOpen:
+		b.failures++
+		b.openUntil = now.Add(cooldown)
+		return true
+	default:
+		b.failures++
+		if b.failures >= threshold {
+			b.state = breakerOpen
+			b.openUntil = now.Add(cooldown)
+			return true
+		}
+		return false
+	}
+}
+
+func (b *circuitBreaker) releaseProbe(probeID uint64) {
+	if probeID != 0 && b.state == breakerHalfOpen && b.probeID == probeID {
+		b.state = breakerOpen
+		b.probeID = 0
+	}
+}
+
+// breakerLease ensures a half-open probe slot is always released even if the
+// S3 operation or caller callback panics.
+type breakerLease struct {
+	store   *Store
+	s       Settings
+	probeID uint64
+	done    bool
+}
+
+func (l *breakerLease) succeed() {
+	if l.done {
+		return
+	}
+	l.done = true
+	l.store.recordSuccess(l.s)
+}
+
+func (l *breakerLease) finish(ctx context.Context, err error) error {
+	if l.done {
+		return err
+	}
+	l.done = true
+	return l.store.finish(ctx, l.s, l.probeID, err)
+}
+
+func (l *breakerLease) release() {
+	if l.done {
+		return
+	}
+	l.done = true
+	if l.probeID != 0 {
+		l.store.releaseProbe(l.s, l.probeID)
+	}
+}
+
 // Store reaches the object store its settings name.
 type Store struct {
 	read      func() Settings
@@ -129,9 +260,7 @@ type Store struct {
 	cached      Settings
 	clients     map[string]*s3.Client
 	clientOrder []string
-	failures    int
-	openUntil   time.Time
-	probing     bool
+	breaker     circuitBreaker
 }
 
 func New(store *settings.Store) *Store {
@@ -152,9 +281,7 @@ func (o *Store) syncLocked(s Settings) {
 	o.cached = s
 	o.clients = map[string]*s3.Client{}
 	o.clientOrder = nil
-	o.failures = 0
-	o.openUntil = time.Time{}
-	o.probing = false
+	o.breaker.reset()
 }
 
 func (o *Store) touchOrderLocked(endpoint string) {
@@ -223,27 +350,24 @@ func (o *Store) errUnavailable() *apierr.Error {
 	return e
 }
 
-// begin returns the active settings, cached client, and whether this call holds
-// the half-open probe slot. Calls fail fast while the circuit breaker is open.
-func (o *Store) begin() (s Settings, c *s3.Client, probe bool, err error) {
+// begin returns the active settings, cached client, and a lease that releases
+// any half-open probe slot on panic. Calls fail fast while the breaker is open.
+func (o *Store) begin() (s Settings, c *s3.Client, lease *breakerLease, err error) {
 	s = o.read()
 	if s.Endpoint == "" {
 		o.mu.Lock()
 		o.syncLocked(s)
 		o.mu.Unlock()
-		return s, nil, false, Unset()
+		return s, nil, nil, Unset()
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.syncLocked(s)
-	if !o.openUntil.IsZero() {
-		if o.now().Before(o.openUntil) || o.probing {
-			return s, nil, false, o.errUnavailable()
-		}
-		o.probing = true
-		probe = true
+	probeID, ok := o.breaker.acquire(o.now())
+	if !ok {
+		return s, nil, nil, o.errUnavailable()
 	}
-	return s, o.clientLocked(s, s.Endpoint), probe, nil
+	return s, o.clientLocked(s, s.Endpoint), &breakerLease{store: o, s: s, probeID: probeID}, nil
 }
 
 func (o *Store) recordSuccess(s Settings) {
@@ -252,52 +376,41 @@ func (o *Store) recordSuccess(s Settings) {
 	if o.cached != s {
 		return
 	}
-	o.failures = 0
-	o.openUntil = time.Time{}
-	o.probing = false
+	o.breaker.onSuccess()
 }
 
-func (o *Store) recordFailure(s Settings, probe bool) (open bool) {
+func (o *Store) recordFailure(s Settings, probeID uint64) (open bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.cached != s {
 		return false
 	}
-	wasProbing := probe && o.probing
-	if probe {
-		o.probing = false
-	}
-	o.failures++
-	if wasProbing || o.failures >= o.threshold {
-		o.openUntil = o.now().Add(o.cooldown)
-		return true
-	}
-	return false
+	return o.breaker.onFailure(o.now(), o.threshold, o.cooldown, probeID)
 }
 
-func (o *Store) releaseProbe(s Settings) {
+func (o *Store) releaseProbe(s Settings, probeID uint64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.cached != s {
 		return
 	}
-	o.probing = false
+	o.breaker.releaseProbe(probeID)
 }
 
-func (o *Store) finish(ctx context.Context, s Settings, probe bool, err error) error {
+func (o *Store) finish(ctx context.Context, s Settings, probeID uint64, err error) error {
 	if err == nil {
 		o.recordSuccess(s)
 		return nil
 	}
 	if errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled) {
-		if probe {
-			o.releaseProbe(s)
+		if probeID != 0 {
+			o.releaseProbe(s, probeID)
 		}
 		return err
 	}
 	if isUnreachable(err) {
 		logging.For("objectstore").WarnContext(ctx, "object storage unreachable", "bucket", s.Bucket, "error", err)
-		open := o.recordFailure(s, probe)
+		open := o.recordFailure(s, probeID)
 		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "object storage is temporarily unreachable")
 		if open {
 			apiErr.RetryAfter = max(1, int(o.cooldown/time.Second))
@@ -307,8 +420,8 @@ func (o *Store) finish(ctx context.Context, s Settings, probe bool, err error) e
 	// A 4xx response proves the object store is reachable; a local reader error does not.
 	if _, ok := errors.AsType[httpStatusError](err); ok {
 		o.recordSuccess(s)
-	} else if probe {
-		o.releaseProbe(s)
+	} else if probeID != 0 {
+		o.releaseProbe(s, probeID)
 	}
 	return err
 }
@@ -326,32 +439,31 @@ func (o *Store) Available() bool {
 	if s.Endpoint == "" {
 		return false
 	}
-	if !o.openUntil.IsZero() && (o.now().Before(o.openUntil) || o.probing) {
-		return false
-	}
-	return true
+	return o.breaker.available(o.now())
 }
 
 // Put stores what body holds under name, uploading it in parts as it is read.
 func (o *Store) Put(ctx context.Context, name string, body io.Reader) error {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return err
 	}
+	defer lease.release()
 	_, err = transfermanager.New(c).UploadObject(ctx, &transfermanager.UploadObjectInput{
 		Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name), Body: body,
 	})
-	return o.finish(ctx, s, probe, err)
+	return lease.finish(ctx, err)
 }
 
 // Open reads what is stored under name.
 func (o *Store) Open(ctx context.Context, name string) (io.ReadCloser, error) {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return nil, err
 	}
+	defer lease.release()
 	out, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)})
-	if err := o.finish(ctx, s, probe, err); err != nil {
+	if err := lease.finish(ctx, err); err != nil {
 		return nil, err
 	}
 	return out.Body, nil
@@ -359,12 +471,13 @@ func (o *Store) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 
 // Delete removes what is stored under name; it is no error that nothing is.
 func (o *Store) Delete(ctx context.Context, name string) error {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return err
 	}
+	defer lease.release()
 	_, err = c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Prefix + name)})
-	return o.finish(ctx, s, probe, err)
+	return lease.finish(ctx, err)
 }
 
 // Presign is a URL that reads what is stored under name for ttl. endpoint,
@@ -411,15 +524,16 @@ type Object struct {
 // Returning a non-nil error from fn stops traversal and returns that error
 // without tripping the circuit breaker.
 func (o *Store) WalkPrefix(ctx context.Context, prefix string, fn func(Object) error) error {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return err
 	}
+	defer lease.release()
 	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return o.finish(ctx, s, probe, err)
+			return lease.finish(ctx, err)
 		}
 		for _, object := range page.Contents {
 			item := Object{
@@ -428,12 +542,12 @@ func (o *Store) WalkPrefix(ctx context.Context, prefix string, fn func(Object) e
 				LastModified: aws.ToTime(object.LastModified),
 			}
 			if err := fn(item); err != nil {
-				o.recordSuccess(s)
+				lease.succeed()
 				return err
 			}
 		}
 	}
-	o.recordSuccess(s)
+	lease.succeed()
 	return nil
 }
 
@@ -455,37 +569,39 @@ func (o *Store) DeletePrefix(ctx context.Context, prefix string) error {
 
 // Size is how much is stored under names that start with prefix.
 func (o *Store) Size(ctx context.Context, prefix string) (int64, error) {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return 0, err
 	}
+	defer lease.release()
 	var total int64
 	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return 0, o.finish(ctx, s, probe, err)
+			return 0, lease.finish(ctx, err)
 		}
 		for _, object := range page.Contents {
 			total += aws.ToInt64(object.Size)
 		}
 	}
-	o.recordSuccess(s)
+	lease.succeed()
 	return total, nil
 }
 
 // DeleteAll removes what is stored under names that start with prefix; it
 // is no error that nothing is.
 func (o *Store) DeleteAll(ctx context.Context, prefix string) error {
-	s, c, probe, err := o.begin()
+	s, c, lease, err := o.begin()
 	if err != nil {
 		return err
 	}
+	defer lease.release()
 	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(s.Bucket), Prefix: aws.String(s.Prefix + prefix)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return o.finish(ctx, s, probe, err)
+			return lease.finish(ctx, err)
 		}
 		for chunk := range slices.Chunk(page.Contents, deleteBatchSize) {
 			objects := make([]types.ObjectIdentifier, len(chunk))
@@ -497,14 +613,14 @@ func (o *Store) DeleteAll(ctx context.Context, prefix string) error {
 				Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)},
 			})
 			if err != nil {
-				return o.finish(ctx, s, probe, err)
+				return lease.finish(ctx, err)
 			}
 			if err := deleteErrors(out.Errors); err != nil {
-				return o.finish(ctx, s, probe, err)
+				return lease.finish(ctx, err)
 			}
 		}
 	}
-	return o.finish(ctx, s, probe, nil)
+	return lease.finish(ctx, nil)
 }
 
 // Check tells whether the bucket can be reached with the credentials. It
@@ -521,7 +637,7 @@ func (o *Store) Check(ctx context.Context) error {
 			return err
 		}
 		logging.For("objectstore").WarnContext(ctx, "object storage check failed", "bucket", s.Bucket, "error", err)
-		open := o.recordFailure(s, false)
+		open := o.recordFailure(s, 0)
 		apiErr := apierr.New(http.StatusBadGateway, "object_storage_unreachable", "object storage is temporarily unreachable")
 		if open {
 			apiErr.RetryAfter = max(1, int(o.cooldown/time.Second))

@@ -71,6 +71,19 @@ func open(ctx context.Context, url string, params map[string]string) (*pgxpool.P
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
+// txState is the explicit lifecycle state of a lazy Tx.
+type txState uint8
+
+const (
+	txPrimaryLazy txState = iota // Begin: not yet started on primary pool
+	txReadLazy                   // BeginRead: autocommit read-only on readPool until promoted
+	txActive                     // real pgx.Tx started on primary pool
+	txCommitted                  // terminal: committed
+	txRolledBack                 // terminal: rolled back
+)
+
+func (s txState) terminal() bool { return s == txCommitted || s == txRolledBack }
+
 // Tx is a transaction that begins on its first statement, so handlers that
 // never touch the database cost nothing. In read mode (BeginRead), read-only
 // queries run directly against readPool in autocommit mode without BEGIN or
@@ -80,19 +93,16 @@ func open(ctx context.Context, url string, params map[string]string) (*pgxpool.P
 type Tx struct {
 	pool     *pgxpool.Pool
 	readPool *pgxpool.Pool
-	readMode bool
+	state    txState
 	tx       pgx.Tx
 	hooks    []func(context.Context)
-	// Committed or rolled back: a statement now would run in a transaction of
-	// its own that nobody commits.
-	done bool
 }
 
 // ErrFinished is what a statement on a finished transaction fails with.
 var ErrFinished = errors.New("the transaction has finished")
 
 func Begin(pool *pgxpool.Pool) *Tx {
-	return &Tx{pool: pool}
+	return &Tx{pool: pool, state: txPrimaryLazy}
 }
 
 // BeginRead starts a read-optimized Tx that executes read-only Query and
@@ -103,28 +113,32 @@ func BeginRead(primary, readPool *pgxpool.Pool) *Tx {
 	if readPool == nil {
 		readPool = primary
 	}
-	return &Tx{pool: primary, readPool: readPool, readMode: true}
+	return &Tx{pool: primary, readPool: readPool, state: txReadLazy}
 }
 
 // Active reports whether a real database transaction has been started on the
 // primary pool.
 func (t *Tx) Active() bool {
-	return t.tx != nil
+	return t.state == txActive
 }
 
 func (t *Tx) begin(ctx context.Context) (pgx.Tx, error) {
-	if t.done {
+	switch t.state {
+	case txCommitted, txRolledBack:
 		return nil, ErrFinished
-	}
-	if t.tx == nil {
+	case txActive:
+		return t.tx, nil
+	case txPrimaryLazy, txReadLazy:
 		tx, err := t.pool.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
 		t.tx = tx
-		t.readMode = false
+		t.state = txActive
+		return t.tx, nil
+	default:
+		return nil, ErrFinished
 	}
-	return t.tx, nil
 }
 
 func (t *Tx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -136,11 +150,13 @@ func (t *Tx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandT
 }
 
 func (t *Tx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if t.done {
+	switch t.state {
+	case txCommitted, txRolledBack:
 		return nil, ErrFinished
-	}
-	if t.readMode && t.tx == nil && !needsPrimaryTx(sql) {
-		return t.readPool.Query(ctx, sql, args...)
+	case txReadLazy:
+		if !needsPrimaryTx(sql) {
+			return t.readPool.Query(ctx, sql, args...)
+		}
 	}
 	tx, err := t.begin(ctx)
 	if err != nil {
@@ -150,11 +166,13 @@ func (t *Tx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, erro
 }
 
 func (t *Tx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if t.done {
+	switch t.state {
+	case txCommitted, txRolledBack:
 		return errRow{ErrFinished}
-	}
-	if t.readMode && t.tx == nil && !needsPrimaryTx(sql) {
-		return t.readPool.QueryRow(ctx, sql, args...)
+	case txReadLazy:
+		if !needsPrimaryTx(sql) {
+			return t.readPool.QueryRow(ctx, sql, args...)
+		}
 	}
 	tx, err := t.begin(ctx)
 	if err != nil {
@@ -165,30 +183,43 @@ func (t *Tx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 
 // OnCommit runs hook after the transaction commits, e.g. to notify other replicas.
 func (t *Tx) OnCommit(hook func(context.Context)) {
-	t.readMode = false
+	if t.state.terminal() {
+		return
+	}
+	if t.state == txReadLazy {
+		t.state = txPrimaryLazy
+	}
 	t.hooks = append(t.hooks, hook)
 }
 
 // Commit makes the work durable, then runs the hooks.
 func (t *Tx) Commit(ctx context.Context) error {
-	t.done = true
-	if t.tx != nil {
-		err := t.tx.Commit(ctx)
-		t.tx = nil
-		if err != nil {
+	if t.state.terminal() {
+		return ErrFinished
+	}
+	tx := t.tx
+	hooks := t.hooks
+	t.tx = nil
+	t.hooks = nil
+	if tx != nil {
+		if err := tx.Commit(ctx); err != nil {
+			t.state = txRolledBack
 			return err
 		}
 	}
-	for _, hook := range t.hooks {
+	t.state = txCommitted
+	for _, hook := range hooks {
 		hook(context.WithoutCancel(ctx))
 	}
-	t.hooks = nil
 	return nil
 }
 
 // Rollback discards the work unless it was committed already.
 func (t *Tx) Rollback(ctx context.Context) {
-	t.done = true
+	if t.state.terminal() {
+		return
+	}
+	t.state = txRolledBack
 	if t.tx != nil {
 		_ = t.tx.Rollback(context.WithoutCancel(ctx))
 		t.tx = nil
@@ -207,15 +238,24 @@ func (t *Tx) Nested(ctx context.Context, fn func(*Tx) error) error {
 	if err != nil {
 		return err
 	}
-	inner := &Tx{pool: t.pool, tx: savepoint}
+	inner := &Tx{pool: t.pool, state: txActive, tx: savepoint}
 	if err := fn(inner); err != nil {
+		inner.state = txRolledBack
+		inner.tx = nil
+		inner.hooks = nil
 		_ = savepoint.Rollback(ctx)
 		return err
 	}
 	if err := savepoint.Commit(ctx); err != nil {
+		inner.state = txRolledBack
+		inner.tx = nil
+		inner.hooks = nil
 		return err
 	}
+	inner.state = txCommitted
+	inner.tx = nil
 	t.hooks = append(t.hooks, inner.hooks...)
+	inner.hooks = nil
 	return nil
 }
 

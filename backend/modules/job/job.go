@@ -281,14 +281,16 @@ func (j *Jobs) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if row.Status != "failed" && row.Status != "cancelled" {
+			if !jobs.Status(row.Status).CanTransition(jobs.StatusQueued) {
 				return nil, apierr.Conflict("job_not_finished", "only a failed or cancelled job can be retried")
 			}
 			if _, err := j.kind(row.Kind); err != nil {
 				return nil, err
 			}
+			var ok bool
 			err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
-				_, err := store.New(tx).RequeueJob(ctx, row.ID)
+				var err error
+				ok, err = j.d.Jobs.Requeue(ctx, tx, row.ID)
 				return err
 			})
 			if db.IsUniqueViolation(err) {
@@ -296,6 +298,9 @@ func (j *Jobs) routes(a *api.API) {
 			}
 			if err != nil {
 				return nil, err
+			}
+			if !ok {
+				return nil, apierr.Conflict("job_not_finished", "only a failed or cancelled job can be retried")
 			}
 			r.Tx.OnCommit(j.d.Jobs.Publish)
 			return j.recorded(ctx, r, row.ID, "job.retry")
@@ -309,11 +314,15 @@ func (j *Jobs) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if row.Status != "queued" && row.Status != "running" {
+			if !jobs.Status(row.Status).CanTransition(jobs.StatusCancelled) {
 				return nil, apierr.Conflict("job_finished", "the job has already finished")
 			}
-			if _, err := store.New(r.Tx).CancelJob(ctx, store.CancelJobParams{ID: row.ID, Actor: r.Actor.Username}); err != nil {
+			ok, err := j.d.Jobs.Cancel(ctx, r.Tx, row.ID, r.Actor.Username)
+			if err != nil {
 				return nil, err
+			}
+			if !ok {
+				return nil, apierr.Conflict("job_finished", "the job has already finished")
 			}
 			// The replica running it stops it at once, not at its next renewal.
 			r.Tx.OnCommit(j.d.Bus.PublishAfter(jobs.CheckTopic))

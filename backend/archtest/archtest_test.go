@@ -146,7 +146,6 @@ func TestEveryTableHasOneWriter(t *testing.T) {
 		// The audit and job modules serve what core records and runs.
 		"audit_logs: core/audit, modules/audit",
 		"job_schedules: core/jobs, modules/job",
-		"jobs: core/jobs, modules/job",
 	})
 }
 

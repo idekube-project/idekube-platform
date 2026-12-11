@@ -43,6 +43,14 @@ func TestAFinishedTransactionTakesNoMoreStatements(t *testing.T) {
 		if err := rtx.QueryRow(t.Context(), "SELECT 1").Scan(&n); !errors.Is(err, ErrFinished) {
 			t.Errorf("read %s: QueryRow got %v", name, err)
 		}
+		if err := tx.Commit(t.Context()); !errors.Is(err, ErrFinished) {
+			t.Errorf("%s: second Commit got %v, want ErrFinished", name, err)
+		}
+		hookRan := false
+		tx.OnCommit(func(context.Context) { hookRan = true })
+		if err := tx.Commit(t.Context()); !errors.Is(err, ErrFinished) || hookRan {
+			t.Errorf("%s: OnCommit+Commit on finished tx got err=%v hookRan=%v", name, err, hookRan)
+		}
 	}
 }
 
