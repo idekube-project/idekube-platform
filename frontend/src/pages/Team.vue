@@ -118,14 +118,23 @@ const ledger = useQuery({
 const path = { params: { path: { team_id: id } } }
 const invalidate: Resource[] = ['teams']
 
-const inviting = ref(false)
-const overriding = ref(false)
-const asking = ref(false)
-const askKind = ref<Schemas['RequestIn']['kind']>('credits')
+type TeamModal =
+  | { kind: 'none' }
+  | { kind: 'invite' }
+  | { kind: 'override' }
+  | { kind: 'ask'; askKind: Schemas['RequestIn']['kind'] }
+  | { kind: 'member_limits'; userId: string }
+  | { kind: 'grant'; credits: number | null; expiry: ExpiryValue; note: string }
 
+const modal = ref<TeamModal>({ kind: 'none' })
+function closeModal() {
+  modal.value = { kind: 'none' }
+}
 function openAsk(kind: Schemas['RequestIn']['kind'] = 'credits') {
-  askKind.value = kind
-  asking.value = true
+  modal.value = { kind: 'ask', askKind: kind }
+}
+function openGrant() {
+  modal.value = { kind: 'grant', credits: null, expiry: emptyExpiry(), note: '' }
 }
 
 watch(
@@ -181,19 +190,24 @@ function share(member: Member) {
     })
   return parts.join(' · ')
 }
-const limiting = ref<Member>()
+const limiting = computed(() => {
+  const current = modal.value
+  return current.kind === 'member_limits'
+    ? members.data.value?.find((m) => m.user_id === current.userId)
+    : undefined
+})
 const setLimits = useAction(
-  (limits: Schemas['Limits'] | null) =>
+  ({ member, limits }: { member: Member; limits: Schemas['Limits'] | null }) =>
     unwrap(
       api.PUT('/v1/teams/{team_id}/members/{user_id}/quota', {
-        params: { path: { team_id: id, user_id: limiting.value!.user_id } },
+        params: { path: { team_id: id, user_id: member.user_id } },
         body: { quota: limits },
       }),
     ),
   {
     invalidate,
-    success: () => t('team.memberQuota.saved', { name: limiting.value?.username }),
-    done: () => (limiting.value = undefined),
+    success: ({ member }) => t('team.memberQuota.saved', { name: member.username }),
+    done: closeModal,
   },
 )
 const assignable = computed(() =>
@@ -242,41 +256,43 @@ async function confirmRemove(member: Member) {
   if (self) router.push({ name: 'workspaces' })
 }
 
-const granting = reactive({
-  open: false,
-  credits: null as number | null,
-  expiry: emptyExpiry() as ExpiryValue,
-  note: '',
-})
-const isClawback = computed(() => (granting.credits ?? 0) < 0)
+const isClawback = computed(() => modal.value.kind === 'grant' && (modal.value.credits ?? 0) < 0)
 const grantAmountInvalid = computed(
-  () => granting.credits == null || !Number.isFinite(granting.credits) || granting.credits === 0,
+  () =>
+    modal.value.kind !== 'grant' ||
+    modal.value.credits == null ||
+    !Number.isFinite(modal.value.credits) ||
+    modal.value.credits === 0,
 )
 const grantAmountError = computed(() =>
-  granting.credits === 0 ? t('team.grantZeroError') : undefined,
+  modal.value.kind === 'grant' && modal.value.credits === 0 ? t('team.grantZeroError') : undefined,
 )
-function openGrant() {
-  Object.assign(granting, { open: true, credits: null, expiry: emptyExpiry(), note: '' })
-}
 const grant = useAction(
-  () =>
+  ({ credits: amount, expiry, note }: { credits: number; expiry: ExpiryValue; note: string }) =>
     unwrap(
       api.POST('/v1/teams/{team_id}/credits', {
         ...path,
         body: {
-          credits: granting.credits ?? 0,
-          note: granting.note.trim(),
-          ...(!isClawback.value ? expiryPayload(granting.expiry) : {}),
+          credits: amount,
+          note: note.trim(),
+          ...(amount >= 0 ? expiryPayload(expiry) : {}),
         },
       }),
     ),
   {
     invalidate,
-    success: () => t(isClawback.value ? 'team.clawedBack' : 'team.granted'),
-    done: () =>
-      Object.assign(granting, { open: false, credits: null, expiry: emptyExpiry(), note: '' }),
+    success: ({ credits: amount }) => t(amount < 0 ? 'team.clawedBack' : 'team.granted'),
+    done: closeModal,
   },
 )
+function submitGrant() {
+  if (modal.value.kind !== 'grant' || grantAmountInvalid.value || !modal.value.note.trim()) return
+  grant.mutate({
+    credits: modal.value.credits!,
+    expiry: modal.value.expiry,
+    note: modal.value.note,
+  })
+}
 
 const revokeOverride = useAction(
   () => unwrap(api.DELETE('/v1/teams/{team_id}/quota-override', path)),
@@ -373,17 +389,29 @@ onBeforeRouteLeave(
 )
 useEventListener(window, 'beforeunload', (event) => anyDirty.value && event.preventDefault())
 
+type TeamFormSection = 'settings' | 'quota' | 'max_teams' | 'policy' | 'member_quota'
+const savingSection = ref<TeamFormSection | null>(null)
 const update = useAction(
-  (body: Schemas['TeamUpdate']) => unwrap(api.PATCH('/v1/teams/{team_id}', { ...path, body })),
-  { invalidate, success: () => t('team.saved') },
+  ({ body }: { section: TeamFormSection; body: Schemas['TeamUpdate'] }) =>
+    unwrap(api.PATCH('/v1/teams/{team_id}', { ...path, body })),
+  {
+    invalidate,
+    success: () => t('team.saved'),
+    done: () => (savingSection.value = null),
+    onError: () => (savingSection.value = null),
+  },
 )
+const isSaving = (section: TeamFormSection) =>
+  update.isPending.value && savingSection.value === section
 
 async function saveAndSync(
+  section: TeamFormSection,
   body: Schemas['TeamUpdate'],
   sync: (value: Schemas['TeamDetail']) => void,
 ) {
+  savingSection.value = section
   try {
-    await update.mutateAsync(body)
+    await update.mutateAsync({ section, body })
     if (team.value) sync(team.value)
   } catch {
     // Error toast is already surfaced by useAction.
@@ -432,7 +460,11 @@ function saveQuota() {
       Number.isFinite(entry[1]),
     ),
   )
-  void saveAndSync({ quota: { ...quota.value, accelerators } as Schemas['Quota'] }, syncQuota)
+  void saveAndSync(
+    'quota',
+    { quota: { ...quota.value, accelerators } as Schemas['Quota'] },
+    syncQuota,
+  )
 }
 const dimension = (key: string) =>
   key.startsWith('gpu:') ? tierTitle(key.slice(4)) : t(`resources.${key}`)
@@ -577,7 +609,7 @@ const breakdown = (detail: Record<string, number>) =>
           @retry="members.refetch()"
         >
           <template #toolbar>
-            <Button v-if="admin" class="ml-auto" @click="inviting = true">
+            <Button v-if="admin" class="ml-auto" @click="modal = { kind: 'invite' }">
               <Plus />{{ t('team.invite.title') }}
             </Button>
           </template>
@@ -615,7 +647,7 @@ const breakdown = (detail: Record<string, number>) =>
             <IconButton
               v-if="limited(row)"
               :label="t('team.memberQuota.edit', { name: row.username })"
-              @click="limiting = row"
+              @click="modal = { kind: 'member_limits', userId: row.user_id }"
             >
               <Gauge />
             </IconButton>
@@ -655,7 +687,7 @@ const breakdown = (detail: Record<string, number>) =>
                 </p>
               </div>
               <div v-if="can('billing:quota')" class="flex gap-2">
-                <Button variant="outline" @click="overriding = true">
+                <Button variant="outline" @click="modal = { kind: 'override' }">
                   <Clock />{{
                     team.quota_override ? t('team.quotaOverride.edit') : t('team.quotaOverride.set')
                   }}
@@ -724,14 +756,12 @@ const breakdown = (detail: Record<string, number>) =>
                 </div>
               </fieldset>
               <div class="flex gap-2">
-                <Button type="submit" :loading="update.isPending.value">{{
-                  t('common.save')
-                }}</Button>
+                <Button type="submit" :loading="isSaving('quota')">{{ t('common.save') }}</Button>
                 <Button
                   v-if="team.custom_quota"
                   type="button"
                   variant="outline"
-                  @click="saveAndSync({ quota: null }, syncQuota)"
+                  @click="saveAndSync('quota', { quota: null }, syncQuota)"
                   >{{ t('team.useInherited') }}</Button
                 >
               </div>
@@ -740,7 +770,9 @@ const breakdown = (detail: Record<string, number>) =>
             <form
               v-if="team.personal && team.team_limit"
               class="border-border bg-card space-y-4 rounded-xl border p-5"
-              @submit.prevent="saveAndSync({ max_owned_teams: maxOwnedTeams }, syncMaxTeams)"
+              @submit.prevent="
+                saveAndSync('max_teams', { max_owned_teams: maxOwnedTeams }, syncMaxTeams)
+              "
             >
               <div class="space-y-1">
                 <h3 class="font-semibold">{{ t('team.ownedTeams') }}</h3>
@@ -753,14 +785,14 @@ const breakdown = (detail: Record<string, number>) =>
                 <Input v-model="maxOwnedTeams" type="number" min="0" step="1" required />
               </FormField>
               <div class="flex gap-2">
-                <Button type="submit" :loading="update.isPending.value">{{
+                <Button type="submit" :loading="isSaving('max_teams')">{{
                   t('common.save')
                 }}</Button>
                 <Button
                   v-if="team.team_limit.custom != null"
                   type="button"
                   variant="outline"
-                  @click="saveAndSync({ max_owned_teams: null }, syncMaxTeams)"
+                  @click="saveAndSync('max_teams', { max_owned_teams: null }, syncMaxTeams)"
                   >{{ t('team.ownedTeamsUseInherited') }}</Button
                 >
               </div>
@@ -876,21 +908,19 @@ const breakdown = (detail: Record<string, number>) =>
             v-if="canManageQuota"
             class="border-border bg-card max-w-2xl space-y-4 rounded-xl border p-5"
             @submit.prevent="
-              saveAndSync({ credit_policy: policy as Schemas['Policy'] }, syncPolicy)
+              saveAndSync('policy', { credit_policy: policy as Schemas['Policy'] }, syncPolicy)
             "
           >
             <h3 class="font-semibold">{{ t('team.policy') }}</h3>
             <p class="text-muted-foreground">{{ t('team.policyHint') }}</p>
             <SchemaForm v-model="policy" :schema="policySchema" def="Policy" :text="policyText" />
             <div class="flex gap-2">
-              <Button type="submit" :loading="update.isPending.value">{{
-                t('common.save')
-              }}</Button>
+              <Button type="submit" :loading="isSaving('policy')">{{ t('common.save') }}</Button>
               <Button
                 v-if="team.credit.custom"
                 type="button"
                 variant="outline"
-                @click="saveAndSync({ credit_policy: null }, syncPolicy)"
+                @click="saveAndSync('policy', { credit_policy: null }, syncPolicy)"
                 >{{ t('team.useInherited') }}</Button
               >
             </div>
@@ -904,7 +934,11 @@ const breakdown = (detail: Record<string, number>) =>
             v-if="shared"
             class="border-border bg-card space-y-4 rounded-xl border p-5"
             @submit.prevent="
-              saveAndSync({ name: settings.name, description: settings.description }, syncSettings)
+              saveAndSync(
+                'settings',
+                { name: settings.name, description: settings.description },
+                syncSettings,
+              )
             "
           >
             <FormField :label="t('common.name')">
@@ -913,7 +947,7 @@ const breakdown = (detail: Record<string, number>) =>
             <FormField :label="t('common.description')" :hint="t('form.optional')">
               <Input v-model="settings.description" maxlength="1024" />
             </FormField>
-            <Button type="submit" :loading="update.isPending.value">{{ t('common.save') }}</Button>
+            <Button type="submit" :loading="isSaving('settings')">{{ t('common.save') }}</Button>
           </form>
 
           <TeamIdle v-if="shared || can('team:manage')" :team-id="id" />
@@ -929,9 +963,14 @@ const breakdown = (detail: Record<string, number>) =>
             </div>
             <MemberLimits
               :limits="team.member_quota"
-              :loading="update.isPending.value"
+              :loading="isSaving('member_quota')"
               :reset="t('team.memberQuota.clear')"
-              @save="(limits) => update.mutate({ member_quota: limits })"
+              @save="
+                (limits) => {
+                  savingSection = 'member_quota'
+                  update.mutate({ section: 'member_quota', body: { member_quota: limits } })
+                }
+              "
             />
           </section>
 
@@ -949,64 +988,78 @@ const breakdown = (detail: Record<string, number>) =>
       </template>
     </TabPanels>
 
-    <InviteDialog v-model:open="inviting" :team-id="id" :roles="assignable" />
-    <QuotaOverrideDialog v-if="can('billing:quota')" v-model:open="overriding" :team="team" />
+    <InviteDialog
+      :open="modal.kind === 'invite'"
+      :team-id="id"
+      :roles="assignable"
+      @update:open="(open: boolean) => !open && closeModal()"
+    />
+    <QuotaOverrideDialog
+      v-if="can('billing:quota')"
+      :open="modal.kind === 'override'"
+      :team="team"
+      @update:open="(open: boolean) => !open && closeModal()"
+    />
     <RequestDialog
-      v-model:open="asking"
+      :open="modal.kind === 'ask'"
       :team-id="team.id"
       :quota="team.usage.quota"
       :team-limit="team.team_limit"
-      :initial-kind="askKind"
+      :initial-kind="modal.kind === 'ask' ? modal.askKind : 'credits'"
+      @update:open="(open: boolean) => !open && closeModal()"
     />
     <Modal
       :open="!!limiting"
       :title="t('team.memberQuota.edit', { name: limiting?.username ?? '' })"
       :description="t('team.memberQuota.ownHint')"
-      @update:open="(open: boolean) => open || (limiting = undefined)"
+      @update:open="(open: boolean) => open || closeModal()"
     >
       <MemberLimits
         v-if="limiting"
         :limits="limiting.quota"
         :loading="setLimits.isPending.value"
         :reset="t('team.memberQuota.useTeam')"
-        @save="(limits) => setLimits.mutate(limits)"
+        @save="(limits) => setLimits.mutate({ member: limiting!, limits })"
       />
     </Modal>
 
     <FormDialog
-      v-model:open="granting.open"
+      :open="modal.kind === 'grant'"
       :title="t(isClawback ? 'team.clawback' : 'team.grant')"
       :description="t('team.grantHint')"
       :action="t(isClawback ? 'team.clawback' : 'team.grant')"
       :loading="grant.isPending.value"
-      :disabled="grantAmountInvalid || !granting.note.trim()"
-      @submit="!grantAmountInvalid && granting.note.trim() && grant.mutate()"
+      :disabled="grantAmountInvalid || modal.kind !== 'grant' || !modal.note.trim()"
+      @update:open="(open: boolean) => !open && closeModal()"
+      @submit="submitGrant"
     >
-      <FormField
-        :label="t('team.amount')"
-        :error="grantAmountError"
-        :hint="t('team.grantAmountHint')"
-      >
-        <Input v-model="granting.credits" type="number" step="any" required />
-      </FormField>
-      <div
-        v-if="isClawback"
-        role="status"
-        class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
-      >
-        <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <p>{{ t('team.clawbackNotice') }}</p>
-      </div>
-      <FormField
-        v-if="!isClawback"
-        :label="t('billing.validityLabel')"
-        :hint="t('billing.validityGrantHint')"
-      >
-        <ExpiryPicker v-model="granting.expiry" />
-      </FormField>
-      <FormField :label="t('team.note')">
-        <Input v-model="granting.note" required maxlength="512" />
-      </FormField>
+      <template v-if="modal.kind === 'grant'">
+        <FormField
+          :label="t('team.amount')"
+          :error="grantAmountError"
+          :hint="t('team.grantAmountHint')"
+        >
+          <Input v-model="modal.credits" type="number" step="any" required />
+        </FormField>
+        <div
+          v-if="isClawback"
+          role="status"
+          class="bg-warning/10 text-warning flex items-start gap-2 rounded-lg p-3 text-xs"
+        >
+          <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>{{ t('team.clawbackNotice') }}</p>
+        </div>
+        <FormField
+          v-if="!isClawback"
+          :label="t('billing.validityLabel')"
+          :hint="t('billing.validityGrantHint')"
+        >
+          <ExpiryPicker v-model="modal.expiry" />
+        </FormField>
+        <FormField :label="t('team.note')">
+          <Input v-model="modal.note" required maxlength="512" />
+        </FormField>
+      </template>
     </FormDialog>
   </template>
 </template>

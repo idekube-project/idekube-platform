@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Check, Copy, KeyRound, Plus, Trash2 } from 'lucide-vue-next'
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
@@ -13,11 +13,10 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { useAction } from '@/composables/action'
+import { useClipboardFeedback } from '@/composables/clipboard'
 import { confirm } from '@/composables/confirm'
 import { reauthenticated } from '@/composables/reauth'
-import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
-import { copyText } from '@/lib/clipboard'
 import { dateTime } from '@/lib/format'
 
 type Key = Schemas['SSHKey']
@@ -59,30 +58,11 @@ async function confirmRemove(key: Key) {
     remove.mutate(key)
 }
 
-const copiedKey = ref('')
-const announcement = ref('')
-let resetTimer: ReturnType<typeof setTimeout> | undefined
+const { copiedKey, announcement, copy } = useClipboardFeedback<string>()
 
-async function copyField(tag: string, value: string) {
-  const ok = await copyText(value, section.value)
-  if (resetTimer) clearTimeout(resetTimer)
-  if (ok) {
-    copiedKey.value = tag
-    announcement.value = t('common.copied')
-    resetTimer = setTimeout(() => {
-      copiedKey.value = ''
-      announcement.value = ''
-    }, 2000)
-  } else {
-    copiedKey.value = ''
-    announcement.value = t('common.copyFailed')
-    toast.error(t('common.copyFailed'))
-  }
+function copyField(tag: string, value: string) {
+  void copy(value, { key: tag, container: section.value })
 }
-
-onBeforeUnmount(() => {
-  if (resetTimer) clearTimeout(resetTimer)
-})
 </script>
 
 <template>

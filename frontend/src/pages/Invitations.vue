@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { CircleAlert, Mail, UsersRound } from 'lucide-vue-next'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { onSessionReset } from '@/api/auth'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import State from '@/components/common/State.vue'
@@ -57,40 +58,62 @@ const router = useRouter()
 const { select } = useTeam()
 const { data: invitations, error, isPending, refetch } = useQuery(apiQuery('/v1/invitations'))
 
-const token = ref('')
-const linked = ref<Invited>()
-const linkError = ref<unknown>()
-const finding = ref(false)
+type LinkState =
+  | { status: 'none' }
+  | { status: 'loading'; token: string }
+  | { status: 'ready'; token: string; invitation: Invited }
+  | { status: 'error'; token: string; error: unknown; retryable: boolean }
+
+const linkState = ref<LinkState>({ status: 'none' })
+let lookupSeq = 0
 
 function clearLink() {
-  token.value = ''
-  linked.value = undefined
+  lookupSeq++
+  linkState.value = { status: 'none' }
   writeStoredToken('')
 }
 
-onMounted(async () => {
+const stopSessionListener = onSessionReset(clearLink)
+onBeforeUnmount(() => {
+  lookupSeq++
+  stopSessionListener()
+})
+
+async function lookupLink(tok: string) {
+  if (!tok) {
+    linkState.value = { status: 'none' }
+    return
+  }
+  const seq = ++lookupSeq
+  linkState.value = { status: 'loading', token: tok }
+  try {
+    const invitation = await unwrap(api.POST('/v1/invitations/find', { body: { token: tok } }))
+    if (seq !== lookupSeq) return
+    linkState.value = { status: 'ready', token: tok, invitation }
+  } catch (failed) {
+    if (seq !== lookupSeq) return
+    const gone = failed instanceof ApiError && failed.code === 'invitation_gone'
+    if (gone) writeStoredToken('')
+    linkState.value = { status: 'error', token: gone ? '' : tok, error: failed, retryable: !gone }
+  }
+}
+
+onMounted(() => {
   const fromHash = readHashToken()
+  let tok: string
   if (fromHash) {
-    token.value = fromHash
+    tok = fromHash
     writeStoredToken(fromHash)
     history.replaceState(history.state, '', window.location.pathname + window.location.search)
   } else {
-    token.value = readStoredToken()
+    tok = readStoredToken()
   }
-  if (!token.value) return
-  finding.value = true
-  try {
-    linked.value = await unwrap(api.POST('/v1/invitations/find', { body: { token: token.value } }))
-  } catch (failed) {
-    linkError.value = failed
-    if (failed instanceof ApiError && failed.code === 'invitation_gone') {
-      clearLink()
-    }
-  } finally {
-    finding.value = false
-  }
+  if (tok) void lookupLink(tok)
 })
 
+const linked = computed(() =>
+  linkState.value.status === 'ready' ? linkState.value.invitation : undefined,
+)
 const items = computed<Entry[]>(() => {
   const accountIds = new Set((invitations.value ?? []).map((i) => i.id))
   const list: Entry[] = []
@@ -108,7 +131,9 @@ const items = computed<Entry[]>(() => {
   return list
 })
 
-const loading = computed(() => finding.value || (isPending.value && !invitations.value))
+const loading = computed(
+  () => linkState.value.status === 'loading' || (isPending.value && !invitations.value),
+)
 
 const joined = (entry: Entry) => {
   if (entry.viaLink) clearLink()
@@ -118,7 +143,11 @@ const joined = (entry: Entry) => {
 const accept = useAction(
   (entry: Entry) =>
     entry.viaLink && !entry.inAccount
-      ? unwrap(api.POST('/v1/invitations/accept', { body: { token: token.value } }))
+      ? unwrap(
+          api.POST('/v1/invitations/accept', {
+            body: { token: linkState.value.status === 'ready' ? linkState.value.token : '' },
+          }),
+        )
       : unwrap(
           api.POST('/v1/invitations/{invitation_id}/accept', {
             params: { path: { invitation_id: entry.invitation.id } },
@@ -159,9 +188,21 @@ function handleDecline(entry: Entry) {
 <template>
   <div class="mx-auto max-w-2xl space-y-4">
     <h2 class="text-xl font-semibold">{{ t('invitations.title') }}</h2>
-    <p v-if="linkError" class="bg-destructive/10 text-destructive rounded-lg p-3" role="alert">
-      {{ errorText(linkError) }}
-    </p>
+    <div
+      v-if="linkState.status === 'error'"
+      class="bg-destructive/10 text-destructive flex flex-wrap items-center gap-3 rounded-lg p-3 text-sm"
+      role="alert"
+    >
+      <span class="min-w-0 flex-1">{{ errorText(linkState.error) }}</span>
+      <Button
+        v-if="linkState.retryable && linkState.token"
+        variant="outline"
+        size="sm"
+        @click="lookupLink(linkState.token)"
+      >
+        {{ t('common.retry') }}
+      </Button>
+    </div>
     <div v-if="loading && !items.length" class="space-y-3" aria-busy="true">
       <Skeleton v-for="n in 2" :key="n" class="h-20 w-full rounded-xl" />
     </div>
@@ -226,7 +267,7 @@ function handleDecline(entry: Entry) {
       <Button variant="outline" size="sm" @click="refetch()">{{ t('common.retry') }}</Button>
     </State>
     <State
-      v-else-if="!loading && !error && !items.length"
+      v-else-if="!loading && !error && !items.length && linkState.status !== 'error'"
       :icon="UsersRound"
       :title="t('invitations.none')"
     />

@@ -10,7 +10,7 @@ import {
   Terminal,
   TriangleAlert,
 } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap } from '@/api/client'
 import { apiQuery, metaQuery } from '@/api/query'
@@ -21,11 +21,10 @@ import State from '@/components/common/State.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useAction } from '@/composables/action'
+import { useClipboardFeedback } from '@/composables/clipboard'
 import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
-import { toast } from '@/composables/toast'
 import { usePaging } from '@/composables/urlState'
-import { copyText } from '@/lib/clipboard'
 import { bytes, dateTime } from '@/lib/format'
 
 const { t, locale } = useI18n()
@@ -69,31 +68,15 @@ function fetch(id: number) {
 
 const restoreCommand = (name: string) => `idekube restore ${name}`
 const latestDone = computed(() => data.value?.items.find((r) => r.status === 'done' && r.name))
-const copiedId = ref<number | null>(null)
-const announcement = ref('')
-let copyTimer: ReturnType<typeof setTimeout> | undefined
+const { copiedKey: copiedId, announcement, copy } = useClipboardFeedback<number>()
 
-async function copyRestore(id: number, name: string) {
-  const ok = await copyText(restoreCommand(name))
-  if (copyTimer) clearTimeout(copyTimer)
-  if (ok) {
-    copiedId.value = id
-    announcement.value = t('modules.backup.restoreCopied')
-    toast.success(t('modules.backup.restoreCopied'))
-    copyTimer = setTimeout(() => {
-      copiedId.value = null
-      announcement.value = ''
-    }, 2000)
-  } else {
-    copiedId.value = null
-    announcement.value = t('common.copyFailed')
-    toast.error(t('common.copyFailed'))
-  }
+function copyRestore(id: number, name: string) {
+  void copy(restoreCommand(name), {
+    key: id,
+    successMessage: t('modules.backup.restoreCopied'),
+    toastOnSuccess: true,
+  })
 }
-
-onBeforeUnmount(() => {
-  if (copyTimer) clearTimeout(copyTimer)
-})
 </script>
 
 <template>

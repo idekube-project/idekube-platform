@@ -72,9 +72,7 @@ const isPasskeyCancelled = (err: unknown): boolean => {
   return false
 }
 
-type LoginStage =
-  | { kind: 'credentials' }
-  | { kind: 'mfa'; challenge: Schemas['MFAChallenge'] }
+type LoginStage = { kind: 'credentials' } | { kind: 'mfa'; challenge: Schemas['MFAChallenge'] }
 
 type BusyAction =
   | null

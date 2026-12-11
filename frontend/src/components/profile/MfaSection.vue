@@ -15,7 +15,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import QRCode from 'qrcode'
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, type Resource } from '@/api/query'
@@ -29,15 +29,23 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
+import { useClipboardFeedback } from '@/composables/clipboard'
 import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { reauthenticated } from '@/composables/reauth'
-import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
-import { copyText, downloadText } from '@/lib/clipboard'
+import { downloadText } from '@/lib/clipboard'
 import { relativeTime } from '@/lib/format'
 
 type Key = Schemas['WebAuthnKey']
+type ReauthAction = 'totp' | 'key' | 'codes'
+type MfaModal =
+  | { kind: 'none' }
+  | { kind: 'totp'; secret: string; qr: string; code: string }
+  | { kind: 'add_key'; name: string }
+  | { kind: 'rename_key'; key: Key; name: string }
+  | { kind: 'reauth'; action: ReauthAction; password: string; key?: Key }
+  | { kind: 'codes'; codes: string[] }
 
 const { t, locale } = useI18n()
 const { me } = useMe()
@@ -46,46 +54,39 @@ const state = useQuery({
 })
 const invalidate: Resource[] = ['users']
 
-const codes = ref<string[]>([])
+const modal = ref<MfaModal>({ kind: 'none' })
 const codesBox = ref<HTMLElement | null>(null)
-const codesCopied = ref(false)
-const codesStatus = ref('')
-let codesTimer: ReturnType<typeof setTimeout> | undefined
+const {
+  copied: codesCopied,
+  announcement: codesStatus,
+  copy: copyClipboard,
+  reset: resetClipboard,
+} = useClipboardFeedback()
 
-const showCodes = (result: Schemas['RecoveryCodes']) => {
+function closeModal() {
+  resetClipboard()
+  modal.value = { kind: 'none' }
+}
+
+function showCodes(result: Schemas['RecoveryCodes']) {
   if (result.codes.length) {
-    codesCopied.value = false
-    codesStatus.value = ''
-    codes.value = result.codes
+    resetClipboard()
+    modal.value = { kind: 'codes', codes: result.codes }
+  } else {
+    closeModal()
   }
 }
 
-async function copyCodes() {
-  const ok = await copyText(codes.value.join('\n'), codesBox.value)
-  if (codesTimer) clearTimeout(codesTimer)
-  if (ok) {
-    codesCopied.value = true
-    codesStatus.value = t('common.copied')
-    codesTimer = setTimeout(() => {
-      codesCopied.value = false
-      codesStatus.value = ''
-    }, 2000)
-  } else {
-    codesCopied.value = false
-    codesStatus.value = t('common.copyFailed')
-    toast.error(t('common.copyFailed'))
-  }
+function copyCodes() {
+  if (modal.value.kind !== 'codes') return
+  void copyClipboard(modal.value.codes.join('\n'), { container: codesBox.value })
 }
 
 function downloadCodes() {
-  downloadText('idekube-recovery-codes.txt', `${codes.value.join('\n')}\n`)
+  if (modal.value.kind !== 'codes') return
+  downloadText('idekube-recovery-codes.txt', `${modal.value.codes.join('\n')}\n`)
 }
 
-onBeforeUnmount(() => {
-  if (codesTimer) clearTimeout(codesTimer)
-})
-
-const totp = reactive({ open: false, secret: '', qr: '', code: '' })
 const startTotp = useAction(
   () => reauthenticated(() => unwrap(api.POST('/v1/users/me/mfa/totp'))),
   {
@@ -95,34 +96,27 @@ const startTotp = useAction(
 async function beginTotp() {
   try {
     const setup = await startTotp.mutateAsync()
-    Object.assign(totp, {
-      open: true,
-      secret: setup.secret,
-      code: '',
-      qr: await QRCode.toDataURL(setup.uri, { margin: 1, width: 200 }),
-    })
+    const qr = await QRCode.toDataURL(setup.uri, { margin: 1, width: 200 })
+    modal.value = { kind: 'totp', secret: setup.secret, qr, code: '' }
   } catch {
     // useAction handles user notification on failure.
   }
 }
 const confirmTotp = useAction(
-  async () => {
+  async (code: string) => {
     const result = await reauthenticated(() =>
-      unwrap(api.POST('/v1/users/me/mfa/totp/confirm', { body: { code: totp.code } })),
+      unwrap(api.POST('/v1/users/me/mfa/totp/confirm', { body: { code } })),
     )
     showCodes(result)
     return result
   },
-  { invalidate, success: () => t('mfa.totpOn'), done: () => (totp.open = false) },
+  {
+    invalidate,
+    success: () => t('mfa.totpOn'),
+  },
 )
 
-const reauth = reactive({
-  open: false,
-  password: '',
-  action: '' as 'totp' | 'key' | 'codes',
-  key: undefined as Key | undefined,
-})
-async function ask(action: 'totp' | 'key' | 'codes', key?: Key) {
+async function ask(action: ReauthAction, key?: Key) {
   const current = state.data.value
   const totpOn = !!current?.totp
   const keyCount = current?.keys.length ?? 0
@@ -152,64 +146,80 @@ async function ask(action: 'totp' | 'key' | 'codes', key?: Key) {
   if (!approved) return
 
   if (!me.value?.has_password) return run(action, '', key)
-  Object.assign(reauth, { open: true, password: '', action, key })
+  modal.value = { kind: 'reauth', action, password: '', key }
 }
 const confirmed = useAction(
-  async ({ action, password, key }: { action: string; password: string; key?: Key }) => {
+  async ({
+    action,
+    password,
+    key,
+  }: {
+    action: ReauthAction
+    password: string
+    key?: Key
+  }): Promise<void> => {
     const body = { password }
-    const exec = async () => {
-      if (action === 'totp') await unwrap(api.POST('/v1/users/me/mfa/totp/remove', { body }))
-      else if (action === 'key')
+    const exec = async (): Promise<Schemas['RecoveryCodes'] | undefined> => {
+      if (action === 'totp') {
+        await unwrap(api.POST('/v1/users/me/mfa/totp/remove', { body }))
+        return undefined
+      }
+      if (action === 'key') {
         await unwrap(
           api.POST('/v1/users/me/mfa/webauthn/{key_id}/remove', {
             params: { path: { key_id: key!.id } },
             body,
           }),
         )
-      else showCodes(await unwrap(api.POST('/v1/users/me/mfa/recovery-codes', { body })))
+        return undefined
+      }
+      return unwrap(api.POST('/v1/users/me/mfa/recovery-codes', { body }))
     }
-    if (!me.value?.has_password) await reauthenticated(exec)
-    else await exec()
+    const result = !me.value?.has_password ? await reauthenticated(exec) : await exec()
+    if (result) showCodes(result)
+    else closeModal()
   },
   {
     invalidate,
     success: ({ action }) => t(`mfa.done.${action}`),
-    done: () => (reauth.open = false),
   },
 )
-const run = (action: string, password: string, key?: Key) =>
+const run = (action: ReauthAction, password: string, key?: Key) =>
   confirmed.mutate({ action, password, key })
 
-const naming = reactive({ open: false, name: '' })
 const addKey = useAction(
-  async () => {
+  async (name: string) => {
     const options = await reauthenticated(() =>
       unwrap(api.POST('/v1/users/me/mfa/webauthn/options')),
     )
     const credential = await startRegistration({
       optionsJSON: (options as { publicKey: PublicKeyCredentialCreationOptionsJSON }).publicKey,
     })
-    return reauthenticated(() =>
+    const result = await reauthenticated(() =>
       unwrap(
         api.POST('/v1/users/me/mfa/webauthn', {
-          body: { name: naming.name, credential: credential as unknown as Record<string, unknown> },
+          body: { name, credential: credential as unknown as Record<string, unknown> },
         }),
       ),
-    ).then(showCodes)
+    )
+    showCodes(result)
+    return result
   },
-  { invalidate, success: () => t('mfa.keyAdded'), done: () => (naming.open = false) },
+  {
+    invalidate,
+    success: () => t('mfa.keyAdded'),
+  },
 )
 
-const renaming = reactive({ open: false, key: undefined as Key | undefined, name: '' })
 const rename = useAction(
-  () =>
+  ({ keyId, name }: { keyId: string; name: string }) =>
     unwrap(
       api.PATCH('/v1/users/me/mfa/webauthn/{key_id}', {
-        params: { path: { key_id: renaming.key!.id } },
-        body: { name: renaming.name },
+        params: { path: { key_id: keyId } },
+        body: { name },
       }),
     ),
-  { invalidate, done: () => (renaming.open = false) },
+  { invalidate, done: closeModal },
 )
 </script>
 
@@ -273,12 +283,9 @@ const rename = useAction(
             <p class="font-medium">{{ t('mfa.keys') }}</p>
             <p class="text-muted-foreground text-xs">{{ t('mfa.keysHint') }}</p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            @click="Object.assign(naming, { open: true, name: '' })"
-            >{{ t('mfa.addKey') }}</Button
-          >
+          <Button variant="outline" size="sm" @click="modal = { kind: 'add_key', name: '' }">{{
+            t('mfa.addKey')
+          }}</Button>
         </div>
         <ul v-if="state.data.value.keys.length" class="mt-3 space-y-1">
           <li
@@ -296,7 +303,7 @@ const rename = useAction(
             </span>
             <IconButton
               :label="t('common.edit')"
-              @click="Object.assign(renaming, { open: true, key, name: key.name })"
+              @click="modal = { kind: 'rename_key', key, name: key.name }"
             >
               <Pencil />
             </IconButton>
@@ -323,76 +330,86 @@ const rename = useAction(
   </section>
 
   <FormDialog
-    v-model:open="totp.open"
+    :open="modal.kind === 'totp'"
     :title="t('mfa.setUpTotp')"
     :description="t('mfa.scan')"
     :action="t('auth.verify')"
     :loading="confirmTotp.isPending.value"
-    @submit="confirmTotp.mutate()"
+    @update:open="(open) => !open && closeModal()"
+    @submit="modal.kind === 'totp' && confirmTotp.mutate(modal.code)"
   >
-    <img :src="totp.qr" alt="" class="mx-auto size-50 rounded-lg bg-white p-2" />
-    <p class="text-muted-foreground text-center text-xs">{{ t('mfa.manual') }}</p>
-    <CopyBlock :text="totp.secret" inline />
-    <FormField :label="t('auth.totpCode')">
-      <Input
-        v-model="totp.code"
-        required
-        inputmode="numeric"
-        autocomplete="one-time-code"
-        maxlength="12"
-      />
-    </FormField>
+    <template v-if="modal.kind === 'totp'">
+      <img :src="modal.qr" alt="" class="mx-auto size-50 rounded-lg bg-white p-2" />
+      <p class="text-muted-foreground text-center text-xs">{{ t('mfa.manual') }}</p>
+      <CopyBlock :text="modal.secret" inline />
+      <FormField :label="t('auth.totpCode')">
+        <Input
+          v-model="modal.code"
+          required
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="12"
+        />
+      </FormField>
+    </template>
   </FormDialog>
 
   <FormDialog
-    v-model:open="naming.open"
+    :open="modal.kind === 'add_key'"
     :title="t('mfa.addKey')"
     :description="t('mfa.addKeyHint')"
     :action="t('mfa.continue')"
     :loading="addKey.isPending.value"
-    @submit="addKey.mutate()"
+    @update:open="(open) => !open && closeModal()"
+    @submit="modal.kind === 'add_key' && addKey.mutate(modal.name)"
   >
-    <FormField :label="t('common.name')">
-      <Input v-model="naming.name" required maxlength="64" :placeholder="t('mfa.keyPlaceholder')" />
+    <FormField v-if="modal.kind === 'add_key'" :label="t('common.name')">
+      <Input v-model="modal.name" required maxlength="64" :placeholder="t('mfa.keyPlaceholder')" />
     </FormField>
   </FormDialog>
 
   <FormDialog
-    v-model:open="renaming.open"
+    :open="modal.kind === 'rename_key'"
     :title="t('mfa.renameKey')"
     :action="t('common.save')"
     :loading="rename.isPending.value"
-    @submit="rename.mutate()"
+    @update:open="(open) => !open && closeModal()"
+    @submit="
+      modal.kind === 'rename_key' && rename.mutate({ keyId: modal.key.id, name: modal.name })
+    "
   >
-    <FormField :label="t('common.name')"
-      ><Input v-model="renaming.name" required maxlength="64"
+    <FormField v-if="modal.kind === 'rename_key'" :label="t('common.name')"
+      ><Input v-model="modal.name" required maxlength="64"
     /></FormField>
   </FormDialog>
 
   <FormDialog
-    v-model:open="reauth.open"
+    :open="modal.kind === 'reauth'"
     :title="t('mfa.confirmTitle')"
     :description="t('mfa.confirmBody')"
     :action="t('mfa.confirm')"
     :loading="confirmed.isPending.value"
-    @submit="run(reauth.action, reauth.password, reauth.key)"
+    @update:open="(open) => !open && closeModal()"
+    @submit="modal.kind === 'reauth' && run(modal.action, modal.password, modal.key)"
   >
-    <input type="text" :value="me?.username" autocomplete="username" hidden />
-    <FormField :label="t('profile.currentPassword')">
-      <Input v-model="reauth.password" type="password" required autocomplete="current-password" />
-    </FormField>
+    <template v-if="modal.kind === 'reauth'">
+      <input type="text" :value="me?.username" autocomplete="username" hidden />
+      <FormField :label="t('profile.currentPassword')">
+        <Input v-model="modal.password" type="password" required autocomplete="current-password" />
+      </FormField>
+    </template>
   </FormDialog>
 
   <Modal
-    :open="codes.length > 0"
+    :open="modal.kind === 'codes'"
     :title="t('mfa.codesTitle')"
     :description="t('mfa.codesBody')"
     :persistent="true"
-    @update:open="(open) => !open && (codes = [])"
+    @update:open="(open) => !open && closeModal()"
   >
-    <div ref="codesBox" class="space-y-4">
+    <div v-if="modal.kind === 'codes'" ref="codesBox" class="space-y-4">
       <ul class="bg-muted grid grid-cols-2 gap-2 rounded-lg p-4 font-mono text-sm">
-        <li v-for="code in codes" :key="code" class="select-all">{{ code }}</li>
+        <li v-for="code in modal.codes" :key="code" class="select-all">{{ code }}</li>
       </ul>
       <footer class="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" @click="copyCodes">
@@ -403,7 +420,7 @@ const rename = useAction(
           <Download />{{ t('mfa.downloadCodes') }}
         </Button>
         <span class="sr-only" aria-live="polite">{{ codesStatus }}</span>
-        <Button class="ml-auto" @click="codes = []">{{ t('mfa.saved') }}</Button>
+        <Button class="ml-auto" @click="closeModal">{{ t('mfa.saved') }}</Button>
       </footer>
     </div>
   </Modal>

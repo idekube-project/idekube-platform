@@ -14,7 +14,7 @@ import {
 } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ApiError, api, unwrap } from '@/api/client'
+import { ApiError } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import Meter from '@/components/common/Meter.vue'
 import OptionSelect from '@/components/common/OptionSelect.vue'
@@ -29,12 +29,12 @@ import { relativeTime } from '@/lib/format'
 import GaugePanel from './GaugePanel.vue'
 import MetricsChart from './MetricsChart.vue'
 import NodeHistoryPanel from './NodeHistoryPanel.vue'
+import { createHistoryPollPolicy } from './polling'
 import { useUsageText } from './text'
 
 type Of = 'cpu' | 'memory' | 'storage' | 'gpu' | 'workspaces' | 'network'
 type Span = '1h' | '6h' | '24h' | '7d'
 type WorkspaceBy = 'cpu' | 'memory' | 'gpu'
-const HISTORY_BACKOFF = [60_000, 120_000, 300_000] as const
 
 const { t, locale } = useI18n()
 const { can } = useMe()
@@ -46,10 +46,8 @@ const of = ref<Of>('cpu')
 const span = ref<Span>('24h')
 const by = ref<WorkspaceBy>('cpu')
 const volumeScope = ref<'all' | 'high'>('all')
-const historyFailures = ref(0)
 const expandedNodes = reactive(new Set<string>())
-
-watch([of, span, selectedWorker], () => (historyFailures.value = 0))
+const historyPollInterval = createHistoryPollPolicy()
 
 const nodesQuery = useQuery({ ...apiQuery('/v1/usage/nodes'), refetchInterval: 60_000 })
 const nodes = computed(() => nodesQuery.data.value ?? [])
@@ -155,41 +153,8 @@ const history = useQuery({
       },
     },
   })),
-  queryFn: async ({ signal }) => {
-    try {
-      const data = await unwrap(
-        api.GET('/v1/usage/history', {
-          params: {
-            query: {
-              of: of.value,
-              span: span.value,
-              worker: selectedWorker.value || undefined,
-            },
-          },
-          signal,
-        }),
-      )
-      historyFailures.value = 0
-      return data
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        historyFailures.value += 1
-      }
-      throw error
-    }
-  },
   retry: false,
-  refetchInterval: ({ state }) => {
-    const err = state.error
-    if (!err) return 60_000
-    if (err instanceof ApiError && err.code === 'prometheus_unset') return false
-    if (err instanceof ApiError && err.code !== 'prometheus_unreachable' && !err.passing) {
-      return false
-    }
-    return HISTORY_BACKOFF[
-      Math.min(Math.max(historyFailures.value - 1, 0), HISTORY_BACKOFF.length - 1)
-    ]
-  },
+  refetchInterval: historyPollInterval,
 })
 
 const unset = computed(

@@ -47,46 +47,67 @@ function load(): Promise<Widget> {
   return loading
 }
 
+type WidgetState =
+  | { status: 'loading'; seq: number }
+  | { status: 'ready'; seq: number; widgetId: string }
+  | { status: 'failed'; seq: number }
+  | { status: 'unmounted' }
+
 const { t } = useI18n()
 const host = useTemplateRef('host')
-const failed = ref(false)
-let widget: string | undefined
-let unmounted = false
-let renderSeq = 0
+const state = ref<WidgetState>({ status: 'loading', seq: 0 })
+let nextSeq = 0
 
-function removeWidget() {
-  if (!widget) return
-  window.turnstile?.remove(widget)
-  widget = undefined
+function removeActiveWidget() {
+  if (state.value.status === 'ready') {
+    window.turnstile?.remove(state.value.widgetId)
+  }
+}
+
+function isCurrent(seq: number): boolean {
+  return state.value.status !== 'unmounted' && state.value.seq === seq
 }
 
 async function renderWidget() {
-  const seq = ++renderSeq
-  removeWidget()
-  failed.value = false
+  if (state.value.status === 'unmounted') return
+  removeActiveWidget()
+  const seq = ++nextSeq
+  state.value = { status: 'loading', seq }
   token.value = ''
   try {
     const turnstile = await load()
-    if (unmounted || seq !== renderSeq || !host.value) return
-    widget = turnstile.render(host.value, {
+    if (!isCurrent(seq) || !host.value) return
+    const widgetId = turnstile.render(host.value, {
       sitekey: props.siteKey,
       action: props.action,
       theme: dark.value ? 'dark' : 'light',
       callback: (value: string) => {
-        failed.value = false
+        if (!isCurrent(seq)) return
+        if (state.value.status !== 'ready') {
+          state.value = { status: 'ready', seq, widgetId }
+        }
         token.value = value
       },
-      'expired-callback': () => (token.value = ''),
-      'error-callback': () => {
+      'expired-callback': () => {
+        if (!isCurrent(seq)) return
         token.value = ''
-        failed.value = true
+      },
+      'error-callback': () => {
+        if (!isCurrent(seq)) return
+        token.value = ''
+        state.value = { status: 'failed', seq }
         emit('failed')
       },
     })
+    if (!isCurrent(seq)) {
+      turnstile.remove(widgetId)
+      return
+    }
+    state.value = { status: 'ready', seq, widgetId }
   } catch {
-    if (unmounted || seq !== renderSeq) return
+    if (!isCurrent(seq)) return
     token.value = ''
-    failed.value = true
+    state.value = { status: 'failed', seq }
     emit('failed')
   }
 }
@@ -94,29 +115,32 @@ async function renderWidget() {
 onMounted(() => void renderWidget())
 
 watch(dark, () => {
-  if (!unmounted && widget !== undefined) void renderWidget()
+  if (state.value.status === 'ready') void renderWidget()
 })
 
 onBeforeUnmount(() => {
-  unmounted = true
-  renderSeq++
-  removeWidget()
+  removeActiveWidget()
+  state.value = { status: 'unmounted' }
 })
 
 defineExpose({
   reset() {
+    if (state.value.status === 'unmounted') return
     token.value = ''
-    if (failed.value || !widget) void renderWidget()
-    else window.turnstile?.reset(widget)
+    if (state.value.status === 'ready') {
+      window.turnstile?.reset(state.value.widgetId)
+    } else {
+      void renderWidget()
+    }
   },
 })
 </script>
 
 <template>
   <div>
-    <div v-show="!failed" ref="host" class="min-h-16.5" />
+    <div v-show="state.status !== 'failed'" ref="host" class="min-h-16.5" />
     <div
-      v-if="failed"
+      v-if="state.status === 'failed'"
       role="alert"
       class="bg-destructive/10 text-destructive flex items-center justify-between gap-3 rounded-lg border border-current/20 px-3 py-2.5 text-sm"
     >

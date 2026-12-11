@@ -97,7 +97,10 @@ watch(
   [() => workspace.value?.phase, () => workspace.value?.url],
   ([nextPhase, url]) => {
     if (nextPhase === 'running') {
-      if (url && (openState.value.status === 'idle' || openState.value.status === 'awaiting_start')) {
+      if (
+        url &&
+        (openState.value.status === 'idle' || openState.value.status === 'awaiting_start')
+      ) {
         void openSession()
       } else if (!url) {
         abortOpen()

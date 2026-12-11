@@ -211,7 +211,8 @@ function ask(plugin: string, asked: unknown) {
   else extensions[plugin] = asked
 }
 
-const pendingTeamCreditSync = ref('')
+type TeamSyncState = { status: 'idle' } | { status: 'awaiting_team'; teamId: string }
+const teamSync = ref<TeamSyncState>({ status: 'idle' })
 watch(
   () => draft.value?.team_id,
   (next, previous) => {
@@ -222,16 +223,29 @@ watch(
       draft.value.worker_id = ''
       draft.value.extensions = {}
       knownVolumes.clear()
-      pendingTeamCreditSync.value = next
+      teamSync.value = { status: 'awaiting_team', teamId: next }
     }
+  },
+)
+watch(
+  () => draft.value?.start,
+  () => {
+    if (teamSync.value.status === 'awaiting_team') teamSync.value = { status: 'idle' }
   },
 )
 watch(
   () => team.value,
   (detail) => {
-    if (id || !draft.value || !detail || pendingTeamCreditSync.value !== detail.id) return
+    if (
+      id ||
+      !draft.value ||
+      !detail ||
+      teamSync.value.status !== 'awaiting_team' ||
+      teamSync.value.teamId !== detail.id
+    )
+      return
+    teamSync.value = { status: 'idle' }
     draft.value.start = detail.credit.state !== 'exhausted' && detail.credit.state !== 'frozen'
-    pendingTeamCreditSync.value = ''
   },
 )
 

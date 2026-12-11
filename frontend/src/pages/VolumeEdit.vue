@@ -127,21 +127,35 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
   )
 })
 
-const pendingTeamRefit = ref('')
+type TeamSyncState = { status: 'idle' } | { status: 'awaiting_team'; teamId: string }
+const teamSync = ref<TeamSyncState>({ status: 'idle' })
 watch(
   () => draft.value?.team_id,
   (next, previous) => {
     if (id || !next) return
     chosenTeam.value = next
-    if (previous && next !== previous) pendingTeamRefit.value = next
+    if (previous && next !== previous) teamSync.value = { status: 'awaiting_team', teamId: next }
+  },
+)
+watch(
+  () => draft.value?.storage_mb,
+  () => {
+    if (teamSync.value.status === 'awaiting_team') teamSync.value = { status: 'idle' }
   },
 )
 watch(
   () => team.value,
   (detail) => {
-    if (id || !draft.value || !detail || pendingTeamRefit.value !== detail.id) return
+    if (
+      id ||
+      !draft.value ||
+      !detail ||
+      teamSync.value.status !== 'awaiting_team' ||
+      teamSync.value.teamId !== detail.id
+    )
+      return
+    teamSync.value = { status: 'idle' }
     draft.value.storage_mb = defaultStorageMb(detail.usage)
-    pendingTeamRefit.value = ''
   },
 )
 

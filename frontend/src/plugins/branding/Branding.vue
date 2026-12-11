@@ -197,18 +197,43 @@ function resetSiteName() {
   else form.site_name = DEFAULT_SITE_NAME
 }
 
-const cropping = ref(false)
-const cropTarget = ref<Image>('logo')
-const cropFile = ref<File | null>(null)
-const uploadingImage = ref<Image | null>(null)
-const loadingImage = ref<Image | null>(null)
-const removing = ref<Image | null>(null)
+type ImageOp =
+  | { kind: 'idle' }
+  | { kind: 'loading'; target: Image }
+  | { kind: 'cropping'; target: Image; file: File }
+  | { kind: 'uploading'; target: Image; file: File | null; fromCrop: boolean }
+  | { kind: 'removing'; target: Image }
+
+const imageOp = ref<ImageOp>({ kind: 'idle' })
+const cropTarget = computed<Image>(() =>
+  imageOp.value.kind === 'cropping' ||
+  (imageOp.value.kind === 'uploading' && imageOp.value.fromCrop)
+    ? imageOp.value.target
+    : 'logo',
+)
+const cropOpen = computed(
+  () =>
+    imageOp.value.kind === 'cropping' ||
+    (imageOp.value.kind === 'uploading' && imageOp.value.fromCrop),
+)
+const cropFile = computed<File | null>(() =>
+  imageOp.value.kind === 'cropping' ||
+  (imageOp.value.kind === 'uploading' && imageOp.value.fromCrop)
+    ? imageOp.value.file
+    : null,
+)
+const imageBusy = computed(() => imageOp.value.kind !== 'idle')
+function closeCrop() {
+  if (imageOp.value.kind === 'cropping') imageOp.value = { kind: 'idle' }
+}
+
 const fileInputs = new Map<Image, HTMLInputElement>()
 function setFileInput(name: Image, el: unknown) {
   if (el instanceof HTMLInputElement) fileInputs.set(name, el)
   else fileInputs.delete(name)
 }
 function openFilePicker(name: Image) {
+  if (imageBusy.value) return
   fileInputs.get(name)?.click()
 }
 
@@ -300,8 +325,13 @@ function canAdjust(name: Image): boolean {
 }
 
 const upload = useAction(
-  ({ name, file }: { name: Image; file: File }) => {
-    uploadingImage.value = name
+  ({ name, file, fromCrop }: { name: Image; file: File; fromCrop: boolean }) => {
+    imageOp.value = {
+      kind: 'uploading',
+      target: name,
+      file: fromCrop ? cropFile.value : null,
+      fromCrop,
+    }
     return unwrap(
       api.PUT('/v1/branding/images/{name}', {
         params: { path: { name } },
@@ -315,25 +345,32 @@ const upload = useAction(
     invalidate: ['meta'],
     success: () => t('modules.branding.uploaded'),
     done: () => {
-      uploadingImage.value = null
-      cropping.value = false
-      cropFile.value = null
+      imageOp.value = { kind: 'idle' }
     },
     onError: () => {
-      uploadingImage.value = null
+      const current = imageOp.value
+      if (current.kind === 'uploading' && current.fromCrop && current.file) {
+        imageOp.value = { kind: 'cropping', target: current.target, file: current.file }
+      } else {
+        imageOp.value = { kind: 'idle' }
+      }
     },
   },
 )
 const remove = useAction(
   (name: Image) => {
-    removing.value = name
+    imageOp.value = { kind: 'removing', target: name }
     return unwrap(api.DELETE('/v1/branding/images/{name}', { params: { path: { name } } }))
   },
   {
     invalidate: ['meta'],
     success: () => t('modules.branding.removed'),
-    done: () => (removing.value = null),
-    onError: () => (removing.value = null),
+    done: () => {
+      imageOp.value = { kind: 'idle' }
+    },
+    onError: () => {
+      imageOp.value = { kind: 'idle' }
+    },
   },
 )
 
@@ -341,19 +378,17 @@ function picked(name: Image, event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
+  if (!file || imageBusy.value) return
   if (file.size > MAX_SOURCE_BYTES) {
     toast.error(t('modules.branding.fileTooLarge', { max: formatBytes(MAX_SOURCE_BYTES) }))
     return
   }
   // ICO files cannot be edited on canvas; SVG favicons within 256 KiB upload directly as crisp vectors.
   if (isIco(file) || (name === 'favicon' && isSvg(file) && file.size <= 256 * 1024)) {
-    upload.mutate({ name, file })
+    upload.mutate({ name, file, fromCrop: false })
     return
   }
-  cropTarget.value = name
-  cropFile.value = file
-  cropping.value = true
+  imageOp.value = { kind: 'cropping', target: name, file }
 }
 
 const EXT_FOR_MIME: Record<string, string> = {
@@ -368,7 +403,7 @@ const EXT_FOR_MIME: Record<string, string> = {
 // cross-origin restrictions when branding images are distributed via a CDN.
 const loadImage = useAction(
   async (name: Image) => {
-    loadingImage.value = name
+    imageOp.value = { kind: 'loading', target: name }
     const blob = (await unwrap(
       api.GET('/v1/branding/images/{name}', {
         params: { path: { name } },
@@ -378,18 +413,22 @@ const loadImage = useAction(
     )) as unknown as Blob
     const type = blob.type || 'image/png'
     const ext = EXT_FOR_MIME[type] ?? 'png'
-    cropTarget.value = name
-    cropFile.value = new File([blob], `${name}.${ext}`, { type })
-    cropping.value = true
+    imageOp.value = {
+      kind: 'cropping',
+      target: name,
+      file: new File([blob], `${name}.${ext}`, { type }),
+    }
   },
   {
     invalidate: [],
-    done: () => (loadingImage.value = null),
-    onError: () => (loadingImage.value = null),
+    onError: () => {
+      imageOp.value = { kind: 'idle' }
+    },
   },
 )
 
 async function confirmResetImage(name: Image) {
+  if (imageBusy.value) return
   const confirmed = await confirm({
     title: t('modules.branding.resetImageTitle', { name: t(`modules.branding.image.${name}`) }),
     body: t('modules.branding.resetImageBody'),
@@ -614,8 +653,10 @@ async function confirmResetImage(name: Image) {
             <Button
               variant="outline"
               size="sm"
-              :loading="uploadingImage === name && upload.isPending.value && !cropping"
-              :disabled="upload.isPending.value"
+              :loading="
+                imageOp.kind === 'uploading' && !imageOp.fromCrop && imageOp.target === name
+              "
+              :disabled="imageBusy"
               @click="openFilePicker(name)"
             >
               <ImageUp />{{ t('modules.branding.upload') }}
@@ -624,8 +665,9 @@ async function confirmResetImage(name: Image) {
               v-if="canAdjust(name)"
               variant="outline"
               size="sm"
-              :loading="loadingImage === name && loadImage.isPending.value"
-              @click="loadImage.mutate(name)"
+              :loading="imageOp.kind === 'loading' && imageOp.target === name"
+              :disabled="imageBusy"
+              @click="!imageBusy && loadImage.mutate(name)"
             >
               <Crop />{{ t('modules.branding.crop') }}
             </Button>
@@ -633,7 +675,8 @@ async function confirmResetImage(name: Image) {
               v-if="brand?.[name]"
               variant="ghost"
               size="sm"
-              :loading="removing === name && remove.isPending.value"
+              :loading="imageOp.kind === 'removing' && imageOp.target === name"
+              :disabled="imageBusy"
               @click="confirmResetImage(name)"
             >
               <RotateCcw />{{ t('modules.branding.resetImage') }}
@@ -653,7 +696,7 @@ async function confirmResetImage(name: Image) {
     </section>
 
     <ImageCropDialog
-      v-model:open="cropping"
+      :open="cropOpen"
       :file="cropFile"
       :title="cropConfig.title"
       :description="cropConfig.description"
@@ -667,8 +710,9 @@ async function confirmResetImage(name: Image) {
       :prefer-lossless="cropConfig.preferLossless"
       :filename="cropConfig.filename"
       :allow-original="cropConfig.allowOriginal"
-      :loading="upload.isPending.value"
-      @save="(file) => upload.mutate({ name: cropTarget, file })"
+      :loading="imageOp.kind === 'uploading' && imageOp.fromCrop"
+      @update:open="(open) => !open && closeCrop()"
+      @save="(file) => upload.mutate({ name: cropTarget, file, fromCrop: true })"
     />
   </div>
 </template>

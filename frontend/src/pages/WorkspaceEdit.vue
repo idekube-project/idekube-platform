@@ -305,7 +305,8 @@ function ask(plugin: string, asked: unknown) {
   else extensions[plugin] = asked
 }
 
-const pendingTeamRefit = ref('')
+type TeamSyncState = { status: 'idle' } | { status: 'awaiting_team'; teamId: string }
+const teamSync = ref<TeamSyncState>({ status: 'idle' })
 watch(
   () => draft.value?.team_id,
   (next, previous) => {
@@ -316,7 +317,22 @@ watch(
       draft.value.worker_id = ''
       draft.value.extensions = {}
       knownVolumes.clear()
-      pendingTeamRefit.value = next
+      teamSync.value = { status: 'awaiting_team', teamId: next }
+    }
+  },
+)
+watch(
+  () => [
+    draft.value?.cpu_m,
+    draft.value?.memory_mb,
+    draft.value?.shm_mb,
+    draft.value?.devices,
+    draft.value?.storage_mb,
+    draft.value?.start,
+  ],
+  () => {
+    if (teamSync.value.status === 'awaiting_team') {
+      teamSync.value = { status: 'idle' }
     }
   },
 )
@@ -324,10 +340,17 @@ watch(
 watch(
   () => team.value,
   (detail) => {
-    if (id || !draft.value || !detail || pendingTeamRefit.value !== detail.id) return
+    if (
+      id ||
+      !draft.value ||
+      !detail ||
+      teamSync.value.status !== 'awaiting_team' ||
+      teamSync.value.teamId !== detail.id
+    )
+      return
+    teamSync.value = { status: 'idle' }
     Object.assign(draft.value, defaults(template.value))
     draft.value.start = detail.credit.state !== 'exhausted' && detail.credit.state !== 'frozen'
-    pendingTeamRefit.value = ''
   },
 )
 

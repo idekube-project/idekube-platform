@@ -93,11 +93,19 @@ const took = (job: Job) =>
       )
     : ''
 
-const shown = ref<Job>()
-const detailOpen = ref(false)
+const selectedJob = ref<{ id: number; fallback: Job } | null>(null)
+const shown = computed(() => {
+  if (!selectedJob.value) return undefined
+  return (
+    jobs.data.value?.items.find((job) => job.id === selectedJob.value!.id) ??
+    selectedJob.value.fallback
+  )
+})
 function show(job: Job) {
-  shown.value = job
-  detailOpen.value = true
+  selectedJob.value = { id: job.id, fallback: job }
+}
+function closeDetail() {
+  selectedJob.value = null
 }
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 
@@ -106,12 +114,12 @@ const invalidate: Resource[] = ['jobs', 'job-kinds']
 const retry = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/retry', byId(job))), {
   invalidate,
   success: ({ kind }) => t('job.retried', { kind }),
-  done: () => (detailOpen.value = false),
+  done: closeDetail,
 })
 const cancel = useAction((job: Job) => unwrap(api.POST('/v1/jobs/{job_id}/cancel', byId(job))), {
   invalidate,
   success: ({ kind }) => t('job.cancelled', { kind }),
-  done: () => (detailOpen.value = false),
+  done: closeDetail,
 })
 async function confirmCancel(job: Job) {
   const confirmed = await confirm({
@@ -364,7 +372,12 @@ function resetFilters() {
     </template>
   </TabPanels>
 
-  <Modal v-model:open="detailOpen" side="right" :title="shown?.kind ?? ''">
+  <Modal
+    :open="!!shown"
+    side="right"
+    :title="shown?.kind ?? ''"
+    @update:open="(open: boolean) => !open && closeDetail()"
+  >
     <dl v-if="shown" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
       <dt class="text-muted-foreground">{{ t('common.status') }}</dt>
       <dd>

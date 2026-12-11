@@ -6,12 +6,7 @@ type WorkerDetail = Pick<Schemas['WorkerOut'], 'online' | 'state' | 'maintenance
 export const MANUAL_MAINTENANCE_REASON = 'an administrator put the worker in maintenance'
 
 export type WorkerViewState =
-  | 'online'
-  | 'offline'
-  | 'cordoned'
-  | 'maintenance_manual'
-  | 'maintenance_safety'
-  | 'draining'
+  'online' | 'offline' | 'cordoned' | 'maintenance_manual' | 'maintenance_safety' | 'draining'
 
 export interface WorkerClassification {
   state: WorkerViewState
@@ -52,9 +47,10 @@ export function classifyWorker(worker: WorkerDetail): WorkerClassification {
 }
 
 // What a worker's badge says: whether it takes new workspaces, and whether its agents are connected.
-export function workerStatus(
-  worker: WorkerSummary,
-): { key: string; tone: 'soft' | 'warning' | 'muted' } {
+export function workerStatus(worker: WorkerSummary): {
+  key: string
+  tone: 'soft' | 'warning' | 'muted'
+} {
   if (worker.state === 'draining') return { key: 'draining', tone: 'warning' }
   if (worker.state === 'maintenance') return { key: 'maintenance', tone: 'warning' }
   if (!worker.online) return { key: 'offline', tone: 'muted' }

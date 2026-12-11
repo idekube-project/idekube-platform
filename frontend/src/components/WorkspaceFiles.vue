@@ -23,6 +23,7 @@ import FormDialog from '@/components/common/FormDialog.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { confirm } from '@/composables/confirm'
+import { useAction } from '@/composables/action'
 import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
 import { bytes, relativeTime } from '@/lib/format'
@@ -70,19 +71,25 @@ async function act(run: () => Promise<unknown>, done: string) {
 }
 
 const folder = reactive({ open: false, name: '' })
-const createFolder = () =>
-  act(
-    async () => {
-      const { client } = await sidecar(props.workspace)
-      await call(
-        client.POST('/.idekube/api/folders', {
-          params: { query: { path: `${path.value}/${folder.name}` } },
-        }),
-      )
+const createFolder = useAction(
+  async (name: string) => {
+    const { client } = await sidecar(props.workspace)
+    await call(
+      client.POST('/.idekube/api/folders', {
+        params: { query: { path: `${path.value}/${name}` } },
+      }),
+    )
+    return name
+  },
+  {
+    invalidate: ['sidecar'],
+    success: (name) => t('files.folderCreated', { name }),
+    done: () => {
       folder.open = false
+      folder.name = ''
     },
-    t('files.folderCreated', { name: folder.name }),
-  )
+  },
+)
 
 async function remove(entry: Entry) {
   const ok = await confirm({
@@ -234,8 +241,8 @@ const get = (entry: Entry) =>
     v-model:open="folder.open"
     :title="t('files.newFolder')"
     :action="t('files.create')"
-    :loading="false"
-    @submit="createFolder"
+    :loading="createFolder.isPending.value"
+    @submit="createFolder.mutate(folder.name)"
   >
     <FormField :label="t('common.name')">
       <Input v-model="folder.name" required pattern="[^\/]+" maxlength="255" />

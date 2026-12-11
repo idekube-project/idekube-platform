@@ -2,22 +2,23 @@
 import type { Component } from 'vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
-const model = defineModel<string>({ required: true })
-defineProps<{
+const props = defineProps<{
+  modelValue: string
   options: { value: string; label: string; icon?: Component }[]
   label: string
 }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 </script>
 
 <!-- One choice of a few, all in sight. -->
 <template>
   <ToggleGroup
-    :model-value="model"
+    :model-value="props.modelValue"
     type="single"
     variant="outline"
     :aria-label="label"
     class="max-w-full overflow-x-auto"
-    @update:model-value="(value) => value !== undefined && (model = String(value))"
+    @update:model-value="(value) => value !== undefined && emit('update:modelValue', String(value))"
   >
     <ToggleGroupItem
       v-for="option in options"

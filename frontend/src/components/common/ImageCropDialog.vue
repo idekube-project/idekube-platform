@@ -74,9 +74,7 @@ type ImageState =
   | { status: 'ready'; url: string; width: number; height: number }
 
 type ExportState =
-  | { status: 'idle' }
-  | { status: 'exporting' }
-  | { status: 'error'; message: string }
+  { status: 'idle' } | { status: 'exporting' } | { status: 'error'; message: string }
 
 const imageState = ref<ImageState>({ status: 'empty' })
 const exportState = ref<ExportState>({ status: 'idle' })

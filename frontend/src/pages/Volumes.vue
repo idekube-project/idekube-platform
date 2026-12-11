@@ -89,10 +89,48 @@ const { data, error, refetch } = useQuery({
   refetchInterval: ({ state }) =>
     state.data?.items.some((volume) => classifyVolume(volume).isPolling) ? 3_000 : 15_000,
 })
-// The volume a clone is being made of, and the volumes being restored.
-const cloning = ref<Volume>()
-const restoring = ref<Volume[]>([])
-const restoringBatch = ref(false)
+type VolumeDialog =
+  | { kind: 'none' }
+  | { kind: 'clone'; volumeId: string; fallback: Volume }
+  | { kind: 'restore'; volumeIds: string[]; fallbacks: Map<string, Volume>; batch: boolean }
+
+const dialog = ref<VolumeDialog>({ kind: 'none' })
+const cloning = computed<Volume | undefined>({
+  get: () => {
+    const current = dialog.value
+    if (current.kind !== 'clone') return undefined
+    return data.value?.items.find((volume) => volume.id === current.volumeId) ?? current.fallback
+  },
+  set: (volume) => {
+    dialog.value = volume
+      ? { kind: 'clone', volumeId: volume.id, fallback: volume }
+      : { kind: 'none' }
+  },
+})
+const restoring = computed<Volume[]>({
+  get: () => {
+    const current = dialog.value
+    if (current.kind !== 'restore') return []
+    const live = new Map((data.value?.items ?? []).map((volume) => [volume.id, volume]))
+    return current.volumeIds
+      .map((id) => live.get(id) ?? current.fallbacks.get(id))
+      .filter((volume): volume is Volume => !!volume)
+  },
+  set: (vols) => {
+    if (!vols.length) {
+      dialog.value = { kind: 'none' }
+      return
+    }
+    const batch = dialog.value.kind === 'restore' ? dialog.value.batch : false
+    dialog.value = {
+      kind: 'restore',
+      volumeIds: vols.map((v) => v.id),
+      fallbacks: new Map(vols.map((v) => [v.id, v])),
+      batch,
+    }
+  },
+})
+const restoringBatch = computed(() => dialog.value.kind === 'restore' && dialog.value.batch)
 
 const accessCtx = (volume: Volume): AccessContext => ({
   userId: me.value?.id,
@@ -227,16 +265,24 @@ async function confirmBatch(action: 'delete' | 'archive') {
   if (confirmed) batch.mutate(action)
 }
 function openRestore(volume: Volume) {
-  restoringBatch.value = false
-  restoring.value = [volume]
+  dialog.value = {
+    kind: 'restore',
+    volumeIds: [volume.id],
+    fallbacks: new Map([[volume.id, volume]]),
+    batch: false,
+  }
 }
 function openBatchRestore() {
   if (!selectedVolumes.value.length) return
-  restoringBatch.value = true
-  restoring.value = selectedVolumes.value
+  dialog.value = {
+    kind: 'restore',
+    volumeIds: selectedVolumes.value.map((volume) => volume.id),
+    fallbacks: new Map(selectedVolumes.value.map((volume) => [volume.id, volume])),
+    batch: true,
+  }
 }
 function onRestored(failed: string[]) {
-  if (restoringBatch.value) selected.value = failed
+  if (dialog.value.kind === 'restore' && dialog.value.batch) selected.value = failed
 }
 async function confirmRemove(volume: Volume) {
   const confirmed = await confirm({

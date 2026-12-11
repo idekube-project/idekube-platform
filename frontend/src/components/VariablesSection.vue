@@ -10,7 +10,7 @@ import {
   Trash2,
   Variable as VariableIcon,
 } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
@@ -22,10 +22,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAction } from '@/composables/action'
+import { useClipboardFeedback } from '@/composables/clipboard'
 import { confirm } from '@/composables/confirm'
-import { toast } from '@/composables/toast'
 import { errorText } from '@/i18n/errors'
-import { copyText } from '@/lib/clipboard'
 import { rules } from '@/lib/rules'
 
 type Variable = Schemas['VariableOut']
@@ -63,30 +62,11 @@ const shown = ref(new Set<string>())
 const toggle = (name: string) =>
   shown.value.has(name) ? shown.value.delete(name) : shown.value.add(name)
 
-const copiedName = ref('')
-const announcement = ref('')
-let resetTimer: ReturnType<typeof setTimeout> | undefined
+const { copiedKey: copiedName, announcement, copy } = useClipboardFeedback<string>()
 
-async function copyValue(variable: Variable) {
-  const ok = await copyText(variable.value, section.value)
-  if (resetTimer) clearTimeout(resetTimer)
-  if (ok) {
-    copiedName.value = variable.name
-    announcement.value = t('common.copied')
-    resetTimer = setTimeout(() => {
-      copiedName.value = ''
-      announcement.value = ''
-    }, 2000)
-  } else {
-    copiedName.value = ''
-    announcement.value = t('common.copyFailed')
-    toast.error(t('common.copyFailed'))
-  }
+function copyValue(variable: Variable) {
+  void copy(variable.value, { key: variable.name, container: section.value })
 }
-
-onBeforeUnmount(() => {
-  if (resetTimer) clearTimeout(resetTimer)
-})
 
 const form = reactive({ open: false, editing: false, name: '', value: '' })
 const save = useAction(

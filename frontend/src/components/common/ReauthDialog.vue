@@ -22,7 +22,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { reauthRequest } from '@/composables/reauth'
+import { reauthRequest, type ReauthRequest } from '@/composables/reauth'
 import { errorText } from '@/i18n/errors'
 
 // Asks who the user is again, the ways their account has: its password, a
@@ -69,20 +69,25 @@ const providerName = (name: string) =>
 const label = (m: string) =>
   m.startsWith('sso:') ? providerName(m.slice(4)) : t(`reauth.methods.${m}`)
 
-function settle(confirmed: boolean) {
-  reauthRequest.value?.resolve(confirmed)
+function settle(target: ReauthRequest | undefined, confirmed: boolean) {
+  if (!target || reauthRequest.value !== target) return
   reauthRequest.value = undefined
+  target.resolve(confirmed)
+}
+
+function cancel() {
+  settle(reauthRequest.value, false)
 }
 
 const submit = useMutation({
-  mutationFn: async () => {
+  mutationFn: async (req: ReauthRequest) => {
     const m = method.value
     if (m.startsWith('sso:')) {
       const { url } = await unwrap(
         api.POST('/v1/auth/confirm/sso', { body: { provider: m.slice(4), next: route.fullPath } }),
       )
       window.location.assign(url)
-      return false
+      return { req, confirmed: false }
     }
     if (m === 'webauthn') {
       const started = await unwrap(api.POST('/v1/auth/confirm/webauthn'))
@@ -94,18 +99,28 @@ const submit = useMutation({
           body: { method: m, credential: credential as unknown as Record<string, unknown> },
         }),
       )
-      return true
+      return { req, confirmed: true }
     }
     const body =
       m === 'password'
         ? { method: m as 'password', password: secret.value }
         : { method: m as 'totp' | 'recovery', code: secret.value }
     await unwrap(api.POST('/v1/auth/confirm', { body }))
-    return true
+    return { req, confirmed: true }
   },
-  onSuccess: (confirmed) => confirmed && settle(true),
-  onError: () => (secret.value = ''),
+  onSuccess: ({ req, confirmed }) => {
+    if (confirmed) settle(req, true)
+  },
+  onError: (_err, req) => {
+    if (reauthRequest.value === req) secret.value = ''
+  },
 })
+
+function handleSubmit() {
+  const req = reauthRequest.value
+  if (!req || submit.isPending.value) return
+  submit.mutate(req)
+}
 
 const submitError = computed(() => {
   const err = submit.error.value
@@ -135,7 +150,7 @@ watch(method, () => {
 </script>
 
 <template>
-  <Dialog :open @update:open="(value) => value || settle(false)">
+  <Dialog :open @update:open="(value) => value || cancel()">
     <!-- Above the dialog whose action asked for it, which opened first. -->
     <DialogContent class="z-[60]">
       <DialogHeader>
@@ -155,13 +170,13 @@ watch(method, () => {
           {{ t('reauth.loadFailed') }} {{ errorText(optionsError) }}
         </p>
         <DialogFooter class="pt-2">
-          <Button type="button" variant="outline" @click="settle(false)">
+          <Button type="button" variant="outline" @click="cancel">
             {{ t('common.cancel') }}
           </Button>
           <Button type="button" @click="refetchOptions()">{{ t('common.retry') }}</Button>
         </DialogFooter>
       </div>
-      <form v-else ref="form" class="space-y-4" @submit.prevent="submit.mutate()">
+      <form v-else ref="form" class="space-y-4" @submit.prevent="handleSubmit">
         <Segmented
           v-if="methods.length > 1"
           v-model="method"
@@ -190,7 +205,7 @@ watch(method, () => {
           {{ submitError }}
         </p>
         <DialogFooter class="pt-2">
-          <Button type="button" variant="outline" @click="settle(false)">
+          <Button type="button" variant="outline" @click="cancel">
             {{ t('common.cancel') }}
           </Button>
           <Button type="submit" :loading="submit.isPending.value" :disabled="!method">

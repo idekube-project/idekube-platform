@@ -1512,7 +1512,11 @@ const CA_FILE_NAME = 'ca.crt'
               </div>
             </template>
           </TabPanels>
-          <div v-else-if="previewLoading" class="bg-muted h-40 animate-pulse rounded-lg" aria-busy="true" />
+          <div
+            v-else-if="previewLoading"
+            class="bg-muted h-40 animate-pulse rounded-lg"
+            aria-busy="true"
+          />
         </section>
       </div>
     </div>
