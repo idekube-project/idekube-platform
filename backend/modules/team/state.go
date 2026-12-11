@@ -68,16 +68,6 @@ const (
 	ScheduleError    ScheduleStatus = "error"
 )
 
-func classifyScheduleStatus(enabled bool, nextRunAt *time.Time, lastError string) ScheduleStatus {
-	if !enabled {
-		return ScheduleDisabled
-	}
-	if nextRunAt == nil && lastError != "" {
-		return ScheduleError
-	}
-	return ScheduleActive
-}
-
 func evaluateCreditState(team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (CreditState, *time.Time) {
 	switch {
 	case credit.Balance <= 0:

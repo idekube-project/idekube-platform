@@ -816,8 +816,10 @@ type workspacePresence struct {
 	secretExists bool
 }
 
-func (p workspacePresence) setExists() bool     { return p.set != nil }
-func (p workspacePresence) hasAnyObject() bool  { return p.setExists() || p.deployExists || p.policyExists || p.secretExists }
+func (p workspacePresence) setExists() bool { return p.set != nil }
+func (p workspacePresence) hasAnyObject() bool {
+	return p.setExists() || p.deployExists || p.policyExists || p.secretExists
+}
 
 // teardownState is the explicit phase of workspace teardown.
 // teardownDeletePolicy is structurally reachable only after pods are verified gone.

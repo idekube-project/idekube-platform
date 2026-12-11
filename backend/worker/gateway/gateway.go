@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -406,9 +407,7 @@ func (g *Gateway) Serve(_ context.Context, domain, scheme, externalURL string, r
 		if err := g.clusters.UpdateResources(toUpdate, nil); err != nil {
 			return err
 		}
-		for name, target := range toUpdateTargets {
-			g.xds.appliedClusters[name] = target
-		}
+		maps.Copy(g.xds.appliedClusters, toUpdateTargets)
 	}
 	// Step 2: Push RDS routes and commit RDS baseline immediately on success.
 	if rdsChanged {

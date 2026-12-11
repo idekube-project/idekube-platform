@@ -227,6 +227,7 @@ func (p pgRunStore) lastScheduled(ctx context.Context) (time.Time, error) {
 func (p pgRunStore) startRun(ctx context.Context, actor string) (store.BackupRun, error) {
 	return store.New(p.d.Pool).StartRun(ctx, actor)
 }
+
 // RunStatus is the explicit lifecycle state of a backup_runs row.
 type RunStatus string
 

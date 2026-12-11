@@ -125,9 +125,9 @@ func FinalizeOutcome() Outcome {
 type rowLeaseState uint8
 
 const (
-	rowLeaseLost  rowLeaseState = iota // another replica took over (claims mismatch)
-	rowLeased                          // still exclusively leased by this claim
-	rowLeasedDirty                     // still leased, but changed/nudged mid-flight (reconcile_at IS NOT NULL)
+	rowLeaseLost   rowLeaseState = iota // another replica took over (claims mismatch)
+	rowLeased                           // still exclusively leased by this claim
+	rowLeasedDirty                      // still leased, but changed/nudged mid-flight (reconcile_at IS NOT NULL)
 )
 
 func classifyRowLease(claims, expectedClaims int32, due bool) rowLeaseState {

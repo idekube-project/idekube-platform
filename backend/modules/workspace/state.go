@@ -56,16 +56,6 @@ const (
 	SessionSettled         SessionState = "settled"
 )
 
-func classifySession(stoppedAt *time.Time, checkpointAt time.Time) SessionState {
-	if stoppedAt == nil {
-		return SessionOpen
-	}
-	if checkpointAt.Before(*stoppedAt) {
-		return SessionClosedUnsettled
-	}
-	return SessionSettled
-}
-
 func closeReasonForPhase(to Phase) CloseReason {
 	switch to {
 	case PhaseStarting:

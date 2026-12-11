@@ -62,10 +62,10 @@ type launch struct {
 type Launch struct {
 	Kind     LaunchKind `json:"kind,omitempty"`
 	Platform uuid.UUID  `json:"platform"`
-	Subject  string    `json:"subject"`
-	Name     string    `json:"name"`
-	Email    string    `json:"email"`
-	Teaches  bool      `json:"teaches"`
+	Subject  string     `json:"subject"`
+	Name     string     `json:"name"`
+	Email    string     `json:"email"`
+	Teaches  bool       `json:"teaches"`
 	// The course: its LTI context, its title and its id in the REST API.
 	Context string `json:"context"`
 	Course  string `json:"course"`

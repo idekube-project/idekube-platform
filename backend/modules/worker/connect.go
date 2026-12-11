@@ -96,7 +96,7 @@ type session struct {
 	agentHold  MaintenanceHold
 	workerHeld bool
 	removed    atomic.Bool
-	detach                 func()
+	detach     func()
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
 	// The pages of the snapshot being received, served one at a time.

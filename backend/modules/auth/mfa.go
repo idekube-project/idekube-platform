@@ -778,7 +778,9 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(a.enrollKey("webauthn", u.ID)).Build()).Error() })
+			req.Tx.OnCommit(func(ctx context.Context) {
+				_ = c.Do(ctx, c.B().Del().Key(a.enrollKey("webauthn", u.ID)).Build()).Error()
+			})
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "webauthn", "name": in.Body.Name})
 		})
