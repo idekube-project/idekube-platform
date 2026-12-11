@@ -542,7 +542,7 @@ func TestRemoveSharedSidecarGuardCoalescesAndPreservesAllThreeLiveLists(t *testi
 	})
 
 	driver := WithClient(client, "ws", "", Agent{})
-	driver.hasSharedGuard.Store(true)
+	driver.guardState.Store(int32(guardPresent))
 
 	var wg sync.WaitGroup
 	const callers = 8
@@ -622,8 +622,8 @@ func TestRemoveSharedSidecarGuardRestartWithConcurrentTransition(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Watch did not sync")
 	}
-	if driver.hasSharedGuard.Load() {
-		t.Fatal("expected hasSharedGuard to start false after restart")
+	if sharedGuardState(driver.guardState.Load()) != guardUnknown {
+		t.Fatal("expected guardState to start guardUnknown after restart")
 	}
 
 	var listPasses atomic.Int32

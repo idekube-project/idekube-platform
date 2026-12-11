@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -84,7 +85,8 @@ type Driver struct {
 	views  atomic.Pointer[views]
 	// The worker served, once the control plane said.
 	worker              atomic.Pointer[string]
-	hasSharedGuard      atomic.Bool
+	guardState          atomic.Int32 // guardUnknown | guardPresent | guardAbsent
+	guardEnsureEpoch    atomic.Uint64
 	guardGroup          singleflight.Group
 	guardEpoch          atomic.Uint64
 	guardMu             sync.Mutex
@@ -196,20 +198,79 @@ func terminationStartedAt(pod *corev1.Pod) time.Time {
 	return started
 }
 
+// podDrainResult classifies the outcome of draining a workspace's pods.
+type podDrainResult uint8
+
+const (
+	podsGone                 podDrainResult = iota // zero pods remain
+	podsTerminating                                // pods are terminating within stop_timeout_s (or timeout disabled)
+	podsForceDeleted                               // one or more stuck terminating pods were force-deleted
+	podsForceDeleteForbidden                       // agent lacks pods:delete RBAC to force-delete stuck pods
+	podsUnownedAlive                               // non-terminating pod still exists while workload is down
+)
+
+// drainWorkspacePods checks whether any pods remain for workspaceID and
+// force-deletes terminating pods past stop_timeout_s. When verifyLive is true
+// (or informers are not active), pods are listed directly from the API server.
+func (d *Driver) drainWorkspacePods(ctx context.Context, workspaceID string, verifyLive bool) (podDrainResult, string, error) {
+	v := d.views.Load()
+	var pods []*corev1.Pod
+	if verifyLive || v == nil {
+		listed, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + workspaceID})
+		if err != nil {
+			return podsTerminating, "", err
+		}
+		pods = make([]*corev1.Pod, len(listed.Items))
+		for i := range listed.Items {
+			pods[i] = &listed.Items[i]
+		}
+	} else {
+		cached, err := v.pods.Pods(d.namespace).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: workspaceID}))
+		if err != nil {
+			return podsTerminating, "", err
+		}
+		if len(cached) > 0 {
+			pods = cached
+		} else {
+			pod, err := d.client.CoreV1().Pods(d.namespace).Get(ctx, WorkspaceName(workspaceID)+"-0", metav1.GetOptions{})
+			if err == nil {
+				pods = []*corev1.Pod{pod}
+			} else if !apierrors.IsNotFound(err) {
+				return podsTerminating, "", err
+			}
+		}
+	}
+	if len(pods) == 0 {
+		return podsGone, "", nil
+	}
+	return d.forceDeleteStuckPods(ctx, workspaceID, pods)
+}
+
 // forceDeleteStuckPods force-deletes pods of workspaceID that have been
 // terminating past the worker's configured stop_timeout_s. It never deletes
 // foreign pods and tolerates missing pods:delete RBAC on un-upgraded clusters.
-func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, pods []*corev1.Pod) (string, error) {
+func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, pods []*corev1.Pod) (podDrainResult, string, error) {
 	for _, pod := range pods {
 		if d.foreignAgent(pod) {
-			return "", fmt.Errorf("%w: workspace %s pod belongs to another worker", worker.ErrForeignObject, workspaceID)
+			return podsTerminating, "", fmt.Errorf("%w: workspace %s pod belongs to another worker", worker.ErrForeignObject, workspaceID)
 		}
+	}
+	anyTerminating := false
+	for _, pod := range pods {
+		if !terminationStartedAt(pod).IsZero() {
+			anyTerminating = true
+			break
+		}
+	}
+	if !anyTerminating {
+		return podsUnownedAlive, "", nil
 	}
 	timeout := time.Duration(d.settings().StopTimeoutS) * time.Second
 	if timeout <= 0 {
-		return "", nil
+		return podsTerminating, "", nil
 	}
 	now := d.clock()
+	result := podsTerminating
 	var msg string
 	for _, pod := range pods {
 		started := terminationStartedAt(pod)
@@ -231,7 +292,8 @@ func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, p
 		case err == nil:
 			logging.For("kubernetes").WarnContext(ctx, "force-deleted stuck terminating workspace pod",
 				"workspace", workspaceID, "pod", pod.Name, "elapsed", elapsed.Round(time.Second), "timeout", timeout)
-			if msg == "" {
+			if result == podsTerminating {
+				result = podsForceDeleted
 				msg = "forcing unresponsive workspace pod to stop"
 			}
 		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
@@ -239,12 +301,13 @@ func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, p
 		case apierrors.IsForbidden(err):
 			logging.For("kubernetes").WarnContext(ctx, "cannot force-delete stuck terminating workspace pod; agent RBAC lacks pods delete permission",
 				"workspace", workspaceID, "pod", pod.Name, "elapsed", elapsed.Round(time.Second), "timeout", timeout)
+			result = podsForceDeleteForbidden
 			msg = "waiting for pod to terminate (agent lacks permission to force-delete)"
 		default:
-			return "", err
+			return podsTerminating, "", err
 		}
 	}
-	return msg, nil
+	return result, msg, nil
 }
 
 func (d *Driver) settings() worker.Config {
@@ -423,10 +486,14 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		return nil, err
 	}
 	stamped, annotations := d.stamp(generation)
-	if existing, err := d.statefulSet(ctx, spec.Id); err != nil {
+	// Snapshot the StatefulSet once (confirming live when informers report nil
+	// so a timed-out prior Apply is never missed) and check ownership upfront.
+	current, err := d.snapshotStatefulSet(ctx, spec.Id)
+	if err != nil {
 		return nil, err
-	} else if existing != nil {
-		if owner, foreign := d.foreignWorker(existing); foreign {
+	}
+	if current != nil {
+		if owner, foreign := d.foreignWorker(current); foreign {
 			return nil, fmt.Errorf("%w: workspace %s belongs to worker %s", worker.ErrForeignObject, spec.Id, owner)
 		}
 	}
@@ -451,14 +518,9 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	var current *appsv1.StatefulSet
 	var existingSecret *corev1.Secret
 	keepExistingSecret := false
 	if objects.Secret != nil {
-		current, err = d.statefulSet(ctx, spec.Id)
-		if err != nil {
-			return nil, err
-		}
 		existingSecret, err = d.secret(ctx, spec.Id)
 		if err != nil {
 			return nil, err
@@ -480,16 +542,19 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 			}
 		}
 	}
-	set, waitMsg, err := d.run(ctx, spec.Id, objects.StatefulSet, annotations[GenerationAnnotation])
+	set, waitMsg, err := d.run(ctx, spec.Id, current, objects.StatefulSet, annotations[GenerationAnnotation])
 	if rejected(err) {
 		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace", "workspace", spec.Id, "error", err)
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, "workspace configuration was rejected; contact an administrator"), nil
 	}
-	if err != nil || set == nil {
+	if err != nil {
+		return nil, err
+	}
+	if set == nil {
 		if waitMsg == "" {
 			waitMsg = "waiting for the previous instance to stop"
 		}
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), err
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), nil
 	}
 	if objects.Secret != nil {
 		needsOwnerRef := !keepExistingSecret && (current == nil || current.UID != set.UID)
@@ -534,6 +599,47 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	return obs, nil
 }
 
+// workspaceStartState is the explicit reconciliation phase for starting or
+// replacing a workspace's StatefulSet under the single-pod RWO invariant.
+type workspaceStartState uint8
+
+const (
+	startUpToDate workspaceStartState = iota
+	startMetadataPatch
+	startScaleDownOldSpec
+	startDrainAndApply
+)
+
+func classifyWorkspaceStart(current *appsv1.StatefulSet, desiredSpec, generation string) workspaceStartState {
+	same := current != nil && current.Annotations[SpecAnnotation] == desiredSpec
+	switch {
+	case same && current.Annotations[GenerationAnnotation] == generation && replicas(current) > 0:
+		return startUpToDate
+	case same && replicas(current) > 0:
+		return startMetadataPatch
+	case current != nil && replicas(current) > 0:
+		return startScaleDownOldSpec
+	default:
+		return startDrainAndApply
+	}
+}
+
+func (d *Driver) snapshotStatefulSet(ctx context.Context, id string) (*appsv1.StatefulSet, error) {
+	current, err := d.statefulSet(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil && d.views.Load() != nil {
+		live, err := d.client.AppsV1().StatefulSets(d.namespace).Get(ctx, WorkspaceName(id), metav1.GetOptions{})
+		if err == nil {
+			current = live
+		} else if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	return current, nil
+}
+
 // run brings a workspace's StatefulSet to desired, never with two pods at
 // once, as volumes are ReadWriteOnce: one of another spec is scaled to zero
 // first, and the new one starts only once the cluster holds no pod of the
@@ -541,39 +647,19 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 // applied, e.g. a new generation: its pod stays as it is, and what changed
 // since, the worker's settings or the agent itself, waits for the
 // workspace's next start. Nil while the previous pod is ending.
-func (d *Driver) run(ctx context.Context, id string, desired *appsv1ac.StatefulSetApplyConfiguration, generation string,
+func (d *Driver) run(ctx context.Context, id string, current *appsv1.StatefulSet, desired *appsv1ac.StatefulSetApplyConfiguration, generation string,
 ) (*appsv1.StatefulSet, string, error) {
 	sets := d.client.AppsV1().StatefulSets(d.namespace)
 	name := WorkspaceName(id)
-	current, err := d.statefulSet(ctx, id)
-	if err != nil {
-		return nil, "", err
-	}
-	// When synced informers report no StatefulSet, confirm directly against
-	// the API server before skipping scale-to-zero and applying replicas=1:
-	// a timed-out prior Apply may have created a StatefulSet not yet in cache.
-	if current == nil && d.views.Load() != nil {
-		live, err := sets.Get(ctx, name, metav1.GetOptions{})
-		if err == nil {
-			current = live
-		} else if !apierrors.IsNotFound(err) {
-			return nil, "", err
-		}
-	}
-	if current != nil {
-		if owner, foreign := d.foreignWorker(current); foreign {
-			return nil, "", fmt.Errorf("%w: workspace %s belongs to worker %s", worker.ErrForeignObject, id, owner)
-		}
-	}
-	same := current != nil && current.Annotations[SpecAnnotation] == desired.Annotations[SpecAnnotation]
-	switch {
-	case same && current.Annotations[GenerationAnnotation] == generation && replicas(current) > 0:
+	switch classifyWorkspaceStart(current, desired.Annotations[SpecAnnotation], generation) {
+	case startUpToDate:
 		return current, "", nil
-	case same && replicas(current) > 0:
+	case startMetadataPatch:
 		applied, err := sets.Apply(ctx, desired, applyOptions)
 		return applied, "", err
-	case current != nil && replicas(current) > 0:
+	case startScaleDownOldSpec:
 		return nil, "", d.scaleToZero(ctx, id)
+	case startDrainAndApply:
 	}
 	// What an earlier release ran a workspace as goes first, skipping the
 	// DELETE completely when synced informers show no legacy Deployment.
@@ -592,32 +678,16 @@ func (d *Driver) run(ctx context.Context, id string, desired *appsv1ac.StatefulS
 		}
 	}
 	// On a brand-new start (no existing StatefulSet or legacy Deployment) with
-	// synced informers, trust the informer cache and skip the live Pods.List.
-	// When replacing a scaled-to-zero StatefulSet or legacy Deployment, verify
-	// directly against the API server so ReadWriteOnce volumes never
-	// double-mount and a freshly deleted pod is observed immediately.
-	if v != nil && current == nil && !legacyExists {
-		cachedPods, err := v.pods.Pods(d.namespace).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: id}))
-		if err != nil {
-			return nil, "", err
-		}
-		if len(cachedPods) > 0 {
-			msg, err := d.forceDeleteStuckPods(ctx, id, cachedPods)
-			return nil, msg, err
-		}
-	} else {
-		pods, err := d.client.CoreV1().Pods(d.namespace).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
-		if err != nil {
-			return nil, "", err
-		}
-		if len(pods.Items) > 0 {
-			ptrs := make([]*corev1.Pod, len(pods.Items))
-			for i := range pods.Items {
-				ptrs[i] = &pods.Items[i]
-			}
-			msg, err := d.forceDeleteStuckPods(ctx, id, ptrs)
-			return nil, msg, err
-		}
+	// synced informers, trust the informer cache (plus single-pod Get check);
+	// when replacing a scaled-to-zero StatefulSet or legacy Deployment, verify
+	// live Pods.List so ReadWriteOnce volumes never double-mount.
+	verifyLive := current != nil || legacyExists
+	res, msg, err := d.drainWorkspacePods(ctx, id, verifyLive)
+	if err != nil {
+		return nil, "", err
+	}
+	if res != podsGone {
+		return nil, msg, nil
 	}
 	applied, err := sets.Apply(ctx, desired, applyOptions)
 	return applied, "", err
@@ -737,147 +807,152 @@ func (d *Driver) DeleteWorkspace(ctx context.Context, id string) (*workerv1.Obse
 	return worker.Seen(workerv1.Phase_PHASE_ABSENT, ""), nil
 }
 
-// teardown removes the objects a workspace runs as, scaling it to zero
-// first; it reports whether they and the workspace's pods are gone. Volumes
-// are separate and stay. StatefulSet existence is checked live and pod absence
-// is verified live whenever any workload or NetworkPolicy exists, so informer
-// lag can never delete a NetworkPolicy while a pod still runs.
-func (d *Driver) teardown(ctx context.Context, id string) (bool, string, error) {
+// workspacePresence snapshots all cluster objects owned by a workspace before
+// teardown mutates anything.
+type workspacePresence struct {
+	set          *appsv1.StatefulSet
+	deployExists bool
+	policyExists bool
+	secretExists bool
+}
+
+func (p workspacePresence) setExists() bool     { return p.set != nil }
+func (p workspacePresence) hasAnyObject() bool  { return p.setExists() || p.deployExists || p.policyExists || p.secretExists }
+
+// teardownState is the explicit phase of workspace teardown.
+// teardownDeletePolicy is structurally reachable only after pods are verified gone.
+type teardownState uint8
+
+const (
+	teardownScaleDown teardownState = iota
+	teardownDrainPods
+	teardownCleanupObjects
+)
+
+func classifyTeardown(p workspacePresence) teardownState {
+	if p.setExists() && replicas(p.set) > 0 {
+		return teardownScaleDown
+	}
+	return teardownDrainPods
+}
+
+func (d *Driver) checkOwnedObject(obj metav1.Object, kind, id string) error {
+	if owner, foreign := d.foreignWorker(obj); foreign {
+		return fmt.Errorf("%w: workspace %s %s belongs to worker %s", worker.ErrForeignObject, id, kind, owner)
+	}
+	return nil
+}
+
+func (d *Driver) inspectWorkspacePresence(ctx context.Context, id string) (workspacePresence, error) {
 	client, ns, name := d.client, d.namespace, WorkspaceName(id)
 	v := d.views.Load()
-	sets := client.AppsV1().StatefulSets(ns)
+	var p workspacePresence
 
-	setExists := true
-	set, err := sets.Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		setExists = false
-	} else if err != nil {
-		return false, "", err
-	} else if owner, foreign := d.foreignWorker(set); foreign {
-		return false, "", fmt.Errorf("%w: workspace %s belongs to worker %s", worker.ErrForeignObject, id, owner)
+	set, err := client.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		if owner, foreign := d.foreignWorker(set); foreign {
+			return p, fmt.Errorf("%w: workspace %s belongs to worker %s", worker.ErrForeignObject, id, owner)
+		}
+		p.set = set
+	} else if !apierrors.IsNotFound(err) {
+		return p, err
 	}
 
-	// Inspect legacy Deployment, NetworkPolicy, and TLS Secret ownership before
-	// mutating or deleting anything so another worker's objects are never touched.
-	deployExists := false
+	var dep *appsv1.Deployment
 	if v != nil {
-		if dep, err := v.deployments.Deployments(ns).Get(name); err == nil {
-			if owner, foreign := d.foreignWorker(dep); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s deployment belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			deployExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
-		}
+		dep, err = v.deployments.Deployments(ns).Get(name)
 	} else {
-		if dep, err := client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{}); err == nil {
-			if owner, foreign := d.foreignWorker(dep); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s deployment belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			deployExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
+		dep, err = client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+	}
+	if err == nil {
+		if err := d.checkOwnedObject(dep, "deployment", id); err != nil {
+			return p, err
 		}
+		p.deployExists = true
+	} else if !apierrors.IsNotFound(err) {
+		return p, err
 	}
 
-	// Snapshot policy existence once before the pod check so we never delete a
-	// NetworkPolicy without first running a live Pods.List.
-	policyExists := false
+	var pol *networkingv1.NetworkPolicy
 	if v != nil {
-		if pol, err := v.policies.NetworkPolicies(ns).Get(name); err == nil {
-			if owner, foreign := d.foreignWorker(pol); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s network policy belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			policyExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
-		}
+		pol, err = v.policies.NetworkPolicies(ns).Get(name)
 	} else {
-		if pol, err := client.NetworkingV1().NetworkPolicies(ns).Get(ctx, name, metav1.GetOptions{}); err == nil {
-			if owner, foreign := d.foreignWorker(pol); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s network policy belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			policyExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
+		pol, err = client.NetworkingV1().NetworkPolicies(ns).Get(ctx, name, metav1.GetOptions{})
+	}
+	if err == nil {
+		if err := d.checkOwnedObject(pol, "network policy", id); err != nil {
+			return p, err
 		}
+		p.policyExists = true
+	} else if !apierrors.IsNotFound(err) {
+		return p, err
 	}
 
 	secretName := SidecarTLSSecretName(id)
-	secretExists := false
+	var sec *corev1.Secret
 	if v != nil && v.secrets != nil {
-		if sec, err := v.secrets.Secrets(ns).Get(secretName); err == nil {
-			if owner, foreign := d.foreignWorker(sec); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s secret belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			secretExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
-		}
+		sec, err = v.secrets.Secrets(ns).Get(secretName)
 	} else {
-		if sec, err := client.CoreV1().Secrets(ns).Get(ctx, secretName, metav1.GetOptions{}); err == nil {
-			if owner, foreign := d.foreignWorker(sec); foreign {
-				return false, "", fmt.Errorf("%w: workspace %s secret belongs to worker %s", worker.ErrForeignObject, id, owner)
-			}
-			secretExists = true
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
+		sec, err = client.CoreV1().Secrets(ns).Get(ctx, secretName, metav1.GetOptions{})
+	}
+	if err == nil {
+		if err := d.checkOwnedObject(sec, "secret", id); err != nil {
+			return p, err
 		}
+		p.secretExists = true
+	} else if !apierrors.IsNotFound(err) {
+		return p, err
+	}
+	return p, nil
+}
+
+// teardown removes the objects a workspace runs as, scaling it to zero
+// first; it reports whether they and the workspace's pods are gone. Volumes
+// are separate and stay. StatefulSet existence is checked live and pod absence
+// is verified live whenever any workload, secret, or NetworkPolicy exists, so
+// informer lag can never delete a NetworkPolicy while a pod still runs.
+func (d *Driver) teardown(ctx context.Context, id string) (bool, string, error) {
+	client, ns, name := d.client, d.namespace, WorkspaceName(id)
+	sets := client.AppsV1().StatefulSets(ns)
+
+	p, err := d.inspectWorkspacePresence(ctx, id)
+	if err != nil {
+		return false, "", err
 	}
 
-	if setExists && replicas(set) > 0 {
+	switch classifyTeardown(p) {
+	case teardownScaleDown:
 		_, err := sets.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"replicas":0}}`),
 			metav1.PatchOptions{FieldManager: fieldManager})
 		return false, "", ignoreNotFound(err)
-	}
-
-	if deployExists {
-		if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-			return false, "", err
-		}
-	}
-
-	if v == nil || setExists || deployExists || policyExists {
-		pods, err := client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: WorkspaceLabel + "=" + id})
-		if err != nil {
-			return false, "", err
-		}
-		if len(pods.Items) > 0 {
-			ptrs := make([]*corev1.Pod, len(pods.Items))
-			for i := range pods.Items {
-				ptrs[i] = &pods.Items[i]
+	case teardownDrainPods:
+		if p.deployExists {
+			if err := ignoreNotFound(client.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
+				return false, "", err
 			}
-			msg, err := d.forceDeleteStuckPods(ctx, id, ptrs)
-			return false, msg, err
 		}
-	} else {
-		cachedPods, err := v.pods.Pods(ns).List(labels.SelectorFromSet(labels.Set{WorkspaceLabel: id}))
+		res, msg, err := d.drainWorkspacePods(ctx, id, p.hasAnyObject())
 		if err != nil {
 			return false, "", err
 		}
-		if len(cachedPods) > 0 {
-			msg, err := d.forceDeleteStuckPods(ctx, id, cachedPods)
-			return false, msg, err
+		if res != podsGone {
+			return false, msg, nil
 		}
-		if pod, err := client.CoreV1().Pods(ns).Get(ctx, name+"-0", metav1.GetOptions{}); err == nil {
-			msg, err := d.forceDeleteStuckPods(ctx, id, []*corev1.Pod{pod})
-			return false, msg, err
-		} else if !apierrors.IsNotFound(err) {
-			return false, "", err
-		}
+	case teardownCleanupObjects:
 	}
-	if setExists {
+
+	if p.setExists() {
 		if err := ignoreNotFound(sets.Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
 			return false, "", err
 		}
 	}
-	if secretExists {
-		if err := ignoreNotFound(client.CoreV1().Secrets(ns).Delete(ctx, secretName, metav1.DeleteOptions{})); err != nil {
+	if p.secretExists {
+		if err := ignoreNotFound(client.CoreV1().Secrets(ns).Delete(ctx, SidecarTLSSecretName(id), metav1.DeleteOptions{})); err != nil {
 			return false, "", err
 		}
 	}
 	// Only once no pod is left that it restricts.
-	if policyExists {
+	if p.policyExists {
 		if err := ignoreNotFound(client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
 			return false, "", err
 		}

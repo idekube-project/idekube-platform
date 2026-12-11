@@ -254,10 +254,10 @@ func (d *Driver) UsageAndMeter(ctx context.Context) (*workerv1.Usage, []*workerv
 // cache (zero live API List calls), falling back to a live List only when the
 // Node informer has not synced yet.
 func (d *Driver) activeNodeObjects(ctx context.Context, activeNodes map[string]bool) ([]corev1.Node, error) {
-	if v := d.views.Load(); v != nil && v.nodes != nil && v.nodesSynced != nil && v.nodesSynced() {
+	if v := d.views.Load(); v != nil && v.nodes.state() == informerReady {
 		out := make([]corev1.Node, 0, len(activeNodes))
 		for name := range activeNodes {
-			if node, err := v.nodes.Get(name); err == nil && node != nil {
+			if node, err := v.nodes.lister.Get(name); err == nil && node != nil {
 				out = append(out, *node)
 			}
 		}

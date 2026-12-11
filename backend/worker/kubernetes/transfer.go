@@ -116,8 +116,54 @@ func transferJob(volume, token, agentURL, namespace string, t *workerv1.Transfer
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
 
+// transferState is the explicit phase of a volume's transfer job.
+type transferState uint8
+
+const (
+	transferNone transferState = iota
+	transferCleanCancelled
+	transferCleanStale
+	transferCleanupDone
+	transferWaitingConfig
+	transferCreateJob
+	transferMarkDone
+	transferFailed
+	transferRunning
+)
+
+func classifyTransfer(t *workerv1.Transfer, claim *corev1.PersistentVolumeClaim, job *batchv1.Job, sidecarImage string) transferState {
+	if t == nil {
+		if claim.Annotations[TransferAnnotation] == "" {
+			return transferNone
+		}
+		return transferCleanCancelled
+	}
+	if job != nil && job.Labels[TransferLabel] != t.Id {
+		return transferCleanStale
+	}
+	if claim.Annotations[TransferredAnnotation] == t.Id {
+		return transferCleanupDone
+	}
+	if sidecarImage == "" {
+		return transferWaitingConfig
+	}
+	if job == nil {
+		return transferCreateJob
+	}
+	if job.Status.Succeeded > 0 {
+		return transferMarkDone
+	}
+	if slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
+		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
+	}) {
+		return transferFailed
+	}
+	return transferRunning
+}
+
 // move has the claim of a volume moved as its spec's transfer says, and says
-// how that goes: ready once it is done, nil when the spec asks for none.
+// how that goes: nil once done or when no transfer is requested so ApplyVolume
+// uniformly evaluates claimState (including CapacityMb and resize checks).
 func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *corev1.PersistentVolumeClaim) (*workerv1.Observation, error) {
 	client, ns := d.client, d.namespace
 	jobs := client.BatchV1().Jobs(ns)
@@ -132,56 +178,51 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 			[]byte(patch), metav1.PatchOptions{FieldManager: fieldManager})
 		return err
 	}
-	if t == nil {
-		// TransferAnnotation is always written before a transfer job is created,
-		// so its absence means no job to clean up.
-		if claim.Annotations[TransferAnnotation] == "" {
-			return nil, nil
-		}
-		if err := ignoreNotFound(jobs.Delete(ctx, transferJobName(spec.Id), metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+	var job *batchv1.Job
+	if t != nil {
+		got, err := jobs.Get(ctx, transferJobName(spec.Id), metav1.GetOptions{})
+		if err == nil {
+			job = got
+		} else if !apierrors.IsNotFound(err) {
 			return nil, err
 		}
-		return nil, clearTransfer()
-	}
-	job, err := jobs.Get(ctx, transferJobName(spec.Id), metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-	found := err == nil
-	// A job of another transfer goes.
-	if found && job.Labels[TransferLabel] != t.Id {
-		if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
-			return nil, err
-		}
-		found = false
 	}
 	moving := "archiving"
-	if t.Direction == workerv1.TransferDirection_TRANSFER_DIRECTION_IN {
+	if t != nil && t.Direction == workerv1.TransferDirection_TRANSFER_DIRECTION_IN {
 		moving = "restoring"
 	}
-	if claim.Annotations[TransferredAnnotation] == t.Id {
-		if found {
-			if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
-				return nil, err
-			}
-			return nil, clearTransfer()
-		}
-		if err := clearTransfer(); err != nil {
-			return nil, err
-		}
-		return worker.Seen(workerv1.Phase_PHASE_READY, ""), nil
-	}
 	cfg := d.settings()
-	if cfg.Sidecar.Image == "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
-	}
 	annotate := func(key, value string) error {
 		patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, key, value)
 		_, err := client.CoreV1().PersistentVolumeClaims(ns).Patch(ctx, claim.Name, types.MergePatchType,
 			[]byte(patch), metav1.PatchOptions{FieldManager: fieldManager})
 		return err
 	}
-	if !found {
+
+	switch classifyTransfer(t, claim, job, cfg.Sidecar.Image) {
+	case transferNone:
+		return nil, nil
+	case transferCleanCancelled:
+		if err := ignoreNotFound(jobs.Delete(ctx, transferJobName(spec.Id), metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+			return nil, err
+		}
+		return nil, clearTransfer()
+	case transferCleanStale:
+		// Wait for Kubernetes to finish deleting the superseded job before applying a new one.
+		if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+			return nil, err
+		}
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
+	case transferCleanupDone:
+		if job != nil {
+			if err := ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background})); err != nil {
+				return nil, err
+			}
+		}
+		return nil, clearTransfer()
+	case transferWaitingConfig:
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
+	case transferCreateJob:
 		// A token of its own, which only this job holds; the claim keeps
 		// its digest for the agents to check it against.
 		token := rand.Text()
@@ -197,18 +238,15 @@ func (d *Driver) move(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 			return nil, err
 		}
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
-	}
-	switch {
-	case job.Status.Succeeded > 0:
+	case transferMarkDone:
 		if err := annotate(TransferredAnnotation, t.Id); err != nil {
 			return nil, err
 		}
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
-	case slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
-		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
-	}):
+	case transferFailed:
 		logging.For("kubernetes").WarnContext(ctx, "volume transfer job failed", "volume", spec.Id, "job", job.Name, "direction", moving)
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, moving+" failed; try again or contact an administrator"), nil
+	default:
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, moving), nil
 }

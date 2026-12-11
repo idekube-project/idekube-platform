@@ -47,28 +47,54 @@ const (
 	SidecarShardingVersion    = "v1"
 )
 
+// informerState is the explicit availability state of an optional informer.
+type informerState uint8
+
+const (
+	informerUnconfigured informerState = iota
+	informerSyncing
+	informerReady
+	informerForbidden
+)
+
+type optionalInformer[L any] struct {
+	lister    L
+	synced    cache.InformerSynced
+	forbidden *atomic.Bool
+}
+
+func (o optionalInformer[L]) state() informerState {
+	if o.synced == nil || o.forbidden == nil {
+		return informerUnconfigured
+	}
+	if o.forbidden.Load() {
+		return informerForbidden
+	}
+	if o.synced() {
+		return informerReady
+	}
+	return informerSyncing
+}
+
+func (o optionalInformer[L]) settled() bool {
+	s := o.state()
+	return s == informerReady || s == informerForbidden
+}
+
 // views are what the informers of a running Watch know.
 type views struct {
-	sets                    appslisters.StatefulSetLister
-	deployments             appslisters.DeploymentLister
-	pods                    corelisters.PodLister
-	policies                networkinglisters.NetworkPolicyLister
-	claims                  corelisters.PersistentVolumeClaimLister
-	extClaims               corelisters.PersistentVolumeClaimLister
-	secrets                 corelisters.SecretLister
-	nodes                   corelisters.NodeLister
-	nodesSynced             cache.InformerSynced
-	nodesForbidden          *atomic.Bool
-	storageClasses          storagelisters.StorageClassLister
-	storageClassesSynced    cache.InformerSynced
-	storageClassesForbidden *atomic.Bool
-	runtimeClasses          nodelisters.RuntimeClassLister
-	runtimeClassesSynced    cache.InformerSynced
-	runtimeClassesForbidden *atomic.Bool
-	agentPods               corelisters.PodLister
-	agentPodsSynced         cache.InformerSynced
-	agentPodsForbidden      *atomic.Bool
-	changed                 func(...*workerv1.Object)
+	sets           appslisters.StatefulSetLister
+	deployments    appslisters.DeploymentLister
+	pods           corelisters.PodLister
+	policies       networkinglisters.NetworkPolicyLister
+	claims         corelisters.PersistentVolumeClaimLister
+	extClaims      corelisters.PersistentVolumeClaimLister
+	secrets        corelisters.SecretLister
+	nodes          optionalInformer[corelisters.NodeLister]
+	storageClasses optionalInformer[storagelisters.StorageClassLister]
+	runtimeClasses optionalInformer[nodelisters.RuntimeClassLister]
+	agentPods      optionalInformer[corelisters.PodLister]
+	changed        func(...*workerv1.Object)
 }
 
 // OnSidecarPeersChanged registers a callback invoked whenever the set of ready
@@ -364,13 +390,29 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	factory.WaitForCacheSync(ctx.Done())
 	extFactory.WaitForCacheSync(ctx.Done())
 	clusterSyncCtx, cancelClusterSync := context.WithTimeout(ctx, clusterInformerSyncTimeout)
+	nodesOpt := optionalInformer[corelisters.NodeLister]{
+		lister: nodes.Lister(), synced: nodes.Informer().HasSynced, forbidden: nodesForbidden,
+	}
+	storageClassesOpt := optionalInformer[storagelisters.StorageClassLister]{
+		lister: storageClasses.Lister(), synced: storageClasses.Informer().HasSynced, forbidden: storageClassesForbidden,
+	}
+	runtimeClassesOpt := optionalInformer[nodelisters.RuntimeClassLister]{
+		lister: runtimeClasses.Lister(), synced: runtimeClasses.Informer().HasSynced, forbidden: runtimeClassesForbidden,
+	}
+	var agentPodsOpt optionalInformer[corelisters.PodLister]
+	if agentPodsSynced != nil {
+		agentPodsOpt = optionalInformer[corelisters.PodLister]{
+			lister: agentPodsLister, synced: agentPodsSynced, forbidden: agentPodsForbidden,
+		}
+	}
+
 	syncChecks := []cache.InformerSynced{
-		func() bool { return nodes.Informer().HasSynced() || nodesForbidden.Load() },
-		func() bool { return storageClasses.Informer().HasSynced() || storageClassesForbidden.Load() },
-		func() bool { return runtimeClasses.Informer().HasSynced() || runtimeClassesForbidden.Load() },
+		nodesOpt.settled,
+		storageClassesOpt.settled,
+		runtimeClassesOpt.settled,
 	}
 	if agentPodsSynced != nil {
-		syncChecks = append(syncChecks, func() bool { return agentPodsSynced() || agentPodsForbidden.Load() })
+		syncChecks = append(syncChecks, agentPodsOpt.settled)
 	}
 	cache.WaitForCacheSync(clusterSyncCtx.Done(), syncChecks...)
 	cancelClusterSync()
@@ -378,20 +420,12 @@ func (d *Driver) Watch(ctx context.Context, changed func(...*workerv1.Object)) e
 	d.views.Store(&views{
 		sets: sets.Lister(), deployments: deployments.Lister(), pods: pods.Lister(),
 		policies: policies.Lister(), claims: claims.Lister(), extClaims: extClaims.Lister(),
-		secrets:                 secrets.Lister(),
-		nodes:                   nodes.Lister(),
-		nodesSynced:             nodes.Informer().HasSynced,
-		nodesForbidden:          nodesForbidden,
-		storageClasses:          storageClasses.Lister(),
-		storageClassesSynced:    storageClasses.Informer().HasSynced,
-		storageClassesForbidden: storageClassesForbidden,
-		runtimeClasses:          runtimeClasses.Lister(),
-		runtimeClassesSynced:    runtimeClasses.Informer().HasSynced,
-		runtimeClassesForbidden: runtimeClassesForbidden,
-		agentPods:               agentPodsLister,
-		agentPodsSynced:         agentPodsSynced,
-		agentPodsForbidden:      agentPodsForbidden,
-		changed:                 changed,
+		secrets:        secrets.Lister(),
+		nodes:          nodesOpt,
+		storageClasses: storageClassesOpt,
+		runtimeClasses: runtimeClassesOpt,
+		agentPods:      agentPodsOpt,
+		changed:        changed,
 	})
 	// Whatever is cached by now is routable.
 	changed()
@@ -850,13 +884,10 @@ func agentPeerRelevantUpdate(oldObj, newObj any) bool {
 // active peer discovery is available and synced.
 func (d *Driver) SidecarPeers() ([]string, bool) {
 	v := d.views.Load()
-	if v == nil || v.agentPods == nil || v.agentPodsSynced == nil || v.agentPodsForbidden == nil {
+	if v == nil || v.agentPods.state() != informerReady {
 		return nil, false
 	}
-	if v.agentPodsForbidden.Load() || !v.agentPodsSynced() {
-		return nil, false
-	}
-	pods, err := v.agentPods.Pods(d.agent.Namespace).List(labels.SelectorFromSet(d.agent.Labels))
+	pods, err := v.agentPods.lister.Pods(d.agent.Namespace).List(labels.SelectorFromSet(d.agent.Labels))
 	if err != nil {
 		return nil, false
 	}
@@ -1181,10 +1212,10 @@ func (d *Driver) Inventory(ctx context.Context) (*workerv1.Inventory, error) {
 
 func (d *Driver) listNodes(ctx context.Context) ([]*corev1.Node, error) {
 	if v := d.views.Load(); v != nil {
-		if v.nodes != nil && v.nodesSynced != nil && v.nodesSynced() {
-			return v.nodes.List(labels.Everything())
-		}
-		if v.nodesForbidden != nil && v.nodesForbidden.Load() {
+		switch v.nodes.state() {
+		case informerReady:
+			return v.nodes.lister.List(labels.Everything())
+		case informerForbidden:
 			return nil, nil
 		}
 	}
@@ -1204,10 +1235,10 @@ func (d *Driver) listNodes(ctx context.Context) ([]*corev1.Node, error) {
 
 func (d *Driver) listStorageClasses(ctx context.Context) ([]*storagev1.StorageClass, error) {
 	if v := d.views.Load(); v != nil {
-		if v.storageClasses != nil && v.storageClassesSynced != nil && v.storageClassesSynced() {
-			return v.storageClasses.List(labels.Everything())
-		}
-		if v.storageClassesForbidden != nil && v.storageClassesForbidden.Load() {
+		switch v.storageClasses.state() {
+		case informerReady:
+			return v.storageClasses.lister.List(labels.Everything())
+		case informerForbidden:
 			return nil, nil
 		}
 	}
@@ -1227,10 +1258,10 @@ func (d *Driver) listStorageClasses(ctx context.Context) ([]*storagev1.StorageCl
 
 func (d *Driver) listRuntimeClasses(ctx context.Context) ([]*nodev1.RuntimeClass, error) {
 	if v := d.views.Load(); v != nil {
-		if v.runtimeClasses != nil && v.runtimeClassesSynced != nil && v.runtimeClassesSynced() {
-			return v.runtimeClasses.List(labels.Everything())
-		}
-		if v.runtimeClassesForbidden != nil && v.runtimeClassesForbidden.Load() {
+		switch v.runtimeClasses.state() {
+		case informerReady:
+			return v.runtimeClasses.lister.List(labels.Everything())
+		case informerForbidden:
 			return nil, nil
 		}
 	}
