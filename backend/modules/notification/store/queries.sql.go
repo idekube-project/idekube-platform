@@ -69,9 +69,10 @@ func (q *Queries) AnnounceAudienceBatch(ctx context.Context, arg AnnounceAudienc
 }
 
 const announceUsersBatch = `-- name: AnnounceUsersBatch :execrows
-INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due)
+INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due, email_status)
 SELECT u.id, 'announcement', 'announcement:' || a.id, a.title, a.body, '/notifications',
-    a.email AND u.email IS NOT NULL AND coalesce(p.email, true)
+    (a.email AND u.email IS NOT NULL AND coalesce(p.email, true)),
+    CASE WHEN a.email AND u.email IS NOT NULL AND coalesce(p.email, true) THEN 'pending' ELSE 'none' END
 FROM notification_announcements a
 JOIN users u ON u.id = ANY($1::uuid[])
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = 'announcement'
@@ -144,9 +145,9 @@ func (q *Queries) CountInboxBySource(ctx context.Context, source string) (int64,
 }
 
 const createAnnouncement = `-- name: CreateAnnouncement :one
-INSERT INTO notification_announcements (author_id, author_name, title, body, audience, email)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, author_id, author_name, title, body, audience, email, recipients, created_at
+INSERT INTO notification_announcements (author_id, author_name, title, body, audience, email, status)
+VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+RETURNING id, author_id, author_name, title, body, audience, email, recipients, created_at, status
 `
 
 type CreateAnnouncementParams struct {
@@ -178,6 +179,7 @@ func (q *Queries) CreateAnnouncement(ctx context.Context, arg CreateAnnouncement
 		&i.Email,
 		&i.Recipients,
 		&i.CreatedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -416,8 +418,11 @@ func (q *Queries) DueTransactionalEmails(ctx context.Context, arg DueTransaction
 
 const emailFailed = `-- name: EmailFailed :exec
 UPDATE notification_inbox
-SET email_attempts = email_attempts + 1, email_error = $1, email_due = email_attempts + 1 < $2::integer
-WHERE id = $3
+SET email_attempts = email_attempts + 1,
+    email_error = $1,
+    email_due = email_attempts + 1 < $2::integer,
+    email_status = CASE WHEN email_attempts + 1 < $2::integer THEN 'pending' ELSE 'failed' END
+WHERE id = $3 AND email_due
 `
 
 type EmailFailedParams struct {
@@ -449,7 +454,9 @@ func (q *Queries) EmailOwed(ctx context.Context, arg EmailOwedParams) (bool, err
 }
 
 const emailed = `-- name: Emailed :exec
-UPDATE notification_inbox SET email_due = false, emailed_at = now(), email_error = '' WHERE id = $1
+UPDATE notification_inbox
+SET email_due = false, email_status = 'sent', emailed_at = now(), email_error = ''
+WHERE id = $1 AND email_due
 `
 
 func (q *Queries) Emailed(ctx context.Context, id int64) error {
@@ -458,7 +465,7 @@ func (q *Queries) Emailed(ctx context.Context, id int64) error {
 }
 
 const getAnnouncement = `-- name: GetAnnouncement :one
-SELECT id, author_id, author_name, title, body, audience, email, recipients, created_at FROM notification_announcements WHERE id = $1
+SELECT id, author_id, author_name, title, body, audience, email, recipients, created_at, status FROM notification_announcements WHERE id = $1
 `
 
 func (q *Queries) GetAnnouncement(ctx context.Context, id uuid.UUID) (NotificationAnnouncement, error) {
@@ -474,6 +481,7 @@ func (q *Queries) GetAnnouncement(ctx context.Context, id uuid.UUID) (Notificati
 		&i.Email,
 		&i.Recipients,
 		&i.CreatedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -535,7 +543,8 @@ func (q *Queries) GiveUpMail(ctx context.Context, arg GiveUpMailParams) (int64, 
 }
 
 const giveUpOld = `-- name: GiveUpOld :execrows
-UPDATE notification_inbox SET email_due = false, email_error = 'no longer news when it could be sent'
+UPDATE notification_inbox
+SET email_due = false, email_status = 'failed', email_error = 'no longer news when it could be sent'
 WHERE email_due AND created_at < now() - make_interval(secs => $1::double precision)
 `
 
@@ -654,7 +663,7 @@ func (q *Queries) Hooked(ctx context.Context, id int64) error {
 }
 
 const listAnnouncements = `-- name: ListAnnouncements :many
-SELECT id, author_id, author_name, title, body, audience, email, recipients, created_at FROM notification_announcements ORDER BY created_at DESC LIMIT $2 OFFSET $1
+SELECT id, author_id, author_name, title, body, audience, email, recipients, created_at, status FROM notification_announcements ORDER BY created_at DESC LIMIT $2 OFFSET $1
 `
 
 type ListAnnouncementsParams struct {
@@ -681,6 +690,7 @@ func (q *Queries) ListAnnouncements(ctx context.Context, arg ListAnnouncementsPa
 			&i.Email,
 			&i.Recipients,
 			&i.CreatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -693,7 +703,7 @@ func (q *Queries) ListAnnouncements(ctx context.Context, arg ListAnnouncementsPa
 }
 
 const listInbox = `-- name: ListInbox :many
-SELECT id, user_id, kind, source, params, title, body, link, created_at, read_at, email_due, emailed_at, email_attempts, email_error FROM notification_inbox
+SELECT id, user_id, kind, source, params, title, body, link, created_at, read_at, email_due, emailed_at, email_attempts, email_error, email_status FROM notification_inbox
 WHERE user_id = $1 AND (NOT $2::boolean OR read_at IS NULL)
 ORDER BY id DESC LIMIT $4 OFFSET $3
 `
@@ -734,6 +744,7 @@ func (q *Queries) ListInbox(ctx context.Context, arg ListInboxParams) ([]Notific
 			&i.EmailedAt,
 			&i.EmailAttempts,
 			&i.EmailError,
+			&i.EmailStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -876,9 +887,10 @@ func (q *Queries) MarkRead(ctx context.Context, arg MarkReadParams) (int64, erro
 }
 
 const notify = `-- name: Notify :execrows
-INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due)
+INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due, email_status)
 SELECT u.id, $1, $2, $3, $4, $5, $6,
-    $7::boolean AND u.email IS NOT NULL AND coalesce(p.email, $8::boolean)
+    ($7::boolean AND u.email IS NOT NULL AND coalesce(p.email, $8::boolean)),
+    CASE WHEN $7::boolean AND u.email IS NOT NULL AND coalesce(p.email, $8::boolean) THEN 'pending' ELSE 'none' END
 FROM users u
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = $1
 WHERE u.id = ANY($9::uuid[]) AND u.status = 'active'
@@ -991,6 +1003,16 @@ func (q *Queries) SentLastMinute(ctx context.Context, channel string) (int32, er
 	return column_1, err
 }
 
+const setAnnouncementDelivering = `-- name: SetAnnouncementDelivering :exec
+UPDATE notification_announcements SET status = 'delivering'
+WHERE id = $1 AND status = 'pending'
+`
+
+func (q *Queries) SetAnnouncementDelivering(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setAnnouncementDelivering, id)
+	return err
+}
+
 const setPreference = `-- name: SetPreference :exec
 INSERT INTO notification_preferences (user_id, kind, email, webhook) VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id, kind) DO UPDATE SET email = excluded.email, webhook = excluded.webhook
@@ -1014,7 +1036,7 @@ func (q *Queries) SetPreference(ctx context.Context, arg SetPreferenceParams) er
 }
 
 const setRecipients = `-- name: SetRecipients :exec
-UPDATE notification_announcements SET recipients = $2 WHERE id = $1
+UPDATE notification_announcements SET recipients = $2, status = 'sent' WHERE id = $1
 `
 
 type SetRecipientsParams struct {

@@ -59,7 +59,7 @@ func (a *Auth) identityRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, cookie, err := a.authorizationURL(ctx, p, pending{Next: "/profile", Link: req.Actor.ID.String()})
+			location, cookie, err := a.authorizationURL(ctx, p, pending{Kind: FlowLink, Next: "/profile", Link: req.Actor.ID.String()})
 			return &linking{SetCookie: cookie, Body: LinkStart{URL: location}}, err
 		})
 

@@ -106,6 +106,9 @@ func (t *Teams) setPlanOverride(ctx context.Context, tx *db.Tx, actor *authz.Pri
 		actorID = &actor.ID
 		actorName = actor.Username
 	}
+	if _, err := t.settleExpiredPlanOverrides(ctx, tx, team, now); err != nil {
+		return store.TeamPlanOverride{}, err
+	}
 	if _, err := q.RevokeActivePlanOverride(ctx, store.RevokeActivePlanOverrideParams{
 		TeamID:    team.ID,
 		EndedBy:   actorID,
@@ -151,6 +154,10 @@ func (t *Teams) planOverrideRoutes(a *api.API) {
 		func(ctx context.Context, r *api.Request, in *TeamPath) (*api.Body[TeamDetail], error) {
 			team, err := t.Lock(ctx, r.Tx, in.TeamID)
 			if err != nil {
+				return nil, err
+			}
+			now := t.now().UTC()
+			if _, err := t.settleExpiredPlanOverrides(ctx, r.Tx, team, now); err != nil {
 				return nil, err
 			}
 			revoked, err := t.revokeActivePlanOverride(ctx, r.Tx, r.Actor, team.ID)
@@ -210,6 +217,33 @@ func (t *Teams) ExpirePlanOverrides(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
+func (t *Teams) settleExpiredPlanOverrides(ctx context.Context, tx *db.Tx, team store.Team, now time.Time) (int, error) {
+	rows, err := store.New(tx).ExpireDuePlanOverrides(ctx, store.ExpireDuePlanOverridesParams{
+		At:     now,
+		TeamID: team.ID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		if t.d.Events != nil {
+			if err := t.d.Events.Publish(ctx, tx, events.Event{
+				ID:     planOverrideExpiredEvent + ":" + row.ID.String(),
+				Type:   planOverrideExpiredEvent,
+				Target: team.ID.String(),
+				Detail: map[string]any{
+					"name":        team.Name,
+					"plan":        row.PlanName,
+					"override_id": row.ID.String(),
+				},
+			}); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(rows), nil
+}
+
 func (t *Teams) expireTeamPlanOverrides(ctx context.Context, teamID uuid.UUID, now time.Time) (int, error) {
 	count := 0
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
@@ -220,31 +254,8 @@ func (t *Teams) expireTeamPlanOverrides(ctx context.Context, teamID uuid.UUID, n
 		if err != nil {
 			return err
 		}
-		rows, err := store.New(tx).ExpireDuePlanOverrides(ctx, store.ExpireDuePlanOverridesParams{
-			At:     now,
-			TeamID: team.ID,
-		})
-		if err != nil {
-			return err
-		}
-		count = len(rows)
-		for _, row := range rows {
-			if t.d.Events != nil {
-				if err := t.d.Events.Publish(ctx, tx, events.Event{
-					ID:     planOverrideExpiredEvent + ":" + row.ID.String(),
-					Type:   planOverrideExpiredEvent,
-					Target: team.ID.String(),
-					Detail: map[string]any{
-						"name":        team.Name,
-						"plan":        row.PlanName,
-						"override_id": row.ID.String(),
-					},
-				}); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		count, err = t.settleExpiredPlanOverrides(ctx, tx, team, now)
+		return err
 	})
 	return count, err
 }

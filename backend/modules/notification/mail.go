@@ -234,10 +234,10 @@ func (n *Notifications) send(ctx context.Context, job *jobs.Job) error {
 // rate-limit headroom for transactional emails.
 func (n *Notifications) sendBulk(ctx context.Context, job *jobs.Job) error {
 	cfg := Section.Of(n.d.Settings)
-	if cfg.SMTPHost == "" {
-		return nil
-	}
 	q := store.New(n.d.Pool)
+	if _, err := q.GiveUpOld(ctx, emailMaxAge.Seconds()); err != nil || cfg.SMTPHost == "" {
+		return err
+	}
 	left, err := budget(ctx, q, "email", cfg.EmailsPerMinute)
 	if err != nil || left == 0 {
 		return err

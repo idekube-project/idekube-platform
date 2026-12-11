@@ -228,7 +228,7 @@ func (a *Auth) confirmRoutes(r *api.API) {
 				return nil, apierr.Invalid("next is a path of the UI")
 			}
 			location, cookie, err := a.authorizationURL(ctx, p, pending{
-				Next: in.Body.Next, Confirm: &confirming{User: u.ID.String(), Session: req.Actor.Session},
+				Kind: FlowConfirm, Next: in.Body.Next, Confirm: &confirming{User: u.ID.String(), Session: req.Actor.Session},
 			})
 			return &linking{SetCookie: cookie, Body: LinkStart{URL: location}}, err
 		})

@@ -427,7 +427,7 @@ func (a *Auth) routes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, cookie, err := a.authorizationURL(ctx, p, pending{Next: in.Next})
+			location, cookie, err := a.authorizationURL(ctx, p, pending{Kind: FlowLogin, Next: in.Next})
 			if err != nil {
 				return nil, err
 			}

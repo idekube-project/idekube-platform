@@ -109,6 +109,7 @@ type CreditSchedule struct {
 	CreatedName      string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Status           string
 }
 
 type Event struct {

@@ -121,6 +121,7 @@ func setupTeamTestDB(t *testing.T) *pgxpool.Pool {
 		"00010_plan_unification.sql",
 		"00011_indexes_and_metering.sql",
 		"00012_billing_checkpoints.sql",
+		"00013_team_state_invariants.sql",
 	} {
 		execMigration(t, pool, f)
 	}

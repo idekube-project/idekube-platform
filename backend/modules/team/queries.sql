@@ -13,8 +13,11 @@ RETURNING *;
 
 -- name: UpdateTeam :one
 UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7, max_owned_teams = $8
-WHERE id = $1
+WHERE id = $1 AND status = 'active'
 RETURNING *;
+
+-- name: MarkTeamDeleting :exec
+UPDATE teams SET status = 'deleting' WHERE id = $1 AND status = 'active';
 
 -- name: DeleteTeam :exec
 DELETE FROM teams WHERE id = $1;
@@ -479,7 +482,7 @@ LIMIT 1;
 -- name: RevokeActiveQuotaOverride :many
 UPDATE team_quota_overrides
 SET status = 'revoked', ended_by = sqlc.narg('ended_by'), ended_name = @ended_name, ended_at = @at::timestamptz
-WHERE team_id = @team_id AND status = 'active'
+WHERE team_id = @team_id AND status = 'active' AND expires_at > @at::timestamptz
 RETURNING *;
 
 -- name: CreateQuotaOverride :one
@@ -519,7 +522,7 @@ LIMIT 1;
 -- name: RevokeActivePlanOverride :many
 UPDATE team_plan_overrides
 SET status = 'revoked', ended_by = sqlc.narg('ended_by'), ended_name = @ended_name, ended_at = @at::timestamptz
-WHERE team_id = @team_id AND status = 'active'
+WHERE team_id = @team_id AND status = 'active' AND expires_at > @at::timestamptz
 RETURNING *;
 
 -- name: CreatePlanOverride :one
@@ -567,15 +570,20 @@ SELECT * FROM credit_schedules WHERE id = $1;
 
 -- name: CreatePlanCreditSchedule :one
 INSERT INTO credit_schedules (
-    name, description, enabled, target_kind, target_team_id, target_plan_id,
+    name, description, enabled, status, target_kind, target_team_id, target_plan_id,
     cron_expr, timezone, credits, validity_spec, note, next_run_at, created_by, created_name
 )
-VALUES ($1, $2, $3, 'plan', NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+VALUES (
+    $1, $2, $3,
+    CASE WHEN NOT $3 THEN 'disabled' ELSE 'active' END,
+    'plan', NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12
+)
 RETURNING *;
 
 -- name: UpdatePlanCreditSchedule :one
 UPDATE credit_schedules
 SET name = $2, description = $3, enabled = $4,
+    status = CASE WHEN NOT $4 THEN 'disabled' ELSE 'active' END,
     cron_expr = $5, timezone = $6, credits = $7, validity_spec = $8, note = $9,
     next_run_at = $10, last_error = ''
 WHERE id = $1 AND target_kind = 'plan' AND target_plan_id = $11
@@ -600,7 +608,14 @@ FOR UPDATE SKIP LOCKED;
 
 -- name: AdvanceCreditSchedule :exec
 UPDATE credit_schedules
-SET next_run_at = sqlc.narg('next_run_at'), last_slot_at = sqlc.narg('last_slot_at'), last_error = @last_error
+SET next_run_at = sqlc.narg('next_run_at'),
+    last_slot_at = sqlc.narg('last_slot_at'),
+    last_error = @last_error,
+    status = CASE
+        WHEN NOT enabled THEN 'disabled'
+        WHEN sqlc.narg('next_run_at')::timestamptz IS NULL AND @last_error::text <> '' THEN 'error'
+        ELSE 'active'
+    END
 WHERE id = @id;
 
 -- name: RecordCreditScheduleRun :exec

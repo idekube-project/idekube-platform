@@ -12,12 +12,12 @@ import (
 	"github.com/google/uuid"
 )
 
-const approveDeviceAuthorization = `-- name: ApproveDeviceAuthorization :exec
+const approveDeviceAuthorization = `-- name: ApproveDeviceAuthorization :execrows
 UPDATE device_authorizations
 SET status = 'approved',
     sealed_outcome = $1,
     expires_at = least(expires_at, now() + make_interval(secs => $2::int))
-WHERE digest = $3 AND status = 'pending'
+WHERE digest = $3 AND status = 'pending' AND expires_at > now()
 `
 
 type ApproveDeviceAuthorizationParams struct {
@@ -26,21 +26,27 @@ type ApproveDeviceAuthorizationParams struct {
 	Digest        []byte
 }
 
-func (q *Queries) ApproveDeviceAuthorization(ctx context.Context, arg ApproveDeviceAuthorizationParams) error {
-	_, err := q.db.Exec(ctx, approveDeviceAuthorization, arg.SealedOutcome, arg.OutcomeTtlS, arg.Digest)
-	return err
+func (q *Queries) ApproveDeviceAuthorization(ctx context.Context, arg ApproveDeviceAuthorizationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, approveDeviceAuthorization, arg.SealedOutcome, arg.OutcomeTtlS, arg.Digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const consumeDeviceAuthorization = `-- name: ConsumeDeviceAuthorization :exec
+const consumeDeviceAuthorization = `-- name: ConsumeDeviceAuthorization :execrows
 UPDATE device_authorizations
 SET status = 'consumed',
     sealed_outcome = NULL
-WHERE digest = $1 AND status = 'approved'
+WHERE digest = $1 AND status = 'approved' AND expires_at > now()
 `
 
-func (q *Queries) ConsumeDeviceAuthorization(ctx context.Context, digest []byte) error {
-	_, err := q.db.Exec(ctx, consumeDeviceAuthorization, digest)
-	return err
+func (q *Queries) ConsumeDeviceAuthorization(ctx context.Context, digest []byte) (int64, error) {
+	result, err := q.db.Exec(ctx, consumeDeviceAuthorization, digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const consumePasswordResetToken = `-- name: ConsumePasswordResetToken :one

@@ -619,6 +619,25 @@ func save(ctx context.Context, tx *db.Tx, user store.User) (store.User, error) {
 	})
 }
 
+// UserStatus is the explicit lifecycle state of a user row.
+type UserStatus string
+
+const (
+	StatusActive   UserStatus = "active"
+	StatusDisabled UserStatus = "disabled"
+	StatusDeleting UserStatus = "deleting"
+)
+
+func (from UserStatus) CanTransition(to UserStatus) error {
+	if from == StatusDeleting {
+		return apierr.NotFound("not_found", "user not found")
+	}
+	if to != StatusActive && to != StatusDisabled {
+		return apierr.Invalid("status: must be active or disabled")
+	}
+	return nil
+}
+
 func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, user store.User, in UserUpdate) (store.User, error) {
 	if err := MustManage(ctx, tx, actor, user); err != nil {
 		return user, err
@@ -636,6 +655,9 @@ func (u *Users) Update(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 		}
 	}
 	if in.Status != nil {
+		if err := UserStatus(user.Status).CanTransition(UserStatus(*in.Status)); err != nil {
+			return user, err
+		}
 		user.Status = *in.Status
 	}
 	if in.DisplayName != nil {
@@ -699,15 +721,19 @@ func (u *Users) Delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, u
 		return apierr.Forbidden("forbidden", "you cannot delete yourself")
 	}
 	// The row stays until everything it owns is torn down; see CollectDeleted.
-	user.Status = "deleting"
 	if version, err := store.New(tx).SignOut(ctx, user.ID); err != nil {
 		return err
 	} else {
 		user.CredentialsVersion = version
 	}
-	if _, err := save(ctx, tx, user); err != nil {
+	updated, err := store.New(tx).MarkUserDeleting(ctx, user.ID)
+	if db.IsNotFound(err) {
+		return apierr.NotFound("not_found", "user not found")
+	}
+	if err != nil {
 		return err
 	}
+	user = updated
 	u.notifyAuthz(tx, user.ID)
 	tx.OnCommit(func(ctx context.Context) {
 		if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {

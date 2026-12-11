@@ -85,6 +85,7 @@ type CreditSchedule struct {
 	CreatedName      string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Status           string
 }
 
 type Event struct {
@@ -134,6 +135,7 @@ type NotificationAnnouncement struct {
 	Email      bool
 	Recipients int32
 	CreatedAt  time.Time
+	Status     string
 }
 
 type NotificationHooksDue struct {
@@ -168,6 +170,7 @@ type NotificationInbox struct {
 	EmailedAt     *time.Time
 	EmailAttempts int32
 	EmailError    string
+	EmailStatus   string
 }
 
 type NotificationMail struct {

@@ -213,6 +213,7 @@ func TestRestoreRejectsCorruptIncompleteAndOversizedArchivesAndRotatesFence(t *t
 			name varchar(64) NOT NULL UNIQUE,
 			state varchar(16) NOT NULL DEFAULT 'active',
 			maintenance_reason text NOT NULL DEFAULT '',
+			drain_status jsonb NOT NULL DEFAULT '{}',
 			resumed_restore_id uuid
 		);
 	`

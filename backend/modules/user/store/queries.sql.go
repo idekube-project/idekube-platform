@@ -1120,6 +1120,37 @@ func (q *Queries) LockWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 	return items, nil
 }
 
+const markUserDeleting = `-- name: MarkUserDeleting :one
+UPDATE users
+SET status = 'deleting'
+WHERE id = $1 AND status <> 'deleting'
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source
+`
+
+func (q *Queries) MarkUserDeleting(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, markUserDeleting, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
+		&i.Locale,
+		&i.Tags,
+		&i.Note,
+		&i.CredentialsVersion,
+		&i.Source,
+	)
+	return i, err
+}
+
 const personalTeamsOf = `-- name: PersonalTeamsOf :many
 SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id = ANY($1::uuid[])
 `
@@ -1379,7 +1410,7 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
-WHERE id = $1
+WHERE id = $1 AND status <> 'deleting'
 RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source
 `
 

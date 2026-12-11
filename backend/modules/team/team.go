@@ -799,8 +799,7 @@ func (t *Teams) createPersonal(ctx context.Context, tx *db.Tx, u userstore.User)
 
 // markDeleting schedules a team and everything it holds for deletion.
 func (t *Teams) markDeleting(ctx context.Context, tx *db.Tx, team store.Team) error {
-	team.Status = "deleting"
-	if _, err := save(ctx, tx, team); err != nil {
+	if err := store.New(tx).MarkTeamDeleting(ctx, team.ID); err != nil {
 		return err
 	}
 	return t.d.Ownership.Release(ctx, tx, team.ID)

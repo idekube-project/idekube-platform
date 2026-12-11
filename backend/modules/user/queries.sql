@@ -48,7 +48,13 @@ RETURNING *;
 -- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
-WHERE id = $1
+WHERE id = $1 AND status <> 'deleting'
+RETURNING *;
+
+-- name: MarkUserDeleting :one
+UPDATE users
+SET status = 'deleting'
+WHERE id = $1 AND status <> 'deleting'
 RETURNING *;
 
 -- name: SignOut :one

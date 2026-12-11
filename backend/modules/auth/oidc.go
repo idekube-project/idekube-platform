@@ -115,16 +115,41 @@ func (a *Auth) oauth(ctx context.Context, p Provider, external string) (*oauth2.
 	}, userinfo, nil
 }
 
+// FlowKind is the explicit purpose of an in-flight OIDC authorization flow.
+type FlowKind string
+
+const (
+	FlowLogin   FlowKind = "login"
+	FlowLink    FlowKind = "link"
+	FlowConfirm FlowKind = "confirm"
+)
+
 type pending struct {
-	Provider string `json:"provider"`
-	Verifier string `json:"verifier"`
-	Next     string `json:"next"`
-	// The account to link the identity to, instead of signing in.
+	Kind     FlowKind `json:"kind,omitempty"`
+	Provider string   `json:"provider"`
+	Verifier string   `json:"verifier"`
+	Next     string   `json:"next"`
+	// The account to link the identity to, when Kind == FlowLink.
 	Link string `json:"link,omitempty"`
-	// The session whose account proves again who it is, instead of signing in.
+	// The session whose account proves again who it is, when Kind == FlowConfirm.
 	Confirm *confirming `json:"confirm,omitempty"`
 	// The browser that started it; see api.Flow.
 	Browser string `json:"browser"`
+}
+
+func (f pending) kind() FlowKind {
+	if f.Kind != "" {
+		return f.Kind
+	}
+	// Rolling-upgrade fallback for pre-existing Valkey entries without Kind.
+	switch {
+	case f.Link != "":
+		return FlowLink
+	case f.Confirm != nil:
+		return FlowConfirm
+	default:
+		return FlowLogin
+	}
 }
 
 // confirming is a session whose account proves again who it is.
@@ -146,7 +171,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, flow pending) (
 	}
 	cookie, bound := api.Flow(external, stateTTL*time.Second)
 	state, verifier := security.Token(24), security.Token(48)
-	flow.Provider, flow.Verifier, flow.Browser = p.Name, verifier, bound
+	flow.Kind, flow.Provider, flow.Verifier, flow.Browser = flow.kind(), p.Name, verifier, bound
 	saved, _ := json.Marshal(flow)
 	client := a.d.Bus.Client
 	if err := client.Do(ctx, client.B().Set().Key(a.d.Bus.Key("oidc", "state", state)).Value(string(saved)).
@@ -154,7 +179,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, flow pending) (
 		return "", http.Cookie{}, err
 	}
 	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
-	if flow.Confirm != nil {
+	if flow.kind() == FlowConfirm {
 		// Asked again, not answered from the provider's own session.
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
@@ -301,12 +326,12 @@ func (a *Auth) authenticateFlow(ctx context.Context, tx *db.Tx, p Provider, code
 	}
 
 	q := store.New(tx)
-	if flow.Link != "" {
+	switch flow.kind() {
+	case FlowLink:
 		return a.link(ctx, tx, p, claimText(subject), flow.Link)
-	}
-	if flow.Confirm != nil {
+	case FlowConfirm:
 		userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
-		if db.IsNotFound(err) || err == nil && userID.String() != flow.Confirm.User {
+		if db.IsNotFound(err) || err == nil && (flow.Confirm == nil || userID.String() != flow.Confirm.User) {
 			return store.User{}, apierr.Forbidden("reauth_mismatch", "the identity is not one of this account")
 		}
 		if err != nil {
@@ -415,13 +440,14 @@ func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account
 }
 
 func errorRedirect(ui string, flow pending, code string) string {
-	if flow.Link != "" {
+	switch flow.kind() {
+	case FlowLink:
 		return ui + "/profile?" + url.Values{"tab": {"security"}, "error": {code}}.Encode()
-	}
-	if flow.Confirm != nil {
+	case FlowConfirm:
 		return appendError(ui, flow.Next, code)
+	default:
+		return ui + "/login?" + url.Values{"error": {code}}.Encode()
 	}
-	return ui + "/login?" + url.Values{"error": {code}}.Encode()
 }
 
 func appendError(ui, next, code string) string {
@@ -450,11 +476,15 @@ func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
 	if err != nil {
 		return nil, err
 	}
-	location, flow, err := a.complete(ctx, r.Tx, ui, in.Name, in.Code, in.State, in.Error, in.Browser)
+	var location string
+	var flow pending
+	err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
+		var compErr error
+		location, flow, compErr = a.complete(ctx, tx, ui, in.Name, in.Code, in.State, in.Error, in.Browser)
+		return compErr
+	})
 	if err != nil {
 		slog.WarnContext(ctx, "sign-in failed", "logger", "auth", "provider", in.Name, "error", err)
-		// Nothing of a failed sign-in may persist.
-		r.Tx.Rollback(ctx)
 		code := "oidc_failed"
 		if apiErr, ok := errors.AsType[*apierr.Error](err); ok {
 			code = apiErr.Code
@@ -484,10 +514,10 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 	if err != nil {
 		return "", flow, err
 	}
-	if flow.Link != "" {
+	switch flow.kind() {
+	case FlowLink:
 		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), flow, nil
-	}
-	if flow.Confirm != nil {
+	case FlowConfirm:
 		active, err := a.users.Sessions().Verify(ctx, u.ID, flow.Confirm.Session, u.CredentialsVersion, nil, true)
 		if err != nil {
 			return "", flow, err

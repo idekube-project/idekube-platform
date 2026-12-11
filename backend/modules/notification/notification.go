@@ -263,6 +263,9 @@ func (n *Notifications) fanOutAnnouncement(ctx context.Context, job *jobs.Job) e
 		return apierr.Permanent(err)
 	}
 
+	if err := store.New(n.d.Pool).SetAnnouncementDelivering(ctx, row.ID); err != nil {
+		return err
+	}
 	source := "announcement:" + row.ID.String()
 	userWebhooks := Section.Of(n.d.Settings).UserWebhooks
 	userHooksQueued := false
