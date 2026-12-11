@@ -109,20 +109,21 @@ type WorkerOut struct {
 	Overrides         map[string]any `json:"overrides" doc:"Top-level fields that replace those of the worker settings."`
 	InstallConfig     InstallConfig  `json:"install_config" doc:"Saved non-secret deployment configuration used to render install and upgrade artifacts."`
 	// Its token is the deployment's: rotate it by redeploying.
-	Bootstrapped bool       `json:"bootstrapped" doc:"Its token is set by the deployment, which is where it is rotated."`
-	Domain       string     `json:"domain" doc:"Workspaces are served on <id>.<domain>, as its agents report."`
-	Scheme       string     `json:"scheme"`
-	AgentVersion string     `json:"agent_version"`
-	Inventory    Inventory  `json:"inventory"`
-	SeenAt       *time.Time `json:"seen_at"`
-	Online       bool       `json:"online"`
-	Workspaces   int64      `json:"workspaces"`
-	Running      int64      `json:"running"`
-	Volumes      int64      `json:"volumes"`
+	Bootstrapped bool              `json:"bootstrapped" doc:"Its token is set by the deployment, which is where it is rotated."`
+	Domain       string            `json:"domain" doc:"Workspaces are served on <id>.<domain>, as its agents report."`
+	Scheme       string            `json:"scheme"`
+	AgentVersion string            `json:"agent_version"`
+	Inventory    Inventory         `json:"inventory"`
+	Capacity     EffectiveCapacity `json:"capacity" doc:"Effective logical capacity of the worker after applying configured capacity limits to its cluster's reported inventory."`
+	SeenAt       *time.Time        `json:"seen_at"`
+	Online       bool              `json:"online"`
+	Workspaces   int64             `json:"workspaces"`
+	Running      int64             `json:"running"`
+	Volumes      int64             `json:"volumes"`
 	// The limits of what is meant to run, and what they may add up to: the
-	// cluster's capacity times the worker's overcommit.
-	Allocated   Amounts    `json:"allocated" doc:"The limits of the workspaces meant to run, added up."`
-	Allocatable Amounts    `json:"allocatable" doc:"What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit."`
+	// effective capacity times the worker's overcommit (plus storage cap).
+	Allocated   Amounts    `json:"allocated" doc:"The limits of the workspaces meant to run and storage placed on this worker, added up."`
+	Allocatable Amounts    `json:"allocatable" doc:"What those limits may add up to: effective capacity times the worker's overcommit, plus any configured storage limit."`
 	Agents      []AgentOut `json:"agents" doc:"The worker's agents, one per instance: those connected and those of the last hour."`
 	Shortfall   string     `json:"shortfall" doc:"What its cluster lacks for what is meant to run on it, as its inventory last said; empty when nothing."`
 	Strangers   []Stranger `json:"strangers" doc:"What its cluster holds that agents of other workers, or of another release of its chart, made; left alone."`
@@ -137,10 +138,21 @@ type Stranger struct {
 	Objects  int64  `json:"objects" doc:"Its workspaces' StatefulSets and its volumes' claims."`
 }
 
-// Amounts is CPU and memory.
+// Amounts is CPU, memory and storage.
 type Amounts struct {
-	CPUm     int64 `json:"cpu_m"`
-	MemoryMB int64 `json:"memory_mb"`
+	CPUm      int64 `json:"cpu_m"`
+	MemoryMB  int64 `json:"memory_mb"`
+	StorageMB int64 `json:"storage_mb"`
+}
+
+// EffectiveCapacity is a worker's usable capacity after applying configured
+// logical capacity limits to the cluster's reported inventory.
+type EffectiveCapacity struct {
+	CPUm         int64            `json:"cpu_m"`
+	MemoryMB     int64            `json:"memory_mb"`
+	StorageMB    int64            `json:"storage_mb"`
+	Accelerators map[string]int64 `json:"accelerators"`
+	Capped       bool             `json:"capped" doc:"Whether any logical capacity limit is configured on this worker."`
 }
 
 // AgentOut is an agent of a worker, as its links went.
@@ -199,10 +211,13 @@ func (w *Workers) out(row listed) (WorkerOut, error) {
 		return o, err
 	}
 	cfg, err := w.Effective(row.Worker.Overrides)
-	o.Allocated = Amounts{CPUm: row.load.CPUm, MemoryMB: row.load.MemoryMB}
+	b := effectiveCapacity(cfg, o.Inventory, false)
+	o.Capacity = b.summary(cfg)
+	o.Allocated = Amounts{CPUm: row.load.CPUm, MemoryMB: row.load.MemoryMB, StorageMB: row.storageMB}
 	o.Allocatable = Amounts{
-		CPUm:     int64(float64(o.Inventory.CPUm) * cfg.CPUOvercommit),
-		MemoryMB: int64(float64(o.Inventory.MemoryMB) * cfg.MemoryOvercommit),
+		CPUm:      int64(float64(b.cpuM) * cfg.CPUOvercommit),
+		MemoryMB:  int64(float64(b.memoryMB) * cfg.MemoryOvercommit),
+		StorageMB: b.storageMB,
 	}
 	return o, err
 }
@@ -298,9 +313,9 @@ type Location struct {
 // listed is a worker with what it holds.
 type listed struct {
 	store.ListWorkersRow
-	workspaces, running, volumes int64
-	agents                       []store.ListAgentsRow
-	load                         Load
+	workspaces, running, volumes, storageMB int64
+	agents                                  []store.ListAgentsRow
+	load                                    Load
 }
 
 func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
@@ -323,8 +338,9 @@ func (w *Workers) list(ctx context.Context, tx *db.Tx) ([]listed, error) {
 	out := make([]listed, len(rows))
 	for i, row := range rows {
 		ws := loads[worker.Workspace][row.Worker.ID]
+		vols := loads[worker.Volume][row.Worker.ID]
 		out[i] = listed{ListWorkersRow: row, workspaces: ws.Count, running: ws.Running, load: ws,
-			volumes: loads[worker.Volume][row.Worker.ID].Count, agents: byWorker[row.Worker.ID]}
+			volumes: vols.Count, storageMB: vols.StorageMB, agents: byWorker[row.Worker.ID]}
 	}
 	return out, nil
 }
@@ -351,9 +367,10 @@ func (w *Workers) find(ctx context.Context, tx *db.Tx, id uuid.UUID) (listed, er
 		agents[i] = store.ListAgentsRow(a)
 	}
 	ws := loads[worker.Workspace]
+	vols := loads[worker.Volume]
 	return listed{
 		ListWorkersRow: store.ListWorkersRow(row), workspaces: ws.Count, running: ws.Running,
-		volumes: loads[worker.Volume].Count, agents: agents, load: ws,
+		volumes: vols.Count, storageMB: vols.StorageMB, agents: agents, load: ws,
 	}, nil
 }
 
@@ -425,7 +442,7 @@ func (w *Workers) routes(a *api.API) {
 				if err != nil {
 					return nil, err
 				}
-				known := !inv.ReportedAt.IsZero()
+				b := effectiveCapacity(cfg, inv, false)
 				running := loads[worker.Workspace][row.Worker.ID]
 				location := Location{
 					ID: row.Worker.ID, Name: row.Worker.Name, Title: cmp.Or(row.Worker.Title, row.Worker.Name),
@@ -434,14 +451,13 @@ func (w *Workers) routes(a *api.API) {
 				}
 				for _, class := range cfg.Accelerators {
 					location.Accelerators = append(location.Accelerators, class.Name)
-					total := inv.Accelerators[class.Name]
 					location.AcceleratorDetails = append(location.AcceleratorDetails, LocationAccelerator{
 						Name:        class.Name,
 						Title:       cmp.Or(class.Title, class.Name),
 						Description: class.Description,
-						Total:       total,
-						Available:   availableForClass(cfg, inv, running, class.Name),
-						Known:       known,
+						Total:       b.classCap(class.Name),
+						Available:   b.availableForClass(cfg, running, class.Name),
+						Known:       b.classKnown(class.Name),
 					})
 				}
 				for _, class := range cfg.VolumeClasses {
@@ -562,6 +578,7 @@ func (w *Workers) routes(a *api.API) {
 				params.Weight, fields = *in.Body.Weight, append(fields, "weight")
 			}
 			var oldEndpoint string
+			var newCfg *worker.Config
 			if in.Body.Overrides != nil {
 				if prevCfg, err := w.Effective(row.Overrides); err == nil {
 					oldEndpoint = prevCfg.ObjectStorageEndpoint
@@ -570,11 +587,12 @@ func (w *Workers) routes(a *api.API) {
 				if err != nil {
 					return nil, err
 				}
-				newCfg, err := w.Effective(raw)
+				cfg, err := w.Effective(raw)
 				if err != nil {
 					return nil, err
 				}
-				if oldEndpoint != "" && oldEndpoint != newCfg.ObjectStorageEndpoint && w.d.Objects != nil {
+				newCfg = &cfg
+				if oldEndpoint != "" && oldEndpoint != cfg.ObjectStorageEndpoint && w.d.Objects != nil {
 					evict := oldEndpoint
 					r.Tx.OnCommit(func(context.Context) { w.d.Objects.EvictEndpoint(evict) })
 				}
@@ -593,6 +611,15 @@ func (w *Workers) routes(a *api.API) {
 			}
 			if _, err := q.UpdateWorker(ctx, params); err != nil {
 				return nil, err
+			}
+			if newCfg != nil {
+				inv, err := InventoryOf(row.Inventory)
+				if err != nil {
+					return nil, err
+				}
+				if err := w.assessTx(ctx, r.Tx, row.ID, *newCfg, inv); err != nil {
+					return nil, err
+				}
 			}
 			r.Tx.OnCommit(w.d.Bus.PublishAfter(topic))
 			updated, err := w.find(ctx, r.Tx, row.ID)

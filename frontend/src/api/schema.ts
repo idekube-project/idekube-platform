@@ -3386,6 +3386,8 @@ export interface components {
             cpu_m: number;
             /** Format: int64 */
             memory_mb: number;
+            /** Format: int64 */
+            storage_mb: number;
         };
         AnnouncementIn: {
             audience: components["schemas"]["Audience"];
@@ -3851,6 +3853,19 @@ export interface components {
             volumes_remaining: number;
             /** Format: int64 */
             workspaces_remaining: number;
+        };
+        EffectiveCapacity: {
+            accelerators: {
+                [key: string]: number;
+            };
+            /** @description Whether any logical capacity limit is configured on this worker. */
+            capped: boolean;
+            /** Format: int64 */
+            cpu_m: number;
+            /** Format: int64 */
+            memory_mb: number;
+            /** Format: int64 */
+            storage_mb: number;
         };
         Endpoint: {
             name: string;
@@ -5891,12 +5906,14 @@ export interface components {
             agent_version: string;
             /** @description The worker's agents, one per instance: those connected and those of the last hour. */
             agents: components["schemas"]["AgentOut"][];
-            /** @description What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit. */
+            /** @description What those limits may add up to: effective capacity times the worker's overcommit, plus any configured storage limit. */
             allocatable: components["schemas"]["Amounts"];
-            /** @description The limits of the workspaces meant to run, added up. */
+            /** @description The limits of the workspaces meant to run and storage placed on this worker, added up. */
             allocated: components["schemas"]["Amounts"];
             /** @description Its token is set by the deployment, which is where it is rotated. */
             bootstrapped: boolean;
+            /** @description Effective logical capacity of the worker after applying configured capacity limits to its cluster's reported inventory. */
+            capacity: components["schemas"]["EffectiveCapacity"];
             /** Format: date-time */
             created_at: string;
             /** @description Workspaces are served on <id>.<domain>, as its agents report. */

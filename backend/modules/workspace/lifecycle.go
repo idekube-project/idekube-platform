@@ -304,8 +304,23 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	// yet go where it does, which must offer their classes.
 	var bound *uuid.UUID
 	var pending []string
+	var pendingStorageMB int64
 	var hasExternal bool
 	var hasSubPath bool
+	if len(in.Volumes) > 0 {
+		ids := make([]string, 0, len(in.Volumes))
+		for _, m := range in.Volumes {
+			if m.VolumeID != "" && !slices.Contains(ids, m.VolumeID) {
+				ids = append(ids, m.VolumeID)
+			}
+		}
+		// Lock mounted volumes before worker capacity checks so Remount never
+		// acquires volume locks after worker capacity advisory locks.
+		if err := s.volumes.LockVolumes(ctx, tx, ids); err != nil {
+			return Workspace{}, IdleOut{}, err
+		}
+	}
+	seenPendingVol := map[string]bool{}
 	for _, m := range in.Volumes {
 		if err := worker.ValidateSubPath(m.SubPath); err != nil {
 			return Workspace{}, IdleOut{}, apierr.Invalid("sub_path: %v", err)
@@ -325,6 +340,10 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 			if !slices.Contains(pending, volume.Class) {
 				pending = append(pending, volume.Class)
 			}
+			if volume.ExternalClaim == "" && !seenPendingVol[volume.ID] {
+				seenPendingVol[volume.ID] = true
+				pendingStorageMB += volume.SizeMB
+			}
 		case bound != nil && *bound != *volume.WorkerID:
 			return Workspace{}, IdleOut{}, apierr.New(http.StatusUnprocessableEntity, "volumes_apart",
 				"the volumes are on different workers; a workspace can only mount volumes of its own worker")
@@ -343,6 +362,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		needs.Count = 1
 	}
 	needs.VolumeClasses = pending
+	needs.StorageMB = storageMB*max(in.Group, 1) + pendingStorageMB
 	var on worker.Config
 	switch {
 	case bound != nil && in.WorkerID.Valid && in.WorkerID.Value != *bound:

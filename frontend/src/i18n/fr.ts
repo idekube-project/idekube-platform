@@ -1653,6 +1653,7 @@ export default {
       worker: {
         cpu_overcommit: 'Surallocation du CPU',
         memory_overcommit: 'Surallocation de la mémoire',
+        capacity: 'Plafonds de capacité logique',
         stop_timeout_s: 'Forcer l’arrêt du pod après',
         accelerators: 'Classes d’accélérateurs',
         volume_classes: 'Classes de volumes',
@@ -1699,6 +1700,12 @@ export default {
         AgentConfig: {
           auto_upgrade: 'Mise à jour automatique',
           image: 'Image',
+        },
+        CapacityConfig: {
+          cpu_m: 'Plafond CPU',
+          memory_mb: 'Plafond mémoire',
+          storage_mb: 'Plafond de stockage',
+          accelerators: 'Plafonds d’accélérateurs',
         },
         SidecarConfig: {
           image: 'Image',
@@ -1813,6 +1820,8 @@ export default {
           'Combien de fois le CPU du cluster les limites des espaces peuvent totaliser ; chacun demande sa limite divisée par ce nombre.',
         memory_overcommit:
           'De même pour la mémoire. Au-delà de 1, un espace peut être arrêté pour la mémoire qu’un autre utilise.',
+        capacity:
+          'Plafonne les ressources que ce nœud peut allouer indépendamment de la capacité signalée par son cluster — utile lorsque plusieurs nœuds partagent un même cluster Kubernetes.',
         stop_timeout_s:
           'Durée maximale pendant laquelle un pod en arrêt peut rester en terminaison avant que l’agent ne le supprime de force ; 0 ne force jamais.',
         accelerators: 'Classes d’appareils que les modèles peuvent demander.',
@@ -1848,6 +1857,16 @@ export default {
         AgentConfig: {
           auto_upgrade: 'Vers la version du plan de contrôle, si leur chart le permet.',
           image: 'Vide prend celle de la version du plan de contrôle.',
+        },
+        CapacityConfig: {
+          cpu_m:
+            'Plafond des requêtes CPU des pods sur ce nœud (les limites des espaces peuvent atteindre ce plafond × surallocation CPU) ; 0 utilise la capacité signalée.',
+          memory_mb:
+            'Plafond des requêtes mémoire des pods sur ce nœud (les limites des espaces peuvent atteindre ce plafond × surallocation mémoire) ; 0 utilise la capacité signalée.',
+          storage_mb:
+            'Stockage total maximal des volumes placés sur ce nœud ; 0 n’impose aucune limite.',
+          accelerators:
+            'Nombre maximal d’appareils par classe d’accélérateur ; les classes omises suivent la capacité signalée, 0 interdit la classe.',
         },
         SidecarConfig: {
           image:
@@ -2161,6 +2180,8 @@ export default {
     runningOf: '{running} en marche sur {total}',
     volumes: 'Volumes',
     capacity: 'Capacité',
+    capped: 'Plafonné',
+    clusterReported: 'Signalé par le cluster : {cpu} · {memory}',
     cores: '{n} cœurs',
     allocated: 'Alloué (limites / capacité × surallocation)',
     allocatedOf: '{used} / {of}',

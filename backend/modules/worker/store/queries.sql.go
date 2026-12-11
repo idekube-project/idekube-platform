@@ -846,6 +846,15 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 	return i, err
 }
 
+const lockWorkerCapacity = `-- name: LockWorkerCapacity :exec
+SELECT pg_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))
+`
+
+func (q *Queries) LockWorkerCapacity(ctx context.Context, workerID string) error {
+	_, err := q.db.Exec(ctx, lockWorkerCapacity, workerID)
+	return err
+}
+
 const markOffline = `-- name: MarkOffline :many
 UPDATE workers SET offline_told_at = now()
 WHERE seen_at < now() - make_interval(secs => $1::float8)
@@ -1419,6 +1428,17 @@ DELETE FROM worker_agent_logs WHERE at < now() - interval '7 days'
 func (q *Queries) TrimOldLogs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, trimOldLogs)
 	return err
+}
+
+const tryLockWorkerCapacity = `-- name: TryLockWorkerCapacity :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))
+`
+
+func (q *Queries) TryLockWorkerCapacity(ctx context.Context, workerID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockWorkerCapacity, workerID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updateWorker = `-- name: UpdateWorker :one

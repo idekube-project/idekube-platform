@@ -421,7 +421,12 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	default:
 		return volume, apierr.Invalid("select a location to restore this archived volume")
 	}
-	needs := workers.Need{VolumeClass: volume.Class, Volume: true, Features: []worker.Feature{worker.VolumeTransfers}}
+	needs := workers.Need{
+		VolumeClass: volume.Class,
+		Volume:      true,
+		StorageMB:   volume.SizeMB,
+		Features:    []worker.Feature{worker.VolumeTransfers},
+	}
 	var (
 		cfg worker.Config
 		err error

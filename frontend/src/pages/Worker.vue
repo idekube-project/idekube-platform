@@ -626,16 +626,62 @@ const remove = useAction(
             {{ t('worker.runningOf', { running: worker.running, total: worker.workspaces }) }}
           </dd>
           <dt class="text-muted-foreground">{{ t('worker.volumes') }}</dt>
-          <dd class="tabular-nums">{{ worker.volumes }}</dd>
-          <template v-if="worker.inventory.cpu_m">
+          <dd class="tabular-nums">
+            {{ worker.volumes }}
+            <span v-if="worker.allocated.storage_mb" class="text-muted-foreground">
+              · {{ size(worker.allocated.storage_mb, locale) }}
+            </span>
+          </dd>
+          <template
+            v-if="
+              worker.capacity.cpu_m ||
+              worker.capacity.memory_mb ||
+              worker.capacity.storage_mb ||
+              worker.capacity.capped
+            "
+          >
             <dt class="text-muted-foreground">{{ t('worker.capacity') }}</dt>
-            <dd class="tabular-nums">
-              {{ t('worker.cores', { n: Math.round(worker.inventory.cpu_m / 1000) }) }} ·
-              {{ size(worker.inventory.memory_mb, locale) }}
+            <dd class="space-y-0.5 tabular-nums">
+              <div class="flex flex-wrap items-center gap-2">
+                <span>
+                  {{
+                    [
+                      worker.capacity.cpu_m ? cores(worker.capacity.cpu_m) : '',
+                      worker.capacity.memory_mb ? size(worker.capacity.memory_mb, locale) : '',
+                      worker.capacity.storage_mb ? size(worker.capacity.storage_mb, locale) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '—'
+                  }}
+                </span>
+                <Badge v-if="worker.capacity.capped" variant="secondary">
+                  {{ t('worker.capped') }}
+                </Badge>
+              </div>
+              <p
+                v-if="worker.capacity.capped && worker.inventory.cpu_m"
+                class="text-muted-foreground text-xs"
+              >
+                {{
+                  t('worker.clusterReported', {
+                    cpu: cores(worker.inventory.cpu_m),
+                    memory: size(worker.inventory.memory_mb, locale),
+                  })
+                }}
+              </p>
             </dd>
+          </template>
+          <template
+            v-if="
+              worker.allocatable.cpu_m ||
+              worker.allocatable.memory_mb ||
+              worker.allocatable.storage_mb
+            "
+          >
             <dt class="text-muted-foreground">{{ t('worker.allocated') }}</dt>
             <dd class="grid max-w-80 gap-2">
               <Meter
+                v-if="worker.allocatable.cpu_m"
                 :label="t('resources.cpu_m')"
                 :used="worker.allocated.cpu_m"
                 :limit="worker.allocatable.cpu_m"
@@ -647,6 +693,7 @@ const remove = useAction(
                 "
               />
               <Meter
+                v-if="worker.allocatable.memory_mb"
                 :label="t('resources.memory_mb')"
                 :used="worker.allocated.memory_mb"
                 :limit="worker.allocatable.memory_mb"
@@ -657,13 +704,25 @@ const remove = useAction(
                   })
                 "
               />
+              <Meter
+                v-if="worker.allocatable.storage_mb"
+                :label="t('resources.storage_mb')"
+                :used="worker.allocated.storage_mb"
+                :limit="worker.allocatable.storage_mb"
+                :text="
+                  t('worker.allocatedOf', {
+                    used: size(worker.allocated.storage_mb, locale),
+                    of: size(worker.allocatable.storage_mb, locale),
+                  })
+                "
+              />
             </dd>
           </template>
-          <template v-if="Object.keys(worker.inventory.accelerators).length">
+          <template v-if="Object.keys(worker.capacity.accelerators).length">
             <dt class="text-muted-foreground">{{ t('worker.devices') }}</dt>
             <dd>
               <span
-                v-for="(count, name) in worker.inventory.accelerators"
+                v-for="(count, name) in worker.capacity.accelerators"
                 :key="name"
                 class="mr-3 tabular-nums"
               >

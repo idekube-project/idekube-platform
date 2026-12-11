@@ -263,6 +263,7 @@ func (c *Clusters) create(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	q := store.New(tx)
 	for rank := range int32(in.Size) {
 		node.Name = fmt.Sprintf("%s-node-%d", in.Name, rank)
+		node.Group = in.Size - int64(rank)
 		ws, err := c.workspaces.Create(ctx, tx, actor, teamID, node)
 		if err != nil {
 			return cluster, err

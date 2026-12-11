@@ -118,7 +118,9 @@ type Load struct {
 	Count, Running int64
 	// What those meant to run use.
 	CPUm, MemoryMB int64
-	Devices        map[string]int64
+	// Total volume storage placed on the worker, in MiB.
+	StorageMB int64
+	Devices   map[string]int64
 }
 
 // Resource adds a kind of resource; called at assembly only. Workers are

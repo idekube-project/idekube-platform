@@ -1536,6 +1536,7 @@ export default {
       worker: {
         cpu_overcommit: 'CPU 超售比例',
         memory_overcommit: '内存超售比例',
+        capacity: '逻辑容量上限',
         stop_timeout_s: '强制停止超时',
         accelerators: '加速器类别',
         volume_classes: '存储卷类别',
@@ -1582,6 +1583,12 @@ export default {
         AgentConfig: {
           auto_upgrade: '自动升级',
           image: '镜像',
+        },
+        CapacityConfig: {
+          cpu_m: 'CPU 上限',
+          memory_mb: '内存上限',
+          storage_mb: '存储上限',
+          accelerators: '加速器上限',
         },
         SidecarConfig: {
           image: '镜像',
@@ -1689,6 +1696,8 @@ export default {
           '工作空间的 CPU 上限合计最多可达集群 CPU 的几倍；每个工作空间向调度器申请 上限 ÷ 此值。',
         memory_overcommit:
           '内存同理。大于 1 时，一个工作空间可能因为别的工作空间占用内存而被终止。',
+        capacity:
+          '限制该工作节点可分配的逻辑资源上限，不信任其上报的物理集群容量（适用于多个工作节点共享同一物理 Kubernetes 集群）。',
         stop_timeout_s:
           '停止中的工作空间 Pod 卡在 Terminating 状态超过该时间后，Agent 将强制删除它；0 表示永不强删。',
         accelerators: '模板可以申请的设备类别。',
@@ -1721,6 +1730,15 @@ export default {
         AgentConfig: {
           auto_upgrade: '在 chart 允许时升级到控制平面的版本。',
           image: '留空则使用控制平面版本对应的镜像。',
+        },
+        CapacityConfig: {
+          cpu_m:
+            '该工作节点 Pod CPU 请求上限（工作空间上限合计可达此值 × CPU 超售比例）；0 表示使用集群上报容量。',
+          memory_mb:
+            '该工作节点 Pod 内存请求上限（工作空间上限合计可达此值 × 内存超售比例）；0 表示使用集群上报容量。',
+          storage_mb: '该工作节点上所有存储卷的总容量上限；0 表示不限制。',
+          accelerators:
+            '各类加速器的设备数量上限；未填写的类别使用集群上报容量，填 0 表示禁止该类别。',
         },
         SidecarConfig: {
           image:
@@ -2006,6 +2024,8 @@ export default {
     runningOf: '{running} 个运行中，共 {total} 个',
     volumes: '存储卷',
     capacity: '容量',
+    capped: '已限额',
+    clusterReported: '集群上报：{cpu} · {memory}',
     cores: '{n} 核',
     allocated: '已分配（上限合计 / 容量 × 超售比例）',
     allocatedOf: '{used} / {of}',

@@ -14,6 +14,12 @@ WHERE w.id = @id;
 -- name: LockWorker :one
 SELECT * FROM workers WHERE id = @id FOR UPDATE;
 
+-- name: LockWorkerCapacity :exec
+SELECT pg_advisory_xact_lock(hashtextextended('worker:capacity:' || @worker_id::text, 0));
+
+-- name: TryLockWorkerCapacity :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('worker:capacity:' || @worker_id::text, 0));
+
 -- name: GetWorkerByName :one
 SELECT * FROM workers WHERE name = @name;
 

@@ -1623,6 +1623,7 @@ export default {
       worker: {
         cpu_overcommit: 'CPU overcommit',
         memory_overcommit: 'Memory overcommit',
+        capacity: 'Logical capacity limits',
         stop_timeout_s: 'Force-stop pod after',
         accelerators: 'Accelerator classes',
         volume_classes: 'Volume classes',
@@ -1669,6 +1670,12 @@ export default {
         AgentConfig: {
           auto_upgrade: 'Upgrade by themselves',
           image: 'Image',
+        },
+        CapacityConfig: {
+          cpu_m: 'CPU cap',
+          memory_mb: 'Memory cap',
+          storage_mb: 'Storage cap',
+          accelerators: 'Accelerator caps',
         },
         SidecarConfig: {
           image: 'Image',
@@ -1780,6 +1787,8 @@ export default {
           'How many times the cluster’s CPU the workspaces’ limits may add up to; each requests its limit divided by this.',
         memory_overcommit:
           'The same for memory. Above 1, a workspace may be stopped for memory another one uses.',
+        capacity:
+          'Cap the resources this worker may allocate regardless of what its cluster reports — useful when several workers share one physical Kubernetes cluster.',
         stop_timeout_s:
           'How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes.',
         accelerators: 'Device classes templates may request.',
@@ -1815,6 +1824,15 @@ export default {
         AgentConfig: {
           auto_upgrade: 'To the control plane’s release, where their chart allows it.',
           image: 'Empty takes the control plane’s release.',
+        },
+        CapacityConfig: {
+          cpu_m:
+            'Maximum CPU pod requests on this worker (workspace limits may reach this × CPU overcommit); 0 uses reported cluster capacity.',
+          memory_mb:
+            'Maximum memory pod requests on this worker (workspace limits may reach this × memory overcommit); 0 uses reported cluster capacity.',
+          storage_mb: 'Maximum total volume storage placed on this worker; 0 imposes no limit.',
+          accelerators:
+            'Maximum devices per accelerator class on this worker; omitted classes use reported capacity, 0 disallows the class.',
         },
         SidecarConfig: {
           image:
@@ -2117,6 +2135,8 @@ export default {
     runningOf: '{running} running of {total}',
     volumes: 'Volumes',
     capacity: 'Capacity',
+    capped: 'Capped',
+    clusterReported: 'Cluster reported: {cpu} · {memory}',
     cores: '{n} cores',
     allocated: 'Allocated (limits / capacity × overcommit)',
     allocatedOf: '{used} / {of}',

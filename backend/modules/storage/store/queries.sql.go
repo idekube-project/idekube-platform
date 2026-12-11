@@ -2022,16 +2022,38 @@ func (q *Queries) VolumesByTeam(ctx context.Context, ids []string) ([]string, er
 	return items, nil
 }
 
+const workerLoad = `-- name: WorkerLoad :one
+SELECT count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
+FROM volumes
+WHERE deleted_at IS NULL AND worker_id = $1
+`
+
+type WorkerLoadRow struct {
+	Volumes   int64
+	StorageMb int64
+}
+
+func (q *Queries) WorkerLoad(ctx context.Context, workerID *uuid.UUID) (WorkerLoadRow, error) {
+	row := q.db.QueryRow(ctx, workerLoad, workerID)
+	var i WorkerLoadRow
+	err := row.Scan(&i.Volumes, &i.StorageMb)
+	return i, err
+}
+
 const workerLoads = `-- name: WorkerLoads :many
-SELECT worker_id, count(*)::bigint AS volumes
+SELECT worker_id,
+    count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
 WHERE deleted_at IS NULL AND worker_id IS NOT NULL
 GROUP BY worker_id
 `
 
 type WorkerLoadsRow struct {
-	WorkerID *uuid.UUID
-	Volumes  int64
+	WorkerID  *uuid.UUID
+	Volumes   int64
+	StorageMb int64
 }
 
 func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
@@ -2043,7 +2065,7 @@ func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 	var items []WorkerLoadsRow
 	for rows.Next() {
 		var i WorkerLoadsRow
-		if err := rows.Scan(&i.WorkerID, &i.Volumes); err != nil {
+		if err := rows.Scan(&i.WorkerID, &i.Volumes, &i.StorageMb); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

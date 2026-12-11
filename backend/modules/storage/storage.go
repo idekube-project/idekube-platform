@@ -313,7 +313,7 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 		}
 		out := make(map[uuid.UUID]workers.Load, len(rows))
 		for _, row := range rows {
-			out[*row.WorkerID] = workers.Load{Count: row.Volumes}
+			out[*row.WorkerID] = workers.Load{Count: row.Volumes, StorageMB: row.StorageMb}
 		}
 		return out, nil
 	}
@@ -357,6 +357,25 @@ func (v *Volumes) loads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.L
 	return maps.Clone(res.(map[uuid.UUID]workers.Load)), nil
 }
 
+func (v *Volumes) loadOne(ctx context.Context, q db.DBTX, on uuid.UUID) (workers.Load, error) {
+	row, err := store.New(q).WorkerLoad(ctx, &on)
+	if err != nil {
+		return workers.Load{}, err
+	}
+	return workers.Load{Count: row.Volumes, StorageMB: row.StorageMb}, nil
+}
+
+// LockVolumes locks the given volume rows in canonical ID order inside tx so
+// callers that later remount them never acquire volume locks after worker
+// capacity locks.
+func (v *Volumes) LockVolumes(ctx context.Context, tx *db.Tx, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := store.New(tx).LockVolumes(ctx, store.LockVolumesParams{Ids: ids})
+	return err
+}
+
 func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 	v := &Volumes{d: d, teams: teams, workers: fleet}
 	v.registerMetrics()
@@ -397,9 +416,10 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			}
 			return out, err
 		},
-		Forget: v.forget,
-		Load:   v.loads,
-		Drain:  v.drain,
+		Forget:  v.forget,
+		Load:    v.loads,
+		LoadOne: v.loadOne,
+		Drain:   v.drain,
 	})
 	return v
 }
@@ -534,6 +554,9 @@ func (v *Volumes) Insert(ctx context.Context, tx *db.Tx, in NewVolume) (store.Vo
 		}
 	}
 	needs := workers.Need{VolumeClass: in.Class, Volume: true}
+	if in.ExternalClaim == "" {
+		needs.StorageMB = in.SizeMB
+	}
 	var cloneOf *string
 	if in.CloneOf != "" {
 		needs.Features = append(needs.Features, worker.VolumeClones)
@@ -950,7 +973,11 @@ func (v *Volumes) cloneForMount(ctx context.Context, tx *db.Tx, to Mounter, sour
 // bind puts a volume that is on no worker yet on the one given, which must
 // offer its class. The caller holds the volume's row lock.
 func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on uuid.UUID) error {
-	if _, err := v.workers.Offers(ctx, tx, on, workers.Need{VolumeClass: volume.Class, Volume: true}); err != nil {
+	needs := workers.Need{VolumeClass: volume.Class, Volume: true}
+	if volume.ExternalClaim == "" {
+		needs.StorageMB = volume.SizeMB
+	}
+	if _, err := v.workers.Offers(ctx, tx, on, needs); err != nil {
 		return err
 	}
 	if _, err := store.New(tx).BindVolume(ctx, store.BindVolumeParams{ID: volume.ID, WorkerID: &on}); err != nil {
@@ -1045,6 +1072,16 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		extra := team.Delta{Dimension: "storage_mb", N: *in.SizeMB - volume.SizeMB}
 		if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, extra); err != nil {
 			return volume, err
+		}
+		if volume.WorkerID != nil && (volume.Archive == nil || *volume.Archive != archiveArchived) {
+			if _, err := v.workers.Offers(ctx, tx, *volume.WorkerID, workers.Need{
+				VolumeClass: volume.Class,
+				Volume:      true,
+				StorageMB:   *in.SizeMB,
+				Held:        workers.Load{StorageMB: volume.SizeMB},
+			}); err != nil {
+				return volume, err
+			}
 		}
 		volume.SizeMB, resized = *in.SizeMB, true
 	}

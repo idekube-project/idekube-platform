@@ -674,11 +674,16 @@
           "memory_mb": {
             "format": "int64",
             "type": "integer"
+          },
+          "storage_mb": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "cpu_m",
-          "memory_mb"
+          "memory_mb",
+          "storage_mb"
         ],
         "type": "object"
       },
@@ -2220,6 +2225,42 @@
         "required": [
           "workspaces_remaining",
           "volumes_remaining"
+        ],
+        "type": "object"
+      },
+      "EffectiveCapacity": {
+        "additionalProperties": false,
+        "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "capped": {
+            "description": "Whether any logical capacity limit is configured on this worker.",
+            "type": "boolean"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "storage_mb": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu_m",
+          "memory_mb",
+          "storage_mb",
+          "accelerators",
+          "capped"
         ],
         "type": "object"
       },
@@ -8683,15 +8724,19 @@
           },
           "allocatable": {
             "$ref": "#/components/schemas/Amounts",
-            "description": "What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit."
+            "description": "What those limits may add up to: effective capacity times the worker's overcommit, plus any configured storage limit."
           },
           "allocated": {
             "$ref": "#/components/schemas/Amounts",
-            "description": "The limits of the workspaces meant to run, added up."
+            "description": "The limits of the workspaces meant to run and storage placed on this worker, added up."
           },
           "bootstrapped": {
             "description": "Its token is set by the deployment, which is where it is rotated.",
             "type": "boolean"
+          },
+          "capacity": {
+            "$ref": "#/components/schemas/EffectiveCapacity",
+            "description": "Effective logical capacity of the worker after applying configured capacity limits to its cluster's reported inventory."
           },
           "created_at": {
             "format": "date-time",
@@ -8798,6 +8843,7 @@
           "scheme",
           "agent_version",
           "inventory",
+          "capacity",
           "seen_at",
           "online",
           "workspaces",

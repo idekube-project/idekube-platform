@@ -4,6 +4,7 @@
 package worker
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"embed"
@@ -361,6 +362,7 @@ func (w *Workers) Offered(ctx context.Context, q db.DBTX) (worker.Config, error)
 type Need struct {
 	CPUm         int64
 	MemoryMB     int64
+	StorageMB    int64
 	Accelerator  string
 	Devices      int64
 	Accelerators map[string]int64
@@ -451,30 +453,43 @@ func (n Need) devices() map[string]int64 {
 }
 
 func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
-	if inv.ReportedAt.IsZero() || time.Since(inv.ReportedAt) > staleInventory {
+	b := effectiveCapacity(cfg, inv, true)
+	if n.StorageMB > 0 && b.hasStorage {
+		usedStorage := max(int64(0), running.StorageMB-n.Held.StorageMB)
+		if n.StorageMB > b.storageMB-usedStorage {
+			return fmt.Sprintf("room for %d MiB of storage", n.StorageMB)
+		}
+	}
+	if n.Volume {
+		return ""
+	}
+	if !b.hasCPU && !b.hasMemory && !b.hasAnyAccBound(n.devices()) {
 		return ""
 	}
 	cpu, memory := cfg.Requests(n.CPUm, n.MemoryMB)
 	running.CPUm, running.MemoryMB = running.CPUm-n.Held.CPUm, running.MemoryMB-n.Held.MemoryMB
 	busyCPU, busyMemory := requested(cfg, running)
-	if cpu > inv.LargestCPUm || memory > inv.LargestMemoryMB {
+	if (b.hasCPU && cpu > b.largestCPU) || (b.hasMemory && memory > b.largestMemory) {
 		return fmt.Sprintf("a node of %d mCPU and %d MiB", cpu, memory)
 	}
 	devs := n.devices()
 	for _, class := range slices.Sorted(maps.Keys(devs)) {
-		if want := devs[class]; want > inv.Accelerators[class] {
+		if !b.classKnown(class) {
+			continue
+		}
+		if want := devs[class]; want > b.classCap(class) {
 			return fmt.Sprintf("%d accelerators of class %q", want, class)
 		}
 	}
-	if len(devs) > 0 && !extendedRoomOK(cfg, inv, Load{}, Load{}, devs, 1) {
+	if len(devs) > 0 && b.hasAnyAccBound(devs) && !b.extendedRoomOK(cfg, Load{}, Load{}, devs, 1) {
 		return "enough accelerator capacity"
 	}
 	if n.Count == 0 {
 		return ""
 	}
-	short := cpu*n.Count > inv.CPUm-busyCPU || memory*n.Count > inv.MemoryMB-busyMemory
-	if !short && len(devs) > 0 {
-		short = !extendedRoomOK(cfg, inv, running, n.Held, devs, n.Count)
+	short := (b.hasCPU && cpu*n.Count > b.cpuM-busyCPU) || (b.hasMemory && memory*n.Count > b.memoryMB-busyMemory)
+	if !short && len(devs) > 0 && b.hasAnyAccBound(devs) {
+		short = !b.extendedRoomOK(cfg, running, n.Held, devs, n.Count)
 	}
 	if short {
 		if n.Count == 1 {
@@ -528,27 +543,34 @@ func hasVolumeClass(cfg worker.Config, name string) bool {
 	return ok
 }
 
-// shortfall says what a worker's cluster lacks for what is meant to run on
-// it, as its inventory has it, or "" if nothing: nodes taken out, or of a
-// class of accelerators no more.
+// shortfall says what a worker lacks for what is meant to run on it,
+// combining its cluster's reported inventory with any configured logical
+// capacity limits.
 func shortfall(cfg worker.Config, inv Inventory, running Load) string {
-	if inv.ReportedAt.IsZero() {
+	b := effectiveCapacity(cfg, inv, false)
+	if !b.hasCPU && !b.hasMemory && !b.hasStorage && len(b.accCaps) == 0 && !b.invTrusted {
 		return ""
 	}
 	var lacks []string
 	cpu, memory := requested(cfg, running)
-	if cpu > inv.CPUm {
-		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, inv.CPUm))
+	if b.hasCPU && cpu > b.cpuM {
+		lacks = append(lacks, fmt.Sprintf("%d mCPU requested of %d", cpu, b.cpuM))
 	}
-	if memory > inv.MemoryMB {
-		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, inv.MemoryMB))
+	if b.hasMemory && memory > b.memoryMB {
+		lacks = append(lacks, fmt.Sprintf("%d MiB requested of %d", memory, b.memoryMB))
+	}
+	if b.hasStorage && running.StorageMB > b.storageMB {
+		lacks = append(lacks, fmt.Sprintf("%d MiB storage allocated of %d", running.StorageMB, b.storageMB))
 	}
 	for _, class := range slices.Sorted(maps.Keys(running.Devices)) {
-		if n := running.Devices[class]; n > inv.Accelerators[class] {
-			lacks = append(lacks, fmt.Sprintf("%d accelerators of class %q of %d", n, class, inv.Accelerators[class]))
+		if !b.classKnown(class) {
+			continue
+		}
+		if n, capN := running.Devices[class], b.classCap(class); n > capN {
+			lacks = append(lacks, fmt.Sprintf("%d accelerators of class %q of %d", n, class, capN))
 		}
 	}
-	if len(inv.ExtendedResources) > 0 || len(inv.ResourcePools) > 0 {
+	if b.invTrusted && (len(inv.ExtendedResources) > 0 || len(inv.ResourcePools) > 0) {
 		usedGlobal, usedPool := extendedUsage(cfg, running.Devices)
 		reportedGlobal := map[string]bool{}
 		for _, res := range slices.Sorted(maps.Keys(usedGlobal)) {
@@ -581,6 +603,33 @@ func shortfall(cfg worker.Config, inv Inventory, running Load) string {
 	return text.Clip(strings.Join(lacks, "; "), 256)
 }
 
+// assessTx recomputes and persists a worker's shortfall within tx, publishing
+// worker.short when shortfall changes to a non-empty value.
+func (w *Workers) assessTx(ctx context.Context, tx *db.Tx, id uuid.UUID, cfg worker.Config, inv Inventory) error {
+	running, err := w.loadOf(ctx, tx, worker.Workspace, id)
+	if err != nil {
+		return err
+	}
+	volumes, err := w.loadOf(ctx, tx, worker.Volume, id)
+	if err != nil {
+		return err
+	}
+	running.StorageMB = volumes.StorageMB
+	lacks := shortfall(cfg, inv, running)
+	changed, err := store.New(tx).SetShortfall(ctx, store.SetShortfallParams{ID: id, Shortfall: lacks})
+	if err != nil || len(changed) == 0 || lacks == "" {
+		return err
+	}
+	stamp := inv.ReportedAt.UnixNano()
+	if inv.ReportedAt.IsZero() {
+		stamp = time.Now().UnixNano()
+	}
+	return w.d.Events.Publish(ctx, tx, events.Event{
+		ID: fmt.Sprintf("worker.short:%s:%d", id, stamp), Type: "worker.short", Target: id.String(),
+		Detail: map[string]any{"name": changed[0], "lacks": lacks},
+	})
+}
+
 // assess records what a worker lacks for what is meant to run on it, and
 // publishes it when that changes to something.
 func (w *Workers) assess(ctx context.Context, id uuid.UUID) error {
@@ -597,19 +646,7 @@ func (w *Workers) assess(ctx context.Context, id uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		running, err := w.loadOf(ctx, tx, worker.Workspace, id)
-		if err != nil {
-			return err
-		}
-		lacks := shortfall(cfg, inv, running)
-		changed, err := store.New(tx).SetShortfall(ctx, store.SetShortfallParams{ID: id, Shortfall: lacks})
-		if err != nil || len(changed) == 0 || lacks == "" {
-			return err
-		}
-		return w.d.Events.Publish(ctx, tx, events.Event{
-			ID: fmt.Sprintf("worker.short:%s:%d", id, inv.ReportedAt.UnixNano()), Type: "worker.short", Target: id.String(),
-			Detail: map[string]any{"name": changed[0], "lacks": lacks},
-		})
+		return w.assessTx(ctx, tx, id, cfg, inv)
 	})
 }
 
@@ -666,13 +703,40 @@ func (w *Workers) Offers(ctx context.Context, q db.DBTX, id uuid.UUID, need Need
 			}
 		}
 	}
-	if need.Volume {
-		w.notePlaced(q, id, need)
-		return cfg, nil
-	}
 	inv, err := InventoryOf(row.Inventory)
 	if err != nil {
 		return cfg, err
+	}
+	if cfg.Capacity.HasLimits() {
+		if tx, ok := q.(*db.Tx); ok && tx != nil {
+			if err := store.New(tx).LockWorkerCapacity(ctx, id.String()); err != nil {
+				return cfg, err
+			}
+		}
+		var used Load
+		if !need.Volume {
+			running, err := w.loadOf(ctx, q, worker.Workspace, id)
+			if err != nil {
+				return cfg, err
+			}
+			used = running
+		}
+		if need.StorageMB > 0 {
+			vols, err := w.loadOf(ctx, q, worker.Volume, id)
+			if err != nil {
+				return cfg, err
+			}
+			used.StorageMB = vols.StorageMB
+		}
+		if lacks := need.room(cfg, inv, used); lacks != "" {
+			return cfg, apierr.Conflict("worker_full", "the worker has no %s now", lacks)
+		}
+		w.notePlaced(q, id, need)
+		return cfg, nil
+	}
+	if need.Volume {
+		w.notePlaced(q, id, need)
+		return cfg, nil
 	}
 	running, cached, err := w.placementLoadOf(ctx, q, worker.Workspace, id)
 	if err != nil {
@@ -698,6 +762,7 @@ type candidate struct {
 	id     uuid.UUID
 	name   string
 	cfg    worker.Config
+	inv    Inventory
 	online bool
 	score  float64
 }
@@ -705,8 +770,9 @@ type candidate struct {
 // Place picks the worker a new workspace or volume goes to: among active
 // workers that offer what it needs and have devices to spare, an online one
 // before one that is not, then the least loaded relative to its weight.
-// Placement only spreads load; it reserves nothing, and the cluster's
-// scheduler has the last word.
+// For workers with configured logical capacity limits, admission is verified
+// against primary database state under a transaction-scoped capacity lock so
+// concurrent requests across replicas cannot exceed the logical cap.
 func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, worker.Config, error) {
 	rows, err := store.New(q).Candidates(ctx)
 	if err != nil {
@@ -736,17 +802,7 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 			return uuid.Nil, worker.Config{}, err
 		}
 	}
-	if len(candidates) == 0 {
-		if unmet == "" {
-			return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no compute environment is available for new workspaces")
-		}
-		if unmet == worker.AcceleratorConflict {
-			return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
-		}
-		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
-			"no available environment offers %s", unmet)
-	}
-	best := slices.MinFunc(candidates, func(a, b candidate) int {
+	slices.SortFunc(candidates, func(a, b candidate) int {
 		if a.online != b.online {
 			if a.online {
 				return -1
@@ -755,8 +811,86 @@ func (w *Workers) Place(ctx context.Context, q db.DBTX, need Need) (uuid.UUID, w
 		}
 		return cmp.Or(cmp.Compare(a.score, b.score), strings.Compare(a.name, b.name))
 	})
-	w.notePlaced(q, best.id, need)
-	return best.id, best.cfg, nil
+	var maxLocked uuid.UUID
+	for _, c := range candidates {
+		if !c.cfg.Capacity.HasLimits() {
+			w.notePlaced(q, c.id, need)
+			return c.id, c.cfg, nil
+		}
+		if tx, ok := q.(*db.Tx); ok && tx != nil {
+			if bytes.Compare(c.id[:], maxLocked[:]) > 0 {
+				if err := store.New(tx).LockWorkerCapacity(ctx, c.id.String()); err != nil {
+					return uuid.Nil, worker.Config{}, err
+				}
+				maxLocked = c.id
+			} else {
+				acquired, err := store.New(tx).TryLockWorkerCapacity(ctx, c.id.String())
+				if err != nil {
+					return uuid.Nil, worker.Config{}, err
+				}
+				if !acquired {
+					continue
+				}
+			}
+		}
+		var used Load
+		if !need.Volume {
+			running, err := w.loadOf(ctx, q, worker.Workspace, c.id)
+			if err != nil {
+				return uuid.Nil, worker.Config{}, err
+			}
+			used = running
+		}
+		if need.StorageMB > 0 {
+			vols, err := w.loadOf(ctx, q, worker.Volume, c.id)
+			if err != nil {
+				return uuid.Nil, worker.Config{}, err
+			}
+			used.StorageMB = vols.StorageMB
+		}
+		if lacks := need.room(c.cfg, c.inv, used); lacks != "" {
+			unmet = cmp.Or(unmet, lacks)
+			continue
+		}
+		if short := acceleratorShortfall(c.cfg, c.inv, used, need); short != "" {
+			unmet = cmp.Or(unmet, short)
+			continue
+		}
+		w.notePlaced(q, c.id, need)
+		return c.id, c.cfg, nil
+	}
+	if unmet == "" {
+		return uuid.Nil, worker.Config{}, apierr.Conflict("no_worker", "no compute environment is available for new workspaces")
+	}
+	if unmet == worker.AcceleratorConflict {
+		return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered", "%s", unmet)
+	}
+	return uuid.Nil, worker.Config{}, apierr.New(http.StatusUnprocessableEntity, "worker_unoffered",
+		"no available environment offers %s", unmet)
+}
+
+func acceleratorShortfall(cfg worker.Config, inv Inventory, running Load, need Need) string {
+	devs := need.devices()
+	if len(devs) == 0 {
+		return ""
+	}
+	b := effectiveCapacity(cfg, inv, true)
+	if !b.hasAnyAccBound(devs) {
+		return ""
+	}
+	for _, class := range slices.Sorted(maps.Keys(devs)) {
+		if !b.classKnown(class) {
+			continue
+		}
+		want := devs[class]
+		if free := b.availableForClass(cfg, running, class); free < want {
+			return fmt.Sprintf("%d free devices of class %q", want, class)
+		}
+	}
+	if !b.extendedRoomOK(cfg, running, Load{}, devs, max(need.Count, 1)) {
+		return "enough free accelerator capacity"
+	}
+	return ""
 }
 
 func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]map[uuid.UUID]Load,
@@ -782,35 +916,34 @@ func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]ma
 			return nil, "", err
 		}
 		running := loads[worker.Workspace][row.Worker.ID]
-		if lacks := need.room(cfg, inv, running); lacks != "" {
+		volumes := loads[worker.Volume][row.Worker.ID]
+		used := running
+		used.StorageMB = volumes.StorageMB
+		if lacks := need.room(cfg, inv, used); lacks != "" {
 			unmet = cmp.Or(unmet, lacks)
 			continue
 		}
-		if devs := need.devices(); len(devs) > 0 && !inv.ReportedAt.IsZero() {
-			short := ""
-			for _, class := range slices.Sorted(maps.Keys(devs)) {
-				want := devs[class]
-				if free := availableForClass(cfg, inv, running, class); free < want {
-					short = fmt.Sprintf("%d free devices of class %q", want, class)
-					break
-				}
-			}
-			if short == "" && !extendedRoomOK(cfg, inv, running, Load{}, devs, max(need.Count, 1)) {
-				short = "enough free accelerator capacity"
-			}
-			if short != "" {
-				unmet = cmp.Or(unmet, short)
-				continue
-			}
+		if short := acceleratorShortfall(cfg, inv, running, need); short != "" {
+			unmet = cmp.Or(unmet, short)
+			continue
 		}
+		b := effectiveCapacity(cfg, inv, true)
 		weight := float64(row.Worker.Weight)
-		score := float64(loads[worker.Volume][row.Worker.ID].Count) / weight
-		if !need.Volume {
-			score = float64(running.CPUm) / (float64(max(inv.CPUm, 1)) * weight)
+		score := float64(volumes.Count) / weight
+		if need.Volume {
+			if b.hasStorage {
+				score = float64(volumes.StorageMB) / (float64(max(b.storageMB, 1)) * weight)
+			}
+		} else {
+			capCPU := inv.CPUm
+			if b.hasCPU {
+				capCPU = b.cpuM
+			}
+			score = float64(running.CPUm) / (float64(max(capCPU, 1)) * weight)
 		}
 		cfg.Sidecar.Image = SidecarImage(cfg.Sidecar.Image, row.Worker.AgentVersion)
 		candidates = append(candidates, candidate{
-			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, online: row.Online, score: score,
+			id: row.Worker.ID, name: row.Worker.Name, cfg: cfg, inv: inv, online: row.Online, score: score,
 		})
 	}
 	return candidates, unmet, nil
@@ -1110,7 +1243,10 @@ func (w *Workers) applyPlacedDelta(id uuid.UUID, need Need) {
 	}
 	update := func(l *Load) {
 		if need.Volume {
-			l.Count++
+			if need.Held.StorageMB == 0 {
+				l.Count++
+			}
+			l.StorageMB = max(int64(0), l.StorageMB+need.StorageMB-need.Held.StorageMB)
 			return
 		}
 		if need.Held.CPUm == 0 && need.Held.MemoryMB == 0 && len(need.Held.Devices) == 0 {

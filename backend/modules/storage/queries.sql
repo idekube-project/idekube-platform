@@ -198,10 +198,18 @@ SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM volumes
 WHERE worker_id = @worker_id::uuid ORDER BY deleted_at NULLS LAST, name, id;
 
 -- name: WorkerLoads :many
-SELECT worker_id, count(*)::bigint AS volumes
+SELECT worker_id,
+    count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
 WHERE deleted_at IS NULL AND worker_id IS NOT NULL
 GROUP BY worker_id;
+
+-- name: WorkerLoad :one
+SELECT count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
+FROM volumes
+WHERE deleted_at IS NULL AND worker_id = $1;
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
