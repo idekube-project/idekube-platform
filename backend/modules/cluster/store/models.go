@@ -67,6 +67,7 @@ type ClusterCluster struct {
 	CreatedAt      time.Time
 	Description    string
 	Extensions     json.RawMessage
+	DeletedAt      *time.Time
 }
 
 type ClusterMember struct {

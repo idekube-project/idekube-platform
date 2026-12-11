@@ -48,15 +48,9 @@ func save(ctx context.Context, tx *db.Tx, w store.Workspace) error {
 // ConvergeWorkspace always acquires the workspace row lock before closing any
 // open usage session.
 func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace) error {
-	wasRunning := w.Phase == "running"
-	switch {
-	case w.DeletedAt != nil:
-		w.Phase = "deleting"
-	case w.Desired == "running":
-		w.Phase = "starting"
-	case w.Phase != "stopped":
-		w.Phase = "stopping"
-	}
+	from := Phase(w.Phase)
+	to := nextConvergePhase(*w)
+	w.Phase = string(to)
 	if err := store.New(tx).ConvergeWorkspace(ctx, store.ConvergeWorkspaceParams{
 		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
@@ -68,8 +62,8 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	}); err != nil {
 		return err
 	}
-	if wasRunning && w.Phase != "running" {
-		if err := closeUsageSession(ctx, tx, w.ID, time.Now(), w.Phase); err != nil {
+	if shouldCloseUsageSession(from, to) {
+		if err := closeUsageSession(ctx, tx, w.ID, time.Now(), closeReasonForPhase(to)); err != nil {
 			return err
 		}
 	}
@@ -285,10 +279,7 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return Workspace{}, IdleOut{}, err
 	}
 	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
-	if start {
-		now := time.Now()
-		w.Desired, w.Phase, w.StartedAt, w.AccessToken, w.SidecarToken = "running", "starting", &now, security.Token(32), security.Token(32)
-	}
+	applyCreateState(&w, start, time.Now(), security.Token(32), security.Token(32))
 	storageMB := int64(0)
 	if spec.Home != "" {
 		storageMB = cmpOr(in.StorageMB, defaults.StorageMB)
@@ -581,33 +572,40 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 	return ws, s.auditMounts(ctx, tx, actor, w.TeamID, w.ID, mounted, unmounted)
 }
 
+func checkVolumesRunnable(ctx context.Context, tx *db.Tx, workspaceID string) error {
+	gone, err := storage.Lost(ctx, tx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if len(gone) > 0 {
+		return apierr.Conflict("volume_lost",
+			"the workspace mounts volumes whose data is gone: %s; recreate them empty or unmount them", strings.Join(gone, ", "))
+	}
+	away, err := storage.Archived(ctx, tx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if len(away) > 0 {
+		return apierr.Conflict("volume_archived",
+			"the workspace mounts archived volumes: %s; restore them or unmount them", strings.Join(away, ", "))
+	}
+	return nil
+}
+
 func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team) (Workspace, error) {
 	ctx, span := workspaceTracer.Start(ctx, "workspace.start")
 	defer span.End()
 	admitStart := time.Now()
 
 	w := &ws.Workspace
-	if w.Desired == "running" {
+	if Desired(w.Desired) == DesiredRunning {
 		return ws, nil
 	}
 	if err := refresh(ctx, tx, w); err != nil {
 		return ws, err
 	}
-	gone, err := storage.Lost(ctx, tx, w.ID)
-	if err != nil {
+	if err := checkVolumesRunnable(ctx, tx, w.ID); err != nil {
 		return ws, err
-	}
-	if len(gone) > 0 {
-		return ws, apierr.Conflict("volume_lost",
-			"the workspace mounts volumes whose data is gone: %s; recreate them empty or unmount them", strings.Join(gone, ", "))
-	}
-	away, err := storage.Archived(ctx, tx, w.ID)
-	if err != nil {
-		return ws, err
-	}
-	if len(away) > 0 {
-		return ws, apierr.Conflict("volume_archived",
-			"the workspace mounts archived volumes: %s; restore them or unmount them", strings.Join(away, ", "))
 	}
 	spec, err := template.Decode(w.Spec)
 	if err != nil {
@@ -630,9 +628,7 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	if err := s.admitLocked(ctx, tx, locked, w.TeamID, w.CreatedBy, true, difference(nil, holdings(*w))...); err != nil {
 		return ws, err
 	}
-	now := time.Now()
-	w.Desired, w.StopReason, w.StartedAt, w.LastActiveAt, w.DisconnectedAt = "running", "", &now, now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
+	applyStartState(w, time.Now(), security.Token(32), security.Token(32), on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -648,8 +644,11 @@ func (s *Workspaces) start(ctx context.Context, tx *db.Tx, actor *authz.Principa
 // to the worker's current one and taking any eligible template revision.
 func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, locked *team.Team) (Workspace, error) {
 	w := &ws.Workspace
-	if w.Desired != "running" {
+	if Desired(w.Desired) != DesiredRunning {
 		return ws, apierr.Conflict("conflict", "only a running workspace can be restarted")
+	}
+	if err := checkVolumesRunnable(ctx, tx, w.ID); err != nil {
+		return ws, err
 	}
 	before, held := holdings(*w), load(*w)
 	if err := refresh(ctx, tx, w); err != nil {
@@ -681,12 +680,7 @@ func (s *Workspaces) restart(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err := s.admitLocked(ctx, tx, locked, w.TeamID, w.CreatedBy, true, deltas...); err != nil {
 		return ws, err
 	}
-	now := time.Now()
-	if w.StartedAt == nil {
-		w.StartedAt = &now
-	}
-	w.StopReason, w.LastActiveAt, w.DisconnectedAt = "", now, nil
-	w.AccessToken, w.SidecarToken, w.SidecarImage = security.Token(32), security.Token(32), on.Sidecar.Image
+	applyRestartState(w, time.Now(), security.Token(32), security.Token(32), on.Sidecar.Image)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -728,12 +722,12 @@ const (
 
 func (s *Workspaces) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace, reason string) (Workspace, error) {
 	w := &ws.Workspace
-	if w.Desired == "stopped" {
+	if w.DeletedAt != nil || Desired(w.Desired) == DesiredStopped {
 		return ws, nil
 	}
 	// What its worker last said of it, which tells why it did not run.
 	message := w.StatusMessage
-	w.Desired, w.StopReason, w.DisconnectedAt = "stopped", reason, nil
+	applyStopState(w, reason)
 	if err := s.converge(ctx, tx, w); err != nil {
 		return ws, err
 	}
@@ -788,8 +782,7 @@ func (s *Workspaces) giveUpStarting(ctx context.Context, _ *jobs.Job) error {
 
 func (s *Workspaces) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, ws Workspace) error {
 	w := &ws.Workspace
-	now := time.Now()
-	w.DeletedAt = &now
+	applyDeleteState(w, time.Now())
 	if err := s.converge(ctx, tx, w); err != nil {
 		return err
 	}
@@ -863,7 +856,7 @@ func (s *Workspaces) require(ctx context.Context, tx *db.Tx, actor *authz.Princi
 				image = workers.SidecarImage(cfg.Sidecar.Image, ws.Worker.AgentVersion)
 				sidecarImages[ws.Worker.ID] = image
 			}
-			w.SidecarImage = image
+			applyRestartState(w, time.Now(), security.Token(32), security.Token(32), image)
 			if err := s.converge(ctx, tx, w); err != nil {
 				return done, err
 			}
@@ -883,8 +876,14 @@ func (s *Workspaces) volumeLost(ctx context.Context, e events.Event) error {
 		}
 		for _, id := range ids {
 			ws, err := read(ctx, tx, id, true)
+			if db.IsNotFound(err) {
+				continue
+			}
 			if err != nil {
 				return err
+			}
+			if ws.Workspace.DeletedAt != nil {
+				continue
 			}
 			if _, err := s.stop(ctx, tx, nil, ws, ReasonVolumeLost); err != nil {
 				return err
@@ -1110,7 +1109,7 @@ func (s *Workspaces) drain(ctx context.Context, tx *db.Tx, workerID uuid.UUID) (
 		}
 	}
 	if len(stoppedIDs) > 0 {
-		if err := closeUsageSessions(ctx, tx, stoppedIDs, time.Now(), ReasonWorkerDrain); err != nil {
+		if err := closeUsageSessions(ctx, tx, stoppedIDs, time.Now(), CloseWorkerDrain); err != nil {
 			return workers.DrainResult{}, err
 		}
 		s.NudgeRevisions(tx)

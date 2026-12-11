@@ -1413,14 +1413,17 @@
             "type": "boolean"
           },
           "phase": {
-            "description": "From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time.",
+            "description": "From its nodes': running once all of them run; degraded when a node stopped while desired running; unschedulable when it was stopped for not getting room for all of them in time.",
             "enum": [
               "starting",
               "running",
+              "degraded",
+              "unreachable",
               "stopping",
               "stopped",
               "failed",
-              "unschedulable"
+              "unschedulable",
+              "deleting"
             ],
             "type": "string"
           },

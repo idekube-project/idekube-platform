@@ -84,7 +84,7 @@ type ClusterOut struct {
 	Name         string     `json:"name"`
 	WorkerID     uuid.UUID  `json:"worker_id"`
 	Desired      string     `json:"desired" enum:"running,stopped"`
-	Phase        string     `json:"phase" enum:"starting,running,stopping,stopped,failed,unschedulable" doc:"From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time."`
+	Phase        string     `json:"phase" enum:"starting,running,degraded,unreachable,stopping,stopped,failed,unschedulable,deleting" doc:"From its nodes': running once all of them run; degraded when a node stopped while desired running; unschedulable when it was stopped for not getting room for all of them in time."`
 	StopReason   string     `json:"stop_reason" doc:"Why the platform last stopped it: unschedulable, idle or node, when one of its nodes was stopped; empty when someone did."`
 	Description  string     `json:"description"`
 	IdleTimeoutS int32      `json:"idle_timeout_s"`
@@ -104,27 +104,7 @@ type ClusterOut struct {
 
 // phase is how a cluster fares, from its nodes.
 func phase(c store.ClusterCluster, nodes []NodeOut) string {
-	count := func(phase string) (n int) {
-		for _, node := range nodes {
-			if node.Phase == phase {
-				n++
-			}
-		}
-		return n
-	}
-	switch {
-	case count("failed") > 0:
-		return "failed"
-	case c.Desired == "running" && count("running") == len(nodes):
-		return "running"
-	case c.Desired == "running":
-		return "starting"
-	case count("stopped") < len(nodes):
-		return "stopping"
-	case c.StopReason == reasonUnschedulable:
-		return reasonUnschedulable
-	}
-	return "stopped"
+	return string(DerivePhase(c, nodes))
 }
 
 func describe(ctx context.Context, q db.DBTX, clusters ...store.ClusterCluster) ([]ClusterOut, error) {
@@ -207,6 +187,9 @@ func (c *Clusters) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		func(cl store.ClusterCluster) team.Held { return team.Held{Team: cl.TeamID, Creator: cl.CreatedBy} })
 	if write && apierr.IsNotFound(err) && cl.ID != "" && (actor.Can(workspace.Read) || actor.Can(workspace.Maintain)) {
 		return cl, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this cluster", ov.Manage)
+	}
+	if err == nil && write && cl.DeletedAt != nil {
+		return cl, apierr.NotFound("not_found", "cluster not found")
 	}
 	return cl, err
 }
@@ -310,12 +293,18 @@ func (c *Clusters) nodes(ctx context.Context, q db.DBTX, id string) ([]string, e
 // start starts every node of a stopped cluster, once its worker has room
 // for all of them; the caller holds the team's lock, then the cluster's.
 func (c *Clusters) start(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) (store.ClusterCluster, error) {
-	if cluster.Desired == "running" {
+	if cluster.DeletedAt != nil {
+		return cluster, apierr.NotFound("not_found", "cluster not found")
+	}
+	if Desired(cluster.Desired) == DesiredRunning {
 		return cluster, nil
 	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
 	if err != nil {
 		return cluster, err
+	}
+	if len(nodes) == 0 {
+		return cluster, apierr.Conflict("conflict", "cluster has no remaining nodes")
 	}
 	if err := c.workspaces.Fits(ctx, tx, nodes[0], int64(len(nodes))); err != nil {
 		return cluster, err
@@ -335,7 +324,7 @@ func (c *Clusters) start(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 
 // stop stops every node of a cluster, for reason when the platform does.
 func (c *Clusters) stop(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, reason string) (store.ClusterCluster, error) {
-	if cluster.Desired == "stopped" {
+	if cluster.DeletedAt != nil || Desired(cluster.Desired) == DesiredStopped {
 		return cluster, nil
 	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
@@ -385,6 +374,9 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err != nil {
 		return cluster, err
 	}
+	if len(nodes) == 0 {
+		return cluster, apierr.Conflict("conflict", "cluster has no remaining nodes")
+	}
 	for rank, id := range nodes {
 		node := workspace.WorkspaceUpdate{
 			Description: in.Description, CPUm: in.CPUm, MemoryMB: in.MemoryMB, GPU: in.GPU, Accelerator: in.Accelerator,
@@ -423,6 +415,9 @@ func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal
 // The nodes that stay go on as they are: they are told of the others while
 // they run, and their pods are not made anew.
 func (c *Clusters) resize(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, nodes []string, size int) (store.ClusterCluster, error) {
+	if len(nodes) == 0 {
+		return cluster, apierr.Conflict("conflict", "cluster has no remaining nodes")
+	}
 	if most := Section.Of(c.d.Settings).MaxSize; size > int(most) {
 		return cluster, apierr.Invalid("size: a cluster has at most %d nodes", most)
 	}
@@ -490,7 +485,9 @@ func (c *Clusters) mount(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 				return err
 			}
 			i := slices.IndexFunc(current, func(m storage.Mount) bool { return m.VolumeID == home.ID })
-			mounts = append(mounts, current[i])
+			if i >= 0 {
+				mounts = append(mounts, current[i])
+			}
 		}
 		if _, err := c.workspaces.SetMounts(ctx, tx, actor, id, mounts); err != nil {
 			return err
@@ -504,13 +501,21 @@ func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err != nil {
 		return err
 	}
-	for _, id := range nodes {
-		if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
+	q := store.New(tx)
+	if len(nodes) == 0 {
+		if err := q.DeleteCluster(ctx, cluster.ID); err != nil {
 			return err
 		}
-	}
-	if err := store.New(tx).DeleteCluster(ctx, cluster.ID); err != nil {
-		return err
+	} else {
+		now := time.Now()
+		if err := q.MarkClusterDeleting(ctx, store.MarkClusterDeletingParams{ID: cluster.ID, DeletedAt: &now}); err != nil {
+			return err
+		}
+		for _, id := range nodes {
+			if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
+				return err
+			}
+		}
 	}
 	return c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
 }

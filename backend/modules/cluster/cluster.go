@@ -19,6 +19,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -78,6 +79,7 @@ func New(d *module.Deps, teams *team.Teams, workspaces *workspace.Workspaces, ne
 		Actions:    []string{"cluster.create", "cluster.update", "cluster.start", "cluster.stop", "cluster.delete"},
 		Events:     []string{"cluster.unschedulable"},
 		Notices:    notices,
+		Handlers:   []events.Handler{{On: "workspace.stop", Run: c.onWorkspaceStop}},
 		Migrations: module.Migrations(migrations),
 		Routes:     func(a *api.API) { c.routes(a); c.alikeRoutes(a) },
 		Settings:   []settings.Entry{Section},

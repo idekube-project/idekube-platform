@@ -408,7 +408,7 @@ func (s *Workspaces) describedWith(ctx context.Context, q db.DBTX, hint describe
 		o.DisconnectedAt = lc.DisconnectedAt
 		o.EffectiveMaxRuntimeS = lc.EffectiveMaxRuntimeS
 		o.MaxRuntimeStopAt = lc.MaxRuntimeStopAt
-		if ws.Workspace.Desired == "running" {
+		if ws.Workspace.DeletedAt == nil && Desired(ws.Workspace.Desired) == DesiredRunning {
 			image, ok := sidecars[ws.Worker.ID]
 			if !ok {
 				cfg, err := s.workers.Effective(ws.Worker.Overrides)
@@ -492,7 +492,7 @@ func (s *Workspaces) toggled(ctx context.Context, tx *db.Tx, name string, _ bool
 		return nil
 	}
 	_, err := tx.Exec(ctx, `UPDATE workspaces SET config_revision = nextval('workspace_config_revisions')
-		WHERE desired = 'running'`)
+		WHERE desired = 'running' AND deleted_at IS NULL`)
 	if err == nil {
 		s.NudgeRevisions(tx)
 	}

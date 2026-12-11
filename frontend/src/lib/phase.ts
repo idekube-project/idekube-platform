@@ -17,7 +17,7 @@ export const phaseTone = (phase: string) =>
     ? 'soft'
     : phase === 'failed' || phase === 'lost'
       ? 'danger'
-      : phase === 'unreachable'
+      : phase === 'unreachable' || phase === 'degraded'
         ? 'warning'
         : TRANSITIONAL.has(phase)
           ? 'info'

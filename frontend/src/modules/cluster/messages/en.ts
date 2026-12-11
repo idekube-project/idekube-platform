@@ -65,7 +65,7 @@ export default {
       body: 'Your cluster {name} was stopped because nobody used any of its nodes for a while. Start it again whenever you need it.',
     },
   },
-  phase: { unschedulable: 'Unschedulable' },
+  phase: { unschedulable: 'Unschedulable', degraded: 'Degraded' },
   settings: {
     sections: { cluster: 'Clusters' },
     fields: { cluster: { max_size: 'Most nodes', start_timeout_s: 'Time to start' } },

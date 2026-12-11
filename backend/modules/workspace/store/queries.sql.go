@@ -482,7 +482,9 @@ func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerPa
 
 const failedOnWorker = `-- name: FailedOnWorker :one
 SELECT count(*)::bigint FROM workspaces
-WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed'
+WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'stopped'
+  AND (phase = 'failed'
+       OR (phase = 'stopping' AND status_code <> '' AND reconcile_at IS NULL AND lease_until IS NULL))
 `
 
 func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64, error) {
@@ -1846,7 +1848,12 @@ func (q *Queries) StartQueueDepthByWorker(ctx context.Context) ([]StartQueueDept
 
 const startingTooLong = `-- name: StartingTooLong :many
 SELECT id FROM workspaces
-WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < $1::timestamptz
+WHERE desired = 'running' AND deleted_at IS NULL AND started_at < $1::timestamptz
+  AND (phase = 'starting'
+       OR (phase = 'unreachable' AND NOT EXISTS (
+           SELECT 1 FROM workspace_usage_sessions u
+           WHERE u.workspace_id = workspaces.id AND u.started_at >= workspaces.started_at
+       )))
 ORDER BY started_at
 LIMIT $2
 FOR UPDATE SKIP LOCKED
@@ -1858,7 +1865,8 @@ type StartingTooLongParams struct {
 }
 
 // Workspaces that were started before since and still do not run, e.g. for
-// want of room on their worker; locked, as each is stopped.
+// want of room on their worker; locked, as each is stopped. Includes rows
+// marked unreachable before ever reaching running in this start cycle.
 func (q *Queries) StartingTooLong(ctx context.Context, arg StartingTooLongParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, startingTooLong, arg.Since, arg.Lim)
 	if err != nil {

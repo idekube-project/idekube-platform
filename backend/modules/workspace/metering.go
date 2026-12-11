@@ -63,21 +63,21 @@ func openUsageSession(ctx context.Context, tx *db.Tx, w store.Workspace, now tim
 	})
 }
 
-func closeUsageSession(ctx context.Context, tx *db.Tx, workspaceID string, now time.Time, reason string) error {
+func closeUsageSession(ctx context.Context, tx *db.Tx, workspaceID string, now time.Time, reason CloseReason) error {
 	return store.New(tx).CloseUsageSession(ctx, store.CloseUsageSessionParams{
 		StoppedAt:   now,
-		Reason:      reason,
+		Reason:      string(reason),
 		WorkspaceID: workspaceID,
 	})
 }
 
-func closeUsageSessions(ctx context.Context, tx *db.Tx, workspaceIDs []string, now time.Time, reason string) error {
+func closeUsageSessions(ctx context.Context, tx *db.Tx, workspaceIDs []string, now time.Time, reason CloseReason) error {
 	if len(workspaceIDs) == 0 {
 		return nil
 	}
 	return store.New(tx).CloseUsageSessions(ctx, store.CloseUsageSessionsParams{
 		StoppedAt:    now,
-		Reason:       reason,
+		Reason:       string(reason),
 		WorkspaceIds: workspaceIDs,
 	})
 }

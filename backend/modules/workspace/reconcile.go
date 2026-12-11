@@ -34,7 +34,7 @@ func (s *Workspaces) markUnreachable(ctx context.Context, _ *jobs.Job) error {
 			for i, w := range marked {
 				ids[i] = w.ID
 			}
-			if err := closeUsageSessions(ctx, tx, ids, time.Now(), "unreachable"); err != nil {
+			if err := closeUsageSessions(ctx, tx, ids, time.Now(), CloseUnreachable); err != nil {
 				return err
 			}
 		}
@@ -133,19 +133,11 @@ func (s *Workspaces) diff(ctx context.Context, q db.DBTX, on uuid.UUID, seen map
 		case row.Deleted:
 			return false
 		case row.Running:
-			outcome, ok := running[status.GetPhase()]
-			return status != nil && status.Generation == uint64(row.Generation) && ok && outcome.Phase == row.Phase
+			outcome, err := reconcileRunningOutcome(status.GetPhase(), "", nil, time.Time{})
+			return status != nil && status.Generation == uint64(row.Generation) && err == nil && outcome.Phase == row.Phase
 		}
-		return status == nil && row.Phase == "stopped"
+		return status == nil && Phase(row.Phase) == PhaseStopped
 	}), nil
-}
-
-var running = map[workerv1.Phase]reconcile.Outcome{
-	// A running workspace is parked: a change in the cluster nudges it, and
-	// a link's snapshot catches up with what a link that was down missed.
-	workerv1.Phase_PHASE_READY:   {Phase: "running"},
-	workerv1.Phase_PHASE_PENDING: {Phase: "starting"},
-	workerv1.Phase_PHASE_FAILED:  {Phase: "failed", Requeue: 15 * time.Second},
 }
 
 // pendingRequeue backs off fallback polling for pending pods (15s -> 30s -> 60s)
@@ -185,11 +177,11 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		}
 		if seen.Phase == workerv1.Phase_PHASE_ABSENT {
 			s.workers.ForgetSidecarTLS(ws.Workspace.WorkerID, ws.Workspace.ID)
+			return reconcile.FinalizeOutcome(), nil
 		}
-		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: 5 * time.Second,
-			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
+		return reconcile.RequeueOutcome(string(PhaseDeleting), seen.Message, 5*time.Second), nil
 	}
-	if ws.Workspace.Desired == "running" {
+	if Desired(ws.Workspace.Desired) == DesiredRunning {
 		cloning, err := storage.Cloning(ctx, s.d.Pool, ws.Workspace.ID)
 		if err != nil {
 			return reconcile.Outcome{}, err
@@ -197,14 +189,10 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		if len(cloning) > 0 {
 			for _, c := range cloning {
 				if c.Phase == "failed" {
-					return reconcile.Outcome{
-						Phase: "failed", Message: fmt.Sprintf("cloning volume %s failed: %s", c.Name, c.StatusMessage), Requeue: 15 * time.Second,
-					}, nil
+					return reconcile.RequeueOutcome(string(PhaseFailed), fmt.Sprintf("cloning volume %s failed: %s", c.Name, c.StatusMessage), 15*time.Second), nil
 				}
 			}
-			return reconcile.Outcome{
-				Phase: "starting", Message: fmt.Sprintf("waiting for volume %s to finish cloning", cloning[0].Name), Requeue: 5 * time.Second,
-			}, nil
+			return reconcile.RequeueOutcome(string(PhaseStarting), fmt.Sprintf("waiting for volume %s to finish cloning", cloning[0].Name), 5*time.Second), nil
 		}
 	}
 	spec, err := s.workerSpec(ctx, ws)
@@ -243,21 +231,12 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseK8sApply, time.Since(applyStart))
 	}
 	if spec.Running {
-		outcome, ok := running[seen.Phase]
-		if !ok {
-			return reconcile.Outcome{}, fmt.Errorf("unexpected observation %s", seen.Phase)
-		}
-		if seen.Phase == workerv1.Phase_PHASE_PENDING {
-			outcome.Requeue = pendingRequeue(ws.Workspace.StartedAt, time.Now())
-		}
-		outcome.Message = seen.Message
-		return outcome, nil
+		return reconcileRunningOutcome(seen.Phase, seen.Message, ws.Workspace.StartedAt, time.Now())
 	}
 	if seen.Phase == workerv1.Phase_PHASE_STOPPED {
 		s.workers.ForgetSidecarTLS(ws.Workspace.WorkerID, ws.Workspace.ID)
-		return reconcile.Outcome{Phase: "stopped"}, nil
 	}
-	return reconcile.Outcome{Phase: "stopping", Message: seen.Message, Requeue: 5 * time.Second}, nil
+	return reconcileStoppedOutcome(seen.Phase, seen.Message), nil
 }
 
 // changed records usage-session open/close transitions and publishes that a
@@ -265,15 +244,16 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 // the phase does in between: a crash loop goes from failed to starting and back.
 func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string) error {
 	now := time.Now()
-	if from == "running" && to != "running" {
-		if err := closeUsageSession(ctx, tx, id, now, to); err != nil {
+	fromPhase, toPhase := Phase(from), Phase(to)
+	if shouldCloseUsageSession(fromPhase, toPhase) {
+		if err := closeUsageSession(ctx, tx, id, now, closeReasonForPhase(toPhase)); err != nil {
 			return err
 		}
 	}
-	if to == "running" {
+	if toPhase == PhaseRunning {
 		s.NudgeRevisions(tx)
 	}
-	if to != "running" && to != "failed" {
+	if toPhase != PhaseRunning && toPhase != PhaseFailed {
 		return nil
 	}
 	ws, err := store.New(tx).GetWorkspace(ctx, id)
@@ -281,7 +261,7 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 		return err
 	}
 	w := ws.Workspace
-	if to == "running" {
+	if toPhase == PhaseRunning {
 		if err := openUsageSession(ctx, tx, w, now); err != nil {
 			return err
 		}
@@ -309,7 +289,7 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 // pod that mounted it is gone: it runs or stopped as it is asked now, and
 // it is only ever replaced through zero.
 func (s *Workspaces) recorded(ctx context.Context, tx *db.Tx, id, phase string) error {
-	if phase != "running" && phase != "stopped" {
+	if Phase(phase) != PhaseRunning && Phase(phase) != PhaseStopped {
 		return nil
 	}
 	return s.volumes.Settled(ctx, tx, id)
@@ -324,5 +304,5 @@ func (s *Workspaces) finalize(ctx context.Context, tx *db.Tx, id string) error {
 	}
 	// Close after DeleteWorkspace so lock order stays workspaces -> workspace_usage_sessions
 	// even for callers like forget that do not pre-lock the workspace row.
-	return closeUsageSession(ctx, tx, id, time.Now(), "deleted")
+	return closeUsageSession(ctx, tx, id, time.Now(), CloseDeleted)
 }
