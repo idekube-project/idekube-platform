@@ -104,6 +104,13 @@ const error = computed(() => {
 let loadSeq = 0
 let estimateSeq = 0
 let estimateTimer: ReturnType<typeof setTimeout> | undefined
+let dragging = false
+let dragPointer = -1
+let dragStartX = 0
+let dragStartY = 0
+let originX = 0
+let originY = 0
+let dragScale = 1
 
 const isSvg = computed(
   () =>
@@ -317,14 +324,6 @@ function onWheel(event: WheelEvent) {
   const step = event.deltaY < 0 ? 0.15 : -0.15
   setZoom(state.zoom + step)
 }
-
-let dragging = false
-let dragPointer = -1
-let dragStartX = 0
-let dragStartY = 0
-let originX = 0
-let originY = 0
-let dragScale = 1
 
 function onPointerDown(event: PointerEvent) {
   if (!ready.value || (event.button !== 0 && event.pointerType === 'mouse')) return
