@@ -188,9 +188,6 @@ func (c *Clusters) fetch(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 	if write && apierr.IsNotFound(err) && cl.ID != "" && (actor.Can(workspace.Read) || actor.Can(workspace.Maintain)) {
 		return cl, apierr.Forbidden("forbidden", "only its creator, a team admin or %s may change this cluster", ov.Manage)
 	}
-	if err == nil && write && cl.DeletedAt != nil {
-		return cl, apierr.NotFound("not_found", "cluster not found")
-	}
 	return cl, err
 }
 
@@ -354,6 +351,9 @@ func (c *Clusters) save(ctx context.Context, tx *db.Tx, cluster store.ClusterClu
 // after its cluster. Nodes that run restart to run with something else, or
 // to mount other volumes; it then grows or shrinks.
 func (c *Clusters) update(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster, in ClusterUpdate) (store.ClusterCluster, error) {
+	if cluster.DeletedAt != nil {
+		return cluster, apierr.NotFound("not_found", "cluster not found")
+	}
 	if in.Name != nil {
 		if err := workspace.ValidateName(*in.Name); err != nil {
 			return cluster, err
@@ -502,20 +502,26 @@ func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		return err
 	}
 	q := store.New(tx)
+	alreadyDeleting := cluster.DeletedAt != nil
 	if len(nodes) == 0 {
 		if err := q.DeleteCluster(ctx, cluster.ID); err != nil {
 			return err
 		}
 	} else {
-		now := time.Now()
-		if err := q.MarkClusterDeleting(ctx, store.MarkClusterDeletingParams{ID: cluster.ID, DeletedAt: &now}); err != nil {
-			return err
+		if !alreadyDeleting {
+			now := time.Now()
+			if err := q.MarkClusterDeleting(ctx, store.MarkClusterDeletingParams{ID: cluster.ID, DeletedAt: &now}); err != nil {
+				return err
+			}
 		}
 		for _, id := range nodes {
 			if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
 				return err
 			}
 		}
+	}
+	if alreadyDeleting {
+		return nil
 	}
 	return c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
 }
@@ -597,6 +603,9 @@ func (c *Clusters) routes(a *api.API) {
 			cluster, err := c.maintain(ctx, r.Tx, r.Actor, in.ClusterID)
 			if err != nil {
 				return nil, err
+			}
+			if cluster.DeletedAt != nil {
+				return nil, apierr.NotFound("not_found", "cluster not found")
 			}
 			cluster, err = c.stop(ctx, r.Tx, r.Actor, cluster, "")
 			return reply(ctx, r.Tx, cluster, err)

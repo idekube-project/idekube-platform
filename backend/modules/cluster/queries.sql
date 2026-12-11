@@ -11,14 +11,17 @@ UPDATE cluster_clusters SET name = $2, description = $3, idle_timeout_s = $4 WHE
 INSERT INTO cluster_members (cluster_id, workspace_id, rank) VALUES ($1, $2, $3);
 
 -- name: GetCluster :one
-SELECT * FROM cluster_clusters WHERE id = $1;
+SELECT * FROM cluster_clusters
+WHERE id = $1
+  AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id));
 
 -- name: LockCluster :one
 SELECT * FROM cluster_clusters WHERE id = $1 FOR UPDATE;
 
 -- name: ListClusters :many
 SELECT * FROM cluster_clusters
-WHERE (sqlc.narg('member')::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'
@@ -28,7 +31,8 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountClusters :one
 SELECT count(*) FROM cluster_clusters
-WHERE (sqlc.narg('member')::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'

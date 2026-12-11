@@ -49,7 +49,8 @@ func (q *Queries) ClusterOfWorkspace(ctx context.Context, workspaceID string) (C
 
 const countClusters = `-- name: CountClusters :one
 SELECT count(*) FROM cluster_clusters
-WHERE ($1::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
   AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
@@ -163,7 +164,9 @@ func (q *Queries) DeleteMember(ctx context.Context, arg DeleteMemberParams) erro
 }
 
 const getCluster = `-- name: GetCluster :one
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters WHERE id = $1
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters
+WHERE id = $1
+  AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, error) {
@@ -206,7 +209,8 @@ func (q *Queries) GetClusterSSHKey(ctx context.Context, id string) ([]byte, erro
 
 const listClusters = `-- name: ListClusters :many
 SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters
-WHERE ($1::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
   AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
