@@ -49,21 +49,24 @@ type Avatar struct {
 }
 
 type CanvasActivity struct {
-	ID            uuid.UUID
-	Title         string
-	TemplateID    *uuid.UUID
-	CPUm          int32
-	MemoryMB      int32
-	Files         json.RawMessage
-	Bundle        string
-	BundleBytes   int64
-	State         string
-	StatusMessage string
-	SyncedAt      *time.Time
-	CreatedBy     *uuid.UUID
-	CreatedAt     time.Time
-	PlatformID    uuid.UUID
-	ContextID     string
+	ID                  uuid.UUID
+	Title               string
+	TemplateID          *uuid.UUID
+	CPUm                int32
+	MemoryMB            int32
+	Files               json.RawMessage
+	Bundle              string
+	BundleBytes         int64
+	State               string
+	StatusMessage       string
+	SyncedAt            *time.Time
+	CreatedBy           *uuid.UUID
+	CreatedAt           time.Time
+	PlatformID          uuid.UUID
+	ContextID           string
+	SyncState           string
+	RequestedGeneration int64
+	SyncedGeneration    int64
 }
 
 type CanvasCourse struct {

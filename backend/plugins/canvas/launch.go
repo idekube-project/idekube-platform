@@ -60,7 +60,8 @@ type launch struct {
 // account only once the person it names is connected to one, by the
 // account's owner signed in to the platform: a launch signs no one in.
 type Launch struct {
-	Platform uuid.UUID `json:"platform"`
+	Kind     LaunchKind `json:"kind,omitempty"`
+	Platform uuid.UUID  `json:"platform"`
 	Subject  string    `json:"subject"`
 	Name     string    `json:"name"`
 	Email    string    `json:"email"`
@@ -293,6 +294,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if !ok {
 			return "", apierr.Forbidden("lti_token", "the LMS deep-linking return URL does not match the registered LMS")
 		}
+		l.Kind = LaunchDeepLink
 		l.ReturnURL, l.Data = retURL, said.DeepLinking.Data
 	case "LtiResourceLinkRequest":
 		activity, _ := said.Custom["activity"].(string)
@@ -310,6 +312,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		if err != nil {
 			return "", err
 		}
+		l.Kind = LaunchResourceLink
 		l.Activity = &id
 	default:
 		logging.For("canvas").WarnContext(ctx, "unsupported LTI launch message type", "platform", p.ID, "message_type", said.MessageType)
@@ -338,7 +341,7 @@ func (c *Canvas) launched(ctx context.Context, state, token string) (string, err
 		return "", err
 	}
 	base := platform.ExternalURL(c.d.Settings)
-	if l.ReturnURL != "" {
+	if l.kind() == LaunchDeepLink {
 		return base + "/lti/deep-link/" + id, nil
 	}
 	return base + "/lti/launches/" + id, nil

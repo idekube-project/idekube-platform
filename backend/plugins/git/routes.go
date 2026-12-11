@@ -29,6 +29,8 @@ type AccountOut struct {
 	Provider  string     `json:"provider" doc:"The provider it was connected through; empty for a token."`
 	Login     string     `json:"login"`
 	Scope     string     `json:"scope" enum:"rw,ro" doc:"Access scope granted to this account: rw (read & write) or ro (read-only)."`
+	Status    string     `json:"status" enum:"active,reauth_required,revoking" doc:"Lifecycle status of this credential."`
+	LastError string     `json:"last_error,omitempty" doc:"Most recent token refresh error, if any."`
 	ExpiresAt *time.Time `json:"expires_at" doc:"When its token runs out; it is renewed before, when the provider allows."`
 	CreatedAt time.Time  `json:"created_at"`
 }
@@ -36,7 +38,8 @@ type AccountOut struct {
 func accountOut(a store.GitAccount) AccountOut {
 	return AccountOut{
 		ID: a.ID, Host: a.Host, Provider: a.Provider, Login: a.Login,
-		Scope: cmp.Or(a.Scope, ModeRW), ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt,
+		Scope: cmp.Or(a.Scope, ModeRW), Status: cmp.Or(a.Status, string(StatusActive)),
+		LastError: a.LastRefreshError, ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt,
 	}
 }
 
@@ -127,8 +130,9 @@ func (g *Git) routes(a *api.API) {
 			errAccountChanged := errors.New("account tokens rotated concurrently")
 
 			for range maxUnlinkAttempts {
-				// Read the account and call the upstream forge strictly outside
-				// any DB transaction so no connection is held across HTTP calls.
+				// Read the account and transition to revoking (non-force) strictly outside
+				// the upstream HTTP call so no connection is held across HTTP calls while
+				// preventing a concurrent refresh from spending the refresh token.
 				account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
 				if db.IsNotFound(err) {
 					return nil, apierr.NotFound("not_found", "no such account")
@@ -136,27 +140,54 @@ func (g *Git) routes(a *api.API) {
 				if err != nil {
 					return nil, err
 				}
+				prevStatus := cmp.Or(account.Status, string(StatusActive))
+				markedRevoking := false
+				if !in.Force {
+					claimed, cerr := store.New(g.d.Pool).BeginRevokingAccount(ctx, store.BeginRevokingAccountParams{
+						ID: in.AccountID, UserID: r.Actor.ID,
+					})
+					if db.IsNotFound(cerr) {
+						return nil, apierr.Conflict("conflict", "account credentials are being updated concurrently; try again")
+					}
+					if cerr != nil {
+						return nil, cerr
+					}
+					account = claimed
+					markedRevoking = true
+				}
+				restoreStatus := func() {
+					if markedRevoking {
+						rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+						_ = store.New(g.d.Pool).CancelRevokingAccount(rctx, store.CancelRevokingAccountParams{
+							ID: in.AccountID, UserID: r.Actor.ID, Status: prevStatus,
+						})
+						cancel()
+					}
+				}
 				var revoked bool
 				var note string
-				if account.Provider == "" {
+				if authKindOf(account) == AuthPAT {
 					note = "personal_token"
 				} else if p, ok := g.provider(account.Provider); !ok {
 					note = "provider_removed"
 				} else {
 					access, err := g.d.Signer.Open(account.AccessToken)
 					if err != nil {
+						restoreStatus()
 						return nil, err
 					}
 					var refresh []byte
 					if account.RefreshToken != nil {
 						refresh, err = g.d.Signer.Open(account.RefreshToken)
 						if err != nil {
+							restoreStatus()
 							return nil, err
 						}
 					}
 					revoked, note, err = revokeToken(ctx, p, string(access), string(refresh))
 					if err != nil {
 						if !in.Force {
+							restoreStatus()
 							return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "%s could not revoke the token: %v", p.Name, err)
 						}
 						logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", p.Name, "error", err)

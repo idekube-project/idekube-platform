@@ -3261,6 +3261,8 @@ export interface components {
             /** @description scheme://host, what git uses the account for. */
             host: string;
             id: string;
+            /** @description Most recent token refresh error, if any. */
+            last_error?: string;
             login: string;
             /** @description The provider it was connected through; empty for a token. */
             provider: string;
@@ -3269,6 +3271,11 @@ export interface components {
              * @enum {string}
              */
             scope: "rw" | "ro";
+            /**
+             * @description Lifecycle status of this credential.
+             * @enum {string}
+             */
+            status: "active" | "reauth_required" | "revoking";
         };
         ActivityIn: {
             /** Format: int32 */
@@ -3297,6 +3304,11 @@ export interface components {
             /** @enum {string} */
             state: "pending" | "ready" | "failed";
             status_message: string;
+            /**
+             * @description State of the most recent file-sync attempt.
+             * @enum {string}
+             */
+            sync_state: "pending" | "syncing" | "ready" | "failed";
             /** Format: date-time */
             synced_at: string | null;
             /** @description Whether the caller teaches the course and may change it. */
@@ -16656,7 +16668,9 @@ export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<Fla
 export const pathsV1VolumesGetParametersQueryArchivedValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/volumes"]["get"]["parameters"]["query"]["archived"]> = ["exclude", "only", "all", ""];
 export const accountDeletedOutUpstream_noteValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountDeletedOut"]["upstream_note"]> = ["gitea_no_revoke", "personal_token", "provider_removed", "forced_local"];
 export const accountOutScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountOut"]["scope"]> = ["rw", "ro"];
+export const accountOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountOut"]["status"]> = ["active", "reauth_required", "revoking"];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
+export const activityOutSync_stateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["sync_state"]> = ["pending", "syncing", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];

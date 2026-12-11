@@ -251,6 +251,10 @@
           "id": {
             "type": "string"
           },
+          "last_error": {
+            "description": "Most recent token refresh error, if any.",
+            "type": "string"
+          },
           "login": {
             "type": "string"
           },
@@ -265,6 +269,15 @@
               "ro"
             ],
             "type": "string"
+          },
+          "status": {
+            "description": "Lifecycle status of this credential.",
+            "enum": [
+              "active",
+              "reauth_required",
+              "revoking"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -273,6 +286,7 @@
           "provider",
           "login",
           "scope",
+          "status",
           "expires_at",
           "created_at"
         ],
@@ -374,6 +388,16 @@
           "status_message": {
             "type": "string"
           },
+          "sync_state": {
+            "description": "State of the most recent file-sync attempt.",
+            "enum": [
+              "pending",
+              "syncing",
+              "ready",
+              "failed"
+            ],
+            "type": "string"
+          },
           "synced_at": {
             "format": "date-time",
             "type": [
@@ -419,6 +443,7 @@
           "memory_mb",
           "files",
           "state",
+          "sync_state",
           "status_message",
           "synced_at",
           "teaches",

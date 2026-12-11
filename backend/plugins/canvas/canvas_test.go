@@ -387,6 +387,7 @@ func setupTestInfra(t *testing.T, maxConns int) testInfra {
 		"migrations/00003_enrollments.sql",
 		"migrations/00004_course_teams.sql",
 		"migrations/00005_fk_indexes.sql",
+		"migrations/00006_activity_sync_state.sql",
 	} {
 		raw, err := migrations.ReadFile(name)
 		if err != nil {
@@ -805,7 +806,7 @@ object_storage:
 	}
 	const oldBundle = "canvas/activities/old-bundle.tar.gz"
 	if _, err := store.New(infra.pool).Bundled(t.Context(), store.BundledParams{
-		ID: activity.ID, Bundle: oldBundle, BundleBytes: 10,
+		ID: activity.ID, Bundle: oldBundle, BundleBytes: 10, Generation: activity.RequestedGeneration,
 	}); err != nil {
 		t.Fatalf("seed previous bundle: %v", err)
 	}

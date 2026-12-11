@@ -98,6 +98,7 @@ type ActivityOut struct {
 	Files           []File             `json:"files"`
 	// pending until the course files are taken, then ready, or failed.
 	State         string     `json:"state" enum:"pending,ready,failed"`
+	SyncState     string     `json:"sync_state" enum:"pending,syncing,ready,failed" doc:"State of the most recent file-sync attempt."`
 	StatusMessage string     `json:"status_message"`
 	SyncedAt      *time.Time `json:"synced_at"`
 	// Whether the caller may change it: they teach the course.
@@ -122,7 +123,7 @@ func (c *Canvas) launchOf(ctx context.Context, id string) (Launch, store.CanvasP
 // frame, where the platform's session does not reach.
 func (c *Canvas) placing(ctx context.Context, q db.DBTX, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
 	l, p, err := c.launchOf(ctx, id)
-	if err == nil && l.ReturnURL == "" {
+	if err == nil && l.kind() != LaunchDeepLink {
 		err = apierr.NotFound("not_found", "the launch expired; start again from the LMS")
 	}
 	if err != nil {
@@ -540,8 +541,11 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if err := store.New(r.Tx).Resync(ctx, in.ID); err != nil {
 				return nil, err
 			}
-			_, err = c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: in.ID}, jobs.Options{Key: snapshotJobKey(in.ID)})
-			return api.Reply(out), err
+			if _, err := c.d.Jobs.Enqueue(ctx, r.Tx, "canvas.snapshot", snapshotOf{Activity: in.ID}, jobs.Options{Key: snapshotJobKey(in.ID)}); err != nil {
+				return nil, err
+			}
+			refreshed, _, _, _, err := c.activity(ctx, r.Tx, r.Actor, in.ID)
+			return api.Reply(refreshed), err
 		})
 }
 
@@ -615,7 +619,7 @@ func (c *Canvas) activity(ctx context.Context, tx *db.Tx, actor *authz.Principal
 		ID: a.ID, Title: a.Title, Course: course.Title, CourseTeamID: course.ActiveTeamID,
 		CourseTeamName: course.TeamName, Teams: teams, ManageableTeams: manageable,
 		TemplateID: a.TemplateID, CPUm: a.CPUm, MemoryMB: a.MemoryMB, Files: []File{},
-		State: a.State, StatusMessage: a.StatusMessage, SyncedAt: a.SyncedAt, Teaches: teaches,
+		State: a.State, SyncState: a.SyncState, StatusMessage: a.StatusMessage, SyncedAt: a.SyncedAt, Teaches: teaches,
 	}
 	_ = json.Unmarshal(a.Files, &out.Files)
 	mine, err := q.WorkspaceOf(ctx, store.WorkspaceOfParams{ActivityID: a.ID, UserID: actor.ID})
@@ -657,10 +661,20 @@ func (c *Canvas) snapshot(ctx context.Context, job *jobs.Job) error {
 	if err != nil {
 		return err
 	}
+	gen, err := q.BeginSync(ctx, a.ID)
+	if db.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.RequestedGeneration = gen
 	err = c.take(ctx, a)
 	if err != nil {
 		logging.For("canvas").WarnContext(ctx, "packaging activity files failed", "activity", a.ID, "error", err)
-		if recorded := q.BundleFailed(ctx, store.BundleFailedParams{ID: a.ID, StatusMessage: c.activityErrorMessage(err)}); recorded != nil {
+		if recorded := q.BundleFailed(ctx, store.BundleFailedParams{
+			ID: a.ID, Generation: gen, StatusMessage: c.activityErrorMessage(err),
+		}); recorded != nil {
 			return recorded
 		}
 	}
@@ -720,7 +734,9 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		_ = reader.CloseWithError(err)
 		return err
 	}
-	n, err := q.Bundled(ctx, store.BundledParams{ID: a.ID, Bundle: name, BundleBytes: written.n})
+	n, err := q.Bundled(ctx, store.BundledParams{
+		ID: a.ID, Bundle: name, BundleBytes: written.n, Generation: a.RequestedGeneration,
+	})
 	if err != nil || n == 0 {
 		if c.d.Objects.Available() {
 			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

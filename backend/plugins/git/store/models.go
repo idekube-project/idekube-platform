@@ -95,21 +95,25 @@ type Event struct {
 }
 
 type GitAccount struct {
-	ID             uuid.UUID
-	UserID         uuid.UUID
-	Host           string
-	Provider       string
-	Login          string
-	Username       string
-	AccessToken    []byte
-	RefreshToken   []byte
-	ExpiresAt      *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	AuthorName     string
-	AuthorEmail    string
-	Scope          string
-	RefreshRetryAt *time.Time
+	ID                uuid.UUID
+	UserID            uuid.UUID
+	Host              string
+	Provider          string
+	Login             string
+	Username          string
+	AccessToken       []byte
+	RefreshToken      []byte
+	ExpiresAt         *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	AuthorName        string
+	AuthorEmail       string
+	Scope             string
+	RefreshRetryAt    *time.Time
+	AuthKind          string
+	Status            string
+	RefreshLeaseUntil *time.Time
+	LastRefreshError  string
 }
 
 type GitRepository struct {

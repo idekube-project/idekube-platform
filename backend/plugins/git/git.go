@@ -26,6 +26,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	"github.com/idekube-project/idekube-platform/backend/modules"
 	"github.com/idekube-project/idekube-platform/backend/modules/workspace"
 	"github.com/idekube-project/idekube-platform/backend/plugins/git/store"
@@ -235,20 +236,26 @@ func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, li
 		}
 		hostKey := proto + "://" + host
 		a, ok := byHost[hostKey]
-		if !ok {
+		if !ok || !AccountStatus(a.Status).CanProvideCredentials() {
 			continue
 		}
-		if !inTx && !refreshedHosts[hostKey] && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
+		if !inTx && !refreshedHosts[hostKey] && authKindOf(a) == AuthOAuth && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
 			refreshedHosts[hostKey] = true
 			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			refreshed, did, rerr := g.refreshAccount(rctx, a.ID, 0)
 			cancel()
 			if rerr != nil {
 				logging.For("git").WarnContext(ctx, "on-demand token refresh failed", "account", a.ID, "error", rerr)
+				if isPermanentRefreshError(rerr) {
+					continue
+				}
 			} else if did {
 				a = refreshed
 				byHost[hostKey] = a
 			}
+		}
+		if !AccountStatus(a.Status).CanProvideCredentials() {
+			continue
 		}
 		token, err := g.d.Signer.Open(a.AccessToken)
 		if err != nil {
@@ -297,10 +304,29 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 	}
 	p, ok := g.provider(a.Provider)
 	if !ok || a.RefreshToken == nil {
+		// Provider was removed or refresh token vanished: transition out of active
+		// refresh eligibility so the short lease does not spin forever.
+		_ = db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
+			n, merr := store.New(tx).MarkReauthRequired(ctx, store.MarkReauthRequiredParams{
+				ID:              a.ID,
+				LastError:       "git provider is no longer configured",
+				OldRefreshToken: a.RefreshToken,
+			})
+			if merr != nil || n == 0 || g.workspaces == nil {
+				return merr
+			}
+			return g.workspaces.Revise(ctx, tx, a.UserID)
+		})
 		return updated, false, nil
 	}
 	refresh, err := g.d.Signer.Open(a.RefreshToken)
 	if err != nil {
+		_ = store.New(g.d.Pool).DeferRefresh(ctx, store.DeferRefreshParams{
+			ID:              a.ID,
+			DelayS:          refreshBackoff.Seconds(),
+			LastError:       "failed to decrypt refresh token",
+			OldRefreshToken: a.RefreshToken,
+		})
 		return updated, false, err
 	}
 
@@ -313,17 +339,23 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 	txErr := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
 		if refreshErr != nil {
-			// Commit the terminal clear or transient backoff so a failing
+			// Commit the terminal reauth transition or transient backoff so a failing
 			// account cannot block healthy accounts in subsequent batches.
 			if isPermanentRefreshError(refreshErr) {
-				return q.ClearRefreshToken(ctx, store.ClearRefreshTokenParams{
+				n, merr := q.MarkReauthRequired(ctx, store.MarkReauthRequiredParams{
 					ID:              a.ID,
+					LastError:       text.Clip(refreshErr.Error(), 256),
 					OldRefreshToken: a.RefreshToken,
 				})
+				if merr != nil || n == 0 || g.workspaces == nil {
+					return merr
+				}
+				return g.workspaces.Revise(ctx, tx, a.UserID)
 			}
 			return q.DeferRefresh(ctx, store.DeferRefreshParams{
 				ID:              a.ID,
 				DelayS:          refreshBackoff.Seconds(),
+				LastError:       text.Clip(refreshErr.Error(), 256),
 				OldRefreshToken: a.RefreshToken,
 			})
 		}
@@ -340,7 +372,7 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			return err
 		}
 		if n == 0 {
-			// Account was deleted or concurrently reconnected during HTTP.
+			// Account was deleted, revoking, or concurrently reconnected during HTTP.
 			return nil
 		}
 		a.AccessToken = access
@@ -348,7 +380,10 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			a.RefreshToken = renewal
 		}
 		a.ExpiresAt = expires
+		a.Status = string(StatusActive)
+		a.RefreshLeaseUntil = nil
 		a.RefreshRetryAt = nil
+		a.LastRefreshError = ""
 		updated, did = a, true
 		if g.workspaces != nil {
 			return g.workspaces.Revise(ctx, tx, a.UserID)

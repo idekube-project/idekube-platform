@@ -45,29 +45,32 @@ func (q *Queries) ActivitiesOfWorkspaces(ctx context.Context, ids []string) ([]A
 }
 
 const activityOfWorkspace = `-- name: ActivityOfWorkspace :one
-SELECT a.id, a.title, a.template_id, a.cpu_m, a.memory_mb, a.files, a.bundle, a.bundle_bytes, a.state, a.status_message, a.synced_at, a.created_by, a.created_at, a.platform_id, a.context_id, c.title AS course_title FROM canvas_workspaces w
+SELECT a.id, a.title, a.template_id, a.cpu_m, a.memory_mb, a.files, a.bundle, a.bundle_bytes, a.state, a.status_message, a.synced_at, a.created_by, a.created_at, a.platform_id, a.context_id, a.sync_state, a.requested_generation, a.synced_generation, c.title AS course_title FROM canvas_workspaces w
 JOIN canvas_activities a ON a.id = w.activity_id
 JOIN canvas_courses c ON c.platform_id = a.platform_id AND c.context_id = a.context_id
 WHERE w.workspace_id = $1
 `
 
 type ActivityOfWorkspaceRow struct {
-	ID            uuid.UUID
-	Title         string
-	TemplateID    *uuid.UUID
-	CPUm          int32
-	MemoryMB      int32
-	Files         json.RawMessage
-	Bundle        string
-	BundleBytes   int64
-	State         string
-	StatusMessage string
-	SyncedAt      *time.Time
-	CreatedBy     *uuid.UUID
-	CreatedAt     time.Time
-	PlatformID    uuid.UUID
-	ContextID     string
-	CourseTitle   string
+	ID                  uuid.UUID
+	Title               string
+	TemplateID          *uuid.UUID
+	CPUm                int32
+	MemoryMB            int32
+	Files               json.RawMessage
+	Bundle              string
+	BundleBytes         int64
+	State               string
+	StatusMessage       string
+	SyncedAt            *time.Time
+	CreatedBy           *uuid.UUID
+	CreatedAt           time.Time
+	PlatformID          uuid.UUID
+	ContextID           string
+	SyncState           string
+	RequestedGeneration int64
+	SyncedGeneration    int64
+	CourseTitle         string
 }
 
 func (q *Queries) ActivityOfWorkspace(ctx context.Context, workspaceID string) (ActivityOfWorkspaceRow, error) {
@@ -89,6 +92,9 @@ func (q *Queries) ActivityOfWorkspace(ctx context.Context, workspaceID string) (
 		&i.CreatedAt,
 		&i.PlatformID,
 		&i.ContextID,
+		&i.SyncState,
+		&i.RequestedGeneration,
+		&i.SyncedGeneration,
 		&i.CourseTitle,
 	)
 	return i, err
@@ -123,6 +129,20 @@ func (q *Queries) AddWorkspace(ctx context.Context, arg AddWorkspaceParams) erro
 	return err
 }
 
+const beginSync = `-- name: BeginSync :one
+UPDATE canvas_activities
+SET sync_state = 'syncing'
+WHERE id = $1
+RETURNING requested_generation
+`
+
+func (q *Queries) BeginSync(ctx context.Context, id uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, beginSync, id)
+	var requested_generation int64
+	err := row.Scan(&requested_generation)
+	return requested_generation, err
+}
+
 const bindCourseTeam = `-- name: BindCourseTeam :exec
 UPDATE canvas_courses SET team_id = $3
 WHERE platform_id = $1 AND context_id = $2
@@ -140,33 +160,50 @@ func (q *Queries) BindCourseTeam(ctx context.Context, arg BindCourseTeamParams) 
 }
 
 const bundleFailed = `-- name: BundleFailed :exec
-UPDATE canvas_activities SET state = CASE WHEN bundle = '' THEN 'failed' ELSE state END, status_message = $2
-WHERE id = $1
+UPDATE canvas_activities
+SET state = CASE WHEN bundle = '' THEN 'failed' ELSE state END,
+    sync_state = 'failed',
+    status_message = $1
+WHERE id = $2 AND requested_generation = $3
 `
 
 type BundleFailedParams struct {
-	ID            uuid.UUID
 	StatusMessage string
+	ID            uuid.UUID
+	Generation    int64
 }
 
 func (q *Queries) BundleFailed(ctx context.Context, arg BundleFailedParams) error {
-	_, err := q.db.Exec(ctx, bundleFailed, arg.ID, arg.StatusMessage)
+	_, err := q.db.Exec(ctx, bundleFailed, arg.StatusMessage, arg.ID, arg.Generation)
 	return err
 }
 
 const bundled = `-- name: Bundled :execrows
-UPDATE canvas_activities SET bundle = $2, bundle_bytes = $3, state = 'ready', status_message = '', synced_at = now()
-WHERE id = $1
+UPDATE canvas_activities
+SET bundle = $1,
+    bundle_bytes = $2,
+    state = 'ready',
+    sync_state = 'ready',
+    synced_generation = $3,
+    status_message = '',
+    synced_at = now()
+WHERE id = $4 AND requested_generation = $3
 `
 
 type BundledParams struct {
-	ID          uuid.UUID
 	Bundle      string
 	BundleBytes int64
+	Generation  int64
+	ID          uuid.UUID
 }
 
 func (q *Queries) Bundled(ctx context.Context, arg BundledParams) (int64, error) {
-	result, err := q.db.Exec(ctx, bundled, arg.ID, arg.Bundle, arg.BundleBytes)
+	result, err := q.db.Exec(ctx, bundled,
+		arg.Bundle,
+		arg.BundleBytes,
+		arg.Generation,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -319,7 +356,7 @@ func (q *Queries) CreatableTeams(ctx context.Context, actor uuid.UUID) ([]Creata
 const createActivity = `-- name: CreateActivity :one
 INSERT INTO canvas_activities (platform_id, context_id, title, template_id, cpu_m, memory_mb, files, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id
+RETURNING id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id, sync_state, requested_generation, synced_generation
 `
 
 type CreateActivityParams struct {
@@ -361,6 +398,9 @@ func (q *Queries) CreateActivity(ctx context.Context, arg CreateActivityParams) 
 		&i.CreatedAt,
 		&i.PlatformID,
 		&i.ContextID,
+		&i.SyncState,
+		&i.RequestedGeneration,
+		&i.SyncedGeneration,
 	)
 	return i, err
 }
@@ -462,7 +502,7 @@ func (q *Queries) ForgetToken(ctx context.Context, arg ForgetTokenParams) error 
 }
 
 const getActivity = `-- name: GetActivity :one
-SELECT id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id FROM canvas_activities WHERE id = $1
+SELECT id, title, template_id, cpu_m, memory_mb, files, bundle, bundle_bytes, state, status_message, synced_at, created_by, created_at, platform_id, context_id, sync_state, requested_generation, synced_generation FROM canvas_activities WHERE id = $1
 `
 
 func (q *Queries) GetActivity(ctx context.Context, id uuid.UUID) (CanvasActivity, error) {
@@ -484,6 +524,9 @@ func (q *Queries) GetActivity(ctx context.Context, id uuid.UUID) (CanvasActivity
 		&i.CreatedAt,
 		&i.PlatformID,
 		&i.ContextID,
+		&i.SyncState,
+		&i.RequestedGeneration,
+		&i.SyncedGeneration,
 	)
 	return i, err
 }
@@ -932,7 +975,11 @@ func (q *Queries) PlatformOf(ctx context.Context, arg PlatformOfParams) ([]Canva
 }
 
 const resync = `-- name: Resync :exec
-UPDATE canvas_activities SET status_message = '' WHERE id = $1
+UPDATE canvas_activities
+SET requested_generation = requested_generation + 1,
+    sync_state = 'pending',
+    status_message = ''
+WHERE id = $1
 `
 
 func (q *Queries) Resync(ctx context.Context, id uuid.UUID) error {

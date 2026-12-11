@@ -48,7 +48,7 @@ func (c *Canvas) launchFor(ctx context.Context, tx *db.Tx, caller uuid.UUID, id 
 	}
 	out := LaunchOut{
 		Platform: p.Title, Person: cmpOr(l.Name, l.Email, l.Subject), Email: l.Email, Course: l.Course,
-		Connected: "none", Placing: l.ReturnURL != "",
+		Connected: string(ConnNone), Placing: l.kind() == LaunchDeepLink,
 	}
 	person, err := store.New(tx).PersonOf(ctx, store.PersonOfParams{PlatformID: p.ID, Subject: l.Subject})
 	switch {
@@ -56,9 +56,9 @@ func (c *Canvas) launchFor(ctx context.Context, tx *db.Tx, caller uuid.UUID, id 
 		err = nil
 	case err != nil:
 	case person.UserID == caller:
-		out.Connected, out.Activity = "you", l.Activity
+		out.Connected, out.Activity = string(ConnYou), l.Activity
 	default:
-		out.Connected = "another"
+		out.Connected = string(ConnAnother)
 	}
 	return l, p, out, err
 }
@@ -91,15 +91,15 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if l.ClaimedBy != nil && *l.ClaimedBy != r.Actor.ID {
+			if !l.CanClaim(r.Actor.ID) {
 				return nil, apierr.Conflict("canvas_connected_elsewhere",
 					"%s is connected to another account: sign in as it, or disconnect them there", out.Person)
 			}
-			switch out.Connected {
-			case "another":
+			switch LaunchConnection(out.Connected) {
+			case ConnAnother:
 				return nil, apierr.Conflict("canvas_connected_elsewhere",
 					"%s is connected to another account: sign in as it, or disconnect them there", out.Person)
-			case "none":
+			case ConnNone:
 				held, err := store.New(r.Tx).Connect(ctx, store.ConnectParams{
 					PlatformID: p.ID, Subject: l.Subject, UserID: r.Actor.ID, Name: l.Name, Email: l.Email,
 				})
@@ -115,7 +115,7 @@ func (c *Canvas) connectionRoutes(a *api.API) {
 					audit.Detail{"platform": p.Title, "person": out.Person}); err != nil {
 					return nil, err
 				}
-				out.Connected, out.Activity = "you", l.Activity
+				out.Connected, out.Activity = string(ConnYou), l.Activity
 			}
 			if err := c.admit(ctx, r.Tx, p, l, r.Actor.ID); err != nil {
 				return nil, err

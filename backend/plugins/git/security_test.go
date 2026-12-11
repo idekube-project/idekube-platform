@@ -195,7 +195,7 @@ func testMultiConnPool(t *testing.T, maxConns int) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 
 	var migSQL strings.Builder
-	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql", "migrations/00004_refresh_retry.sql"} {
+	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql", "migrations/00004_refresh_retry.sql", "migrations/00005_account_state_machine.sql"} {
 		migration, err := migrations.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
