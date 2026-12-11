@@ -354,7 +354,8 @@ func (v *Volumes) gcArchivesPage(ctx context.Context, job *jobs.Job, now time.Ti
 // archive asks for a volume to be archived: no workspace that runs may
 // mount it meanwhile.
 func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
-	if volume.ExternalClaim != "" {
+	kind, state := Classify(volume)
+	if kind == KindExternal {
 		return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be archived")
 	}
 	if !v.d.Objects.Configured() {
@@ -362,6 +363,9 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	}
 	if !v.d.Objects.Available() {
 		return volume, objectstore.ErrUnavailable()
+	}
+	if !CanArchive(kind, state) {
+		return volume, apierr.Conflict("volume_not_ready", "only a ready volume is archived")
 	}
 	q := store.New(tx)
 	used, err := q.InUse(ctx, volume.ID)
@@ -405,7 +409,8 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if !v.d.Objects.Available() {
 		return volume, objectstore.ErrUnavailable()
 	}
-	if volume.Archive == nil || *volume.Archive != archiveArchived || volume.DeletedAt != nil {
+	kind, state := Classify(volume)
+	if !CanRestore(kind, state) {
 		return volume, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
 	}
 	var (

@@ -129,8 +129,12 @@ func TestRestoreValidation(t *testing.T) {
 	_, err = v.restore(t.Context(), nil, nil, store.Volume{Archive: &arch, DeletedAt: &now}, api.Nullable[uuid.UUID]{})
 	assertAPIError(t, err, http.StatusConflict, "volume_not_archived")
 
+	// Volume whose archive upload finished but whose PVC is still releasing is rejected.
+	_, err = v.restore(t.Context(), nil, nil, store.Volume{Archive: &arch, Phase: archiving}, api.Nullable[uuid.UUID]{})
+	assertAPIError(t, err, http.StatusConflict, "volume_not_archived")
+
 	// Archived volume with no worker requires worker_id.
-	_, err = v.restore(t.Context(), nil, nil, store.Volume{Archive: &arch}, api.Nullable[uuid.UUID]{})
+	_, err = v.restore(t.Context(), nil, nil, store.Volume{Archive: &arch, Phase: archived}, api.Nullable[uuid.UUID]{})
 	assertAPIError(t, err, http.StatusUnprocessableEntity, "invalid")
 }
 

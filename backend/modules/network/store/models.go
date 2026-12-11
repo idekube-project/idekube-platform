@@ -385,6 +385,7 @@ type Volume struct {
 	ArchivedMb         *int64
 	ArchivedAt         *time.Time
 	ExternalClaim      string
+	ClonePending       bool
 }
 
 type VolumeMount struct {

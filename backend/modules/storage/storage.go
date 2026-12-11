@@ -871,17 +871,26 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			mounted = append(mounted, Mount{VolumeID: cloned.ID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
 			continue
 		}
+		kind, state := Classify(volume)
 		switch {
 		case access == accessRO && !m.ReadOnly:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_shared_read_only",
 				"volume %s is shared read-only with this team", m.VolumeID)
-		case volume.WorkerID == nil:
+		case !CanMount(state):
+			if IsArchivedOrTransferring(state) {
+				return nil, nil, apierr.Conflict("volume_archived", "volume %s is archived or transferring; restore it first", volume.Name)
+			}
+			return nil, nil, apierr.Conflict("volume_lost", "volume %s is lost; recreate it before mounting", volume.Name)
+		case CanBind(kind, state):
 			if err := v.bind(ctx, tx, volume, to.Worker); err != nil {
 				return nil, nil, err
 			}
 			workerID := to.Worker
 			volume.WorkerID = &workerID
+			volume.Phase = "pending"
 			volumes[m.VolumeID] = volume
+		case volume.WorkerID == nil:
+			return nil, nil, apierr.Conflict("volume_archived", "volume %s is not on any worker; restore it first", volume.Name)
 		case *volume.WorkerID != to.Worker:
 			return nil, nil, apierr.New(http.StatusUnprocessableEntity, "volume_elsewhere",
 				"volume %s is on another worker than the workspace", m.VolumeID)
@@ -1034,8 +1043,15 @@ func (v *Volumes) update(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 		volume.Name = *in.Name
 	}
 	if in.SizeMB != nil && *in.SizeMB != volume.SizeMB {
-		if volume.ExternalClaim != "" {
+		kind, state := Classify(volume)
+		if kind == KindExternal {
 			return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be resized; manage its PVC directly in Kubernetes")
+		}
+		if !CanResize(kind, state) {
+			if IsArchivedOrTransferring(state) {
+				return volume, apierr.Conflict("volume_archived", "an archived or transferring volume cannot be resized")
+			}
+			return volume, apierr.Conflict("volume_not_ready", "volume cannot be resized in its current state")
 		}
 		if *in.SizeMB < volume.SizeMB {
 			return volume, apierr.BadRequest("volume_shrink", "a volume cannot shrink")
@@ -1241,9 +1257,6 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		return reconcile.Outcome{}, err
 	}
 	if volume.DeletedAt != nil {
-		if volume.ExternalClaim != "" {
-			return reconcile.Outcome{Phase: "deleting", Gone: true}, nil
-		}
 		seen, err := driver.Delete(ctx, worker.Ref(worker.Volume, volume.ID))
 		if err != nil {
 			return reconcile.Outcome{}, err
@@ -1251,8 +1264,9 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 		return reconcile.Outcome{Phase: "deleting", Message: seen.Message, Requeue: reconcile.Retry,
 			Gone: seen.Phase == workerv1.Phase_PHASE_ABSENT}, nil
 	}
-	if volume.Archive != nil && *volume.Archive == archiveArchived {
-		if volume.ExternalClaim != "" {
+	kind, state := Classify(volume)
+	if state == StateArchivingRelease || state == StateArchived {
+		if kind == KindExternal {
 			return reconcile.Outcome{Phase: "failed", Message: "an adopted external volume cannot be archived"}, nil
 		}
 		// Archived, it holds no claim.
@@ -1446,8 +1460,12 @@ func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 
 // recreate claims a lost volume again, holding nothing.
 func (v *Volumes) recreate(ctx context.Context, tx *db.Tx, actor *authz.Principal, volume store.Volume) (store.Volume, error) {
-	if volume.ExternalClaim != "" {
+	kind, state := Classify(volume)
+	if kind == KindExternal {
 		return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be recreated")
+	}
+	if !CanRecreate(kind, state) {
+		return volume, apierr.Conflict("volume_not_lost", "only a lost volume is recreated")
 	}
 	recreated, err := store.New(tx).Recreate(ctx, volume.ID)
 	if db.IsNotFound(err) {

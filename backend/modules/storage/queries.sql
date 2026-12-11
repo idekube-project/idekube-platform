@@ -24,8 +24,8 @@ WHERE (sqlc.narg('member')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@archived::text = 'all'
-       OR (@archived::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
-       OR (@archived::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+       OR (@archived::text = 'only' AND archive = 'archived' AND phase = 'archived')
+       OR (@archived::text = 'exclude' AND (archive IS DISTINCT FROM 'archived' OR phase <> 'archived')))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
@@ -50,19 +50,21 @@ WHERE (sqlc.narg('member')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@archived::text = 'all'
-       OR (@archived::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
-       OR (@archived::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+       OR (@archived::text = 'only' AND archive = 'archived' AND phase = 'archived')
+       OR (@archived::text = 'exclude' AND (archive IS DISTINCT FROM 'archived' OR phase <> 'archived')))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, external_claim)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, clone_pending, external_claim)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, sqlc.narg('worker_id'),
-        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END, sqlc.narg('clone_of'), $9)
+        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END,
+        sqlc.narg('clone_of')::varchar(16), sqlc.narg('clone_of')::varchar(16) IS NOT NULL, $9)
 RETURNING *;
 
 -- name: BindVolume :one
 -- A volume goes to the worker of the first workspace that mounts it.
-UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
+UPDATE volumes SET worker_id = $2, phase = 'pending'
+WHERE id = $1 AND phase = 'unbound' AND worker_id IS NULL AND archive IS NULL AND deleted_at IS NULL
 RETURNING *;
 
 -- name: DeleteUnbound :many
@@ -84,36 +86,36 @@ DELETE FROM volumes WHERE id = $1
 RETURNING external_claim;
 
 -- name: StorageUsage :one
--- What a team's volumes hold: an archived one holds what its archive does,
--- or its size until that is known. Adopted external volumes are excluded.
-SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
-    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+-- What a team's volumes hold: a fully archived one (PVC released) holds what
+-- its archive does, or its size until that is known. Adopted external volumes are excluded.
+SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived' AND phase = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
 WHERE team_id = @team_id AND deleted_at IS NULL AND external_claim = ''
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));
 
 -- name: BillableStorage :one
 -- A volume is charged for once it has a worker, which holds its storage,
--- and for no more than its claim holds while it grows; an archived one for
+-- and for no more than its claim holds while it grows; a fully archived one for
 -- what its archive holds (even if its original worker was removed).
 -- Adopted external volumes are excluded.
-SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
-    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived' AND phase = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR archive = 'archived');
+WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR (archive = 'archived' AND phase = 'archived'));
 
 -- name: StorageBreakdown :one
 -- Distinguishes mounted vs unmounted requested storage for a team.
-SELECT coalesce(sum(v.size_mb) FILTER (WHERE v.archive IS DISTINCT FROM 'archived'), 0)::bigint AS nominal_mb,
+SELECT coalesce(sum(v.size_mb) FILTER (WHERE v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived'), 0)::bigint AS nominal_mb,
     coalesce(sum(v.size_mb) FILTER (
-        WHERE v.archive IS DISTINCT FROM 'archived'
+        WHERE (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
           AND EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
     ), 0)::bigint AS mounted_mb,
     coalesce(sum(v.size_mb) FILTER (
-        WHERE v.archive IS DISTINCT FROM 'archived'
+        WHERE (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
           AND NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
     ), 0)::bigint AS unmounted_mb,
-    coalesce(sum(coalesce(v.archived_mb, v.size_mb)) FILTER (WHERE v.archive = 'archived'), 0)::bigint AS archived_mb
+    coalesce(sum(coalesce(v.archived_mb, v.size_mb)) FILTER (WHERE v.archive = 'archived' AND v.phase = 'archived'), 0)::bigint AS archived_mb
 FROM volumes v
 WHERE v.team_id = @team_id AND v.deleted_at IS NULL AND v.external_claim = '';
 
@@ -127,7 +129,8 @@ SELECT v.worker_id, v.class,
     coalesce(sum(v.size_mb) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS mounted_mb,
     coalesce(sum(v.size_mb) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS unmounted_mb
 FROM volumes v
-WHERE v.deleted_at IS NULL AND v.external_claim = '' AND v.worker_id IS NOT NULL AND v.archive IS DISTINCT FROM 'archived'
+WHERE v.deleted_at IS NULL AND v.external_claim = '' AND v.worker_id IS NOT NULL
+  AND (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
 GROUP BY v.worker_id, v.class
 ORDER BY v.worker_id, v.class;
 
@@ -200,14 +203,14 @@ WHERE worker_id = @worker_id::uuid ORDER BY deleted_at NULLS LAST, name, id;
 -- name: WorkerLoads :many
 SELECT worker_id,
     count(*)::bigint AS volumes,
-    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
+    coalesce(sum(size_mb) FILTER (WHERE (archive IS DISTINCT FROM 'archived' OR phase <> 'archived') AND external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
 WHERE deleted_at IS NULL AND worker_id IS NOT NULL
 GROUP BY worker_id;
 
 -- name: WorkerLoad :one
 SELECT count(*)::bigint AS volumes,
-    coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' AND external_claim = ''), 0)::bigint AS storage_mb
+    coalesce(sum(size_mb) FILTER (WHERE (archive IS DISTINCT FROM 'archived' OR phase <> 'archived') AND external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
 WHERE deleted_at IS NULL AND worker_id = $1;
 
@@ -222,13 +225,13 @@ FROM volumes
 WHERE worker_id = @worker_id::uuid AND (@include_external::boolean OR external_claim = '');
 
 -- name: MarkBound :exec
--- The first time a volume is ready, it may hold data from then on.
-UPDATE volumes SET bound_at = now() WHERE id = $1 AND bound_at IS NULL;
+-- The first time a volume is ready, it may hold data from then on and any initial clone is finished.
+UPDATE volumes SET bound_at = now(), clone_pending = false WHERE id = $1 AND (bound_at IS NULL OR clone_pending);
 
 -- name: Recreate :one
--- A lost volume is claimed again, holding nothing, as someone asked.
-UPDATE volumes SET bound_at = NULL, phase = 'pending', status_message = ''
-WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL
+-- A lost volume is claimed again, holding nothing, as someone asked (never re-triggering cloning).
+UPDATE volumes SET bound_at = NULL, clone_pending = false, phase = 'pending', status_message = ''
+WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL AND external_claim = ''
 RETURNING *;
 
 -- name: LostMounts :many
@@ -259,10 +262,10 @@ SELECT CASE
            WHEN count(*) = 0 THEN ''
            ELSE count(*)::text
                 || ':' || coalesce(bit_xor(hashtextextended(
-                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                    id || ':' || generation || ':' || phase || ':' || coalesce(archive, '') || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
                        || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 0)), 0)::text
                 || ':' || coalesce(bit_xor(hashtextextended(
-                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                    id || ':' || generation || ':' || phase || ':' || coalesce(archive, '') || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
                        || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 1)), 0)::text
        END::text
 FROM volumes
@@ -355,7 +358,7 @@ DELETE FROM volume_releases WHERE volume_id = $1;
 -- The volumes a workspace mounts that are still being cloned from another.
 SELECT DISTINCT v.id, v.name, v.phase, v.status_message
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
-WHERE m.workspace_id = $1 AND v.clone_of IS NOT NULL AND v.bound_at IS NULL AND v.deleted_at IS NULL
+WHERE m.workspace_id = $1 AND v.clone_pending AND v.deleted_at IS NULL
 ORDER BY v.name;
 
 -- name: SharedToMember :one
@@ -387,7 +390,7 @@ SET archive = 'in',
     generation = generation + 1,
     status_code = '',
     status_message = ''
-WHERE id = @id AND archive = 'archived' AND deleted_at IS NULL
+WHERE id = @id AND archive = 'archived' AND phase = 'archived' AND deleted_at IS NULL
 RETURNING *;
 
 -- name: Restored :exec
@@ -396,9 +399,9 @@ UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archi
 WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id;
 
 -- name: CancelArchive :one
--- An archive that failed to be made is given up on: the volume stays.
-UPDATE volumes SET archive = NULL, transfer_id = NULL, generation = generation + 1
-WHERE id = @id AND archive = 'out'
+-- An archive that failed to be made is given up on: the volume stays and returns to pending for reconcile.
+UPDATE volumes SET archive = NULL, transfer_id = NULL, phase = 'pending', status_code = '', status_message = '', generation = generation + 1
+WHERE id = @id AND archive = 'out' AND deleted_at IS NULL
 RETURNING *;
 
 -- name: InUse :one

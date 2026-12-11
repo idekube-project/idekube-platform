@@ -18,9 +18,9 @@ import (
 // to the team the cloner chooses, which is charged for it, and is a volume
 // like any other once filled.
 
-// cloneOf is what a volume is filled from, until it was ready once.
+// cloneOf is what a volume is actively being cloned from; empty once bound or recreated.
 func cloneOf(volume store.Volume) string {
-	if volume.CloneOf == nil || volume.BoundAt != nil {
+	if !volume.ClonePending || volume.CloneOf == nil {
 		return ""
 	}
 	return *volume.CloneOf

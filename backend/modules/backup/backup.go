@@ -227,20 +227,44 @@ func (p pgRunStore) lastScheduled(ctx context.Context) (time.Time, error) {
 func (p pgRunStore) startRun(ctx context.Context, actor string) (store.BackupRun, error) {
 	return store.New(p.d.Pool).StartRun(ctx, actor)
 }
+// RunStatus is the explicit lifecycle state of a backup_runs row.
+type RunStatus string
+
+const (
+	StatusRunning RunStatus = "running"
+	StatusDone    RunStatus = "done"
+	StatusFailed  RunStatus = "failed"
+	StatusPruned  RunStatus = "pruned"
+)
+
+var errRunNotRunning = errors.New("backup run is no longer in running state")
+
 func (p pgRunStore) setRunName(ctx context.Context, id int64, name string) error {
-	return store.New(p.d.Pool).SetRunName(ctx, store.SetRunNameParams{ID: id, Name: name})
+	n, err := store.New(p.d.Pool).SetRunName(ctx, store.SetRunNameParams{ID: id, Name: name})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errRunNotRunning
+	}
+	return nil
 }
 func (p pgRunStore) finishFailed(ctx context.Context, arg store.FinishRunParams) error {
-	return store.New(p.d.Pool).FinishRun(ctx, arg)
+	_, err := store.New(p.d.Pool).FinishRun(ctx, arg)
+	return err
 }
 func (p pgRunStore) finishDone(ctx context.Context, arg store.FinishRunParams) error {
 	// Mark the run done and enqueue retention pruning atomically, so prune
 	// failures retry independently without re-dumping the database.
 	return db.In(ctx, p.d.Pool, func(tx *db.Tx) error {
-		if err := store.New(tx).FinishRun(ctx, arg); err != nil {
+		n, err := store.New(tx).FinishRun(ctx, arg)
+		if err != nil {
 			return err
 		}
-		_, err := p.d.Jobs.Enqueue(ctx, tx, prune, nil, jobs.Options{Key: jobs.ScheduleKey(prune)})
+		if n == 0 {
+			return errRunNotRunning
+		}
+		_, err = p.d.Jobs.Enqueue(ctx, tx, prune, nil, jobs.Options{Key: jobs.ScheduleKey(prune)})
 		return err
 	})
 }
@@ -369,7 +393,7 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	// leaves a traceable key for backup.prune to clean up.
 	if err := b.runs.setRunName(ctx, run.ID, name); err != nil {
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		_ = b.runs.finishFailed(finishCtx, store.FinishRunParams{ID: run.ID, Status: "failed", Error: err.Error()})
+		_ = b.runs.finishFailed(finishCtx, store.FinishRunParams{ID: run.ID, Status: string(StatusFailed), Name: name, Error: err.Error()})
 		cancel()
 		return err
 	}
@@ -388,21 +412,28 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	if takeErr := <-taken; err == nil {
 		err = takeErr
 	}
-	finish := store.FinishRunParams{ID: run.ID, Status: "done", Name: name, Bytes: counted.n, Tables: int32(len(manifest.Tables))}
+	// Preserve name on failed runs too so ListOrphanCandidateNames sweeps the
+	// S3 object immediately if best-effort Delete fails or the store is down.
+	finish := store.FinishRunParams{ID: run.ID, Status: string(StatusDone), Name: name, Bytes: counted.n, Tables: int32(len(manifest.Tables))}
 	if err != nil {
 		logging.For("backup").WarnContext(ctx, "backup failed", "run", run.ID, "error", err)
 		errs := b.d.Errors
 		if errs == nil {
 			errs = apierr.NewErrors()
 		}
-		finish.Status, finish.Name, finish.Error = "failed", "", errs.Classify(err).Message
+		finish.Status, finish.Error = string(StatusFailed), errs.Classify(err).Message
 	}
 	// Detach from ctx so a job timeout or cancellation still transitions
 	// backup_runs out of 'running' instead of blocking backups for 6 hours.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if finish.Status == "done" {
+	if finish.Status == string(StatusDone) {
 		if finishErr := b.runs.finishDone(finishCtx, finish); finishErr != nil {
+			if errors.Is(finishErr, errRunNotRunning) && b.d.Objects.Available() {
+				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+				_ = b.d.Objects.Delete(delCtx, name)
+				delCancel()
+			}
 			return finishErr
 		}
 		job.Result = map[string]any{"name": name, "bytes": counted.n, "status": finish.Status}
