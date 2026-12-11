@@ -151,6 +151,7 @@ curl -X PATCH https://idekube.example.org/v1/settings/workspaces \
 | `registry_mirrors` | `{}` | 镜像仓库主机到镜像前缀的映射。见[离线安装](air-gapped.md)。 |
 | `cpu_overcommit` | `10` | 运行中工作空间的 CPU 限制总和可达集群 CPU 的多少倍。每个工作空间向调度器请求其限制除以此值后的 CPU。 |
 | `memory_overcommit` | `4` | 内存的超额分配倍数。大于 1 时，工作空间可能因其他工作空间占用内存而被终止。 |
+| `stop_timeout_s` | `60` | 停止中的工作空间 Pod 卡在 Terminating 状态超过该时间后，Agent 将强制删除（`GracePeriodSeconds: 0`）；`0` 表示禁用强制删除。 |
 | `node_selector` | `{}` | 工作空间 Pod 的节点选择器。 |
 | `accelerators` | 一个类别，`nvidia` | 模板可请求的设备类别：名称、标题、扩展资源、RuntimeClass、节点选择器和容忍度。见[模板](templates.md#device-classes-and-runtimes)。 |
 | `runtimes` | `[]` | 模板可指定的 RuntimeClass。 |

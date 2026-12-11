@@ -226,6 +226,7 @@ type Config struct {
 	RegistryMirrors  map[string]string  `json:"registry_mirrors" advanced:"true" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
 	CPUOvercommit    float64            `json:"cpu_overcommit" minimum:"1" maximum:"100" doc:"How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler."`
 	MemoryOvercommit float64            `json:"memory_overcommit" minimum:"1" maximum:"100" doc:"Same, for memory. Past 1 a workspace may be killed for memory another one uses."`
+	StopTimeoutS     int32              `json:"stop_timeout_s" unit:"seconds" minimum:"0" maximum:"86400" doc:"How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes."`
 	NodeSelector     map[string]string  `json:"node_selector" advanced:"true"`
 	Accelerators     []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes         []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
@@ -484,7 +485,7 @@ func (c Config) Offers(runtime string) bool {
 func DefaultConfig() Config {
 	return Config{
 		ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
-		RegistryMirrors: map[string]string{}, CPUOvercommit: 10, MemoryOvercommit: 4,
+		RegistryMirrors: map[string]string{}, CPUOvercommit: 10, MemoryOvercommit: 4, StopTimeoutS: 60,
 		NodeSelector: map[string]string{},
 		Accelerators: []AcceleratorClass{{
 			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",

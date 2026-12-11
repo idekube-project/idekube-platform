@@ -1536,6 +1536,7 @@ export default {
       worker: {
         cpu_overcommit: 'CPU 超售比例',
         memory_overcommit: '内存超售比例',
+        stop_timeout_s: '强制停止超时',
         accelerators: '加速器类别',
         volume_classes: '存储卷类别',
         image_pull_policy: '镜像拉取策略',
@@ -1688,6 +1689,8 @@ export default {
           '工作空间的 CPU 上限合计最多可达集群 CPU 的几倍；每个工作空间向调度器申请 上限 ÷ 此值。',
         memory_overcommit:
           '内存同理。大于 1 时，一个工作空间可能因为别的工作空间占用内存而被终止。',
+        stop_timeout_s:
+          '停止中的工作空间 Pod 卡在 Terminating 状态超过该时间后，Agent 将强制删除它；0 表示永不强删。',
         accelerators: '模板可以申请的设备类别。',
         volume_classes: '第一个为默认类别。',
         registry_mirrors: '仓库地址 → 镜像前缀，用于离线集群。',

@@ -2823,3 +2823,215 @@ func TestSidecarPeersWatchDiscoveryRollingUpgradeAndRBACFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestStuckTerminatingPodForceDeletedAfterStopTimeout(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	zero := int32(0)
+	grace30 := int64(30)
+
+	makeStuckPod := func(name, id string, uid types.UID, deletedAt time.Time, grace *int64) *corev1.Pod {
+		ts := metav1.NewTime(deletedAt)
+		if grace != nil && *grace > 0 {
+			ts = metav1.NewTime(deletedAt.Add(time.Duration(*grace) * time.Second))
+		}
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:                       name,
+				Namespace:                  "workspaces",
+				UID:                        uid,
+				Labels:                     map[string]string{WorkspaceLabel: id},
+				DeletionTimestamp:          &ts,
+				DeletionGracePeriodSeconds: grace,
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "workspace",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+				}},
+			},
+		}
+	}
+
+	t.Run("waits within stop_timeout_s then force-deletes with grace 0 and UID precondition", func(t *testing.T) {
+		ctx := t.Context()
+		now := base
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-stuck", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "stuck"}},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &zero},
+		}
+		pol := &networkingv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-stuck", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "stuck"}},
+		}
+		// Pod deletion started at base with default 30s grace period (DeletionTimestamp = base + 30s).
+		pod := makeStuckPod("ws-stuck-0", "stuck", "uid-stuck-1", base, &grace30)
+		client := fake.NewClientset(sts, pol, pod)
+
+		var deleteOpts []metav1.DeleteOptions
+		client.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			da := action.(k8stesting.DeleteAction)
+			deleteOpts = append(deleteOpts, da.GetDeleteOptions())
+			return false, nil, nil
+		})
+
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		cfg := worker.DefaultConfig()
+		cfg.StopTimeoutS = 60
+		driver.Configure(cfg)
+		driver.now = func() time.Time { return now }
+
+		// 59s elapsed (< 60s timeout): wait gracefully, do not force-delete.
+		now = base.Add(59 * time.Second)
+		seen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "stuck", Running: false}, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("at 59s got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if len(deleteOpts) != 0 {
+			t.Fatalf("force-deleted too early at 59s: %+v", deleteOpts)
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Get(ctx, "ws-stuck-0", metav1.GetOptions{}); err != nil {
+			t.Fatalf("pod should still exist at 59s: %v", err)
+		}
+
+		// 60s elapsed (>= 60s timeout): force-delete with GracePeriodSeconds=0 and UID precondition,
+		// keeping NetworkPolicy until the next pass observes zero pods.
+		now = base.Add(60 * time.Second)
+		seen, err = driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "stuck", Running: false}, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("at 60s got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if !strings.Contains(seen.Message, "forcing unresponsive workspace pod") {
+			t.Fatalf("expected force-delete status message, got %q", seen.Message)
+		}
+		if len(deleteOpts) != 1 {
+			t.Fatalf("expected 1 force-delete, got %d", len(deleteOpts))
+		}
+		if deleteOpts[0].GracePeriodSeconds == nil || *deleteOpts[0].GracePeriodSeconds != 0 {
+			t.Fatalf("expected GracePeriodSeconds=0, got %+v", deleteOpts[0].GracePeriodSeconds)
+		}
+		if deleteOpts[0].Preconditions == nil || deleteOpts[0].Preconditions.UID == nil || *deleteOpts[0].Preconditions.UID != "uid-stuck-1" {
+			t.Fatalf("expected UID precondition uid-stuck-1, got %+v", deleteOpts[0].Preconditions)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-stuck", metav1.GetOptions{}); err != nil {
+			t.Fatalf("NetworkPolicy must stay until pod absence is observed: %v", err)
+		}
+
+		// Next pass sees 0 pods, removes StatefulSet and NetworkPolicy, and reports PHASE_STOPPED.
+		seen, err = driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "stuck", Running: false}, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_STOPPED {
+			t.Fatalf("after force-delete got %v, %v; want PHASE_STOPPED", seen, err)
+		}
+		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-stuck", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("NetworkPolicy remained after pod gone: %v", err)
+		}
+	})
+
+	t.Run("stop_timeout_s 0 disables force-delete", func(t *testing.T) {
+		ctx := t.Context()
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-noforce", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "noforce"}},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &zero},
+		}
+		pod := makeStuckPod("ws-noforce-0", "noforce", "uid-noforce", base.Add(-2*time.Hour), &grace30)
+		client := fake.NewClientset(sts, pod)
+
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		cfg := worker.DefaultConfig()
+		cfg.StopTimeoutS = 0
+		driver.Configure(cfg)
+		driver.now = func() time.Time { return base }
+
+		seen, err := driver.DeleteWorkspace(ctx, "noforce")
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Get(ctx, "ws-noforce-0", metav1.GetOptions{}); err != nil {
+			t.Fatalf("pod should not be deleted when stop_timeout_s=0: %v", err)
+		}
+	})
+
+	t.Run("restart spec change force-deletes stuck old pod past stop_timeout_s", func(t *testing.T) {
+		ctx := t.Context()
+		oldSpec := &workerv1.WorkspaceSpec{Id: "rst", Running: true, Image: "broken:bad", Port: 80, CpuM: 500, MemoryMb: 512}
+		newSpec := &workerv1.WorkspaceSpec{Id: "rst", Running: true, Image: "good:v2", Port: 80, CpuM: 500, MemoryMb: 512}
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "ws-rst",
+				Namespace:   "workspaces",
+				Labels:      map[string]string{WorkspaceLabel: "rst"},
+				Annotations: map[string]string{SpecAnnotation: SpecDigest(oldSpec), GenerationAnnotation: "1"},
+			},
+			Spec: appsv1.StatefulSetSpec{Replicas: &zero},
+		}
+		pod := makeStuckPod("ws-rst-0", "rst", "uid-rst", base.Add(-90*time.Second), &grace30)
+		client := fake.NewClientset(sts, pod)
+
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		cfg := worker.DefaultConfig()
+		cfg.StopTimeoutS = 60
+		driver.Configure(cfg)
+		driver.now = func() time.Time { return base }
+
+		// First apply with newSpec force-deletes the stuck pod and returns PHASE_PENDING.
+		seen, err := driver.ApplyWorkspace(ctx, newSpec, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("restart force-delete pass got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Get(ctx, "ws-rst-0", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("stuck pod should have been force-deleted during restart: %v", err)
+		}
+
+		// Second apply sees 0 pods and applies the new StatefulSet with replicas=1.
+		seen, err = driver.ApplyWorkspace(ctx, newSpec, 2)
+		if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING {
+			t.Fatalf("restart recreate pass got %v, %v; want PHASE_PENDING", seen, err)
+		}
+		gotSTS, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, "ws-rst", metav1.GetOptions{})
+		if err != nil || gotSTS.Spec.Replicas == nil || *gotSTS.Spec.Replicas != 1 {
+			t.Fatalf("new StatefulSet not applied after force-delete: %+v, %v", gotSTS, err)
+		}
+	})
+
+	t.Run("missing pods delete RBAC returns pending with clear message instead of error", func(t *testing.T) {
+		ctx := t.Context()
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-rbac", Namespace: "workspaces", Labels: map[string]string{WorkspaceLabel: "rbac"}},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &zero},
+		}
+		pod := makeStuckPod("ws-rbac-0", "rbac", "uid-rbac", base.Add(-2*time.Minute), &grace30)
+		client := fake.NewClientset(sts, pod)
+		client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "ws-rbac-0", errors.New("denied"))
+		})
+
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		driver.now = func() time.Time { return base }
+
+		seen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "rbac", Running: false}, 2)
+		if err != nil {
+			t.Fatalf("expected nil error on forbidden pods.delete, got %v", err)
+		}
+		if seen.Phase != workerv1.Phase_PHASE_PENDING || !strings.Contains(seen.Message, "lacks permission") {
+			t.Fatalf("got %v, want PHASE_PENDING with permission message", seen)
+		}
+	})
+
+	t.Run("never force-deletes foreign worker pod", func(t *testing.T) {
+		ctx := t.Context()
+		pod := makeStuckPod("ws-for-0", "for", "uid-for", base.Add(-2*time.Minute), &grace30)
+		pod.Labels[WorkerLabel] = "other-worker"
+		client := fake.NewClientset(pod)
+
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		driver.Identify("this-worker")
+		driver.now = func() time.Time { return base }
+
+		_, err := driver.DeleteWorkspace(ctx, "for")
+		if !errors.Is(err, worker.ErrForeignObject) {
+			t.Fatalf("got %v, want worker.ErrForeignObject", err)
+		}
+		if _, err := client.CoreV1().Pods("workspaces").Get(ctx, "ws-for-0", metav1.GetOptions{}); err != nil {
+			t.Fatalf("foreign pod was deleted: %v", err)
+		}
+	})
+}

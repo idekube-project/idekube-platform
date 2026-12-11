@@ -1653,6 +1653,7 @@ export default {
       worker: {
         cpu_overcommit: 'Surallocation du CPU',
         memory_overcommit: 'Surallocation de la mémoire',
+        stop_timeout_s: 'Forcer l’arrêt du pod après',
         accelerators: 'Classes d’accélérateurs',
         volume_classes: 'Classes de volumes',
         image_pull_policy: 'Politique de téléchargement des images',
@@ -1812,6 +1813,8 @@ export default {
           'Combien de fois le CPU du cluster les limites des espaces peuvent totaliser ; chacun demande sa limite divisée par ce nombre.',
         memory_overcommit:
           'De même pour la mémoire. Au-delà de 1, un espace peut être arrêté pour la mémoire qu’un autre utilise.',
+        stop_timeout_s:
+          'Durée maximale pendant laquelle un pod en arrêt peut rester en terminaison avant que l’agent ne le supprime de force ; 0 ne force jamais.',
         accelerators: 'Classes d’appareils que les modèles peuvent demander.',
         volume_classes: 'La première est celle par défaut.',
         registry_mirrors: 'Hôte du registre → préfixe du miroir, pour les grappes isolées.',

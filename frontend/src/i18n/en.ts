@@ -1623,6 +1623,7 @@ export default {
       worker: {
         cpu_overcommit: 'CPU overcommit',
         memory_overcommit: 'Memory overcommit',
+        stop_timeout_s: 'Force-stop pod after',
         accelerators: 'Accelerator classes',
         volume_classes: 'Volume classes',
         image_pull_policy: 'Image pull policy',
@@ -1779,6 +1780,8 @@ export default {
           'How many times the cluster’s CPU the workspaces’ limits may add up to; each requests its limit divided by this.',
         memory_overcommit:
           'The same for memory. Above 1, a workspace may be stopped for memory another one uses.',
+        stop_timeout_s:
+          'How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes.',
         accelerators: 'Device classes templates may request.',
         volume_classes: 'The first is the default.',
         registry_mirrors: 'Registry host → mirror prefix, for air-gapped clusters.',

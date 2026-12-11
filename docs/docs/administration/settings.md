@@ -151,6 +151,7 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
 | `cpu_overcommit` | `10` | How many times the cluster's CPU the limits of running workspaces may add up to. Each workspace requests its limit divided by this from the scheduler. |
 | `memory_overcommit` | `4` | The same for memory. Above 1, a workspace may be killed for memory another one uses. |
+| `stop_timeout_s` | `60` | How long a stopping workspace pod may stay terminating before the agent force-deletes it (`GracePeriodSeconds: 0`); `0` disables forced deletion. |
 | `node_selector` | `{}` | Node selector of workspace pods. |
 | `accelerators` | one class, `nvidia` | Device classes templates may request: name, title, extended resource, RuntimeClass, node selector and tolerations. See [Templates](templates.md#device-classes-and-runtimes). |
 | `runtimes` | `[]` | RuntimeClasses templates may name. |

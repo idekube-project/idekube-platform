@@ -343,6 +343,14 @@
         "$ref": "#/$defs/SidecarConfig",
         "x-advanced": true
       },
+      "stop_timeout_s": {
+        "description": "How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes.",
+        "maximum": 86400,
+        "minimum": 0,
+        "title": "Stop Timeout S",
+        "type": "integer",
+        "x-unit": "seconds"
+      },
       "volume_classes": {
         "description": "Kinds of storage volumes may be created in; the first is the default.",
         "items": {
@@ -361,6 +369,7 @@
       "registry_mirrors",
       "cpu_overcommit",
       "memory_overcommit",
+      "stop_timeout_s",
       "node_selector",
       "accelerators",
       "runtimes",
@@ -408,6 +417,7 @@
       "image": "",
       "run_as_user": 1000
     },
+    "stop_timeout_s": 60,
     "volume_classes": [
       {
         "expandable": true,
