@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CircleAlert, Plus, X } from 'lucide-vue-next'
-import { computed, shallowReactive, watch, watchEffect } from 'vue'
+import { computed, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import type { Schemas } from '@/api/client'
@@ -12,7 +12,7 @@ import IconButton from '@/components/common/IconButton.vue'
 import SearchSelect from '@/components/common/SearchSelect.vue'
 import { Button } from '@/components/ui/button'
 import CheckedInput from '@/components/common/CheckedInput.vue'
-import { errorText } from '@/i18n/errors'
+import { diagnosticText } from '@/i18n/errors'
 import { mountable } from '@/lib/volumes'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
@@ -71,12 +71,11 @@ const accessOf = (id: string) => {
 const readOnly = (id: string) => accessOf(id) === 'ro'
 const cloneOnMount = (id: string) => accessOf(id) === 'clone'
 
-watchEffect(() => {
-  for (const row of rows.value) {
-    if (readOnly(row.volume_id) && !row.read_only) row.read_only = true
-    if (cloneOnMount(row.volume_id) && row.sub_path) row.sub_path = ''
-  }
-})
+function chooseVolume(row: Schemas['Mount'], volumeId: string) {
+  row.volume_id = volumeId
+  if (readOnly(volumeId)) row.read_only = true
+  if (cloneOnMount(volumeId)) row.sub_path = ''
+}
 
 const labelOf = (volume?: Volume) => {
   if (!volume) return ''
@@ -137,7 +136,7 @@ function add() {
         class="grid grid-cols-[1fr_auto] items-start gap-2 sm:grid-cols-[1.2fr_1fr_1fr_auto_auto]"
       >
         <SearchSelect
-          v-model="mount.volume_id"
+          :model-value="mount.volume_id"
           :aria-label="t('volume.volume')"
           :placeholder="t('volume.pick')"
           :search-placeholder="t('volume.search')"
@@ -147,6 +146,7 @@ function add() {
           :has-more
           :loading
           :error
+          @update:model-value="chooseVolume(mount, $event)"
           @search="(q) => emit('search', q)"
           @load-more="emit('loadMore')"
           @retry="emit('retry')"
@@ -196,7 +196,7 @@ function add() {
       class="border-destructive/30 bg-destructive/10 text-destructive flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
     >
       <CircleAlert class="size-4 shrink-0" aria-hidden="true" />
-      <span class="min-w-0 flex-1">{{ errorText(error) }}</span>
+      <span class="min-w-0 flex-1">{{ diagnosticText(error) }}</span>
       <Button type="button" variant="outline" size="sm" @click="emit('retry')">
         {{ t('common.retry') }}
       </Button>

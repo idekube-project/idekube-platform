@@ -39,9 +39,9 @@ export const HTTP_STATUS_CODES: Record<number, string> = {
   413: 'request_entity_too_large',
   429: 'too_many_requests',
   500: 'internal_error',
-  502: 'bad_gateway',
-  503: 'service_unavailable',
-  504: 'gateway_timeout',
+  502: 'unavailable',
+  503: 'unavailable',
+  504: 'timeout',
 }
 
 function shouldRefreshOn401(pathname: string): boolean {

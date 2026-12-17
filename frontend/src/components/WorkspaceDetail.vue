@@ -206,7 +206,7 @@ const facts = computed<Fact[]>(() => {
     },
     ...(ws.started_at
       ? [
-          ws.desired === 'running' && uptimeSeconds != null
+          ws.phase === 'running' && uptimeSeconds != null
             ? {
                 label: t('workspace.uptime'),
                 value: `${duration(uptimeSeconds, locale.value)} (${dateTime(ws.started_at, locale.value)})`,
@@ -472,7 +472,7 @@ async function remove() {
                 v-if="mount.volume.external_claim"
                 class="text-muted-foreground font-mono text-xs break-words"
               >
-                PVC {{ mount.volume.external_claim }}
+                {{ t('volume.adopt.claimName') }} · {{ mount.volume.external_claim }}
               </p>
               <StatusNote :resource="mount.volume" block class="mt-1 text-xs" />
             </div>
@@ -489,12 +489,9 @@ async function remove() {
                 })
               }}
             </p>
-            <Button
-              variant="outline"
-              size="sm"
-              @click="reloadMounts"
-              >{{ t('common.retry') }}</Button
-            >
+            <Button variant="outline" size="sm" @click="reloadMounts">{{
+              t('common.retry')
+            }}</Button>
           </li>
           <li v-else-if="attached.length === 0" class="text-muted-foreground px-3 py-3">
             {{ t('volume.noneAttached') }}

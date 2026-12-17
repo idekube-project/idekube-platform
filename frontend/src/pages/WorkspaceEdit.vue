@@ -539,6 +539,7 @@ const save = useAction(
   },
   {
     invalidate: ['workspaces', 'teams', 'volumes'],
+    diagnostics: true,
     success: () => t(id ? 'workspace.saved' : 'workspace.created', { name: draft.value!.name }),
     done: () => {
       settle()

@@ -3056,4 +3056,8 @@ func TestStartupDiagnosticUsesOnlyKnownSignals(t *testing.T) {
 	if seen := PodState(pod); seen.StartupDiagnostic != "Unschedulable (Insufficient cpu, Insufficient memory)" {
 		t.Fatal(seen)
 	}
+	pod.Status.Conditions[0].Message = "0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector"
+	if seen := PodState(pod); seen.Message != "waiting to be scheduled" || seen.StartupDiagnostic != "Unschedulable (node affinity)" {
+		t.Fatal(seen)
+	}
 }

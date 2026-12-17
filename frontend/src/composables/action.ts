@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { ApiError, type Schemas } from '@/api/client'
 import { queriesOf, type Resource } from '@/api/query'
 import { i18n } from '@/i18n'
-import { bodyText, errorText } from '@/i18n/errors'
+import { bodyText, diagnosticText, errorText } from '@/i18n/errors'
 import { toast } from './toast'
 
 interface ActionOptions<V> {
@@ -12,6 +12,7 @@ interface ActionOptions<V> {
   invalidateOnError?: boolean
   success?: (variables: V) => string
   done?: () => void
+  diagnostics?: boolean
   onError?: (error: unknown, variables: V) => void
 }
 
@@ -25,7 +26,7 @@ function isSilentCancel(error: unknown): boolean {
 
 export function useAction<V = void, R = unknown>(
   run: (variables: V) => Promise<R>,
-  { invalidate, invalidateOnError, success, done, onError }: ActionOptions<V>,
+  { invalidate, invalidateOnError, success, done, onError, diagnostics }: ActionOptions<V>,
 ) {
   const queryClient = useQueryClient()
   const refetch = () => queryClient.invalidateQueries(queriesOf(...invalidate))
@@ -41,7 +42,11 @@ export function useAction<V = void, R = unknown>(
     onError: (error, variables) => {
       onError?.(error, variables)
       if (invalidateOnError) void refetch()
-      if (!isSilentCancel(error)) toast.error(errorText(error))
+      if (isSilentCancel(error)) return
+      if (diagnostics) {
+        const [title, ...lines] = diagnosticText(error).split('\n')
+        toast.error(title!, lines)
+      } else toast.error(errorText(error))
     },
   })
 }

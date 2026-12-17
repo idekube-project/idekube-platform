@@ -120,6 +120,8 @@ idkctl cp thesis:/home/idekube/results ./
 
 These reach the volumes of a running workspace, as its [files panel](workspaces.md#files-and-tasks) does: paths are absolute, and `idkctl ls thesis` lists the volumes. A folder downloads as a zip archive; an upload is one file. An existing file is replaced only with `--overwrite`. `idkctl mkdir` and `idkctl rm-file` make and delete folders and files. `idkctl tasks thesis` lists the workspace's [tasks](templates.md#tasks) and their state, and `idkctl tasks thesis <task>` prints the output of one.
 
+If a mount cannot be inspected, `idkctl ls thesis` marks that path as `error` and lists the other mounts. In JSON output the entry carries an `error` message.
+
 ## Templates
 
 ```shell

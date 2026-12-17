@@ -71,6 +71,16 @@ function toError(response: Response, body: unknown): ApiError {
   )
 }
 
+async function workspaceFetch(request: Request) {
+  try {
+    return await fetch(request, { signal: request.signal })
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    // A failed fetch has no HTTP status. Never include the query or token.
+    throw new ApiError('workspace_network', new URL(request.url).origin, 0)
+  }
+}
+
 // The sidecar of a workspace, reached on the workspace's own host through its gateway.
 export async function sidecar(workspace: string) {
   let current = await credentials(workspace)
@@ -83,9 +93,9 @@ export async function sidecar(workspace: string) {
       if (url.origin !== base.origin) {
         url.protocol = base.protocol
         url.host = base.host
-        return fetch(new Request(url.toString(), cloned), { signal: request.signal })
+        return workspaceFetch(new Request(url.toString(), cloned))
       }
-      return fetch(cloned, { signal: request.signal })
+      return workspaceFetch(cloned)
     }
     const response = await attempt(current.creds)
     if (response.status !== 401) return response
@@ -100,11 +110,13 @@ export async function sidecar(workspace: string) {
     async upload(path: string, file: File, overwrite: boolean) {
       const query = new URLSearchParams({ path, overwrite: String(overwrite) })
       const put = (creds: Credentials) =>
-        fetch(`${creds.url}/.idekube/api/files/content?${query}`, {
-          method: 'PUT',
-          headers: { 'X-Idekube-Token': creds.token },
-          body: file,
-        })
+        workspaceFetch(
+          new Request(`${creds.url}/.idekube/api/files/content?${query}`, {
+            method: 'PUT',
+            headers: { 'X-Idekube-Token': creds.token },
+            body: file,
+          }),
+        )
       let response = await put(current.creds)
       if (response.status === 401) {
         evict(workspace, current.entry)

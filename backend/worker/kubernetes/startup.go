@@ -91,7 +91,9 @@ func PodState(pod *corev1.Pod) *workerv1.Observation {
 			seen.Message = "waiting for the other members of its group"
 			seen.StartupDiagnostic = "SchedulingGated"
 		case corev1.PodReasonUnschedulable:
-			seen.Message = "waiting for compute capacity"
+			if strings.Contains(condition.Message, "Insufficient ") || strings.Contains(condition.Message, "Too many pods") {
+				seen.Message = "waiting for compute capacity"
+			}
 			seen.StartupDiagnostic = "Unschedulable" + signals(condition.Message,
 				"Insufficient cpu", "Insufficient memory", "Insufficient ephemeral-storage",
 				"Insufficient nvidia.com/gpu", "Insufficient amd.com/gpu", "Too many pods",

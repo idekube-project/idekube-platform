@@ -12,7 +12,7 @@ import State from '@/components/common/State.vue'
 import { Button } from '@/components/ui/button'
 import { useWorkspaceAccess } from '@/composables/team'
 import { requestedPath, stopReasonText, useWorkspaceActions } from '@/composables/workspaceActions'
-import { errorText } from '@/i18n/errors'
+import { diagnosticText } from '@/i18n/errors'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -151,7 +151,7 @@ async function restartAndOpen() {
       :icon="CircleAlert"
       tone="danger"
       :title="t('workspace.openFailed')"
-      :body="errorText(wsError)"
+      :body="diagnosticText(wsError)"
     >
       <div class="flex flex-wrap justify-center gap-2">
         <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
@@ -169,7 +169,7 @@ async function restartAndOpen() {
       :icon="CircleAlert"
       tone="danger"
       :title="t('workspace.openFailed')"
-      :body="errorText(openState.error)"
+      :body="diagnosticText(openState.error)"
     >
       <div class="flex flex-wrap justify-center gap-2">
         <Button @click="openSession()">{{ t('common.retry') }}</Button>

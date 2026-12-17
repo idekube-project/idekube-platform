@@ -41,6 +41,7 @@ test('shows operator diagnostics, distinguishes a failed or partial mount list f
       cpu_m: 500,
       memory_mb: 1024,
       last_active_at: now,
+      started_at: now,
       created_at: now,
       worker: { name: 'worker-a', online: true },
       status_message: 'the driver timed out',
@@ -100,6 +101,8 @@ test('shows operator diagnostics, distinguishes a failed or partial mount list f
       'worker-a',
     ])
       expect(host.textContent).toContain(fact)
+    expect(host.textContent).not.toContain(en.workspace.uptime)
+    expect(host.textContent).toContain(en.workspace.lastStarted)
     expect(host.textContent).not.toContain(en.volume.noneAttached)
     fail = false
     host.querySelector<HTMLButtonElement>('[role=alert] button')!.click()

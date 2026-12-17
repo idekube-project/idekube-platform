@@ -639,3 +639,23 @@ test('sidecar evicts token on HTTP 401 and retries once, and clears held tokens 
   await sidecar('ws-1')
   expect(tokenNum).toBe(3)
 })
+
+test('a blocked workspace request identifies only the origin without the token or file path', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      Response.json({
+        token: 'sensitive',
+        url: 'https://ws.example.test',
+        expires_at: new Date(Date.now() + 900_000).toISOString(),
+      }),
+    )
+    .mockRejectedValueOnce(new TypeError('Failed to fetch private-path'))
+  const { client } = await sidecar('ws-blocked')
+  await expect(
+    call(client.GET('/.idekube/api/files', { params: { query: { path: '/private-path' } } })),
+  ).rejects.toMatchObject({
+    code: 'workspace_network',
+    message: 'https://ws.example.test',
+    status: 0,
+  })
+})

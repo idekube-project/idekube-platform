@@ -6,6 +6,13 @@ export interface ErrorDetail {
   message: string
 }
 
+const HTTP_STATUS_LABELS: Record<number, string> = {
+  ...HTTP_STATUS_CODES,
+  502: 'bad_gateway',
+  503: 'service_unavailable',
+  504: 'gateway_timeout',
+}
+
 function isCancelled(error: unknown, depth = 0): boolean {
   if (!error || typeof error !== 'object' || depth > 4) return false
   if (error instanceof DOMException) {
@@ -46,8 +53,8 @@ function formatQuotaResource(raw: string): string {
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
     const code =
-      (!error.code || error.code === 'unknown') && error.status in HTTP_STATUS_CODES
-        ? HTTP_STATUS_CODES[error.status]!
+      (!error.code || error.code === 'unknown') && error.status in HTTP_STATUS_LABELS
+        ? HTTP_STATUS_LABELS[error.status]!
         : error.code
     return bodyText({ code, message: error.message })
   }
@@ -60,7 +67,7 @@ export function diagnosticText(error: unknown): string {
   const summary = errorText(error)
   if (!(error instanceof ApiError)) return summary
   const detail = error.message.trim()
-  const status = `HTTP ${error.status}`
+  const status = error.status ? `HTTP ${error.status}` : ''
   return [
     summary,
     [status, error.code, detail !== status && !summary.includes(detail) ? detail : '']

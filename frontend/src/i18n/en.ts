@@ -585,7 +585,7 @@ export default {
     id: 'ID',
     bandwidth: 'Bandwidth',
     uptime: 'Uptime',
-    lastStarted: 'Last started',
+    lastStarted: 'Last start request',
     cappedByTeam: 'team limit',
     strictIdleBadge: 'strict interactive',
     disconnectTimeout: 'Stop after disconnect',
@@ -600,8 +600,7 @@ export default {
       idle: 'Stopped automatically after being idle.',
       credit: 'Stopped because the team ran out of credit.',
       volume_lost: 'Stopped because a mounted volume was lost.',
-      unschedulable:
-        'Stopped because the cluster did not have enough capacity to start it in time.',
+      unschedulable: 'Stopped because the workspace did not start in time.',
       disconnected: 'Stopped after all active connections closed.',
       max_runtime: 'Stopped because it reached the maximum runtime limit.',
       worker_drain: 'Stopped because its worker was drained.',
@@ -2602,6 +2601,8 @@ export default {
     personal_team: 'A personal team cannot have other members.',
     builtin_role: 'Built-in roles cannot be changed.',
     role_exists: 'A role with this name exists.',
+    workspace_network:
+      'The browser could not reach the workspace at {message}. Check the gateway, TLS certificate and browser policies (CORS and CSP).',
     network: 'Cannot reach the server. Check your connection and try again.',
     unauthorized: 'Your session has expired. Sign in again.',
     forbidden: 'You do not have permission to do this.',

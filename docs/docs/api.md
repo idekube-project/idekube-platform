@@ -132,6 +132,10 @@ List endpoints take `limit` (1 to 500, default 50) and `offset` (default 0) and 
 
 Creating, starting, stopping or deleting a workspace or volume returns as soon as the request is recorded. The cluster follows. Poll the resource and read `phase` to see the outcome; see [Workspaces](using/workspaces.md#phases). While the platform cannot get there, `status_code` says why, as one of the codes above, and `status_message` in words; it keeps trying, ever less often, until it can. After a success, `status_code` is empty and `status_message` holds what the worker said of the resource, if anything.
 
+On `GET /v1/workspaces/{workspace_id}`, `startup_diagnostic` is optional and requires `workspace:maintain` or `workspace:manage`. It contains classified worker observations. Raw cluster messages and container logs stay out of this field. `mount_count` counts configured paths, including multiple paths to the same volume. Compare it with the matching paths in `GET /v1/volumes?workspace_id=…&all=true`, which respects storage permissions. A volume's `mountable` flag describes lifecycle eligibility. Access, placement and exclusive use are checked when mounting.
+
+When `idle_stop_at` is present, `idle_stop_reason` identifies the effective deadline as `idle` or `disconnected`.
+
 ## Clients
 
 The [`idkctl` command line](using/cli.md) and the [MCP server](using/mcp.md) for AI agents act through this API. Both are built on the Go package [`github.com/idekube-project/idekube-platform/backend/client`](https://github.com/idekube-project/idekube-platform/tree/main/backend/client), which other Go programs may import as well.
