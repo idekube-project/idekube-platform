@@ -67,8 +67,9 @@ func maintainOverride(actor *authz.Principal) team.Override {
 }
 
 type VolumeOut struct {
-	ID     string    `json:"id"`
-	TeamID uuid.UUID `json:"team_id"`
+	Mountable bool      `json:"mountable" doc:"Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately."`
+	ID        string    `json:"id"`
+	TeamID    uuid.UUID `json:"team_id"`
 	team.Belonging
 	CreatedBy     *uuid.UUID `json:"created_by"`
 	Name          string     `json:"name"`
@@ -191,8 +192,10 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, actor *authz.Principal, vo
 	showExternal := actor != nil && (actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage))
 	out := make([]VolumeOut, len(volumes))
 	for i, vol := range volumes {
+		_, state := Classify(vol)
 		out[i] = VolumeOut{
-			ID: vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
+			Mountable: CanMount(state),
+			ID:        vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
 			Class: vol.Class, Shared: vol.Shared, External: vol.ExternalClaim != "",
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
 			Archive: vol.Archive, ArchivedMB: vol.ArchivedMb, ArchivedAt: vol.ArchivedAt,

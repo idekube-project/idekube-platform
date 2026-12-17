@@ -8270,6 +8270,10 @@
             "$ref": "#/components/schemas/Manager",
             "description": "What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own."
           },
+          "mountable": {
+            "description": "Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately.",
+            "type": "boolean"
+          },
           "mounts": {
             "description": "The workspaces that mount it, in the order they did.",
             "items": {
@@ -8336,6 +8340,7 @@
           }
         },
         "required": [
+          "mountable",
           "id",
           "team_id",
           "created_by",
@@ -9440,6 +9445,14 @@
               "null"
             ]
           },
+          "idle_stop_reason": {
+            "description": "Which deadline determines idle_stop_at. Absent without a deadline.",
+            "enum": [
+              "idle",
+              "disconnected"
+            ],
+            "type": "string"
+          },
           "idle_timeout_s": {
             "format": "int64",
             "type": "integer"
@@ -9472,6 +9485,11 @@
             ]
           },
           "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mount_count": {
+            "description": "Number of configured mount paths on GET by ID, including mounts outside the caller's volume visibility.",
             "format": "int64",
             "type": "integer"
           },
@@ -9524,6 +9542,10 @@
               "string",
               "null"
             ]
+          },
+          "startup_diagnostic": {
+            "description": "Last worker startup diagnostic, only on GET by ID for workspace:maintain or workspace:manage. Cleared on a new start or successful startup.",
+            "type": "string"
           },
           "status_code": {
             "description": "Why the last attempt to converge it failed, an error code; empty while it converges.",

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQueries } from '@tanstack/vue-query'
+import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/vue-query'
 import { refDebounced } from '@vueuse/core'
 import { computed, ref, toValue, type MaybeRefOrGetter } from 'vue'
 import { type Schemas } from '@/api/client'
@@ -57,6 +57,7 @@ export function useTeamVolumes(team: () => string | undefined, options: TeamVolu
           params: {
             query: {
               [key]: team(),
+              all: true,
               q: debounced.value || undefined,
             },
           },
@@ -116,4 +117,43 @@ export function useVolumesById(ids: MaybeRefOrGetter<string[]>) {
   return computed(() =>
     queries.value.map((q) => q.data).filter((v): v is Volume => v !== undefined),
   )
+}
+
+// The workspace filter includes archived mounts and volumes outside the
+// team's first page. The API scopes all=true to the caller's permissions.
+export function useWorkspaceMounts(
+  workspace: () => Pick<Schemas['WorkspaceOut'], 'id' | 'mount_count'> | undefined,
+  poll = false,
+) {
+  const {
+    data: volumes,
+    error,
+    refetch,
+  } = useQuery({
+    ...apiQuery('/v1/volumes', () => ({
+      params: { query: { workspace_id: workspace()?.id ?? '', all: true, limit: 100 } },
+    })),
+    select: (page) => page.items,
+    enabled: () => !!workspace(),
+    refetchInterval: poll ? 15_000 : false,
+  })
+  const attached = computed(() =>
+    (volumes.value ?? [])
+      .flatMap((volume) =>
+        volume.mounts
+          .filter(({ workspace_id }) => workspace_id === workspace()?.id)
+          .map((mount) => ({ ...mount, volume })),
+      )
+      .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
+  )
+  const writable = computed(() =>
+    attached.value
+      .filter((mount) => !mount.read_only && !mount.volume.auto_delete)
+      .map((mount) => ({ path: mount.mount_path, name: mount.volume.name })),
+  )
+  const incomplete = computed(() => {
+    const count = workspace()?.mount_count
+    return !!volumes.value && count != null && count !== attached.value.length
+  })
+  return { volumes, attached, writable, error, refetch, incomplete }
 }

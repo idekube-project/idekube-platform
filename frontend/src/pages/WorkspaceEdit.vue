@@ -41,8 +41,8 @@ import {
   useWorkspaceAccess,
 } from '@/composables/team'
 import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
-import { boundWorker, hasIncompleteMounts, mountable, normalizeMounts } from '@/lib/volumes'
-import { useTeamVolumes } from '@/composables/volumes'
+import { boundWorker, hasIncompleteMounts, normalizeMounts } from '@/lib/volumes'
+import { useTeamVolumes, useWorkspaceMounts } from '@/composables/volumes'
 import { fieldErrors } from '@/i18n/errors'
 
 const { t, locale } = useI18n()
@@ -166,14 +166,28 @@ function defaults(template?: UsableTemplate) {
 }
 
 const teamVolumes = useTeamVolumes(() => teamId.value)
-// What it mounts is asked for apart: the team may have more volumes than a page holds.
-const { data: mountedVolumes } = useQuery({
-  ...apiQuery('/v1/volumes', () => ({
-    params: { query: { workspace_id: id ?? '', all: true, limit: 100 } },
-  })),
-  select: (page) => page.items,
-  enabled: !!id,
+const {
+  volumes: mountedVolumes,
+  attached,
+  incomplete,
+  writable: activeMounts,
+  error: mountsError,
+  refetch: retryMounts,
+} = useWorkspaceMounts(() => workspace.value)
+const loadFailure = computed(() => {
+  if (error.value) return undefined
+  if (mountsError.value) return t('workspace.mountsFailed')
+  if (incomplete.value)
+    return t('workspace.incompleteMounts', {
+      visible: attached.value.length,
+      total: workspace.value?.mount_count,
+    })
+  return undefined
 })
+function retryLoad() {
+  if (!mountsError.value) void refetch()
+  if (!error.value) void retryMounts()
+}
 const knownVolumes = shallowReactive(new Map<string, Schemas['VolumeOut']>())
 watch(
   [mountedVolumes, teamVolumes.volumes],
@@ -189,35 +203,8 @@ const volumes = computed(() => {
   return [...mine, ...loaded.filter((v) => !mine.some(({ id }) => id === v.id))]
 })
 const allKnownVolumes = computed(() => [...knownVolumes.values()])
-// What the workspace mounts now, as the form edits it.
-const mounted = computed(() =>
-  (mountedVolumes.value ?? [])
-    .flatMap(({ id: volume_id, mounts }) =>
-      mounts
-        .filter(({ workspace_id }) => workspace_id === id)
-        .map(({ mount_path, sub_path, read_only }) => ({
-          volume_id,
-          mount_path,
-          sub_path: sub_path ?? '',
-          read_only,
-        })),
-    )
-    .sort((a, b) => a.mount_path.localeCompare(b.mount_path)),
-)
-const activeMounts = computed(() =>
-  (mountedVolumes.value ?? [])
-    .flatMap((v) =>
-      v.auto_delete
-        ? []
-        : v.mounts
-            .filter(({ workspace_id, read_only }) => workspace_id === id && !read_only)
-            .map(({ mount_path }) => ({ path: mount_path, name: v.name })),
-    )
-    .sort((a, b) => a.path.localeCompare(b.path)),
-)
-
 const { draft, dirty, settle } = useDraft<Draft>(() => {
-  if (!metaSettled.value) return undefined
+  if (!metaSettled.value || incomplete.value || mountsError.value) return undefined
   if (usageWanted.value && !usageSettled.value) return undefined
   if (!id) {
     const first = templatePicker.preferred.value
@@ -262,7 +249,12 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
       storage_mb: 0,
       volume_class: '',
       worker_id: '',
-      volumes: structuredClone(mounted.value),
+      volumes: attached.value.map(({ volume, mount_path, sub_path, read_only }) => ({
+        volume_id: volume.id,
+        mount_path,
+        sub_path: sub_path ?? '',
+        read_only,
+      })),
       idle_minutes: ws.idle_timeout_s / 60,
       start: true,
       auto_upgrade: ws.auto_upgrade,
@@ -392,9 +384,6 @@ const volumeWorker = computed(() =>
 // Where it runs, or will, when that is known.
 const where = computed(() =>
   id ? workspace.value?.worker.id : (volumeWorker.value ?? draft.value?.worker_id),
-)
-const mountableVolumes = computed(() =>
-  volumes.value.filter((volume) => mountable(volume, id, where.value)),
 )
 const {
   data: locations,
@@ -537,9 +526,7 @@ const save = useAction(
       return created
     }
 
-    const mountsChanged =
-      JSON.stringify(wanted) !==
-      (initialMounts.value ?? JSON.stringify(normalizeMounts(mounted.value)))
+    const mountsChanged = JSON.stringify(wanted) !== initialMounts.value
     return unwrap(
       api.PATCH('/v1/workspaces/{workspace_id}', {
         params: { path: { workspace_id: id } },
@@ -587,8 +574,9 @@ function submit() {
     :dirty
     :loading="save.isPending.value"
     :disabled="submitDisabled"
-    :error
-    :retry="() => void refetch()"
+    :error="error ?? mountsError"
+    :error-title="loadFailure"
+    :retry="retryLoad"
     @submit="submit"
   >
     <template v-if="draft">
@@ -750,7 +738,8 @@ function submit() {
       >
         <MountsEditor
           v-model="draft.volumes"
-          :volumes="mountableVolumes"
+          :volumes
+          :workspace="id"
           :team="teamId"
           :worker="where"
           :show-errors="mountValidationError"

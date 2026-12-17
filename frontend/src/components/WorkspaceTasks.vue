@@ -2,6 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import { tasksQuery } from '@/api/sidecar'
+import QueryFailure from '@/components/common/QueryFailure.vue'
 import CopyBlock from '@/components/CopyBlock.vue'
 import { Badge } from '@/components/ui/badge'
 
@@ -21,8 +22,14 @@ const tones = { pending: 'muted', running: 'info', succeeded: 'soft', failed: 'd
 </script>
 
 <template>
-  <section v-if="tasks.data.value?.length" class="space-y-2.5">
+  <section v-if="tasks.error.value || tasks.data.value?.length" class="space-y-2.5">
     <h3 class="font-semibold">{{ t('tasks.title') }}</h3>
+    <QueryFailure
+      v-if="tasks.error.value"
+      :title="t('table.loadFailed')"
+      :error="tasks.error.value"
+      @retry="tasks.refetch()"
+    />
     <details
       v-for="task in tasks.data.value"
       :key="task.name"

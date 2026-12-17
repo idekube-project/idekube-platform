@@ -46,8 +46,11 @@ type WorkspaceOut struct {
 	StopReason            string               `json:"stop_reason" doc:"Why the platform last stopped the workspace (e.g. idle, credit, volume_lost, unschedulable, disconnected, max_runtime, worker_drain, or a module name); empty when stopped by a user or running."`
 	StatusCode            string               `json:"status_code" doc:"Why the last attempt to converge it failed, an error code; empty while it converges."`
 	StatusMessage         string               `json:"status_message"`
+	StartupDiagnostic     string               `json:"startup_diagnostic,omitempty" doc:"Last worker startup diagnostic, only on GET by ID for workspace:maintain or workspace:manage. Cleared on a new start or successful startup."`
 	IdleTimeoutS          int64                `json:"idle_timeout_s"`
 	EffectiveIdleTimeoutS int64                `json:"effective_idle_timeout_s" doc:"Effective idle timeout in seconds after applying team and platform caps; 0 is never."`
+	IdleStopReason        string               `json:"idle_stop_reason,omitempty" enum:"idle,disconnected" doc:"Which deadline determines idle_stop_at. Absent without a deadline."`
+	MountCount            *int                 `json:"mount_count,omitempty" doc:"Number of configured mount paths on GET by ID, including mounts outside the caller's volume visibility."`
 	IdleStopAt            *time.Time           `json:"idle_stop_at" doc:"When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation."`
 	StrictIdle            bool                 `json:"strict_idle" doc:"Whether its team enforces strict interactive idle detection (ignoring sidecar traffic and tracking active connections)."`
 	DisconnectTimeoutS    int64                `json:"disconnect_timeout_s" doc:"Effective disconnect timeout in seconds when strict_idle is enabled; 0 disables disconnect reclamation."`
@@ -395,7 +398,19 @@ func (s *Workspaces) routes(a *api.API) {
 	api.Register(a, op(http.MethodGet, "/v1/workspaces/{workspace_id}", "get_workspace"), readScope,
 		func(ctx context.Context, r *api.Request, in *WorkspacePath) (*api.Body[WorkspaceOut], error) {
 			ws, err := s.get(ctx, r.Tx, r.Actor, in.WorkspaceID, false)
-			return s.reply(ctx, r.Tx, ws, err)
+			reply, err := s.reply(ctx, r.Tx, ws, err)
+			if err != nil {
+				return nil, err
+			}
+			mounts, err := storage.Mounts(ctx, r.Tx, in.WorkspaceID)
+			if err != nil {
+				return nil, err
+			}
+			reply.Body.MountCount = new(len(mounts))
+			if r.Actor.Can(Maintain) || r.Actor.Can(Manage) {
+				reply.Body.StartupDiagnostic = ws.Workspace.StartupDiagnostic
+			}
+			return reply, nil
 		})
 
 	api.Register(a, op(http.MethodPatch, "/v1/workspaces/{workspace_id}", "update_workspace"), writeScope,

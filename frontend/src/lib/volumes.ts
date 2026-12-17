@@ -2,57 +2,17 @@ import type { Schemas } from '@/api/client'
 
 type Volume = Schemas['VolumeOut']
 
-export type VolumeViewState =
-  | 'unbound'
-  | 'pending'
-  | 'ready'
-  | 'archiving'
-  | 'archived'
-  | 'restoring'
-  | 'failed'
-  | 'lost'
-  | 'deleting'
-
-export interface VolumeClassification {
-  state: VolumeViewState
-  isPolling: boolean
-  isArchivedOrTransferring: boolean
-  canMount: boolean
-}
-
-const POLLING_VOLUME_PHASES: ReadonlySet<string> = new Set([
-  'pending',
-  'deleting',
-  'archiving',
-  'restoring',
-])
-
-export function classifyVolume(volume: Pick<Volume, 'phase' | 'archive'>): VolumeClassification {
-  const isArchivedOrTransferring =
-    volume.phase === 'archived' ||
-    volume.phase === 'archiving' ||
-    volume.phase === 'restoring' ||
-    Boolean(volume.archive)
-  return {
-    state: volume.phase as VolumeViewState,
-    isPolling: POLLING_VOLUME_PHASES.has(volume.phase),
-    isArchivedOrTransferring,
-    canMount: volume.phase !== 'deleting' && !isArchivedOrTransferring,
-  }
-}
-
-/**
- * Whether a workspace on worker may mount volume: active (neither deleting nor
- * archived), and either shared, unattached (or already mounted by workspace),
- * or shared for mount-by-clone when ready, on that worker or on none yet.
- * An unknown worker (a workspace yet to be placed) takes any.
- */
-export const mountable = (volume: Volume, workspace?: string, worker?: string | null) =>
-  classifyVolume(volume).canMount &&
-  (volume.shared ||
-    volume.mounts.every(({ workspace_id }) => workspace_id === workspace) ||
-    (volume.phase === 'ready' && volume.shares.some(({ access }) => access === 'clone'))) &&
-  (!volume.worker_id || !worker || volume.worker_id === worker)
+export const mountable = (
+  volume: Volume,
+  workspace?: string,
+  worker?: string | null,
+  access?: Schemas['ShareOut']['access'],
+) =>
+  volume.mountable &&
+  (!volume.worker_id || !worker || volume.worker_id === worker) &&
+  (access === 'clone'
+    ? volume.phase === 'ready'
+    : volume.shared || volume.mounts.every(({ workspace_id }) => workspace_id === workspace))
 
 /** The worker the bound volumes among those picked fix, if any. */
 export const boundWorker = (volumes: Volume[], picked: string[]) =>

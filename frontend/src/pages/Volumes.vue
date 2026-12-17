@@ -33,7 +33,7 @@ import { confirm } from '@/composables/confirm'
 import { useMe } from '@/composables/me'
 import { atLeast, useTeam, useTeamRoles } from '@/composables/team'
 import { useFilter, usePaging } from '@/composables/urlState'
-import { classifyVolume } from '@/lib/volumes'
+import { TRANSITIONAL } from '@/lib/phase'
 import {
   isVolumeOwner,
   sharedAccess,
@@ -87,7 +87,7 @@ const { data, error, refetch } = useQuery({
   enabled: () => everyone.value || !!current.value,
   placeholderData: keepPreviousData,
   refetchInterval: ({ state }) =>
-    state.data?.items.some((volume) => classifyVolume(volume).isPolling) ? 3_000 : 15_000,
+    state.data?.items.some((volume) => TRANSITIONAL.has(volume.phase)) ? 3_000 : 15_000,
 })
 type VolumeDialog =
   | { kind: 'none' }

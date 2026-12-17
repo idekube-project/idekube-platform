@@ -240,9 +240,10 @@ async function restartAndOpen() {
         <h1 class="text-lg font-semibold">{{ workspace.name }}</h1>
         <PhaseBadge :phase="workspace.phase" />
       </div>
-      <p class="text-muted-foreground text-sm">
-        {{ stopReason || t('workspace.openStoppedBody') }}
+      <p v-if="!stopReason" class="text-muted-foreground text-sm">
+        {{ t('workspace.openStoppedBody') }}
       </p>
+      <StatusNote :resource="workspace" block class="text-left text-sm" />
       <p v-if="managed" class="bg-muted/50 rounded-lg p-3 text-left text-sm">{{ managed }}</p>
       <div class="flex flex-wrap justify-center gap-2 pt-1">
         <Button

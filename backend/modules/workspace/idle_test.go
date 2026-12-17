@@ -74,7 +74,7 @@ func TestComputeLifecycle(t *testing.T) {
 	if stopped.EffectiveIdleTimeoutS != 1800 || stopped.DisconnectTimeoutS != 300 || stopped.EffectiveMaxRuntimeS != 7200 {
 		t.Fatalf("unexpected stopped effective policy: %+v", stopped)
 	}
-	if stopped.IdleStopAt != nil || stopped.MaxRuntimeStopAt != nil || stopped.DisconnectedAt != nil {
+	if stopped.IdleStopReason != "" || stopped.IdleStopAt != nil || stopped.MaxRuntimeStopAt != nil || stopped.DisconnectedAt != nil {
 		t.Fatalf("expected nil deadlines for stopped workspace: %+v", stopped)
 	}
 
@@ -98,7 +98,7 @@ func TestComputeLifecycle(t *testing.T) {
 		IdleOut{MaxS: 3600, StrictIdle: true, DisconnectTimeoutS: 300, MaxRuntimeS: 3600},
 	)
 	wantDisconnectStop := disconnected.Add(5 * time.Minute)
-	if strict.IdleStopAt == nil || !strict.IdleStopAt.Equal(wantDisconnectStop) {
+	if strict.IdleStopReason != ReasonDisconnected || strict.IdleStopAt == nil || !strict.IdleStopAt.Equal(wantDisconnectStop) {
 		t.Fatalf("expected disconnect deadline %v, got %v", wantDisconnectStop, strict.IdleStopAt)
 	}
 	if strict.DisconnectedAt == nil || !strict.DisconnectedAt.Equal(disconnected) {
@@ -116,7 +116,7 @@ func TestComputeLifecycle(t *testing.T) {
 		IdleOut{MaxS: 3600, StrictIdle: true, DisconnectTimeoutS: 600},
 	)
 	wantIdleStop := base.Add(20 * time.Second)
-	if inactivityEarlier.IdleStopAt == nil || !inactivityEarlier.IdleStopAt.Equal(wantIdleStop) {
+	if inactivityEarlier.IdleStopReason != ReasonIdle || inactivityEarlier.IdleStopAt == nil || !inactivityEarlier.IdleStopAt.Equal(wantIdleStop) {
 		t.Fatalf("expected inactivity deadline %v, got %v", wantIdleStop, inactivityEarlier.IdleStopAt)
 	}
 

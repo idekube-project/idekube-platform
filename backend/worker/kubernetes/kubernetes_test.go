@@ -3035,3 +3035,25 @@ func TestStuckTerminatingPodForceDeletedAfterStopTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestStartupDiagnosticUsesOnlyKnownSignals(t *testing.T) {
+	pod := &corev1.Pod{Status: corev1.PodStatus{
+		InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: sidecarDir, RestartCount: 3,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "private token"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137, Message: "private details"}},
+		}},
+	}}
+	if seen := PodState(pod); seen.StartupDiagnostic != "idekube CrashLoopBackOff OOMKilled exit=137 restarts=3" || strings.Contains(seen.Message, "private") {
+		t.Fatal(seen)
+	}
+	pod.Status.InitContainerStatuses[0] = corev1.ContainerStatus{Name: "private", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull", Message: "https://private:token@host unauthorized"}}}
+	if seen := PodState(pod); seen.StartupDiagnostic != "container ErrImagePull (unauthorized)" {
+		t.Fatal(seen)
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "private: 1 Insufficient memory, 2 Insufficient cpu"}}
+	pod.Status.InitContainerStatuses = nil
+	if seen := PodState(pod); seen.StartupDiagnostic != "Unschedulable (Insufficient cpu, Insufficient memory)" {
+		t.Fatal(seen)
+	}
+}

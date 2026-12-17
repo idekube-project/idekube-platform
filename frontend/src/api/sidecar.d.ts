@@ -74,6 +74,8 @@ export interface components {
     schemas: {
         Entry: {
             dir: boolean;
+            /** @description Why this mount could not be inspected. Its modification time is unknown. */
+            error?: string;
             /** Format: date-time */
             modified: string;
             name: string;

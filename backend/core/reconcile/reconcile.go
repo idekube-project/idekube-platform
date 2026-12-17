@@ -87,7 +87,9 @@ type Outcome struct {
 	// Empty keeps the phase the row has.
 	Phase   string
 	Message string
-	Requeue time.Duration
+	// Operator evidence goes only to Recorded, never the public status message.
+	Diagnostic string
+	Requeue    time.Duration
 	// The external resource is gone: finalize the row.
 	Gone bool
 }
@@ -168,7 +170,7 @@ type Reconciler struct {
 	// Recorded runs in the recording transaction after every outcome that
 	// is recorded, with the phase it left the row in: what was observed is
 	// of the spec the row asks for now.
-	Recorded func(ctx context.Context, tx *db.Tx, id, phase string) error
+	Recorded func(ctx context.Context, tx *db.Tx, id, phase, diagnostic string) error
 	// Concurrency overrides the default Batch slot count when non-nil and
 	// returning a positive value; read dynamically as slots are filled.
 	Concurrency func() int
@@ -455,7 +457,7 @@ func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error)
 				return err
 			}
 			if r.Recorded != nil {
-				if err := r.Recorded(ctx, tx, claimed.ID, to); err != nil {
+				if err := r.Recorded(ctx, tx, claimed.ID, to, outcome.Diagnostic); err != nil {
 					return err
 				}
 			}

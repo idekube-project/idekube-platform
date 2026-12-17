@@ -403,6 +403,7 @@ func (s *Workspaces) describedWith(ctx context.Context, q db.DBTX, hint describe
 		lc := computeLifecycle(ws.Workspace, ws.Worker.Domain != "", limitsByTeam[ws.Workspace.TeamID])
 		o.EffectiveIdleTimeoutS = lc.EffectiveIdleTimeoutS
 		o.IdleStopAt = lc.IdleStopAt
+		o.IdleStopReason = lc.IdleStopReason
 		o.StrictIdle = lc.StrictIdle
 		o.DisconnectTimeoutS = lc.DisconnectTimeoutS
 		o.DisconnectedAt = lc.DisconnectedAt

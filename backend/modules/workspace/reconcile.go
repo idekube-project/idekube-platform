@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/reconcile"
+	"github.com/idekube-project/idekube-platform/backend/core/text"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
 	"github.com/idekube-project/idekube-platform/backend/modules/template"
@@ -231,7 +233,11 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseK8sApply, time.Since(applyStart))
 	}
 	if spec.Running {
-		return reconcileRunningOutcome(seen.Phase, seen.Message, ws.Workspace.StartedAt, time.Now())
+		outcome, err := reconcileRunningOutcome(seen.Phase, seen.Message, ws.Workspace.StartedAt, time.Now())
+		if seen.Phase != workerv1.Phase_PHASE_READY {
+			outcome.Diagnostic = strings.ReplaceAll(text.Clip(seen.StartupDiagnostic, 500), "\x00", "")
+		}
+		return outcome, err
 	}
 	if seen.Phase == workerv1.Phase_PHASE_STOPPED {
 		s.workers.ForgetSidecarTLS(ws.Workspace.WorkerID, ws.Workspace.ID)
@@ -288,7 +294,12 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 // recorded lets other workspaces mount what this one let go of once its
 // pod that mounted it is gone: it runs or stopped as it is asked now, and
 // it is only ever replaced through zero.
-func (s *Workspaces) recorded(ctx context.Context, tx *db.Tx, id, phase string) error {
+func (s *Workspaces) recorded(ctx context.Context, tx *db.Tx, id, phase, diagnostic string) error {
+	if phase == string(PhaseStarting) || phase == string(PhaseFailed) || phase == string(PhaseRunning) {
+		if err := store.New(tx).RecordStartupDiagnostic(ctx, store.RecordStartupDiagnosticParams{ID: id, StartupDiagnostic: diagnostic}); err != nil {
+			return err
+		}
+	}
 	if Phase(phase) != PhaseRunning && Phase(phase) != PhaseStopped {
 		return nil
 	}

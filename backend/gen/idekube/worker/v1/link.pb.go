@@ -170,9 +170,12 @@ type Observation struct {
 	Message string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	// Of a volume: what its claim holds now, in MiB, which lags what was
 	// asked while it grows; 0 while it holds nothing yet.
-	CapacityMb    uint64 `protobuf:"varint,3,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CapacityMb uint64 `protobuf:"varint,3,opt,name=capacity_mb,json=capacityMb,proto3" json:"capacity_mb,omitempty"`
+	// Workspace startup evidence for operators. Only classified reasons and
+	// counters, never raw cluster messages, logs or workload configuration.
+	StartupDiagnostic string `protobuf:"bytes,4,opt,name=startup_diagnostic,json=startupDiagnostic,proto3" json:"startup_diagnostic,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Observation) Reset() {
@@ -224,6 +227,13 @@ func (x *Observation) GetCapacityMb() uint64 {
 		return x.CapacityMb
 	}
 	return 0
+}
+
+func (x *Observation) GetStartupDiagnostic() string {
+	if x != nil {
+		return x.StartupDiagnostic
+	}
+	return ""
 }
 
 type Frame struct {
@@ -2726,12 +2736,13 @@ var File_idekube_worker_v1_link_proto protoreflect.FileDescriptor
 
 const file_idekube_worker_v1_link_proto_rawDesc = "" +
 	"\n" +
-	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1didekube/worker/v1/usage.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"x\n" +
+	"\x1cidekube/worker/v1/link.proto\x12\x11idekube.worker.v1\x1a\x1fidekube/worker/v1/sidecar.proto\x1a\x1didekube/worker/v1/usage.proto\x1a\x1eidekube/worker/v1/volume.proto\x1a!idekube/worker/v1/workspace.proto\"\xa7\x01\n" +
 	"\vObservation\x12.\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x18.idekube.worker.v1.PhaseR\x05phase\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1f\n" +
 	"\vcapacity_mb\x18\x03 \x01(\x04R\n" +
-	"capacityMb\"\xdd\x0f\n" +
+	"capacityMb\x12-\n" +
+	"\x12startup_diagnostic\x18\x04 \x01(\tR\x11startupDiagnostic\"\xdd\x0f\n" +
 	"\x05Frame\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x19\n" +
 	"\breply_to\x18\x02 \x01(\x04R\areplyTo\x12\x14\n" +

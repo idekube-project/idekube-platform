@@ -187,6 +187,7 @@ func (f *Files) acquireZip(ctx context.Context) bool {
 }
 
 type Entry struct {
+	Error    string    `json:"error,omitempty" doc:"Why this mount could not be inspected. Its modification time is unknown."`
 	Name     string    `json:"name"`
 	Path     string    `json:"path"`
 	Dir      bool      `json:"dir"`
@@ -366,6 +367,10 @@ func refused(err error) error {
 		return huma.Error400BadRequest("target is a folder")
 	case errors.Is(err, syscall.ENOTDIR):
 		return huma.Error400BadRequest("target is not a folder")
+	case errors.Is(err, syscall.EIO):
+		return huma.Error500InternalServerError("volume I/O error")
+	case errors.Is(err, syscall.ESTALE):
+		return huma.Error500InternalServerError("stale file handle")
 	case errors.Is(err, syscall.ENOSPC):
 		return huma.NewError(http.StatusInsufficientStorage, "not enough disk space")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -378,13 +383,17 @@ func (f *Files) list(p string) (Listing, error) {
 	if strings.Trim(p, "/") == "" {
 		out := Listing{Path: "/", Entries: []Entry{}}
 		for _, mount := range f.effectiveMounts() {
+			entry := Entry{Name: mount.Path, Path: mount.Path, Dir: true}
 			info, err := os.Stat(mount.Disk)
-			if err != nil {
-				return out, refused(err)
+			switch {
+			case err != nil:
+				entry.Error = refused(err).Error()
+			case !info.IsDir():
+				entry.Error = refused(syscall.ENOTDIR).Error()
+			default:
+				entry.Modified = info.ModTime()
 			}
-			out.Entries = append(out.Entries, Entry{
-				Name: mount.Path, Path: mount.Path, Dir: true, Modified: info.ModTime(),
-			})
+			out.Entries = append(out.Entries, entry)
 		}
 		return out, nil
 	}

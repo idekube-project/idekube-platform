@@ -43,7 +43,7 @@ import {
 } from '@/composables/team'
 import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
 import { fieldErrors } from '@/i18n/errors'
-import { boundWorker, hasIncompleteMounts, mountable, normalizeMounts } from '@/lib/volumes'
+import { boundWorker, hasIncompleteMounts, normalizeMounts } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
 // many nodes, and the volumes they all mount.
@@ -308,9 +308,6 @@ const volumeWorker = computed(
     ),
 )
 const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
-const mountableVolumes = computed(() =>
-  teamVolumes.value.filter((volume) => mountable(volume, undefined, where.value)),
-)
 const {
   data: locations,
   isFetched: locationsFetched,
@@ -726,7 +723,7 @@ async function submit() {
       >
         <MountsEditor
           v-model="draft.mounts"
-          :volumes="mountableVolumes"
+          :volumes="teamVolumes"
           :team="teamId"
           :worker="where"
           :show-errors="mountValidationError"

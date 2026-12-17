@@ -62,6 +62,8 @@ var fatal = map[string]bool{
 	"CrashLoopBackOff":           true,
 	"CreateContainerConfigError": true,
 	"RunContainerError":          true,
+	"CreateContainerError":       true,
+	"StartError":                 true,
 }
 
 type Driver struct {
@@ -512,8 +514,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		}
 	}
 	if rejected(err) {
-		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace network policy", "workspace", spec.Id, "error", err)
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "network isolation rules could not be applied; contact an administrator"), nil
+		return rejectedWorkspace("NetworkPolicy", "network isolation rules could not be applied; contact an administrator", err), nil
 	}
 	if err != nil {
 		return nil, err
@@ -535,8 +536,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 			}
 			if _, err := client.CoreV1().Secrets(ns).Apply(ctx, objects.Secret, applyOptions); err != nil {
 				if rejected(err) {
-					logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace secret", "workspace", spec.Id, "error", err)
-					return worker.Seen(workerv1.Phase_PHASE_FAILED, "workspace configuration was rejected; contact an administrator"), nil
+					return rejectedWorkspace("Secret", "workspace configuration was rejected; contact an administrator", err), nil
 				}
 				return nil, err
 			}
@@ -544,8 +544,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	set, waitMsg, err := d.run(ctx, spec.Id, current, objects.StatefulSet, annotations[GenerationAnnotation])
 	if rejected(err) {
-		logging.For("kubernetes").WarnContext(ctx, "cluster rejected workspace", "workspace", spec.Id, "error", err)
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "workspace configuration was rejected; contact an administrator"), nil
+		return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
 	}
 	if err != nil {
 		return nil, err
@@ -588,13 +587,8 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	obs = workspaceState(set, pods)
 	if obs.Phase == workerv1.Phase_PHASE_FAILED {
-		for _, pod := range pods {
-			if container, reason, detail, ok := podFailureDetail(pod); ok {
-				logging.For("kubernetes").WarnContext(ctx, "workspace pod failed to start",
-					"workspace", spec.Id, "pod", pod.Name, "container", container, "reason", reason, "detail", detail)
-				break
-			}
-		}
+		logging.For("kubernetes").WarnContext(ctx, "workspace pod failed to start",
+			"workspace", spec.Id, "diagnostic", obs.StartupDiagnostic)
 	}
 	return obs, nil
 }
@@ -733,7 +727,13 @@ func workspaceState(set *appsv1.StatefulSet, pods []*corev1.Pod) *workerv1.Obser
 			return seen
 		}
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, "")
+	seen := worker.Seen(workerv1.Phase_PHASE_PENDING, "")
+	if len(pods) == 0 {
+		seen.StartupDiagnostic = "StatefulSet: no pod observed"
+	} else {
+		seen.StartupDiagnostic = "StatefulSet: waiting for ready replica"
+	}
+	return seen
 }
 
 // pods are a workspace's pods, from the informers when they run.
@@ -751,38 +751,6 @@ func (d *Driver) pods(ctx context.Context, id string) ([]*corev1.Pod, error) {
 		pods[i] = &listed.Items[i]
 	}
 	return pods, nil
-}
-
-// podFailureDetail returns the raw container name, reason, and message for the
-// first fatally waiting container in pod, for agent-side diagnostic logging.
-func podFailureDetail(pod *corev1.Pod) (container, reason, detail string, ok bool) {
-	for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-		if waiting := c.State.Waiting; waiting != nil && fatal[waiting.Reason] {
-			return c.Name, waiting.Reason, waiting.Message, true
-		}
-	}
-	return "", "", "", false
-}
-
-// PodState explains why a pod is not running, when the reason is worth
-// reporting. Its init containers count, the sidecar among them: one that
-// cannot start keeps the workspace from starting.
-func PodState(pod *corev1.Pod) *workerv1.Observation {
-	if container, reason, _, ok := podFailureDetail(pod); ok {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, containerFailureMessage(container, reason))
-	}
-	for _, condition := range pod.Status.Conditions {
-		switch {
-		case condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse:
-		case condition.Reason == corev1.PodReasonSchedulingGated:
-			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for the other members of its group")
-		case condition.Reason == corev1.PodReasonUnschedulable:
-			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting for compute capacity")
-		default:
-			return worker.Seen(workerv1.Phase_PHASE_PENDING, "waiting to be scheduled")
-		}
-	}
-	return nil
 }
 
 func containerFailureMessage(container, reason string) string {

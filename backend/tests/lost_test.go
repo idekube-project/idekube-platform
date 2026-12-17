@@ -45,6 +45,7 @@ func TestWorkspaces_LostVolumeNotMadeAgainEmpty(t *testing.T) {
 	if remote.volume(home) != nil {
 		t.Fatal("the lost volume was claimed again")
 	}
+	expect(t, e.GET("/v1/volumes/"+home, alice).get("mountable"), any(false))
 	if strings.Contains(e.worker(remote.id).get("state").(string), "maintenance") {
 		t.Fatal("one volume gone put the worker in maintenance")
 	}

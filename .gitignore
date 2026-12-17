@@ -32,5 +32,7 @@ kubeconfig*
 .codegraph/
 
 TODO.md
+TODO/
 FIXME.md
+FIXME/
 PLAN.md

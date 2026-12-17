@@ -193,9 +193,8 @@ func (d *Driver) checkPod(ctx context.Context, name string) (string, error) {
 				return net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(worker.ProbePort)), nil
 			}
 			if seen := PodState(pod); seen != nil && seen.Phase == workerv1.Phase_PHASE_FAILED {
-				container, reason, detail, _ := podFailureDetail(pod)
 				logging.For("kubernetes").WarnContext(ctx, "network isolation probe pod failed",
-					"namespace", d.namespace, "pod", pod.Name, "container", container, "reason", reason, "detail", detail)
+					"namespace", d.namespace, "pod", pod.Name, "diagnostic", seen.StartupDiagnostic)
 				return "", fmt.Errorf("network isolation probe failed: %s", seen.Message)
 			}
 		}

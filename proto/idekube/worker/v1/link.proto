@@ -32,6 +32,9 @@ message Observation {
   // Of a volume: what its claim holds now, in MiB, which lags what was
   // asked while it grows; 0 while it holds nothing yet.
   uint64 capacity_mb = 3;
+  // Workspace startup evidence for operators. Only classified reasons and
+  // counters, never raw cluster messages, logs or workload configuration.
+  string startup_diagnostic = 4;
 }
 
 // The link between an agent and the control plane carries one Frame per

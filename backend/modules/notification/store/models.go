@@ -606,6 +606,7 @@ type Workspace struct {
 	EndUserSubject     string
 	GroupSlug          string
 	StopReason         string
+	StartupDiagnostic  string
 }
 
 type WorkspaceIdleLimit struct {

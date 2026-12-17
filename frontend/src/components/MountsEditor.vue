@@ -13,6 +13,7 @@ import SearchSelect from '@/components/common/SearchSelect.vue'
 import { Button } from '@/components/ui/button'
 import CheckedInput from '@/components/common/CheckedInput.vue'
 import { errorText } from '@/i18n/errors'
+import { mountable } from '@/lib/volumes'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 
@@ -23,6 +24,7 @@ type Volume = Schemas['VolumeOut']
 const rows = defineModel<Schemas['Mount'][]>({ required: true })
 const props = defineProps<{
   volumes: Volume[]
+  workspace?: string
   team?: string
   worker?: string | null
   showErrors?: boolean
@@ -88,8 +90,19 @@ const labelOf = (volume?: Volume) => {
     .join(' · ')
 }
 
+const choices = computed(() =>
+  props.volumes.filter((volume) =>
+    mountable(
+      volume,
+      props.workspace,
+      props.worker,
+      sharedAccess(volume, props.team, accessCtx.value),
+    ),
+  ),
+)
+
 const options = (row: number) =>
-  props.volumes
+  choices.value
     .filter(
       (volume) =>
         volume.shared ||
@@ -100,16 +113,13 @@ const options = (row: number) =>
       label: labelOf(volume),
     }))
 
-const hasShared = computed(
-  () => props.volumes.some((v) => v.shared) || [...known.values()].some((v) => v.shared),
-)
-
 const canAdd = computed(
   () =>
     rows.value.length < 16 &&
     (!!props.hasMore ||
-      hasShared.value ||
-      Math.max(props.volumes.length, known.size) > rows.value.length),
+      choices.value.some(
+        (volume) => volume.shared || !rows.value.some((row) => row.volume_id === volume.id),
+      )),
 )
 
 function add() {
@@ -181,7 +191,7 @@ function add() {
       </div>
     </div>
     <div
-      v-if="error && !volumes.length && !loading"
+      v-if="error && !loading"
       role="alert"
       class="border-destructive/30 bg-destructive/10 text-destructive flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
     >
@@ -191,11 +201,11 @@ function add() {
         {{ t('common.retry') }}
       </Button>
     </div>
-    <Button v-else-if="canAdd" type="button" variant="outline" size="sm" @click="add">
+    <Button v-if="canAdd" type="button" variant="outline" size="sm" @click="add">
       <Plus />{{ t('workspace.addVolume') }}
     </Button>
     <div
-      v-else-if="!volumes.length && !loading && !hasMore"
+      v-else-if="!choices.length && !loading && !hasMore && !error && !rows.length"
       class="flex flex-wrap items-center justify-between gap-2 text-sm"
     >
       <p class="text-muted-foreground">{{ t('workspace.noVolumes') }}</p>

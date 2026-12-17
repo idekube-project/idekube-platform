@@ -51,8 +51,13 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	from := Phase(w.Phase)
 	to := nextConvergePhase(*w)
 	w.Phase = string(to)
+	w.StatusCode, w.StatusMessage = "", ""
+	if to == PhaseStarting {
+		w.StartupDiagnostic = ""
+	}
 	if err := store.New(tx).ConvergeWorkspace(ctx, store.ConvergeWorkspaceParams{
-		ID: w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
+		StartupDiagnostic: w.StartupDiagnostic,
+		ID:                w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired,
 		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, LastActiveAt: w.LastActiveAt, DeletedAt: w.DeletedAt,

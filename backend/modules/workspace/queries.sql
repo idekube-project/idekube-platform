@@ -104,8 +104,13 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1,
+    startup_diagnostic = $29
 WHERE id = $1;
+
+-- name: RecordStartupDiagnostic :exec
+UPDATE workspaces SET startup_diagnostic = $2
+WHERE id = $1 AND desired = 'running' AND startup_diagnostic <> $2;
 
 -- name: DeleteWorkspace :exec
 DELETE FROM workspaces WHERE id = $1;

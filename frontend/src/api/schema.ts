@@ -5774,6 +5774,8 @@ export interface components {
             last_used_at: string;
             /** @description What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own. */
             managed: components["schemas"]["Manager"];
+            /** @description Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately. */
+            mountable: boolean;
             /** @description The workspaces that mount it, in the order they did. */
             mounts: components["schemas"]["MountOut"][];
             name: string;
@@ -6156,6 +6158,11 @@ export interface components {
              * @description When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation.
              */
             idle_stop_at: string | null;
+            /**
+             * @description Which deadline determines idle_stop_at. Absent without a deadline.
+             * @enum {string}
+             */
+            idle_stop_reason?: "idle" | "disconnected";
             /** Format: int64 */
             idle_timeout_s: number;
             image: string;
@@ -6175,6 +6182,11 @@ export interface components {
             max_runtime_stop_at: string | null;
             /** Format: int64 */
             memory_mb: number;
+            /**
+             * Format: int64
+             * @description Number of configured mount paths on GET by ID, including mounts outside the caller's volume visibility.
+             */
+            mount_count?: number;
             name: string;
             /** @description Whether the workspace belongs to a personal team. */
             personal: boolean;
@@ -6193,6 +6205,8 @@ export interface components {
             ssh_keys: string[];
             /** Format: date-time */
             started_at: string | null;
+            /** @description Last worker startup diagnostic, only on GET by ID for workspace:maintain or workspace:manage. Cleared on a new start or successful startup. */
+            startup_diagnostic?: string;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
             status_code: string;
             status_message: string;
@@ -16741,4 +16755,5 @@ export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "restart", "delete"];
 export const workspaceExtensionsGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensions"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
 export const workspaceExtensionsAskedGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensionsAsked"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
+export const workspaceOutIdle_stop_reasonValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["idle_stop_reason"]> = ["idle", "disconnected"];
 export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];
