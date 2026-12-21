@@ -26,6 +26,8 @@ Within and across levels, **the first rule that decides about some traffic wins*
 
 Both are ordered lists of rules, kept on the **Network** page: **Platform**, then one entry per worker. Administrators with `settings:write` set the platform's, which are also the `network` settings section; those with `worker:manage` set a worker's. A worker's rules suit what is particular to its cluster, such as allowing a specific internal service CIDR ahead of the default private-network denies.
 
+Setting `rules` replaces the entire list, including the defaults. Removing a default deny opens that traffic. Put any allowed exceptions before the denies.
+
 ```yaml
 settings:
   network:
@@ -33,8 +35,14 @@ settings:
       # Allow workspaces to reach a shared internal package mirror.
       - {direction: egress, action: allow, protocol: tcp, ports: "443", peer: 10.42.8.10/32}
       # Default private, link-local and cloud-metadata denies follow.
-      - {direction: egress, action: deny, protocol: any, peer: 169.254.0.0/16}
-      - {direction: egress, action: deny, protocol: any, peer: 10.0.0.0/8}
+      - {direction: egress, action: deny, protocol: any, peer: "169.254.0.0/16"}
+      - {direction: egress, action: deny, protocol: any, peer: "fd00:ec2::254/128"}
+      - {direction: egress, action: deny, protocol: any, peer: "10.0.0.0/8"}
+      - {direction: egress, action: deny, protocol: any, peer: "172.16.0.0/12"}
+      - {direction: egress, action: deny, protocol: any, peer: "192.168.0.0/16"}
+      - {direction: egress, action: deny, protocol: any, peer: "100.64.0.0/10"}
+      - {direction: egress, action: deny, protocol: any, peer: "fc00::/7"}
+      - {direction: egress, action: deny, protocol: any, peer: "fe80::/10"}
       # No SSH between workspaces, whatever else they allow.
       - {direction: ingress, action: deny, protocol: tcp, ports: "22", peer: workspaces}
       # Workspaces of a team reach each other.
