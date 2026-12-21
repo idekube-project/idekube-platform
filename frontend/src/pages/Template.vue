@@ -192,13 +192,13 @@ const menu = computed<MenuItem[]>(() => {
   const tpl = template.value
   if (!tpl) return []
   const items: MenuItem[] = []
-  if (tpl.visibility === 'team' && reviewer.value)
+  if (tpl.team_id && tpl.visibility === 'team' && reviewer.value)
     items.push({
       label: t('template.share'),
       icon: Globe,
       select: () => update.mutate({ visibility: 'public' }),
     })
-  if (tpl.visibility === 'public' && writable.value)
+  if (tpl.team_id && tpl.visibility === 'public' && writable.value)
     items.push({
       label: t('template.unshare'),
       icon: Lock,

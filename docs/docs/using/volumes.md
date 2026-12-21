@@ -66,7 +66,7 @@ Shared volumes appear under **Shared with team** on the Volumes page. The source
 | `archived` | It is in the archive, which costs less, and holds no storage on its worker: **Restore** it to mount it again. |
 | `restoring` | What it held comes back from the archive; it is ready once it has. |
 
-A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are. Archived volumes move to the **Archived** view. When you **Restore** one or more archived volumes, choose the target worker cluster (any online worker accepting volumes with a compatible storage class); restoring to a different worker detaches the volume from stopped workspaces on its previous worker.
+A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are. Once the upload finishes and the worker releases the volume claim, the volume moves to **Archived** and **Restore** becomes available. When you **Restore** one or more archived volumes, choose the target worker cluster (any online worker accepting volumes with a compatible storage class); restoring to a different worker detaches the volume from stopped workspaces on its previous worker.
 
 ## Grow
 

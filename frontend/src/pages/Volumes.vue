@@ -470,7 +470,7 @@ async function confirmRemove(volume: Volume) {
             <Archive />
           </IconButton>
           <IconButton
-            v-if="row.archive === 'archived'"
+            v-if="!row.external && row.archive === 'archived' && row.phase === 'archived'"
             :label="t('volume.archives.restore')"
             @click="openRestore(row)"
           >
