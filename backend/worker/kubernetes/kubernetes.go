@@ -527,7 +527,7 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	// An already running workspace still needs isolation when a worker
 	// stops offering its runtime. During a replacement keep the old policy through drain.
 	if policy == nil {
-		if err = d.ensureSharedSidecarGuard(ctx); err == nil {
+		if err = d.ensureSharedSidecarGuard(ctx, false); err == nil {
 			err = d.unrestrict(ctx, spec.Id)
 		}
 	} else {

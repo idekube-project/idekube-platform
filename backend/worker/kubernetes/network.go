@@ -312,10 +312,10 @@ const (
 	guardAbsent
 )
 
-func (d *Driver) guard(ctx context.Context, name string) (*networkingv1.NetworkPolicy, error) {
+func (d *Driver) guard(ctx context.Context, name string, live bool) (*networkingv1.NetworkPolicy, error) {
 	var policy *networkingv1.NetworkPolicy
 	var err error
-	if v := d.views.Load(); v != nil {
+	if v := d.views.Load(); v != nil && !live {
 		policy, err = v.policies.NetworkPolicies(d.namespace).Get(name)
 	} else {
 		policy, err = d.client.NetworkingV1().NetworkPolicies(d.namespace).Get(ctx, name, metav1.GetOptions{})
@@ -336,17 +336,15 @@ func (d *Driver) probeSharedGuard(ctx context.Context) (sharedGuardState, error)
 			return state, nil
 		}
 	}
-	p, err := d.guard(ctx, d.agent.guardName())
+	p, err := d.guard(ctx, d.agent.guardName(), false)
 	if err != nil {
 		return guardUnknown, err
 	}
 	// A scoped replacement can be newer than the informer. Confirm the
 	// live object before deciding there is no guard to retire.
 	if p == nil && sharedGuardState(d.guardState.Load()) == guardPresent {
-		p, err = d.client.NetworkingV1().NetworkPolicies(d.namespace).Get(ctx, d.agent.guardName(), metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			p = nil
-		} else if err != nil {
+		p, err = d.guard(ctx, d.agent.guardName(), true)
+		if err != nil {
 			return guardUnknown, err
 		}
 	}
@@ -370,14 +368,15 @@ func (d *Driver) migrateSharedGuard(ctx context.Context) error {
 	if d.views.Load() == nil || d.worker.Load() == nil || d.agent.Namespace == "" || len(d.agent.Labels) == 0 {
 		return nil
 	}
-	legacy, err := d.guard(ctx, SharedSidecarGuardPolicy)
+	legacy, err := d.guard(ctx, SharedSidecarGuardPolicy, false)
 	if err != nil || legacy == nil || !d.ownsGuard(legacy) {
 		return err
 	}
 	if legacy.Name == d.agent.guardName() && legacy.Annotations[NetworkSpecAnnotation] == BuildSharedSidecarGuardPolicy(d.namespace, d.agent).Annotations[NetworkSpecAnnotation] {
 		return nil
 	}
-	if err := d.ensureSharedSidecarGuard(ctx); err != nil {
+	// A cached replacement may already have been removed during isolation.
+	if err := d.ensureSharedSidecarGuard(ctx, true); err != nil {
 		return err
 	}
 	if d.agent.guardName() != legacy.Name {
@@ -388,12 +387,12 @@ func (d *Driver) migrateSharedGuard(ctx context.Context) error {
 	return d.removeSharedSidecarGuardIfCovered(ctx, "")
 }
 
-func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
+func (d *Driver) ensureSharedSidecarGuard(ctx context.Context, live bool) error {
 	guard := BuildSharedSidecarGuardPolicy(d.namespace, d.agent)
 	if guard == nil {
 		return nil
 	}
-	existing, err := d.guard(ctx, *guard.Name)
+	existing, err := d.guard(ctx, *guard.Name, live)
 	if err != nil {
 		return err
 	}
@@ -404,8 +403,10 @@ func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
 		guard.WithResourceVersion(existing.ResourceVersion)
 	}
 	d.guardEnsureEpoch.Add(1)
-	if err := d.applyNetworkPolicy(ctx, guard); err != nil {
-		return err
+	if existing == nil || existing.Annotations[NetworkSpecAnnotation] != guard.Annotations[NetworkSpecAnnotation] {
+		if _, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).Apply(ctx, guard, applyOptions); err != nil {
+			return err
+		}
 	}
 	d.guardState.Store(int32(guardPresent))
 	return nil

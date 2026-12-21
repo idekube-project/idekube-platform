@@ -1597,6 +1597,41 @@ func TestSidecarGuardsAreScopedAndUnofferedWorkspacesStayIsolated(t *testing.T) 
 	}
 }
 
+func TestGuardMigrationVerifiesReplacementDespiteInformerLag(t *testing.T) {
+	ctx := t.Context()
+	agent := Agent{Namespace: "platform", Labels: map[string]string{"app.kubernetes.io/instance": "one"}}
+	legacy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Name: SharedSidecarGuardPolicy, Namespace: "ws", Labels: agent.Owned(),
+	}}
+	client := fake.NewClientset(legacy)
+	policies := client.NetworkingV1().NetworkPolicies("ws")
+	replacement, err := policies.Apply(ctx, BuildSharedSidecarGuardPolicy("ws", agent), applyOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	for _, p := range []*networkingv1.NetworkPolicy{legacy, replacement} {
+		if err := idx.Add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := policies.Delete(ctx, replacement.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	driver := WithClient(client, "ws", "", agent)
+	driver.Identify("one")
+	driver.views.Store(&views{policies: networkinglisters.NewNetworkPolicyLister(idx)})
+	if err := driver.migrateSharedGuard(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policies.Get(ctx, replacement.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("migration relied on stale guard coverage")
+	}
+	if _, err := policies.Get(ctx, legacy.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("legacy guard not retired: %v", err)
+	}
+}
+
 func TestNetworkPolicyAgentPortHashCachingAndSharedGuard(t *testing.T) {
 	ctx := t.Context()
 	client := fake.NewClientset()
