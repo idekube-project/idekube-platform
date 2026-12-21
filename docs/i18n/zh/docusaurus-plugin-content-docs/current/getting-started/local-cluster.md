@@ -83,6 +83,17 @@ make e2e TIER=extended            # full suite including extra-infrastructure sp
 
 `e2e/` 中的测试套件像用户一样操作安装实例：通过 Playwright 在 Chrome 中操作，先构建 `idkctl` 再通过它使用 SSH，并使用 `kubectl` 查看集群中产生的对象：账号和第二验证因素、模板及其审核、网关后的工作空间、其 sidecar、文件和任务、存储卷、Calico 网络策略、多节点集群、用量报告、平台的防御机制以及可选插件。无论是否通过，每个测试文件都会清理自己创建的用户、模板、工作空间、设置和插件开关。
 
+扩展套件中的 Canvas 测试需要专用的临时 LMS。运行测试时保持 `CANVAS_NAMESPACE` 的值不变。测试只会移除自己创建的平台注册，结束后可删除临时命名空间和本地密钥文件。
+
+```shell
+export CANVAS_NAMESPACE=idekube-canvas-test-$(date +%s)
+make minikube.canvas
+make e2e TIER=extended
+kubectl --context idekube delete namespace "$CANVAS_NAMESPACE"
+unlink "tmp/$CANVAS_NAMESPACE.json"
+unset CANVAS_NAMESPACE
+```
+
 每个测试都声明一个来自 `scripts/test/groups.json` 的子系统标签（`@core`、`@auth`、`@teams`、`@templates`、`@workspaces`、`@network`、`@cluster`、`@workers`、`@ops`、`@plugins`）。`standard` 层级只运行自包含的测试，这些测试除了 `make minikube.up` 之外别无要求。较慢的测试文件和需要额外基础设施的测试文件还会同时带有 `@extended` 及其要求标签：`@services`（`make minikube.services`）、`@multi-worker`（`make minikube.worker`）、`@canvas`（`make minikube.canvas`）、`@zitadel`（`make minikube.zitadel`）、`@chaos`（通过 minikube 终止 Pod 和容器）和 `@internet`（访问 Cloudflare Turnstile）。`SPECS=specs/gateway.spec.ts make e2e` 可缩小到特定文件；`TIER=extended-only` 只运行扩展测试文件。最近一次运行的报告位于 `e2e/report`。
 
 它充当[测试账号](#test-accounts)中的第一个 `super_admin`，初始管理员则留给人员使用。它通过 `kubectl` 查找安装实例：从 ingress 获取地址，从发布 secret 获取初始管理员密码，以便首次创建测试账号。要针对另一个安装实例运行：

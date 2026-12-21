@@ -247,11 +247,15 @@ minikube.accounts: ## Make the minikube installation hold the test accounts of e
 minikube.services: ## Run what plugins talk to in development, in the idekube-dev namespace: a mail server, two Git forges and an object store
 	kubectl --context $(PROFILE) apply -f scripts/cluster/dev-services/
 
+CANVAS_SEED ?= $(if $(CANVAS_NAMESPACE),$(CURDIR)/tmp/$(CANVAS_NAMESPACE).json,$(CURDIR)/e2e/canvas.json)
+export CANVAS_SEED
+
 minikube.canvas: ## Run a Canvas LMS at canvas.DEV_WS_DOMAIN for the Canvas plugin, holding the Canvas accounts of e2e/accounts.yaml (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/canvas.sh up
 	# The people and courses of e2e/accounts.yaml, and the key the plugin reads files with.
-	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
-		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > e2e/canvas.json
+	@mkdir -p "$$(dirname "$(CANVAS_SEED)")"
+	umask 077 && CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) scripts/cluster/canvas.sh seed \
+		"$$(kubectl --context $(PROFILE) -n $(NAMESPACE) get configmap idekube-settings -o jsonpath='{.data.settings\.yaml}' | sed -n 's/^ *external_url: //p')" > "$(CANVAS_SEED)"
 
 minikube.zitadel: ## Run a Zitadel OIDC provider at zitadel.DEV_WS_DOMAIN and register it in auth settings (needs DEV_WS_DOMAIN and DEV_TLS_SECRET)
 	CONTEXT=$(PROFILE) NAMESPACE=$(NAMESPACE) WS_DOMAIN=$(DEV_WS_DOMAIN) SECRET=$(DEV_TLS_SECRET) scripts/cluster/zitadel.sh up

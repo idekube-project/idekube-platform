@@ -83,6 +83,17 @@ make e2e TIER=extended            # full suite including extra-infrastructure sp
 
 The suite in `e2e/` drives the installation as people do, in Chrome through Playwright, over SSH through the `idkctl` it builds first, and with `kubectl` to see what lands in the cluster: accounts and second factors, templates and their review, workspaces behind the gateway, their sidecar, files and tasks, volumes, Calico network policies, multi-node clusters, usage reporting, the platform's defenses, and optional plugins. Every spec cleans up what it created, users, templates, workspaces, settings and plugin switches, whether it passed or not.
 
+Use a fresh, disposable LMS for the extended Canvas test. Keep `CANVAS_NAMESPACE` set for the test run. The test removes only its own platform registration. Remove the temporary namespace and its local seed file after the run.
+
+```shell
+export CANVAS_NAMESPACE=idekube-canvas-test-$(date +%s)
+make minikube.canvas
+make e2e TIER=extended
+kubectl --context idekube delete namespace "$CANVAS_NAMESPACE"
+unlink "tmp/$CANVAS_NAMESPACE.json"
+unset CANVAS_NAMESPACE
+```
+
 Every test declares one subsystem tag from `scripts/test/groups.json` (`@core`, `@auth`, `@teams`, `@templates`, `@workspaces`, `@network`, `@cluster`, `@workers`, `@ops`, `@plugins`). The `standard` tier runs only self-contained tests that need nothing beyond `make minikube.up`. Slower specs and those that need extra infrastructure also carry `@extended` together with their requirement tag: `@services` (`make minikube.services`), `@multi-worker` (`make minikube.worker`), `@canvas` (`make minikube.canvas`), `@zitadel` (`make minikube.zitadel`), `@chaos` (kills pods and containers through minikube) and `@internet` (reaches Cloudflare Turnstile). `SPECS=specs/gateway.spec.ts make e2e` narrows to specific files; `TIER=extended-only` runs only extended specs. The report of the last run is in `e2e/report`.
 
 It acts as the first `super_admin` of the [test accounts](#test-accounts), and leaves the bootstrap administrator to people. It finds the installation through `kubectl`: the address from the ingress, the bootstrap administrator's password from the release secret, to make the test accounts the first time. To run it against another installation:
