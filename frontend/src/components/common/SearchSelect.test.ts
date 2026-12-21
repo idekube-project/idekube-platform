@@ -68,8 +68,9 @@ describe('SearchSelect', () => {
       expect(listId).toBeTruthy()
 
       btn.click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
 
       expect(btn.getAttribute('aria-expanded')).toBe('true')
       const listbox = document.body.querySelector<HTMLElement>(`[id="${listId}"]`)!
@@ -105,8 +106,9 @@ describe('SearchSelect', () => {
     const loadingMount = mountSearchSelect({ options: [], loading: true })
     try {
       loadingMount.trigger().click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
       expect(document.body.textContent).toContain(en.common.loading)
     } finally {
       loadingMount.cleanup()
@@ -115,8 +117,9 @@ describe('SearchSelect', () => {
     const errorMount = mountSearchSelect({ options: [], error: new Error('boom') })
     try {
       errorMount.trigger().click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
       const alert = document.body.querySelector('[role="alert"]')
       expect(alert).not.toBeNull()
       expect(alert!.textContent).toContain(en.table.loadFailed)
@@ -136,8 +139,9 @@ describe('SearchSelect', () => {
     const emptyMount = mountSearchSelect({ options: [] })
     try {
       emptyMount.trigger().click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
       expect(document.body.textContent).toContain(en.common.noItems)
 
       const searchInput = document.body.querySelector<HTMLInputElement>('input[type="search"]')!
@@ -168,8 +172,9 @@ describe('TeamPicker', () => {
       const btn = host.querySelector<HTMLButtonElement>('button[role="combobox"]')!
       expect(btn.getAttribute('aria-haspopup')).toBe('listbox')
       btn.click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
 
       const alert = document.body.querySelector('[role="alert"]')
       expect(alert).not.toBeNull()
