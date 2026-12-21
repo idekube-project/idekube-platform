@@ -146,7 +146,8 @@ func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconci
 		return reconcile.Outcome{Phase: archiving, Message: "releasing active storage", Requeue: reconcile.Retry}, err
 	default:
 		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
-			if err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID}); err != nil {
+			n, err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID})
+			if err != nil || n == 0 {
 				return err
 			}
 			return v.drop(ctx, tx, volume.ID, *volume.TransferID)

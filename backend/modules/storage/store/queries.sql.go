@@ -539,7 +539,8 @@ func (q *Queries) DeleteMountByPath(ctx context.Context, arg DeleteMountByPathPa
 }
 
 const deleteUnbound = `-- name: DeleteUnbound :many
-DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
+DELETE FROM volumes WHERE id = $1
+  AND (worker_id IS NULL OR external_claim <> '' OR (archive = 'archived' AND phase = 'archived'))
 RETURNING transfer_id, external_claim
 `
 
@@ -548,7 +549,7 @@ type DeleteUnboundRow struct {
 	ExternalClaim string
 }
 
-// A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
+// Fully archived volumes no longer have a PVC to remove.
 func (q *Queries) DeleteUnbound(ctx context.Context, id string) ([]DeleteUnboundRow, error) {
 	rows, err := q.db.Query(ctx, deleteUnbound, id)
 	if err != nil {
@@ -619,6 +620,25 @@ func (q *Queries) DetachAllMounts(ctx context.Context, volumeID string) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const detachArchives = `-- name: DetachArchives :exec
+WITH kept AS (
+    UPDATE volumes SET worker_id = NULL, phase = 'archived', archive = 'archived',
+        auto_delete = false, status_code = '', status_message = '', claims = claims + 1,
+        lease_until = NULL, reconcile_at = NULL
+    WHERE worker_id = $1::uuid AND archive IN ('archived', 'in') AND deleted_at IS NULL
+    RETURNING id
+), unmounted AS (
+    DELETE FROM volume_mounts WHERE volume_id IN (SELECT id FROM kept)
+)
+DELETE FROM volume_releases WHERE volume_id IN (SELECT id FROM kept)
+`
+
+// Preserve the source archive even during a restore or pending PVC release.
+func (q *Queries) DetachArchives(ctx context.Context, workerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, detachArchives, workerID)
+	return err
 }
 
 const drainableOnWorker = `-- name: DrainableOnWorker :many
@@ -1565,7 +1585,7 @@ func (q *Queries) Restore(ctx context.Context, arg RestoreParams) (Volume, error
 	return i, err
 }
 
-const restored = `-- name: Restored :exec
+const restored = `-- name: Restored :execrows
 UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archived_at = NULL, last_used_at = now()
 WHERE id = $1 AND archive = 'in' AND transfer_id = $2
 `
@@ -1576,9 +1596,12 @@ type RestoredParams struct {
 }
 
 // It holds what its archive did again: a plain volume.
-func (q *Queries) Restored(ctx context.Context, arg RestoredParams) error {
-	_, err := q.db.Exec(ctx, restored, arg.ID, arg.TransferID)
-	return err
+func (q *Queries) Restored(ctx context.Context, arg RestoredParams) (int64, error) {
+	result, err := q.db.Exec(ctx, restored, arg.ID, arg.TransferID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const rowsOn = `-- name: RowsOn :many
@@ -2088,9 +2111,9 @@ func (q *Queries) VolumeMounted(ctx context.Context, volumeID string) (bool, err
 
 const workerLoad = `-- name: WorkerLoad :one
 SELECT count(*)::bigint AS volumes,
-    coalesce(sum(size_mb) FILTER (WHERE (archive IS DISTINCT FROM 'archived' OR phase <> 'archived') AND external_claim = ''), 0)::bigint AS storage_mb
+    coalesce(sum(size_mb) FILTER (WHERE external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
-WHERE deleted_at IS NULL AND worker_id = $1
+WHERE deleted_at IS NULL AND worker_id = $1 AND phase <> 'archived'
 `
 
 type WorkerLoadRow struct {
@@ -2108,9 +2131,9 @@ func (q *Queries) WorkerLoad(ctx context.Context, workerID *uuid.UUID) (WorkerLo
 const workerLoads = `-- name: WorkerLoads :many
 SELECT worker_id,
     count(*)::bigint AS volumes,
-    coalesce(sum(size_mb) FILTER (WHERE (archive IS DISTINCT FROM 'archived' OR phase <> 'archived') AND external_claim = ''), 0)::bigint AS storage_mb
+    coalesce(sum(size_mb) FILTER (WHERE external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
-WHERE deleted_at IS NULL AND worker_id IS NOT NULL
+WHERE deleted_at IS NULL AND worker_id IS NOT NULL AND phase <> 'archived'
 GROUP BY worker_id
 `
 

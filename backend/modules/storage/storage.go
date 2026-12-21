@@ -419,6 +419,9 @@ func New(d *module.Deps, teams *team.Teams, fleet *workers.Workers) *Volumes {
 			}
 			return out, err
 		},
+		Detach: func(ctx context.Context, tx *db.Tx, on uuid.UUID) error {
+			return store.New(tx).DetachArchives(ctx, on)
+		},
 		Forget:  v.forget,
 		Load:    v.loads,
 		LoadOne: v.loadOne,
@@ -1254,7 +1257,10 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	// Only a volume on a worker is ever claimed.
+	if volume.WorkerID == nil {
+		// Removing the worker detached the archive and fenced this claim.
+		return reconcile.Outcome{Phase: volume.Phase}, nil
+	}
 	driver, err := v.workers.Registry.Get(*volume.WorkerID, worker.Volume)
 	if err != nil {
 		return reconcile.Outcome{}, err
@@ -1447,12 +1453,15 @@ func MountedBy(ctx context.Context, q db.DBTX, volume string) ([]string, error) 
 // forget removes a volume of a worker without the worker removing its claim,
 // and with it what it mounts.
 func (v *Volumes) forget(ctx context.Context, tx *db.Tx, actor *authz.Principal, on uuid.UUID, id string) error {
-	volume, err := store.New(tx).GetVolume(ctx, id)
+	volume, err := store.New(tx).LockVolume(ctx, id)
 	if db.IsNotFound(err) || err == nil && (volume.WorkerID == nil || *volume.WorkerID != on) {
 		return apierr.NotFound("not_found", "volume not found on this worker")
 	}
 	if err != nil {
 		return err
+	}
+	if volume.DeletedAt == nil && volume.Archive != nil && *volume.Archive != archiveOut {
+		return store.New(tx).DetachArchives(ctx, on)
 	}
 	if _, err := store.New(tx).DeleteVolume(ctx, id); err != nil {
 		return err

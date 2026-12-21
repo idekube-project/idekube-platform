@@ -31,6 +31,9 @@ type Resource struct {
 	Version func(ctx context.Context, q db.DBTX, worker uuid.UUID, features []worker.Feature) (string, error)
 	// Rows lists the rows of a worker.
 	Rows func(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Held, error)
+	// Detach preserves resources that outlive their worker before any
+	// dependent resources are forgotten.
+	Detach func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
 	// Forget removes a row of a worker without its cluster removing what it
 	// holds, as audited by actor, e.g. one being deleted on a worker that is
 	// gone. It is not found when it is of another worker.

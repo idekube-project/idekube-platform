@@ -93,6 +93,68 @@ func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
 }
 
+func TestWorkspaces_WorkerRemovalPreservesArchives(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	e.bucket()
+	template := e.template()
+	for _, tc := range []struct {
+		name   string
+		force  bool
+		status string
+		phase  string
+	}{
+		{"archived", false, "archived", "archived"},
+		{"home", true, "archived", "archived"},
+		{"restore", true, "in", "failed"},
+	} {
+		remote := e.POST("/v1/workers", root, map[string]any{"name": tc.name}).get("worker", "id").(string)
+		var id string
+		if tc.force {
+			ws := e.workspace(alice, template, map[string]any{"worker_id": remote, "start": false})["id"].(string)
+			id = e.homeOf(alice, ws)
+		} else {
+			id = e.POST("/v1/volumes", alice, map[string]any{"name": tc.name, "worker_id": remote, "size_mb": 128}).get("id").(string)
+		}
+		transfer := uuid.New()
+		e.exec("UPDATE volumes SET archive = $2, phase = $3, transfer_id = $4, archived_mb = 1 WHERE id = $1", id, tc.status, tc.phase, transfer)
+		prefix := "archives/" + id + "/" + transfer.String() + "/"
+		if err := e.app.Deps.Objects.Put(e.ctx, prefix+"manifest", strings.NewReader("keep")); err != nil {
+			t.Fatal(err)
+		}
+		path := "/v1/workers/" + remote
+		if tc.force {
+			path += "?force=true"
+		} else {
+			expect(t, num(e.GET(path, root).get("volumes")), 0)
+		}
+		r := e.DELETE(path, root)
+		expect(t, r.status, http.StatusNoContent, r.body)
+		e.work()
+		archived := e.GET("/v1/volumes/"+id, alice)
+		expect(t, archived.get("phase"), any("archived"))
+		expect(t, archived.get("worker_id"), nil)
+		expect(t, archived.get("auto_delete"), any(false))
+		expect(t, len(archived.get("mounts").([]any)), 0)
+		if size, err := e.app.Deps.Objects.Size(e.ctx, prefix); err != nil || size != 4 {
+			t.Fatalf("archive not preserved, size=%d err=%v", size, err)
+		}
+		restoring := e.POST("/v1/volumes/"+id+"/restore", alice, map[string]any{"worker_id": e.local.String()})
+		expect(t, restoring.status, http.StatusOK, restoring.body)
+	}
+}
+
+func TestWorkspaces_ArchivedVolumeDeletesWithoutWorker(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	e.bucket()
+	remote := e.POST("/v1/workers", e.admin(), map[string]any{"name": "offline"}).get("worker", "id").(string)
+	id := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "worker_id": remote, "size_mb": 128}).get("id").(string)
+	e.exec("UPDATE volumes SET archive = 'archived', phase = 'archived', transfer_id = $2, archived_mb = 1 WHERE id = $1", id, uuid.New())
+	expect(t, e.DELETE("/v1/volumes/"+id, alice).status, http.StatusNoContent)
+	expect(t, e.GET("/v1/volumes/"+id, alice).status, http.StatusNotFound)
+}
+
 func TestWorkspaces_VolumeUnusedForLongArchivedOnOwn(t *testing.T) {
 	extended(t)
 	e := setup(t)

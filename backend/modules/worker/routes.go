@@ -909,11 +909,18 @@ func (w *Workers) routes(a *api.API) {
 			if err := ClassifyWorker(lockedRow.State, lockedRow.MaintenanceReason).CheckDelete(in.Force); err != nil {
 				return nil, err
 			}
-			if row.workspaces+row.volumes > 0 {
-				if !in.Force {
-					return nil, apierr.Conflict("worker_in_use",
-						"the worker still has %d workspaces and %d volumes", row.workspaces, row.volumes)
+			if !in.Force && row.workspaces+row.volumes > 0 {
+				return nil, apierr.Conflict("worker_in_use",
+					"the worker still has %d workspaces and %d volumes", row.workspaces, row.volumes)
+			}
+			for _, kind := range w.resources {
+				if kind.Detach != nil {
+					if err := kind.Detach(ctx, r.Tx, row.Worker.ID); err != nil {
+						return nil, err
+					}
 				}
+			}
+			if in.Force {
 				for _, kind := range w.resources {
 					rows, err := kind.Rows(ctx, r.Tx, row.Worker.ID)
 					if err != nil {
