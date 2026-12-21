@@ -216,9 +216,8 @@ func (a *Auth) confirmRoutes(r *api.API) {
 	sso.Description = "Start confirming through an identity provider linked to the caller, which is asked to sign them in anew and sends the browser back to next."
 	api.Register(r, sso, api.Personal,
 		func(ctx context.Context, req *api.Request, in *struct{ Body ConfirmSSO }) (*linking, error) {
-			u, err := confirmer(ctx, req.Tx, req.Actor)
-			if err != nil {
-				return nil, err
+			if req.Actor.Session == "" {
+				return nil, apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
 			}
 			p, err := a.provider(in.Body.Provider)
 			if err != nil {
@@ -228,7 +227,7 @@ func (a *Auth) confirmRoutes(r *api.API) {
 				return nil, apierr.Invalid("next is a path of the UI")
 			}
 			location, cookie, err := a.authorizationURL(ctx, p, pending{
-				Kind: FlowConfirm, Next: in.Body.Next, Confirm: &confirming{User: u.ID.String(), Session: req.Actor.Session},
+				Kind: FlowConfirm, Next: in.Body.Next, Confirm: &confirming{User: req.Actor.ID.String(), Session: req.Actor.Session},
 			})
 			return &linking{SetCookie: cookie, Body: LinkStart{URL: location}}, err
 		})

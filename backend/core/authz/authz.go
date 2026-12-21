@@ -193,7 +193,8 @@ type Principal struct {
 	Username string
 	Roles    []string
 	// The sign-in session the request belongs to; empty for an API token.
-	Session string
+	Session            string
+	CredentialsVersion int64
 	// Prefix of the API token used, e.g. idk_ab12cd34; empty for a session.
 	TokenPrefix string
 	TokenID     uuid.UUID

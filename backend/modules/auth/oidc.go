@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/theory/jsonpath"
 	"golang.org/x/oauth2"
 
@@ -130,7 +132,9 @@ type pending struct {
 	Verifier string   `json:"verifier"`
 	Next     string   `json:"next"`
 	// The account to link the identity to, when Kind == FlowLink.
-	Link string `json:"link,omitempty"`
+	Link        string `json:"link,omitempty"`
+	LinkSession string `json:"link_session,omitempty"`
+	LinkVersion int64  `json:"link_version,omitempty"`
 	// The session whose account proves again who it is, when Kind == FlowConfirm.
 	Confirm *confirming `json:"confirm,omitempty"`
 	// The browser that started it; see api.Flow.
@@ -171,6 +175,7 @@ func (a *Auth) authorizationURL(ctx context.Context, p Provider, flow pending) (
 	}
 	cookie, bound := api.Flow(external, stateTTL*time.Second)
 	state, verifier := security.Token(24), security.Token(48)
+	flow.Next, _, _ = strings.Cut(flow.Next, "#")
 	flow.Kind, flow.Provider, flow.Verifier, flow.Browser = flow.kind(), p.Name, verifier, bound
 	saved, _ := json.Marshal(flow)
 	client := a.d.Bus.Client
@@ -315,7 +320,7 @@ func (a *Auth) resolveIdentity(ctx context.Context, tx *db.Tx, p Provider, info 
 	q := store.New(tx)
 	switch flow.kind() {
 	case FlowLink:
-		return a.link(ctx, tx, p, claimText(subject), flow.Link)
+		return a.link(ctx, tx, p, claimText(subject), flow)
 	case FlowConfirm:
 		userID, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: claimText(subject)})
 		if db.IsNotFound(err) || err == nil && (flow.Confirm == nil || userID.String() != flow.Confirm.User) {
@@ -395,12 +400,29 @@ func (a *Auth) made(ctx context.Context, tx *db.Tx, in user.UserCreate, name, pr
 var usernameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._@-]+`)
 
 // link attaches an identity to the account that asked for it.
-func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account string) (store.User, error) {
-	u, err := activeUser(ctx, tx, account)
+func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject string, flow pending) (store.User, error) {
+	id, err := uuid.Parse(flow.Link)
+	if err != nil || flow.LinkSession == "" {
+		return store.User{}, invalidToken
+	}
+	q := store.New(tx)
+	if err := q.LockIdentity(ctx, store.LockIdentityParams{Provider: p.Name, Subject: subject}); err != nil {
+		return store.User{}, err
+	}
+	u, err := q.LockUser(ctx, id)
+	if db.IsNotFound(err) || err == nil && (u.Status != "active" || u.CredentialsVersion != flow.LinkVersion) {
+		return store.User{}, invalidToken
+	}
 	if err != nil {
 		return u, err
 	}
-	q := store.New(tx)
+	active, err := a.users.Sessions().Verify(ctx, id, flow.LinkSession, u.CredentialsVersion, &flow.LinkVersion, false)
+	if err != nil {
+		return u, err
+	}
+	if !active {
+		return store.User{}, invalidToken
+	}
 	owner, err := q.GetIdentity(ctx, store.GetIdentityParams{Provider: p.Name, Subject: subject})
 	switch {
 	case err == nil && owner == u.ID:
@@ -413,8 +435,13 @@ func (a *Auth) link(ctx context.Context, tx *db.Tx, p Provider, subject, account
 	err = tx.Nested(ctx, func(tx *db.Tx) error {
 		return store.New(tx).CreateIdentity(ctx, store.CreateIdentityParams{Provider: p.Name, Subject: subject, UserID: u.ID})
 	})
-	if db.IsUniqueViolation(err) {
-		return u, apierr.Conflict("oidc_already_linked", "the account is already linked to another identity of this provider")
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && db.IsUniqueViolation(err) {
+		switch pg.ConstraintName {
+		case "uq_user_identities_user_provider":
+			return u, apierr.Conflict("oidc_already_linked", "the account is already linked to another identity of this provider")
+		case "pk_user_identities":
+			return u, apierr.Conflict("oidc_identity_taken", "this identity belongs to another account")
+		}
 	}
 	if err != nil {
 		return u, err

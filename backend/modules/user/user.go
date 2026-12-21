@@ -343,6 +343,7 @@ func (u *Users) Authenticate(ctx context.Context, q db.DBTX, token string) (*aut
 		return nil, invalid
 	}
 	p.Session = claims.Session
+	p.CredentialsVersion = version
 	if act := claims.Actor; act != nil {
 		imp, err := verifyImpersonator(ctx, q, u.cache, sessions, act, p, fresh)
 		if err != nil {

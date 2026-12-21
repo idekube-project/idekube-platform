@@ -601,6 +601,65 @@ func TestAuth_IdentitiesAreLinkedAndUnlinked(t *testing.T) {
 	expect(t, len(e.GET("/v1/users/me/identities", alice).body.([]any)), 0)
 }
 
+func TestAuth_IdentityLinkRequiresLiveInitiatingSession(t *testing.T) {
+	e := setup(t)
+	p := newIDP(t, e)
+	alice := e.alice()
+	for _, code := range []string{"first", "second"} {
+		p.add(code, map[string]any{"id": code, "account": code, "org": map[string]any{"id": "26000"}})
+	}
+	const path = "/v1/users/me/identities/sso"
+	link := func(code string) func() string {
+		t.Helper()
+		start := e.POST(path, alice, nil)
+		expect(t, start.status, http.StatusOK, start.body)
+		authURL, err := url.Parse(start.get("url").(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{"code": {code}, "state": {authURL.Query().Get("state")}}
+		return func() string {
+			back := e.GET("/v1/auth/oidc/sso/callback?"+query.Encode(), browser(start))
+			landing, err := url.Parse(back.header.Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return landing.Query().Get("error")
+		}
+	}
+	e.confirm(alice, "alice-password")
+	id := e.GET("/v1/users/me", alice).get("id")
+	staleSession := link("first")
+	sid := e.GET("/v1/users/me/sessions", alice).get(0, "id").(string)
+	expect(t, e.DELETE("/v1/users/me/sessions/"+sid, alice).status, http.StatusNoContent)
+	expect(t, staleSession(), "invalid_token")
+
+	alice = e.login("alice", "alice-password")
+	e.confirm(alice, "alice-password")
+	staleVersion := link("first")
+	e.exec("UPDATE users SET credentials_version = credentials_version + 1 WHERE id = $1", id)
+	expect(t, staleVersion(), "invalid_token")
+
+	alice = e.login("alice", "alice-password")
+	e.confirm(alice, "alice-password")
+	expect(t, len(e.GET("/v1/users/me/identities", alice).body.([]any)), 0)
+	first, second := link("first"), link("second")
+	results := make(chan string, 2)
+	var wg sync.WaitGroup
+	wg.Go(func() { results <- first() })
+	wg.Go(func() { results <- second() })
+	wg.Wait()
+	a, b := <-results, <-results
+	if a != "" {
+		a, b = b, a
+	}
+	expect(t, a, "")
+	expect(t, b, "oidc_already_linked")
+	expect(t, len(e.GET("/v1/users/me/identities", alice).body.([]any)), 1)
+	e.exec("UPDATE users SET password_hash = NULL WHERE id = $1", id)
+	expect(t, e.DELETE(path, alice).get("code"), any("last_sign_in"))
+}
+
 func TestAuth_ProvidersMayRefuseToCreateAccounts(t *testing.T) {
 	extended(t)
 	e := setup(t)
