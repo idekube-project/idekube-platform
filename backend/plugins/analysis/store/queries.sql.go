@@ -217,31 +217,32 @@ func (q *Queries) Daily(ctx context.Context, arg DailyParams) ([]DailyRow, error
 }
 
 const event = `-- name: Event :exec
-INSERT INTO analysis_events (id, day, user_id, subject, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING
+INSERT INTO analysis_events (id, day, user_id, subject, kind) VALUES ($1, $2, (SELECT id FROM users WHERE id = $5::uuid FOR KEY SHARE), $3, $4)
+ON CONFLICT (id) DO NOTHING
 `
 
 type EventParams struct {
 	ID      string
 	Day     pgtype.Date
-	UserID  *uuid.UUID
 	Subject string
 	Kind    string
+	UserID  *uuid.UUID
 }
 
 func (q *Queries) Event(ctx context.Context, arg EventParams) error {
 	_, err := q.db.Exec(ctx, event,
 		arg.ID,
 		arg.Day,
-		arg.UserID,
 		arg.Subject,
 		arg.Kind,
+		arg.UserID,
 	)
 	return err
 }
 
 const eventBatch = `-- name: EventBatch :exec
 INSERT INTO analysis_events (id, day, user_id, subject, kind)
-SELECT a.id, b.day, NULLIF(c.user_id, '')::uuid, s.subject, d.kind
+SELECT a.id, b.day, (SELECT u.id FROM users u WHERE u.id = NULLIF(c.user_id, '')::uuid FOR KEY SHARE), s.subject, d.kind
 FROM unnest($1::text[]) WITH ORDINALITY AS a(id, ord)
 JOIN unnest($2::date[]) WITH ORDINALITY AS b(day, ord) USING (ord)
 JOIN unnest($3::text[]) WITH ORDINALITY AS c(user_id, ord) USING (ord)
