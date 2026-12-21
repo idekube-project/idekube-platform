@@ -319,12 +319,17 @@ func (q *Queries) BusyCloneSources(ctx context.Context, ids []string) (bool, err
 }
 
 const cancelArchive = `-- name: CancelArchive :one
-UPDATE volumes SET archive = NULL, transfer_id = NULL, phase = 'pending', status_code = '', status_message = '', generation = generation + 1
-WHERE id = $1 AND archive = 'out' AND deleted_at IS NULL
+UPDATE volumes
+SET archive = CASE WHEN archive = 'in' THEN 'archived' END,
+    transfer_id = CASE WHEN archive = 'in' THEN transfer_id END,
+    phase = CASE WHEN archive = 'in' THEN 'archiving' ELSE 'pending' END,
+    status_code = '', status_message = '', generation = generation + 1
+WHERE id = $1 AND (archive = 'out' OR (archive = 'in' AND phase = 'failed'))
+  AND deleted_at IS NULL
 RETURNING id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim, clone_pending
 `
 
-// An archive that failed to be made is given up on: the volume stays and returns to pending for reconcile.
+// A failed restore keeps its complete archive and releases its partial PVC.
 func (q *Queries) CancelArchive(ctx context.Context, id string) (Volume, error) {
 	row := q.db.QueryRow(ctx, cancelArchive, id)
 	var i Volume

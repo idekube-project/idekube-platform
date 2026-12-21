@@ -250,6 +250,43 @@ func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
 }
 
+func TestWorkspaces_FailedRestoreCanReturnToArchive(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	e.bucket()
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "retry", "size_mb": 128, "worker_id": e.local.String(),
+	}).get("id").(string)
+	e.reconcile()
+	path := "/v1/volumes/" + id
+	expect(t, e.POST(path+"/archive", alice, nil).status, http.StatusOK)
+	e.putArchive(id)
+	e.reconcile()
+	var original, current uuid.UUID
+	e.scan(&original, "SELECT transfer_id FROM volumes WHERE id = $1", id)
+	expect(t, e.POST(path+"/restore", alice, nil).status, http.StatusOK)
+	expect(t, e.POST(path+"/archive/cancel", alice, nil).status, http.StatusConflict)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED}
+	e.reconcile()
+	expect(t, e.GET(path, alice).get("phase"), any("failed"))
+	back := e.POST(path+"/archive/cancel", alice, nil)
+	expect(t, back.status, http.StatusOK, back.body)
+	expect(t, back.get("phase"), any("archiving"))
+	expect(t, e.POST(path+"/restore", alice, nil).status, http.StatusConflict)
+	e.driver.volumeSeen = nil
+	e.reconcile()
+	e.work()
+	e.scan(&current, "SELECT transfer_id FROM volumes WHERE id = $1", id)
+	expect(t, current, original)
+	expect(t, e.GET(path, alice).get("phase"), any("archived"))
+	if size, err := e.app.Deps.Objects.Size(e.ctx, "archives/"+id+"/"); err != nil || size == 0 {
+		t.Fatalf("rollback lost the archive: size=%d, error=%v", size, err)
+	}
+	expect(t, e.POST(path+"/restore", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.GET(path, alice).get("phase"), any("ready"))
+}
+
 func TestWorkspaces_WorkerRemovalPreservesArchives(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()

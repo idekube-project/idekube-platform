@@ -199,9 +199,14 @@ const archive = useAction(
   {
     invalidate: ['volumes', 'teams'],
     success: ({ volume, to }) =>
-      t(`volume.archives.${{ archive: 'archived', cancel: 'kept' }[to]}`, {
-        name: volume.name,
-      }),
+      t(
+        to === 'archive'
+          ? 'volume.archives.archived'
+          : volume.archive === 'in'
+            ? 'volume.archives.returning'
+            : 'volume.archives.kept',
+        { name: volume.name },
+      ),
   },
 )
 async function confirmArchive(volume: Volume) {
@@ -477,8 +482,8 @@ async function confirmRemove(volume: Volume) {
             <ArchiveRestore />
           </IconButton>
           <IconButton
-            v-if="row.archive === 'out'"
-            :label="t('volume.archives.cancel')"
+            v-if="row.archive === 'out' || (row.archive === 'in' && row.phase === 'failed')"
+            :label="t(row.archive === 'in' ? 'volume.archives.rollback' : 'volume.archives.cancel')"
             @click="archive.mutate({ volume: row, to: 'cancel' })"
           >
             <Ban />

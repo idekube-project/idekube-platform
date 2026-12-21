@@ -74,6 +74,8 @@ While an ordinary volume is being copied, wait for cloning to finish before star
 
 A volume no workspace runs with may be **archived** from its row, when the platform has an object store; administrators may have volumes unused for long archived on their own, and you are told when yours are. Once the upload finishes and the worker releases the volume claim, the volume moves to **Archived** and **Restore** becomes available. When you **Restore** one or more archived volumes, choose the target worker cluster (any online worker accepting volumes with a compatible storage class); restoring to a different worker detaches the volume from stopped workspaces on its previous worker.
 
+If a restore fails, choose **Return to archive** to discard the incomplete restore while keeping the original archive. Wait for the volume to appear under **Archived**, then select **Restore** to try again. The API operation is `POST /v1/volumes/{volume_id}/archive/cancel`.
+
 ## Grow
 
 A volume can grow but never shrink, and only in a class that allows it, on a worker whose storage does. The increase is checked against your storage [quota](../administration/quotas.md).

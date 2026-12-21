@@ -26,6 +26,7 @@ const (
 	StateArchivingRelease // archive = 'archived' && phase != 'archived' (releasing PVC on worker)
 	StateArchived         // archive = 'archived' && phase == 'archived' (no cluster PVC)
 	StateRestoring        // archive = 'in' (recreating PVC and restoring from object store)
+	StateRestoreFailed
 	StateFailed
 	StateLost
 	StateDeleting
@@ -50,6 +51,9 @@ func Classify(v store.Volume) (VolumeKind, VolumeState) {
 			}
 			return kind, StateArchivingRelease
 		case archiveIn:
+			if v.Phase == "failed" {
+				return kind, StateRestoreFailed
+			}
 			return kind, StateRestoring
 		}
 	}
@@ -109,9 +113,9 @@ func CanArchive(kind VolumeKind, state VolumeState) bool {
 	return kind == KindManaged && state == StateReady
 }
 
-// CanCancelArchive reports whether an in-progress archive upload may be cancelled.
+// CanCancelArchive preserves the last complete copy on either side of a transfer.
 func CanCancelArchive(kind VolumeKind, state VolumeState) bool {
-	return kind == KindManaged && state == StateArchivingUpload
+	return kind == KindManaged && (state == StateArchivingUpload || state == StateRestoreFailed)
 }
 
 // CanRestore reports whether a volume is fully archived (PVC already released)
@@ -128,7 +132,7 @@ func CanRecreate(kind VolumeKind, state VolumeState) bool {
 // IsArchivedOrTransferring reports whether the volume is in any archive/restore phase.
 func IsArchivedOrTransferring(state VolumeState) bool {
 	switch state {
-	case StateArchivingUpload, StateArchivingRelease, StateArchived, StateRestoring:
+	case StateArchivingUpload, StateArchivingRelease, StateArchived, StateRestoring, StateRestoreFailed:
 		return true
 	default:
 		return false

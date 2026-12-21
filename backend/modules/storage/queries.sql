@@ -448,9 +448,14 @@ WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id
   AND generation = @generation AND claims = @claims AND deleted_at IS NULL;
 
 -- name: CancelArchive :one
--- An archive that failed to be made is given up on: the volume stays and returns to pending for reconcile.
-UPDATE volumes SET archive = NULL, transfer_id = NULL, phase = 'pending', status_code = '', status_message = '', generation = generation + 1
-WHERE id = @id AND archive = 'out' AND deleted_at IS NULL
+-- A failed restore keeps its complete archive and releases its partial PVC.
+UPDATE volumes
+SET archive = CASE WHEN archive = 'in' THEN 'archived' END,
+    transfer_id = CASE WHEN archive = 'in' THEN transfer_id END,
+    phase = CASE WHEN archive = 'in' THEN 'archiving' ELSE 'pending' END,
+    status_code = '', status_message = '', generation = generation + 1
+WHERE id = @id AND (archive = 'out' OR (archive = 'in' AND phase = 'failed'))
+  AND deleted_at IS NULL
 RETURNING *;
 
 -- name: InUse :one

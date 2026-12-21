@@ -662,12 +662,16 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 		})
 
 	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")
-	cancel.Description = "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was."
+	cancel.Description = "Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive."
 	api.Register(a, cancel, maintainScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
+			}
+			kind, state := Classify(volume)
+			if !CanCancelArchive(kind, state) {
+				return nil, apierr.Conflict("volume_not_archiving", "there is no upload or failed restore to cancel")
 			}
 			kept, err := store.New(r.Tx).CancelArchive(ctx, volume.ID)
 			if db.IsNotFound(err) {
@@ -676,11 +680,13 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := v.drop(ctx, r.Tx, volume.ID, *volume.TransferID); err != nil {
-				return nil, err
+			if state == StateArchivingUpload {
+				if err := v.drop(ctx, r.Tx, volume.ID, *volume.TransferID); err != nil {
+					return nil, err
+				}
 			}
 			v.requested(r.Tx)
-			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name, "direction": *volume.Archive}); err != nil {
 				return nil, err
 			}
 			return v.reply(ctx, r.Tx, r.Actor, kept, nil)
