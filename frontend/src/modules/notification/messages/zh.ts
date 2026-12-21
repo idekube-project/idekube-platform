@@ -30,6 +30,7 @@ export default {
   noChoices: '没有可选项。',
   chosen: '未选择 | 已选择 {n} 个 | 已选择 {n} 个',
   alsoEmail: '同时发送邮件',
+  delivering: '发送中…',
   recipients: '接收人数',
   byEmail: '邮件',
   announce: '发布公告',

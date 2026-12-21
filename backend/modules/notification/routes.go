@@ -102,6 +102,7 @@ type AnnouncementOut struct {
 	Body       string    `json:"body"`
 	Audience   Audience  `json:"audience"`
 	Email      bool      `json:"email"`
+	Status     string    `json:"status" enum:"pending,delivering,sent" doc:"Inbox delivery progress. The recipient count is final when sent."`
 	Recipients int32     `json:"recipients" doc:"How many people it reached."`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -111,7 +112,7 @@ func announcementOut(row store.NotificationAnnouncement) AnnouncementOut {
 	_ = json.Unmarshal(row.Audience, &audience)
 	return AnnouncementOut{
 		ID: row.ID, AuthorName: row.AuthorName, Title: row.Title, Body: row.Body, Audience: audience,
-		Email: row.Email, Recipients: row.Recipients, CreatedAt: row.CreatedAt,
+		Email: row.Email, Status: row.Status, Recipients: row.Recipients, CreatedAt: row.CreatedAt,
 	}
 }
 

@@ -158,7 +158,9 @@ func TestOps_AnnouncementReachesAudience(t *testing.T) {
 		"email":    true,
 	})
 	expect(t, announced.status, http.StatusCreated, announced.body)
+	expect(t, announced.get("status"), any("pending"))
 	e.work()
+	expect(t, e.GET("/v1/announcements", admin).get("items", 0, "status"), any("sent"))
 	expect(t, e.GET("/v1/announcements", admin).get("items", 0, "recipients").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", alice).get("count").(json.Number).String(), "1")
 	expect(t, e.GET("/v1/notifications/unread", e.login("bob", "bob-password")).get("count").(json.Number).String(), "0")

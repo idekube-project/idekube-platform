@@ -768,6 +768,15 @@
             "format": "int32",
             "type": "integer"
           },
+          "status": {
+            "description": "Inbox delivery progress. The recipient count is final when sent.",
+            "enum": [
+              "pending",
+              "delivering",
+              "sent"
+            ],
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -779,6 +788,7 @@
           "body",
           "audience",
           "email",
+          "status",
           "recipients",
           "created_at"
         ],
