@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from '@/i18n/en'
@@ -30,8 +30,9 @@ describe('MultiTagSelect', () => {
     try {
       const trigger = host.querySelector<HTMLButtonElement>('button[role="combobox"]')!
       trigger.click()
-      await nextTick()
-      await nextTick()
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[data-slot="popover-content"]')).not.toBeNull(),
+      )
 
       const input = document.body.querySelector<HTMLInputElement>('input[role="combobox"]')!
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
