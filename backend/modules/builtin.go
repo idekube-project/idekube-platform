@@ -67,7 +67,7 @@ func Builtin(d *module.Deps, workers *worker.Workers) *Platform {
 		p.Network.Module(),
 		cluster.New(d, p.Teams, p.Workspaces, p.Network, variables),
 		obsMod,
-		backup.New(d),
+		backup.New(d, p.Users),
 		audit.New(d),
 		job.New(d).Module(),
 		mcp.New(d),

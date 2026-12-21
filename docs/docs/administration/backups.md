@@ -36,6 +36,8 @@ What a backup holds is all the platform keeps in its database: accounts with the
 
 ## Restoring
 
+Restore closes backup runs still marked as running in the snapshot. Cleanup removes leftover objects only for known failed or pruned runs. Manage newer objects absent from the restored database directly in the object store.
+
 `idekube restore <backup>` replaces what a database holds with a backup: the name of one in the object store, a file, or `-` for standard input. It brings the schema up to date first and refuses a backup taken of another schema than the release's: restore with the release that took the backup, then upgrade. The whole restore is one transaction, so a restore that fails leaves the database as it was. Foreign keys are put back once the tables are filled, which checks what they hold.
 
 To recover an installation:

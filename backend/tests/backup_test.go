@@ -38,6 +38,7 @@ func TestOps_BackupRestoresAnotherInstallation(t *testing.T) {
 	from.workspace(alice, from.template(), nil)
 	from.reconcile()
 	from.POST("/v1/teams", alice, map[string]any{"name": "lab"})
+	from.exec("INSERT INTO backup_runs(name) VALUES ('backups/test.zst')")
 	var taken bytes.Buffer
 	m, err := backup.Take(from.ctx, from.app.Deps.Pool, &taken)
 	if err != nil {
@@ -57,6 +58,9 @@ func restoreInto(t *testing.T, taken []byte, want map[string]int64) {
 	if _, err := backup.Restore(to.ctx, to.app.Deps.Pool, bytes.NewReader(taken)); err != nil {
 		t.Fatal(err)
 	}
+	var restoredRuns int
+	to.scan(&restoredRuns, "SELECT count(*) FROM backup_runs WHERE status = 'done' AND finished_at IS NOT NULL")
+	expect(t, restoredRuns, 1)
 	got := counts(to)
 	for table, n := range want {
 		if got[table] != n {

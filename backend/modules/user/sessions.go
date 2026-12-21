@@ -612,7 +612,7 @@ func (u *Users) Confirmed(ctx context.Context, actor *authz.Principal) error {
 		return apierr.Unauthorized("invalid_token", "invalid or expired token")
 	}
 	until, err := sessions.ConfirmedUntil(ctx, actor.Session)
-	if err == nil && until.IsZero() {
+	if err == nil && !until.After(time.Now()) {
 		err = apierr.Forbidden("reauth_required", "confirm who you are first")
 	}
 	return err
