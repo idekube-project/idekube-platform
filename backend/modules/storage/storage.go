@@ -1247,12 +1247,22 @@ func billable(ctx context.Context, tx *db.Tx, teamID uuid.UUID, _ *uuid.UUID) (m
 }
 
 func (v *Volumes) release(ctx context.Context, tx *db.Tx, teamID uuid.UUID) error {
-	ids, err := store.New(tx).ListOwnedVolumes(ctx, teamID)
+	q := store.New(tx)
+	owned, err := q.ListOwnedVolumes(ctx, teamID)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if err := v.MarkDeleted(ctx, tx, id); err != nil {
+	for _, volume := range owned {
+		mounted, err := q.OtherMountTeams(ctx, store.OtherMountTeamsParams{VolumeID: volume.ID, TeamID: teamID})
+		if err != nil {
+			return err
+		}
+		for _, other := range mounted {
+			if err := v.unmountFrom(ctx, tx, volume, other, false); err != nil {
+				return err
+			}
+		}
+		if err := v.MarkDeleted(ctx, tx, volume.ID); err != nil {
 			return err
 		}
 	}

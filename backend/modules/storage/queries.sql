@@ -134,7 +134,12 @@ GROUP BY v.worker_id, v.class
 ORDER BY v.worker_id, v.class;
 
 -- name: ListOwnedVolumes :many
-SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
+SELECT * FROM volumes WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE;
+
+-- name: OtherMountTeams :many
+SELECT DISTINCT w.team_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+WHERE m.volume_id = $1 AND w.team_id <> $2
+ORDER BY w.team_id;
 
 -- name: ListMounts :many
 -- What a workspace mounts, by path; a volume being deleted is no longer.

@@ -48,6 +48,8 @@ Volumes created in a team are private to their creator (and team admins) by defa
 
 Shared volumes appear under **Shared with team** on the Volumes page. The source volume stays its team's, which is charged for it, and only its creator and that team's admins change, grow, archive or delete it. Changing a live share from read-write to read-only makes mounted workspaces follow as read-only; changing it to mount-by-clone or removing the share detaches it from workspaces that relied on the share (running workspaces restart to follow).
 
+When the owning team is deleted, workspaces in other teams release its shared mounts. Running workspaces restart to pick up the change.
+
 ## Cloning
 
 Cloning a shared volume requires at least the **Member** role on a team with access to it. Viewers may see the shared volume's details. Access through a workspace ends when you leave its team.

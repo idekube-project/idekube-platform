@@ -499,6 +499,35 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
 }
 
+func TestWorkspaces_DeletingVolumeOwnerDetachesOtherTeams(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob := e.alice(), e.user("bob")
+	owner := e.team(alice, "owner", nil)
+	consumer := e.team(alice, "consumer", map[string]string{"bob": "member"})
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "data", "size_mb": 256, "worker_id": e.local.String(), "class": "nfs", "team_id": owner,
+	}).get("id").(string)
+	expect(t, e.PUT("/v1/volumes/"+id+"/shares/"+consumer, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
+	ws := e.workspace(bob, e.template(), map[string]any{
+		"team_id": consumer, "volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}},
+	})["id"].(string)
+	e.reconcile()
+	expect(t, len(e.driver.workspace(ws).Mounts), 2)
+	expect(t, e.DELETE("/v1/teams/"+owner, alice).status, http.StatusNoContent)
+	var mounts int
+	e.scan(&mounts, "SELECT count(*) FROM volume_mounts WHERE volume_id = $1", id)
+	expect(t, mounts, 0)
+	e.work()
+	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase"), any("starting"))
+	e.reconcile()
+	expect(t, len(e.driver.workspace(ws).Mounts), 1)
+	e.run("team.collect_deleted")
+	expect(t, e.GET("/v1/teams/"+owner, alice).status, http.StatusNotFound)
+}
+
 func TestWorkspaces_SharedVolumeCloneRequiresMembershipAboveViewer(t *testing.T) {
 	e := setup(t)
 	alice, bob := e.alice(), e.user("bob")

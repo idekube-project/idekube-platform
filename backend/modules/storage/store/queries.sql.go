@@ -1066,22 +1066,56 @@ func (q *Queries) ListMounts(ctx context.Context, workspaceID string) ([]ListMou
 }
 
 const listOwnedVolumes = `-- name: ListOwnedVolumes :many
-SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL
+SELECT id, name, size_mb, class, workspace_id, mount_path, auto_delete, created_at, updated_at, generation, observed_generation, reconcile_at, deleted_at, phase, status_message, team_id, created_by, last_used_at, worker_id, lease_until, claims, failures, status_code, shared, bound_at, capacity_mb, clone_of, archive, transfer_id, archived_mb, archived_at, external_claim, clone_pending FROM volumes WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE
 `
 
-func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+func (q *Queries) ListOwnedVolumes(ctx context.Context, teamID uuid.UUID) ([]Volume, error) {
 	rows, err := q.db.Query(ctx, listOwnedVolumes, teamID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []Volume
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i Volume
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.SizeMB,
+			&i.Class,
+			&i.WorkspaceID,
+			&i.MountPath,
+			&i.AutoDelete,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Generation,
+			&i.ObservedGeneration,
+			&i.ReconcileAt,
+			&i.DeletedAt,
+			&i.Phase,
+			&i.StatusMessage,
+			&i.TeamID,
+			&i.CreatedBy,
+			&i.LastUsedAt,
+			&i.WorkerID,
+			&i.LeaseUntil,
+			&i.Claims,
+			&i.Failures,
+			&i.StatusCode,
+			&i.Shared,
+			&i.BoundAt,
+			&i.CapacityMb,
+			&i.CloneOf,
+			&i.Archive,
+			&i.TransferID,
+			&i.ArchivedMb,
+			&i.ArchivedAt,
+			&i.ExternalClaim,
+			&i.ClonePending,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1466,6 +1500,37 @@ func (q *Queries) MountsOf(ctx context.Context, volumeIds []string) ([]MountsOfR
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const otherMountTeams = `-- name: OtherMountTeams :many
+SELECT DISTINCT w.team_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+WHERE m.volume_id = $1 AND w.team_id <> $2
+ORDER BY w.team_id
+`
+
+type OtherMountTeamsParams struct {
+	VolumeID string
+	TeamID   uuid.UUID
+}
+
+func (q *Queries) OtherMountTeams(ctx context.Context, arg OtherMountTeamsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, otherMountTeams, arg.VolumeID, arg.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var team_id uuid.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
