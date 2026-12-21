@@ -831,6 +831,45 @@ func TestTeamAdmitWithHeldDelta(t *testing.T) {
 	}
 }
 
+func TestAddingOwnerRechecksAccountAfterLock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool, teams, srv, principals := setupLockingTeamDB(t)
+	ctx := t.Context()
+	adminID, _, manager := seedUserWithPersonal(t, pool, teams, "manager", Manage)
+	principals["manager"] = manager
+	target, _, _ := seedUserWithPersonal(t, pool, teams, "candidate", Create)
+	var shared store.Team
+	if err := db.In(ctx, pool, func(tx *db.Tx) error {
+		var err error
+		shared, err = teams.Create(ctx, tx, "shared", "", adminID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "UPDATE users SET status = 'deleting' WHERE id = $1", target); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan int, 1)
+	go func() {
+		out <- doJSON(t, srv.Mux, http.MethodPost, "/v1/teams/"+shared.ID.String()+"/members", "manager",
+			map[string]any{"username": "candidate", "role": "owner"}).Code
+	}()
+	waitTeamBlockedOnPID(t, pool, int(tx.Conn().PgConn().PID()))
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-out; status != http.StatusNotFound {
+		t.Fatalf("adding a deleting owner returned %d", status)
+	}
+}
+
 func TestAdmitOwnedTeamDisabledUserAndLeaveAllSuccession(t *testing.T) {
 	if testing.Short() {
 		t.Skip("extended test")
