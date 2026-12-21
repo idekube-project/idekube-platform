@@ -330,7 +330,7 @@ func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, te
 		if err != nil {
 			return nil, err
 		}
-		if _, err := t.reconcileCreditState(ctx, tx, team, credit, 0, billing, now); err != nil {
+		if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
 			return nil, err
 		}
 	}
@@ -461,7 +461,7 @@ func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now tim
 			if credit.exhausted() == "" {
 				continue
 			}
-			if _, err := t.fare(ctx, tx, team, credit, 0, billing, now); err != nil {
+			if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
 				return err
 			}
 			if t.d.Ownership != nil {
@@ -650,7 +650,7 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 					return err
 				}
 			}
-			state := team.CreditState
+			state := CreditState(team.CreditState)
 			exhausted := false
 			usedChecked := false
 			if billing.Enforce && team.Status == "active" {
@@ -658,11 +658,11 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 				if err != nil {
 					return err
 				}
-				perHour := 0.0
+				var perHour *float64
 				if hours > 0 {
-					perHour = float64(total) / milli / hours
+					perHour = new(float64(total) / milli / hours)
 				}
-				if state, err = t.fare(ctx, tx, team, credit, perHour, billing, now); err != nil {
+				if state, err = t.reconcileCreditState(ctx, tx, team, credit, perHour, billing, now); err != nil {
 					return err
 				}
 				if credit.exhausted() != "" {
@@ -682,7 +682,7 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 			}
 			// Teams holding only passive storage/archives (no running compute or
 			// traffic) enter the 15m idle cadence; elapsed hours still bill storage.
-			canIdle := team.Status == "active" && state == "ok" && !exhausted && !hasActiveComputeOrTraffic(charged, settled)
+			canIdle := team.Status == "active" && state == CreditOK && !exhausted && !hasActiveComputeOrTraffic(charged, settled)
 			if canIdle && !team.MeteredIdle && !usedChecked && t.d.Ownership != nil {
 				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 				if err != nil {
@@ -741,13 +741,6 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 		return nil
 	})
 	return n, suspended, err
-}
-
-// fare records how a team fares with its credit, spending perHour now, and
-// publishes it each time that comes to be worse than fine.
-func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (string, error) {
-	next, err := t.reconcileCreditState(ctx, tx, team, credit, perHour, billing, now)
-	return next.persisted(), err
 }
 
 // Frozen says whether a team's storage is frozen, for want of credit for
@@ -845,7 +838,7 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 					if err != nil {
 						return err
 					}
-					if _, err := t.reconcileCreditState(ctx, tx, team, credit, 0, billing, now); err != nil {
+					if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
 						return err
 					}
 				}

@@ -68,7 +68,7 @@ const (
 	ScheduleError    ScheduleStatus = "error"
 )
 
-func evaluateCreditState(team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (CreditState, *time.Time) {
+func evaluateCreditState(team store.Team, credit Credit, perHour *float64, billing Billing, now time.Time) (CreditState, *time.Time) {
 	switch {
 	case credit.Balance <= 0:
 		since := cmp.Or(team.ExhaustedAt, &now)
@@ -78,7 +78,9 @@ func evaluateCreditState(team store.Team, credit Credit, perHour float64, billin
 		return CreditExhausted, since
 	case credit.exhausted() != "":
 		return CreditLimitReached, nil
-	case perHour > 0 && credit.Balance/perHour < float64(billing.WarnHours):
+	case perHour == nil && team.CreditState == string(CreditLow) && billing.WarnHours > 0:
+		return CreditLow, nil
+	case perHour != nil && *perHour > 0 && credit.Balance / *perHour < float64(billing.WarnHours):
 		return CreditLow, nil
 	default:
 		return CreditOK, nil
@@ -89,7 +91,7 @@ func evaluateCreditState(team store.Team, credit Credit, perHour float64, billin
 // exhausted_at under the team lock, publishing a transition notice whenever
 // the persisted state degrades. Calling this after every balance mutation
 // keeps storage freeze state synchronized with compute admission.
-func (t *Teams) reconcileCreditState(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (CreditState, error) {
+func (t *Teams) reconcileCreditState(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour *float64, billing Billing, now time.Time) (CreditState, error) {
 	next, since := evaluateCreditState(team, credit, perHour, billing, now)
 	persisted := next.persisted()
 	if persisted == team.CreditState && (since == nil) == (team.ExhaustedAt == nil) {
@@ -104,8 +106,8 @@ func (t *Teams) reconcileCreditState(ctx context.Context, tx *db.Tx, team store.
 		return next, nil
 	}
 	hours := 0.0
-	if perHour > 0 {
-		hours = credit.Balance / perHour
+	if perHour != nil && *perHour > 0 {
+		hours = credit.Balance / *perHour
 	}
 	return next, t.d.Events.Publish(ctx, tx, events.Event{
 		ID:     fmt.Sprintf("team.credit_%s:%s:%d", persisted, team.ID, now.UnixMicro()),

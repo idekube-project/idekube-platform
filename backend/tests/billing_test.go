@@ -215,6 +215,13 @@ func TestTeams_ToldAsItsCreditRunsOut(t *testing.T) {
 	e.work()
 	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))
 	expect(t, e.kinds(alice)[0], "team.credit_low")
+	for _, delta := range []float64{-0.5, 0.5} {
+		r := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{"credits": delta, "note": "correction"})
+		expect(t, r.status, http.StatusOK, r.body)
+		var state string
+		e.scan(&state, "SELECT credit_state FROM teams WHERE id = $1", personal)
+		expect(t, state, "low")
+	}
 	e.meter()
 	e.work()
 	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))

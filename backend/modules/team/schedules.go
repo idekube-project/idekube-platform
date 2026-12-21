@@ -628,7 +628,7 @@ func (t *Teams) grantScheduledChunk(ctx context.Context, ids []uuid.UUID, plan s
 				if err != nil {
 					return err
 				}
-				if _, err := t.reconcileCreditState(ctx, tx, locked, credit, 0, billing, now); err != nil {
+				if _, err := t.reconcileCreditState(ctx, tx, locked, credit, nil, billing, now); err != nil {
 					return err
 				}
 			}

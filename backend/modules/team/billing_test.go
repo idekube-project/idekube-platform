@@ -26,6 +26,26 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
 )
 
+func TestLowCreditNeedsAMeasuredRateToRecover(t *testing.T) {
+	team := store.Team{CreditState: string(CreditLow)}
+	billing := Billing{WarnHours: 24}
+	for _, tc := range []struct {
+		rate    *float64
+		balance float64
+		want    CreditState
+	}{
+		{nil, 1, CreditLow},
+		{nil, 0, CreditExhausted},
+		{new(0.0), 1, CreditOK},
+		{new(1.0), 2, CreditLow},
+		{new(1.0), 24, CreditOK},
+	} {
+		if got, _ := evaluateCreditState(team, Credit{Balance: tc.balance}, tc.rate, billing, time.Now()); got != tc.want {
+			t.Errorf("balance=%v, rate=%v: got %s, want %s", tc.balance, tc.rate, got, tc.want)
+		}
+	}
+}
+
 func TestPlanCacheTTLCoalescingAndInvalidation(t *testing.T) {
 	var clockMu sync.Mutex
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
