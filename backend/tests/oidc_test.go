@@ -9,14 +9,16 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 // idp is an identity provider that signs in whoever people[code] says.
 type idp struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	people map[string]map[string]any
+	checkPool atomic.Bool
+	server    *httptest.Server
+	mu        sync.Mutex
+	people    map[string]map[string]any
 }
 
 func (p *idp) add(code string, person map[string]any) {
@@ -28,6 +30,11 @@ func (p *idp) add(code string, person map[string]any) {
 func newIDP(t *testing.T, e *env) *idp {
 	p := &idp{people: map[string]map[string]any{}}
 	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.checkPool.Load() {
+			if held := e.app.Deps.Pool.Stat().AcquiredConns(); held != 0 {
+				t.Errorf("%s held %d PostgreSQL connections", r.URL.Path, held)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
@@ -84,6 +91,7 @@ func (e *env) exchange(ticket string) response {
 func TestAuth_FirstSignInCreatesUserAndLaterOnesReuseIt(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
+	p.checkPool.Store(true)
 	p.add("c1", map[string]any{"id": 42, "account": "carol", "email": "carol@example.org", "org": map[string]any{"id": "26000"}})
 	path, landed := e.signIn("c1")
 	expect(t, path, "/login/callback")

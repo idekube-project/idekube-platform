@@ -288,22 +288,7 @@ func (a *Auth) takeFlow(ctx context.Context, p Provider, state, browser string) 
 	return flow, nil
 }
 
-// authenticate completes the flow; it returns the local user and the
-// verified flow, which says where to continue and whether the identity was linked.
-func (a *Auth) authenticate(ctx context.Context, tx *db.Tx, p Provider, code, state, browser string) (store.User, pending, error) {
-	flow, err := a.takeFlow(ctx, p, state, browser)
-	if err != nil {
-		return store.User{}, pending{}, err
-	}
-	u, err := a.authenticateFlow(ctx, tx, p, code, flow)
-	return u, flow, err
-}
-
-func (a *Auth) authenticateFlow(ctx context.Context, tx *db.Tx, p Provider, code string, flow pending) (store.User, error) {
-	info, err := a.userinfo(ctx, p, code, flow.Verifier)
-	if err != nil {
-		return store.User{}, err
-	}
+func (a *Auth) resolveIdentity(ctx context.Context, tx *db.Tx, p Provider, info map[string]any, flow pending) (store.User, error) {
 	if !matches(p.UserFilter, normalize(info)) {
 		return store.User{}, apierr.Forbidden("oidc_filtered", "this account is not allowed to sign in")
 	}
@@ -312,9 +297,11 @@ func (a *Auth) authenticateFlow(ctx context.Context, tx *db.Tx, p Provider, code
 	for name, path := range map[string]string{
 		"username": p.UsernamePath, "subject": p.SubjectPath, "email": p.EmailPath, "display_name": p.DisplayNamePath,
 	} {
-		if paths[name], err = pick(info, path); err != nil {
+		value, err := pick(info, path)
+		if err != nil {
 			return store.User{}, err
 		}
+		paths[name] = value
 	}
 	username := paths["username"]
 	subject := paths["subject"]
@@ -476,19 +463,13 @@ func (a *Auth) callback(ctx context.Context, r *api.Request, in *struct {
 	if err != nil {
 		return nil, err
 	}
-	var location string
-	var flow pending
-	err = r.Tx.Nested(ctx, func(tx *db.Tx) error {
-		var compErr error
-		location, flow, compErr = a.complete(ctx, tx, ui, in.Name, in.Code, in.State, in.Error, in.Browser)
-		return compErr
-	})
+	location, flow, err := a.complete(ctx, r.Tx, ui, in.Name, in.Code, in.State, in.Error, in.Browser)
 	if err != nil {
-		slog.WarnContext(ctx, "sign-in failed", "logger", "auth", "provider", in.Name, "error", err)
 		code := "oidc_failed"
 		if apiErr, ok := errors.AsType[*apierr.Error](err); ok {
 			code = apiErr.Code
 		}
+		slog.WarnContext(ctx, "sign-in failed", "logger", "auth", "provider", in.Name, "code", code)
 		location = errorRedirect(ui, flow, code)
 	}
 	return &redirect{Status: http.StatusTemporaryRedirect, Location: location}, nil
@@ -510,29 +491,47 @@ func (a *Auth) complete(ctx context.Context, tx *db.Tx, ui, name, code, state, u
 		}
 		return "", flow, apierr.BadRequest("oidc_denied", "%s", cmp.Or(upstreamError, "missing code"))
 	}
-	u, flow, err := a.authenticate(ctx, tx, p, code, state, browser)
+	flow, err := a.takeFlow(ctx, p, state, browser)
 	if err != nil {
 		return "", flow, err
 	}
+	info, err := a.userinfo(ctx, p, code, flow.Verifier)
+	if err != nil {
+		return "", flow, err
+	}
+
+	var location string
+	err = tx.Nested(ctx, func(tx *db.Tx) error {
+		u, err := a.resolveIdentity(ctx, tx, p, info, flow)
+		if err != nil {
+			return err
+		}
+		location, err = a.finishFlow(ctx, tx, ui, name, u, flow)
+		return err
+	})
+	return location, flow, err
+}
+
+func (a *Auth) finishFlow(ctx context.Context, tx *db.Tx, ui, name string, u store.User, flow pending) (string, error) {
 	switch flow.kind() {
 	case FlowLink:
-		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), flow, nil
+		return ui + "/profile?" + url.Values{"linked": {name}}.Encode(), nil
 	case FlowConfirm:
 		active, err := a.users.Sessions().Verify(ctx, u.ID, flow.Confirm.Session, u.CredentialsVersion, nil, true)
 		if err != nil {
-			return "", flow, err
+			return "", err
 		}
 		if !active {
-			return "", flow, apierr.Unauthorized("invalid_token", "invalid or expired token")
+			return "", apierr.Unauthorized("invalid_token", "invalid or expired token")
 		}
 		_, err = a.confirm(ctx, tx, u, flow.Confirm.Session, "sso:"+name)
-		return ui + flow.Next, flow, err
+		return ui + flow.Next, err
 	}
 	ticket, err := a.signIn(ctx, tx, u, name)
 	if err != nil {
-		return "", flow, err
+		return "", err
 	}
-	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), flow, nil
+	return ui + "/login/callback?" + url.Values{"ticket": {ticket}, "next": {flow.Next}}.Encode(), nil
 }
 
 // signIn records that someone signed in with method, a provider of theirs,
