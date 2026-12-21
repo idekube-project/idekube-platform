@@ -382,6 +382,7 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	initial := cluster.inventoryReports.Load()
 	journal := agent.NewJournal(slog.Default().Handler())
 	a := agent.New(agent.Options{
 		URL: e.server.URL, Insecure: true, Token: token, Domain: domain, Scheme: "https",
@@ -396,7 +397,7 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 		<-done
 	})
 	e.t.Cleanup(stop)
-	e.eventually("the agent connects", func() bool { return a.Connected() && cluster.config() != nil })
+	e.eventually("the agent completes its initial snapshot", func() bool { return a.Connected() && cluster.inventoryReports.Load() > initial })
 	return a, stop
 }
 
@@ -616,6 +617,16 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	if err := hello("ws.two.example.org"); err != nil {
 		t.Fatal(err)
 	}
+	workerID := mustUUID(t, created.get("worker", "id").(string))
+	if _, err := e.fleet.Registry.Get(workerID, worker.Workspace); !errors.Is(err, worker.ErrMaintenance) {
+		t.Fatalf("worker before initial snapshot: %v", err)
+	}
+	if _, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{Page: 1, Last: true}}}); err == nil {
+		t.Fatal("accepted an incomplete snapshot")
+	}
+	if slices.Contains(e.fleet.Registry.Held(worker.Workspace), workerID) {
+		t.Fatal("incomplete snapshot released a worker")
+	}
 	// What a newer agent asks that this release cannot read is refused, not served.
 	_, err = conn.Call(e.ctx, &workerv1.Frame{})
 	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
@@ -635,6 +646,9 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	for _, o := range reply.GetOrphans().GetObjects() {
 		orphans = append(orphans, o.Kind+"/"+o.Id)
 	}
+	if !slices.Contains(e.fleet.Registry.Held(worker.Workspace), workerID) {
+		t.Fatal("complete snapshot did not release a worker")
+	}
 	slices.Sort(orphans)
 	if err != nil || !slices.Equal(orphans, []string{"volume/lost", "workspace/gone"}) {
 		t.Fatalf("got %v, %v", orphans, err)
@@ -652,7 +666,7 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 		`idekube_worker_agents{worker="two"} 1`,
 		// The agent of worker one told what its cluster holds as it connected.
 		`idekube_link_requests_total{direction="served",kind="statuses",result="ok"} 2`,
-		`idekube_link_requests_total{direction="served",kind="statuses",result="error"} 1`,
+		`idekube_link_requests_total{direction="served",kind="statuses",result="error"} 2`,
 	} {
 		if !strings.Contains(string(raw), line+"\n") {
 			t.Errorf("no %s", line)

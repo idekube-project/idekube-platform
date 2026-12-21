@@ -122,6 +122,8 @@ A volume cloned from another (`VolumeSpec.clone_of`, feature `volume.clone.v1`) 
 
 ### Catching up
 
+A new link takes no commands until its first full snapshot passes all safety checks. If the cluster is ahead of the database or a fresh agent reports missing data, the control plane puts the worker in maintenance and returns no orphans. On resume the affected link reconnects for a new comparison.
+
 Changes are pushed as they happen, but a link that is down misses them, and a notice queued when a link ends is lost. Rather than replaying them, the agent sends a snapshot on every link and every ten minutes, built from its informers' caches, and the control plane compares it with the rows of the worker. Only the rows that differ are made due: those whose objects are missing, were applied from another generation, or fare otherwise than the row says, e.g. a pod that crashed while the link was down. A running workspace is therefore not applied again on a timer; after a control plane restart, the commands sent are as many as the resources that differ, not as many as the worker holds.
 
 Every ten minutes the agent first sends the snapshot in brief. The control plane keeps, for each link, the brief of its last whole snapshot and a hash of the rows it was compared with, as the comparison left them; when both are the same, comparing again would find the same, and it answers so, with the orphans that snapshot found. Otherwise, or when a control plane of an earlier release does not know the frame, the agent sends the whole. Both ends compress frames of 512 bytes or more (`permessage-deflate`, each on its own); `idekube_link_frames_total` and `idekube_link_frame_bytes_total` count, on either end, what each kind of frame costs.

@@ -99,6 +99,9 @@ func TestWorkspaces_ClusterMadeAnewPutsWorkerInMaintenance(t *testing.T) {
 		w := e.worker(remote.id)
 		return w.get("state") == "maintenance" && strings.Contains(w.get("maintenance_reason").(string), "looks new")
 	})
+	var due bool
+	e.scan(&due, "SELECT reconcile_at IS NOT NULL FROM volumes WHERE id = $1", home)
+	expect(t, due, false)
 	e.reconcile()
 	if phase := e.GET("/v1/volumes/"+home, alice).get("phase"); phase != "ready" {
 		t.Fatalf("a volume of a worker in maintenance is %v", phase)

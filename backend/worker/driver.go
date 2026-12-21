@@ -147,37 +147,49 @@ func NewRegistry() *Registry {
 // replaces an earlier driver of the same instance, whose link has not yet
 // been noticed dead.
 func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kinds []string, features []Feature) (detach func()) {
-	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds, features: features}
+	detach, hold := r.AttachHeld(worker, instance, driver, kinds, features)
+	hold(false)
+	return detach
+}
+
+// AttachHeld registers an agent before its initial snapshot. The returned
+// hold function controls only this link, even if the instance reconnects.
+func (r *Registry) AttachHeld(worker uuid.UUID, instance string, driver Driver, kinds []string, features []Feature) (detach func(), hold func(bool)) {
+	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds, features: features, held: true}
 	r.mu.Lock()
 	r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a.worker == worker && a.instance == instance })
 	r.drivers = append(r.drivers, entry)
-	callbacks := slices.Clone(r.onAttach)
 	r.mu.Unlock()
-	for _, callback := range callbacks {
-		callback()
-	}
 	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a == entry })
-	}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a == entry })
+		}, func(held bool) {
+			r.hold(worker, instance, entry, held)
+		}
 }
 
 // Hold records whether the agent instance of worker holds its cluster as it
 // is: while it does, its worker's rows are not claimed here.
 func (r *Registry) Hold(worker uuid.UUID, instance string, held bool) {
+	r.hold(worker, instance, nil, held)
+}
+
+func (r *Registry) hold(worker uuid.UUID, instance string, link *attached, held bool) {
 	r.mu.Lock()
+	var callbacks []func()
 	for _, a := range r.drivers {
-		if a.worker == worker && a.instance == instance {
+		if a.worker == worker && a.instance == instance && (link == nil || link == a) {
+			if a.held && !held {
+				callbacks = slices.Clone(r.onAttach)
+			}
 			a.held = held
+			break
 		}
 	}
-	callbacks := slices.Clone(r.onAttach)
 	r.mu.Unlock()
-	if !held {
-		for _, callback := range callbacks {
-			callback()
-		}
+	for _, callback := range callbacks {
+		callback()
 	}
 }
 

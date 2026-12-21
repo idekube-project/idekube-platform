@@ -63,6 +63,14 @@ func (w *Workers) tellMaxWindow() time.Duration {
 	return tellDebounceMax
 }
 
+type snapshotPhase uint8
+
+const (
+	snapshotPending snapshotPhase = iota
+	snapshotValidated
+	snapshotFenced
+)
+
 // session is one agent's link to this replica.
 type session struct {
 	workers *Workers
@@ -97,10 +105,15 @@ type session struct {
 	workerHeld bool
 	removed    atomic.Bool
 	detach     func()
+	setHeld    func(bool)
+	configMu   sync.Mutex
 	// What the agent was last told, by the module that tells it.
 	told map[int]proto.Message
 	// The pages of the snapshot being received, served one at a time.
-	snapshot []*workerv1.ObjectStatus
+	snapshotMu sync.Mutex
+	snapshot   []*workerv1.ObjectStatus
+	nextPage   uint32
+	phase      snapshotPhase
 	// Whether the agent started remembering no control plane, until its
 	// first snapshot is taken.
 	fresh bool
@@ -313,6 +326,8 @@ func (s *session) tell(ctx context.Context) error {
 }
 
 func (s *session) beat(ctx context.Context) error {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
 	current, err := store.New(s.workers.d.Pool).BeatAgent(ctx, store.BeatAgentParams{
 		WorkerID: s.worker, Instance: s.instance, Session: s.id,
 	})
@@ -391,7 +406,13 @@ func (s *session) resume(ctx context.Context, row store.Worker) error {
 	}
 	s.mu.Lock()
 	s.resumed = *row.ResumedAt
+	fenced := s.phase == snapshotFenced
 	s.mu.Unlock()
+	if fenced {
+		// A rejected snapshot never nudged any rows. Start a new link so even
+		// older agents and followers send another full comparison immediately.
+		s.conn.Close(websocket.StatusNormalClosure, "new snapshot after resume")
+	}
 	return nil
 }
 
@@ -686,8 +707,7 @@ func (s *session) greet(ctx context.Context, hello *workerv1.Hello) (*workerv1.F
 	s.greeted, s.mtls, s.features, s.sent, s.instance, s.since, s.fresh = true, mtls, slices.Clone(features), configure, hello.Instance, *since, hello.Fresh
 	s.conn.HandshakeDone()
 	s.workerHeld = row.State == "maintenance"
-	s.detach = s.workers.Registry.Attach(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
-	s.workers.Registry.Hold(s.worker, hello.Instance, s.workerHeld)
+	s.detach, s.setHeld = s.workers.Registry.AttachHeld(s.worker, hello.Instance, link.Driver{Conn: s.conn}, hello.Kinds, features)
 	s.replace(ctx)
 	select {
 	case s.tellNow <- struct{}{}:
@@ -829,9 +849,8 @@ func (s *session) maintained(ctx context.Context, m *workerv1.Maintenance) error
 // the database says the worker is in maintenance.
 func (s *session) hold() {
 	s.mu.Lock()
-	held := s.agentHold.Active || s.workerHeld
-	s.mu.Unlock()
-	s.workers.Registry.Hold(s.worker, s.instance, held)
+	defer s.mu.Unlock()
+	s.setHeld(s.phase != snapshotValidated || s.agentHold.Active || s.workerHeld)
 }
 
 // behind puts the worker in maintenance: its cluster holds resources of
@@ -845,7 +864,21 @@ func (s *session) behind(ctx context.Context, kind string, ahead []string) error
 	return s.enterMaintenance(ctx, reason)
 }
 
-func (s *session) enterMaintenance(ctx context.Context, reason string) error {
+func (s *session) enterMaintenance(ctx context.Context, reason string) (err error) {
+	defer func() {
+		if err != nil {
+			s.conn.Close(websocket.StatusInternalError, "maintenance requires a new snapshot")
+		}
+	}()
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.mu.Lock()
+	s.phase = snapshotFenced
+	s.workerHeld = true
+	s.brief, s.orphans = nil, nil
+	configure := proto.CloneOf(s.sent)
+	s.mu.Unlock()
+	s.hold()
 	if err := store.New(s.workers.d.Pool).EnterMaintenance(ctx, store.EnterMaintenanceParams{ID: s.worker, Reason: reason}); err != nil {
 		return err
 	}
@@ -854,7 +887,20 @@ func (s *session) enterMaintenance(ctx context.Context, reason string) error {
 			return err
 		}
 	}
-	return s.workers.recheck(ctx)
+	if err := s.workers.recheck(ctx); err != nil {
+		return err
+	}
+	configure.Maintenance = true
+	configure.Draining = false
+	call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
+	defer cancel()
+	if _, err := s.conn.Call(call, &workerv1.Frame{Body: &workerv1.Frame_Configure{Configure: configure}}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sent = configure
+	s.mu.Unlock()
+	return nil
 }
 
 // wiped puts the worker in maintenance: an agent that remembers no control
@@ -896,16 +942,26 @@ func (s *session) keep(ctx context.Context, logs *workerv1.Logs) error {
 // so that what the link missed while it was down is caught up with; the
 // resources no row stands for are answered, for the agent to remove.
 func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*workerv1.Object, error) {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
 	s.mu.Lock()
+	fresh, fenced := s.fresh, s.phase == snapshotFenced
+	s.mu.Unlock()
+	if fenced {
+		return nil, nil
+	}
 	if page.Page == 0 {
 		s.snapshot = nil
+	} else if page.Page != s.nextPage {
+		return nil, link.Invalid(errors.New("out-of-order worker snapshot"))
 	}
+	s.nextPage = page.Page + 1
 	s.snapshot = append(s.snapshot, page.Objects...)
 	whole, size := s.snapshot, len(s.snapshot)
 	if page.Last || size > maxSnapshot {
 		s.snapshot = nil
+		s.nextPage = 0
 	}
-	s.mu.Unlock()
 	if size > maxSnapshot {
 		return nil, link.Invalid(fmt.Errorf("a snapshot of more than %d resources", maxSnapshot))
 	}
@@ -925,19 +981,18 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 	}
 	seen := map[string]map[string]*workerv1.ObjectStatus{}
 	for _, status := range whole {
+		if status.GetObject().GetId() == "" {
+			return nil, link.Invalid(errors.New("missing snapshot object ID"))
+		}
 		kind := status.GetObject().GetKind()
 		if seen[kind] == nil {
 			seen[kind] = map[string]*workerv1.ObjectStatus{}
 		}
 		seen[kind][status.Object.Id] = status
 	}
-	s.mu.Lock()
-	fresh := s.fresh
-	s.fresh = false
-	s.mu.Unlock()
 	features := s.sessionFeatures()
-	var orphans []*workerv1.Object
-	for _, r := range s.workers.resources {
+	comparisons := make([]Compared, len(s.workers.resources))
+	for i, r := range s.workers.resources {
 		compared, err := r.Diff(ctx, s.workers.d.Pool, s.worker, seen[r.Kind], features)
 		if err != nil {
 			return nil, err
@@ -946,11 +1001,13 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 			return nil, s.behind(ctx, r.Kind, compared.Ahead)
 		}
 		if fresh && len(compared.Lost) > 0 {
-			if err := s.wiped(ctx, r.Kind, compared.Lost); err != nil {
-				return nil, err
-			}
-			fresh = false
+			return nil, s.wiped(ctx, r.Kind, compared.Lost)
 		}
+		comparisons[i] = compared
+	}
+	var orphans []*workerv1.Object
+	for i, r := range s.workers.resources {
+		compared := comparisons[i]
 		if len(compared.Stale) > 0 {
 			s.log.Info("resources the cluster holds otherwise than their rows say are looked at again",
 				"kind", r.Kind, "count", len(compared.Stale))
@@ -971,7 +1028,9 @@ func (s *session) statuses(ctx context.Context, page *workerv1.Statuses) ([]*wor
 	}
 	s.mu.Lock()
 	s.brief, s.rows, s.orphans = worker.Digest(whole), rows, orphans
+	s.phase, s.fresh = snapshotValidated, false
 	s.mu.Unlock()
+	s.hold()
 	return orphans, nil
 }
 
