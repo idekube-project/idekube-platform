@@ -452,6 +452,7 @@ type Workspace struct {
 	GroupSlug          string
 	StopReason         string
 	StartupDiagnostic  string
+	StartingAt         *time.Time
 }
 
 type WorkspaceIdleLimit struct {

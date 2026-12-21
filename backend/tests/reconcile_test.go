@@ -299,6 +299,25 @@ func TestWorkers_StaleRenewDoesNotResurrectClearedLease(t *testing.T) {
 	expect(t, parked, true)
 }
 
+func TestWorkers_ResizeHasASeparateStartupDeadline(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	path := "/v1/workspaces/" + id
+	e.reconcile()
+	e.exec("UPDATE workspaces SET started_at = now() - interval '1 day', starting_at = now() - interval '1 day' WHERE id = $1", id)
+	before := e.GET(path, alice).get("started_at")
+	res := e.PATCH(path, alice, map[string]any{"cpu_m": 500})
+	expect(t, res.status, http.StatusOK, res.body)
+	e.run("workspace.give_up_starting")
+	got := e.GET(path, alice)
+	expect(t, got.get("phase"), any("starting"))
+	expect(t, got.get("started_at"), before)
+	e.exec("UPDATE workspaces SET starting_at = now() - interval '1 hour' WHERE id = $1", id)
+	e.run("workspace.give_up_starting")
+	expect(t, e.GET(path, alice).get("desired"), any("stopped"))
+}
+
 func TestWorkers_StartupDiagnosticIsRestrictedAndTracksTheCurrentAttempt(t *testing.T) {
 	e := setup(t)
 	alice, root := e.alice(), e.admin()
@@ -331,7 +350,7 @@ func TestWorkers_StartupDiagnosticIsRestrictedAndTracksTheCurrentAttempt(t *test
 		expect(t, e.runOnce(r), 1)
 		expect(t, e.GET(path, root).get("startup_diagnostic"), any(want))
 	}
-	e.exec("UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = $1", id)
+	e.exec("UPDATE workspaces SET starting_at = now() - interval '1 hour' WHERE id = $1", id)
 	e.run("workspace.give_up_starting")
 	e.driver.set(nil, nil)
 	expect(t, e.runOnce(r), 1)

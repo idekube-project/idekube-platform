@@ -603,7 +603,7 @@ const watched = `-- name: Watched :many
 SELECT c.id, c.team_id, c.idle_timeout_s, c.started_at,
        count(*) FILTER (WHERE w.desired = 'stopped' OR w.deleted_at IS NOT NULL)::bigint AS stopped,
        coalesce(bool_or(w.phase <> 'running' AND w.desired = 'running' AND w.deleted_at IS NULL
-                        AND w.started_at < now() - make_interval(secs => $1::double precision)), false)::boolean AS overdue,
+                        AND w.starting_at < now() - make_interval(secs => $1::double precision)), false)::boolean AS overdue,
        max(w.last_active_at)::timestamptz AS last_active_at
 FROM cluster_clusters c
 JOIN cluster_members m ON m.cluster_id = c.id

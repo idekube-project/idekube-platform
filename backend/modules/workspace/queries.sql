@@ -350,13 +350,13 @@ FROM workspaces WHERE worker_id = @worker_id AND desired = 'running' AND deleted
 -- want of room on their worker; locked, as each is stopped. Includes rows
 -- marked unreachable before ever reaching running in this start cycle.
 SELECT id FROM workspaces
-WHERE desired = 'running' AND deleted_at IS NULL AND started_at < @since::timestamptz
+WHERE desired = 'running' AND deleted_at IS NULL AND starting_at < @since::timestamptz
   AND (phase = 'starting'
        OR (phase = 'unreachable' AND NOT EXISTS (
            SELECT 1 FROM workspace_usage_sessions u
-           WHERE u.workspace_id = workspaces.id AND u.started_at >= workspaces.started_at
+           WHERE u.workspace_id = workspaces.id AND u.started_at >= workspaces.starting_at
        )))
-ORDER BY started_at
+ORDER BY starting_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 

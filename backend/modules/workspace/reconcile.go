@@ -219,8 +219,8 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 			}
 		}
 	}
-	if spec.Running && ws.Workspace.ObservedGeneration < claimed.Generation && ws.Workspace.StartedAt != nil {
-		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseQueueWait, time.Since(*ws.Workspace.StartedAt))
+	if spec.Running && ws.Workspace.ObservedGeneration < claimed.Generation && ws.Workspace.StartingAt != nil {
+		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseQueueWait, time.Since(*ws.Workspace.StartingAt))
 	}
 	applyStart := time.Now()
 	seen, err := driver.Apply(ctx, &workerv1.Apply{
@@ -233,7 +233,7 @@ func (s *Workspaces) handle(ctx context.Context, claimed reconcile.Claimed) (rec
 		s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseK8sApply, time.Since(applyStart))
 	}
 	if spec.Running {
-		outcome, err := reconcileRunningOutcome(seen.Phase, seen.Message, ws.Workspace.StartedAt, time.Now())
+		outcome, err := reconcileRunningOutcome(seen.Phase, seen.Message, ws.Workspace.StartingAt, time.Now())
 		if seen.Phase != workerv1.Phase_PHASE_READY {
 			outcome.Diagnostic = strings.ReplaceAll(text.Clip(seen.StartupDiagnostic, 500), "\x00", "")
 		}
@@ -271,8 +271,8 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 		if err := openUsageSession(ctx, tx, w, now); err != nil {
 			return err
 		}
-		if w.StartedAt != nil {
-			s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseContainerReady, now.Sub(*w.StartedAt))
+		if w.StartingAt != nil {
+			s.ObserveStartupPhase(ctx, ws.Worker.Name, PhaseContainerReady, now.Sub(*w.StartingAt))
 		}
 	}
 	var started int64

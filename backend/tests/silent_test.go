@@ -96,7 +96,7 @@ func TestWorkers_WorkspaceNotStartingInTimeStopped(t *testing.T) {
 	e.run("workspace.give_up_starting")
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "running")
 
-	e.exec("UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = $1", id)
+	e.exec("UPDATE workspaces SET starting_at = now() - interval '1 hour' WHERE id = $1", id)
 	e.run("workspace.give_up_starting")
 	e.work()
 	expect(t, e.GET("/v1/workspaces/"+id, alice).get("desired").(string), "stopped")
