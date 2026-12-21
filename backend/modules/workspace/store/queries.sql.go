@@ -53,6 +53,60 @@ func (q *Queries) ActiveOnWorker(ctx context.Context, workerID uuid.UUID) (int64
 	return column_1, err
 }
 
+const batchOrder = `-- name: BatchOrder :many
+SELECT id FROM workspaces WHERE id = ANY($1::text[])
+ORDER BY CASE WHEN $2::boolean THEN worker_id END, team_id, id
+`
+
+type BatchOrderParams struct {
+	Ids      []string
+	Capacity bool
+}
+
+func (q *Queries) BatchOrder(ctx context.Context, arg BatchOrderParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, batchOrder, arg.Ids, arg.Capacity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const batchTeams = `-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM workspaces WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) BatchTeams(ctx context.Context, ids []string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, batchTeams, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var team_id uuid.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const billableDevices = `-- name: BillableDevices :many
 SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
 FROM workspaces w,
@@ -113,30 +167,6 @@ func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (Billable
 	var i BillableUsageRow
 	err := row.Scan(&i.CPUm, &i.MemoryMB, &i.GPU)
 	return i, err
-}
-
-const byTeam = `-- name: ByTeam :many
-SELECT id FROM workspaces WHERE id = ANY($1::text[]) ORDER BY team_id, id
-`
-
-func (q *Queries) ByTeam(ctx context.Context, ids []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, byTeam, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const clearDisconnected = `-- name: ClearDisconnected :exec
@@ -2155,53 +2185,63 @@ func (q *Queries) WorkerDevicesOn(ctx context.Context, workerID uuid.UUID) ([]Wo
 	return items, nil
 }
 
-const workerLoad = `-- name: WorkerLoad :one
-SELECT count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+const workerLoad = `-- name: WorkerLoad :many
+SELECT cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE worker_id = $1 AND deleted_at IS NULL
+GROUP BY cpu_m, memory_mb
 `
 
 type WorkerLoadRow struct {
+	CPUm       int32
+	MemoryMB   int32
 	Workspaces int64
 	Running    int64
-	CPUm       int64
-	MemoryMB   int64
 }
 
-func (q *Queries) WorkerLoad(ctx context.Context, workerID uuid.UUID) (WorkerLoadRow, error) {
-	row := q.db.QueryRow(ctx, workerLoad, workerID)
-	var i WorkerLoadRow
-	err := row.Scan(
-		&i.Workspaces,
-		&i.Running,
-		&i.CPUm,
-		&i.MemoryMB,
-	)
-	return i, err
+func (q *Queries) WorkerLoad(ctx context.Context, workerID uuid.UUID) ([]WorkerLoadRow, error) {
+	rows, err := q.db.Query(ctx, workerLoad, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerLoadRow
+	for rows.Next() {
+		var i WorkerLoadRow
+		if err := rows.Scan(
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.Workspaces,
+			&i.Running,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const workerLoads = `-- name: WorkerLoads :many
-SELECT worker_id, count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+SELECT worker_id, cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE deleted_at IS NULL
-GROUP BY worker_id
+GROUP BY worker_id, cpu_m, memory_mb
 `
 
 type WorkerLoadsRow struct {
 	WorkerID   uuid.UUID
+	CPUm       int32
+	MemoryMB   int32
 	Workspaces int64
 	Running    int64
-	CPUm       int64
-	MemoryMB   int64
 }
 
-// What the workspaces of each worker hold, those meant to run apart.
+// Group equal pod limits so the current worker config can round each request.
 func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 	rows, err := q.db.Query(ctx, workerLoads)
 	if err != nil {
@@ -2213,10 +2253,10 @@ func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 		var i WorkerLoadsRow
 		if err := rows.Scan(
 			&i.WorkerID,
-			&i.Workspaces,
-			&i.Running,
 			&i.CPUm,
 			&i.MemoryMB,
+			&i.Workspaces,
+			&i.Running,
 		); err != nil {
 			return nil, err
 		}

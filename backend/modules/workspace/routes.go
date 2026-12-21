@@ -378,8 +378,19 @@ func (s *Workspaces) routes(a *api.API) {
 				},
 				"delete": func(tx *db.Tx, ws Workspace, _ *team.Team) error { return s.delete(ctx, tx, r.Actor, ws) },
 			}[in.Body.Action]
-			// By team, as each locks its team: two batches never wait on each other in a cycle.
-			ids, err := store.New(r.Tx).ByTeam(ctx, in.Body.IDs)
+			q := store.New(r.Tx)
+			capacity := in.Body.Action == "start" || in.Body.Action == "restart"
+			if capacity {
+				// Savepoints retain locks. Take all teams first, then admit in worker order.
+				teams, err := q.BatchTeams(ctx, in.Body.IDs)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := team.LockAll(ctx, r.Tx, teams...); err != nil {
+					return nil, err
+				}
+			}
+			ids, err := q.BatchOrder(ctx, store.BatchOrderParams{Ids: in.Body.IDs, Capacity: capacity})
 			if err != nil {
 				return nil, err
 			}

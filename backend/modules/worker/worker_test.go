@@ -729,7 +729,8 @@ func TestTellChDebounceCoalescesBursts(t *testing.T) {
 func TestPlacementLoadCacheCommitDeltaAndLiveFallback(t *testing.T) {
 	workerID := uuid.New()
 	var loadCalls, loadOneCalls atomic.Int32
-	liveLoad := Load{CPUm: 1000, MemoryMB: 1024, Devices: map[string]int64{"t4": 1}}
+	liveLoad := Load{Devices: map[string]int64{"t4": 1}}
+	liveLoad.AddPods(1000, 1024, 1)
 
 	w := &Workers{}
 	w.Resource(Resource{
@@ -768,6 +769,9 @@ func TestPlacementLoadCacheCommitDeltaAndLiveFallback(t *testing.T) {
 	got3, cached3, err := w.placementLoadOf(t.Context(), nil, worker.Workspace, workerID)
 	if err != nil || !cached3 || got3.CPUm != 3000 || got3.MemoryMB != 3072 || got3.Devices["t4"] != 2 {
 		t.Fatalf("after delta placementLoadOf = (%+v, cached=%v, err=%v)", got3, cached3, err)
+	}
+	if cpu, memory := requested(worker.DefaultConfig(), got3); cpu != 300 || memory != 768 {
+		t.Fatalf("cached requests = %d / %d, want 300 / 768", cpu, memory)
 	}
 	if loadOneCalls.Load() != 1 {
 		t.Fatalf("delta should not trigger DB reload: loadOne=%d", loadOneCalls.Load())

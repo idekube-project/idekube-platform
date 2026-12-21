@@ -467,8 +467,9 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 		return ""
 	}
 	cpu, memory := cfg.Requests(n.CPUm, n.MemoryMB)
-	running.CPUm, running.MemoryMB = running.CPUm-n.Held.CPUm, running.MemoryMB-n.Held.MemoryMB
 	busyCPU, busyMemory := requested(cfg, running)
+	heldCPU, heldMemory := requested(cfg, n.Held)
+	busyCPU, busyMemory = max(0, busyCPU-heldCPU), max(0, busyMemory-heldMemory)
 	if (b.cpu.Known && cpu > b.cpu.Largest) || (b.memory.Known && memory > b.memory.Largest) {
 		return fmt.Sprintf("a node of %d mCPU and %d MiB", cpu, memory)
 	}
@@ -502,10 +503,15 @@ func (n Need) room(cfg worker.Config, inv Inventory, running Load) string {
 
 // requested is what a load asks of the scheduler.
 func requested(cfg worker.Config, load Load) (cpu, memory int64) {
-	if load.CPUm == 0 && load.MemoryMB == 0 {
-		return 0, 0
+	if load.pods == nil && (load.CPUm != 0 || load.MemoryMB != 0) {
+		return cfg.Requests(load.CPUm, load.MemoryMB)
 	}
-	return cfg.Requests(load.CPUm, load.MemoryMB)
+	for limits, count := range load.pods {
+		cpuPerPod, memoryPerPod := cfg.Requests(limits.cpu, limits.memory)
+		cpu += cpuPerPod * count
+		memory += memoryPerPod * count
+	}
+	return cpu, memory
 }
 
 func (n Need) unmet(cfg worker.Config) string {
@@ -620,12 +626,8 @@ func (w *Workers) assessTx(ctx context.Context, tx *db.Tx, id uuid.UUID, cfg wor
 	if err != nil || len(changed) == 0 || lacks == "" {
 		return err
 	}
-	stamp := inv.ReportedAt.UnixNano()
-	if inv.ReportedAt.IsZero() {
-		stamp = time.Now().UnixNano()
-	}
 	return w.d.Events.Publish(ctx, tx, events.Event{
-		ID: fmt.Sprintf("worker.short:%s:%d", id, stamp), Type: "worker.short", Target: id.String(),
+		ID: "worker.short:" + id.String() + ":" + uuid.NewString(), Type: "worker.short", Target: id.String(),
 		Detail: map[string]any{"name": changed[0], "lacks": lacks},
 	})
 }
@@ -948,6 +950,7 @@ func (w *Workers) rankCandidates(rows []store.CandidatesRow, loads map[string]ma
 }
 
 func cloneLoad(l Load) Load {
+	l.pods = maps.Clone(l.pods)
 	if l.Devices != nil {
 		l.Devices = maps.Clone(l.Devices)
 	}
@@ -1215,10 +1218,9 @@ func (w *Workers) invalidateLoadCache(id uuid.UUID) {
 
 func (w *Workers) notePlaced(q db.DBTX, id uuid.UUID, need Need) {
 	apply := func() {
-		if !need.Volume && need.Count > 1 {
-			// Multi-node/gang creates call Place/Offers/Fits/Start multiple times
-			// in one transaction; invalidate on commit so the next read refreshes
-			// exact cluster load without double-counting.
+		if !need.Volume && (need.Count > 1 || need.Held.CPUm != 0 || need.Held.MemoryMB != 0) {
+			// Gang placement can count a node twice. A cached snapshot may
+			// also predate a resize, so its old pod limits cannot be subtracted.
 			w.invalidateLoadCache(id)
 			return
 		}
@@ -1247,19 +1249,12 @@ func (w *Workers) applyPlacedDelta(id uuid.UUID, need Need) {
 			l.StorageMB = max(int64(0), l.StorageMB+need.StorageMB-need.Held.StorageMB)
 			return
 		}
-		if need.Held.CPUm == 0 && need.Held.MemoryMB == 0 && len(need.Held.Devices) == 0 {
-			l.Count++
-			l.Running++
-		}
-		l.CPUm = max(int64(0), l.CPUm+need.CPUm-need.Held.CPUm)
-		l.MemoryMB = max(int64(0), l.MemoryMB+need.MemoryMB-need.Held.MemoryMB)
+		l.Count++
+		l.AddPods(need.CPUm, need.MemoryMB, 1)
 		devs := need.devices()
-		if len(devs) > 0 || len(need.Held.Devices) > 0 {
+		if len(devs) > 0 {
 			if l.Devices == nil {
 				l.Devices = map[string]int64{}
-			}
-			for cls, n := range need.Held.Devices {
-				l.Devices[cls] = max(int64(0), l.Devices[cls]-n)
 			}
 			for cls, n := range devs {
 				l.Devices[cls] += n

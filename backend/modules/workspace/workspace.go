@@ -247,9 +247,10 @@ func fetchWorkerLoads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Loa
 	}
 	out := make(map[uuid.UUID]workers.Load, len(rows))
 	for _, row := range rows {
-		out[row.WorkerID] = workers.Load{
-			Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
-		}
+		load := out[row.WorkerID]
+		load.Count += row.Workspaces
+		load.AddPods(int64(row.CPUm), int64(row.MemoryMB), row.Running)
+		out[row.WorkerID] = load
 	}
 	devices, err := q2.WorkerDevices(ctx)
 	for _, row := range devices {
@@ -265,12 +266,14 @@ func fetchWorkerLoads(ctx context.Context, q db.DBTX) (map[uuid.UUID]workers.Loa
 
 func fetchWorkerLoadOne(ctx context.Context, q db.DBTX, id uuid.UUID) (workers.Load, error) {
 	q2 := store.New(q)
-	row, err := q2.WorkerLoad(ctx, id)
+	rows, err := q2.WorkerLoad(ctx, id)
 	if err != nil {
 		return workers.Load{}, err
 	}
-	load := workers.Load{
-		Count: row.Workspaces, Running: row.Running, CPUm: row.CPUm, MemoryMB: row.MemoryMB, Devices: map[string]int64{},
+	load := workers.Load{Devices: map[string]int64{}}
+	for _, row := range rows {
+		load.Count += row.Workspaces
+		load.AddPods(int64(row.CPUm), int64(row.MemoryMB), row.Running)
 	}
 	devices, err := q2.WorkerDevicesOn(ctx, id)
 	for _, row := range devices {

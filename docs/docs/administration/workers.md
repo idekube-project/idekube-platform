@@ -78,6 +78,8 @@ A worker runs workspaces with the `worker` [settings](settings.md#worker): devic
 
 Changes reach the agents within seconds.
 
+For admission, the platform divides each pod’s CPU and memory limits by the corresponding overcommit factor and rounds each request up to a whole millicore or MiB before adding the requests. For example, at 10× CPU overcommit, three pods limited to 101 mCPU each request 33 mCPU in total.
+
 ## Placement
 
 A new workspace or volume is placed on a worker:
@@ -98,6 +100,8 @@ Users see every worker's title, whether it is online and whether it takes new wo
 ## When a worker shrinks
 
 When a worker's nodes no longer have room for what is meant to run there, e.g. once nodes were taken out or a class of accelerators is gone, its page says what it lacks and those who hold `worker:manage` are told, once each time it comes to lack something. Workspaces that do not get their room stay **starting**, saying what the scheduler waits for, until the start timeout (`workspaces.start_timeout_s`, 15 minutes by default) stops them and frees their quota; their creators are told why.
+
+Lowering a logical limit can trigger a shortfall immediately. Restoring capacity and lowering it again produces a new notification even if the inventory has not changed.
 
 ## When a worker is offline
 
@@ -139,7 +143,7 @@ A volume that was ready once holds data. When its claim is gone from its worker'
 
 **Drain** is available on a worker's page while the worker is online and manually placed in maintenance (never while held for safety after a database rollback or wiped cluster). Starting a drain (`POST /v1/workers/{id}/drain`, audited as `worker.drain`) transitions the worker to `draining`: new placements and workspace starts remain blocked, every running workspace on the worker is stopped (`workspace.worker_drain`), and once workspaces stop, every ready volume on the worker is archived to object storage. When draining finishes (or fails, e.g. if object storage is not configured), the worker returns to `maintenance` with the drain result shown on its page.
 
-**Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. You can resume directly into **active** (the default, accepting new workspaces and volumes) or **cordoned** (`POST /v1/workers/{id}/resume` with `{"state": "cordoned"}`, releasing the maintenance hold so existing workspaces and volumes reconcile while new placements remain blocked). Both options are offered in the maintenance banner and by choosing **Active** or **Cordoned** in the scheduling state selector. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume, and the resumed state is recorded in `worker.resume` audit logs. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
+**Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. You can resume directly into **active** (the default, accepting new workspaces and volumes) or **cordoned** (`POST /v1/workers/{id}/resume` with `{"state": "cordoned"}`, releasing the maintenance hold so existing workspaces and volumes reconcile while new placements remain blocked). Both options are offered in the maintenance banner and by choosing **Active** or **Cordoned** in the scheduling state selector. Only connected agents count toward a maintenance hold. If a disconnected agent rejoins in maintenance, resume it after it reconnects. Changing the state leaves maintenance only through a resume, and the resumed state is recorded in `worker.resume` audit logs. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
 
 ## Installing an agent again
 

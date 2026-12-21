@@ -1685,6 +1685,115 @@ func TestWorkers_MountSubPathOutdatedAgent(t *testing.T) {
 	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
 }
 
+func TestWorkers_RequestsRoundPerPodAndShortfallsRepeat(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	id := e.GET("/v1/workers/locations", alice).get(0, "id").(string)
+	e.exec(`UPDATE workers SET inventory = jsonb_set('{"cpu_m": 4000, "memory_mb": 16384, "largest_cpu_m": 4000,
+		"largest_memory_mb": 8192}', '{reported_at}', to_jsonb(now())) WHERE id = $1`, id)
+	set := func(cpu, memory int) string {
+		t.Helper()
+		r := e.PATCH("/v1/workers/"+id, root, map[string]any{"overrides": map[string]any{
+			"cpu_overcommit": 10, "memory_overcommit": 4,
+			"capacity": map[string]any{"cpu_m": cpu, "memory_mb": memory},
+		}})
+		expect(t, r.status, http.StatusOK, r.body)
+		return r.get("shortfall").(string)
+	}
+	template := e.publish(root, "name: rounded\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n", "public")
+	create := func() response {
+		return e.POST("/v1/workspaces", alice, map[string]any{"name": "pod", "template_id": template, "worker_id": id,
+			"cpu_m": 101, "memory_mb": 129})
+	}
+	expect(t, set(32, 100), "")
+	first := create()
+	expect(t, first.status, http.StatusCreated, first.body)
+	expect(t, create().status, http.StatusCreated)
+	expect(t, create().get("code"), any("worker_full"))
+	expect(t, set(33, 98), "")
+	expect(t, create().get("code"), any("worker_full"))
+	expect(t, set(33, 99), "")
+	expect(t, create().status, http.StatusCreated)
+	path := "/v1/workspaces/" + first.get("id").(string)
+	expect(t, e.PATCH(path, alice, map[string]any{"cpu_m": 110, "memory_mb": 132}).status, http.StatusOK)
+	expect(t, e.PATCH(path, alice, map[string]any{"cpu_m": 111}).get("code"), any("worker_full"))
+	expect(t, e.PATCH(path, alice, map[string]any{"memory_mb": 133}).get("code"), any("worker_full"))
+	for range 2 {
+		lacks := set(32, 98)
+		if !strings.Contains(lacks, "33 mCPU requested of 32") || !strings.Contains(lacks, "99 MiB requested of 98") {
+			t.Fatalf("shortfall = %q", lacks)
+		}
+		expect(t, set(32, 98), lacks)
+		expect(t, set(33, 99), "")
+	}
+	var notices int
+	e.scan(&notices, "SELECT count(*) FROM events WHERE type = 'worker.short'")
+	expect(t, notices, 2)
+}
+
+func TestWorkers_ConcurrentBatchesLockCapacityInWorkerOrder(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	workers := []string{}
+	for _, name := range []string{"a", "b"} {
+		out := e.POST("/v1/workers", root, map[string]any{"name": "batch-" + name})
+		expect(t, out.status, http.StatusCreated, out.body)
+		id := out.get("worker", "id").(string)
+		workers = append(workers, id)
+		expect(t, e.PATCH("/v1/workers/"+id, root, map[string]any{
+			"overrides": map[string]any{"capacity": map[string]any{"cpu_m": 4000}},
+		}).status, http.StatusOK)
+	}
+	slices.Sort(workers)
+	template := e.publish(root, "name: batch\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n", "public")
+	users := []headers{e.alice(), e.user("bob")}
+	batches := make([][]string, len(users))
+	for i, user := range users {
+		for _, id := range workers {
+			ws := e.workspace(user, template, map[string]any{"start": false, "worker_id": id})
+			batches[i] = append(batches[i], ws["id"].(string))
+		}
+		slices.Sort(batches[i])
+		for j, id := range batches[i] {
+			e.exec("UPDATE workspaces SET worker_id = $2 WHERE id = $1", id, workers[(i+j)%2])
+		}
+	}
+	holder, err := e.app.Deps.Pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(e.ctx) }()
+	if _, err := holder.Exec(e.ctx, "SELECT pg_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))", workers[0]); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan response, len(users))
+	for i, user := range users {
+		go func() {
+			results <- e.POST("/v1/workspaces/batch", user, map[string]any{"action": "start", "ids": batches[i]})
+		}()
+	}
+	e.eventually("both teams wait for the same first worker", func() bool {
+		var waiting int
+		e.scan(&waiting, `SELECT count(*) FROM pg_locks g JOIN pg_locks w USING (locktype, database, classid, objid, objsubid)
+			WHERE g.locktype = 'advisory' AND g.pid = $1 AND g.granted AND NOT w.granted`, holder.Conn().PgConn().PID())
+		return waiting == 2
+	})
+	var free bool
+	err = holder.QueryRow(e.ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))", workers[1]).Scan(&free)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, free, true)
+	if err := holder.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range users {
+		done := <-results
+		expect(t, done.status, http.StatusOK, done.body)
+		expect(t, len(done.get("succeeded").([]any)), 2, done.body)
+	}
+}
+
 func TestWorkers_LogicalCapacityLimitsOnSharedCluster(t *testing.T) {
 	e := setup(t)
 	root, alice := e.admin(), e.alice()

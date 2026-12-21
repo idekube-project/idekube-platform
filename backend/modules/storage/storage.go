@@ -1726,8 +1726,19 @@ func (v *Volumes) routes(a *api.API) {
 					return err
 				},
 			}[in.Body.Action]
-			// By team, as each locks its team: two batches never wait on each other in a cycle.
-			ids, err := store.New(r.Tx).VolumesByTeam(ctx, in.Body.IDs)
+			q := store.New(r.Tx)
+			capacity := in.Body.Action == "restore"
+			if capacity {
+				// Savepoints retain locks. Take all teams first, then admit in worker order.
+				teams, err := q.BatchTeams(ctx, in.Body.IDs)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := team.LockAll(ctx, r.Tx, teams...); err != nil {
+					return nil, err
+				}
+			}
+			ids, err := q.BatchOrder(ctx, store.BatchOrderParams{Ids: in.Body.IDs, Capacity: capacity})
 			if err != nil {
 				return nil, err
 			}

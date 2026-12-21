@@ -287,14 +287,12 @@ WHERE worker_id = @worker_id ORDER BY deleted_at NULLS LAST, name, id;
 SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
 
 -- name: WorkerLoads :many
--- What the workspaces of each worker hold, those meant to run apart.
-SELECT worker_id, count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+-- Group equal pod limits so the current worker config can round each request.
+SELECT worker_id, cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE deleted_at IS NULL
-GROUP BY worker_id;
+GROUP BY worker_id, cpu_m, memory_mb;
 
 -- name: WorkerDevices :many
 SELECT w.worker_id, d.class::text AS accelerator, sum(d.count)::bigint AS devices
@@ -310,13 +308,12 @@ FROM workspaces w,
 WHERE w.deleted_at IS NULL AND w.desired = 'running' AND d.count > 0
 GROUP BY w.worker_id, d.class;
 
--- name: WorkerLoad :one
-SELECT count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+-- name: WorkerLoad :many
+SELECT cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
-WHERE worker_id = @worker_id AND deleted_at IS NULL;
+WHERE worker_id = @worker_id AND deleted_at IS NULL
+GROUP BY cpu_m, memory_mb;
 
 -- name: WorkerDevicesOn :many
 SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
@@ -387,8 +384,12 @@ SELECT CASE
        END::text
 FROM workspaces WHERE worker_id = @worker_id;
 
--- name: ByTeam :many
-SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
+-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM workspaces WHERE id = ANY(@ids::text[]);
+
+-- name: BatchOrder :many
+SELECT id FROM workspaces WHERE id = ANY(@ids::text[])
+ORDER BY CASE WHEN @capacity::boolean THEN worker_id END, team_id, id;
 
 -- name: DrainableOnWorker :many
 SELECT id FROM workspaces

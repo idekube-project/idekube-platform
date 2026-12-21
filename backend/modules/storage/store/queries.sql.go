@@ -147,6 +147,60 @@ func (q *Queries) ArchivingOnWorker(ctx context.Context, workerID *uuid.UUID) (i
 	return column_1, err
 }
 
+const batchOrder = `-- name: BatchOrder :many
+SELECT id FROM volumes WHERE id = ANY($1::text[])
+ORDER BY CASE WHEN $2::boolean THEN worker_id END, team_id, id
+`
+
+type BatchOrderParams struct {
+	Ids      []string
+	Capacity bool
+}
+
+func (q *Queries) BatchOrder(ctx context.Context, arg BatchOrderParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, batchOrder, arg.Ids, arg.Capacity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const batchTeams = `-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM volumes WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) BatchTeams(ctx context.Context, ids []string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, batchTeams, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var team_id uuid.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const billableStorage = `-- name: BillableStorage :one
 SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
     coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived' AND phase = 'archived'), 0)::bigint AS archive_mb
@@ -2011,30 +2065,6 @@ func (q *Queries) VolumeMounted(ctx context.Context, volumeID string) (bool, err
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const volumesByTeam = `-- name: VolumesByTeam :many
-SELECT id FROM volumes WHERE id = ANY($1::text[]) ORDER BY team_id, id
-`
-
-func (q *Queries) VolumesByTeam(ctx context.Context, ids []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, volumesByTeam, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const workerLoad = `-- name: WorkerLoad :one
