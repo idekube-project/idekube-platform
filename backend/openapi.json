@@ -8303,6 +8303,10 @@
             ],
             "type": "string"
           },
+          "resizable": {
+            "description": "Whether the volume lifecycle allows a size increase. Access, quota and storage class restrictions apply separately.",
+            "type": "boolean"
+          },
           "shared": {
             "description": "Whether several workspaces may mount it at once.",
             "type": "boolean"
@@ -8340,6 +8344,7 @@
           }
         },
         "required": [
+          "resizable",
           "mountable",
           "id",
           "team_id",
@@ -21545,7 +21550,7 @@
     },
     "/v1/volumes/{volume_id}/archive/cancel": {
       "post": {
-        "description": "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was.",
+        "description": "Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive.",
         "operationId": "cancel_volume_archive",
         "parameters": [
           {

@@ -552,6 +552,7 @@ type Workspace struct {
 	StopReason         string
 	StartupDiagnostic  string
 	StartingAt         *time.Time
+	SealedTokens       []byte
 }
 
 type WorkspaceIdleLimit struct {

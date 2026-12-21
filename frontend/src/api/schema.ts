@@ -2677,7 +2677,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Give up archiving a volume, e.g. once it failed: it stays on its worker as it was. */
+        /** @description Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive. */
         post: operations["cancel_volume_archive"];
         delete?: never;
         options?: never;
@@ -5786,6 +5786,8 @@ export interface components {
              * @enum {string}
              */
             phase: "unbound" | "pending" | "ready" | "failed" | "lost" | "deleting" | "archiving" | "archived" | "restoring";
+            /** @description Whether the volume lifecycle allows a size increase. Access, quota and storage class restrictions apply separately. */
+            resizable: boolean;
             /** @description Whether several workspaces may mount it at once. */
             shared: boolean;
             /** @description The teams it is shared with, whose members may mount it. */
