@@ -56,8 +56,12 @@ describe('Turnstile', () => {
     try {
       await vi.waitFor(() => expect(renderMock).toHaveBeenCalledTimes(1))
 
+      const staleSuccess = successCb
       errorCb?.()
+      staleSuccess?.('stale')
       await nextTick()
+      expect(token.value).toBe('')
+      expect(window.turnstile.remove).toHaveBeenCalledExactlyOnceWith('widget-1')
 
       expect(onFailed).toHaveBeenCalledTimes(1)
       const alert = host.querySelector('[role="alert"]')
@@ -77,6 +81,26 @@ describe('Turnstile', () => {
     } finally {
       cleanup()
     }
+  })
+
+  test('removes a widget that fails during render and ignores later callbacks', async () => {
+    const remove = vi.fn()
+    window.turnstile = {
+      render: (_el, options) => {
+        const fail = options['error-callback'] as () => void
+        fail()
+        return 'failed'
+      },
+      remove,
+      reset: vi.fn(),
+    }
+    const { host, cleanup } = mountTurnstile()
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull())
+    } finally {
+      cleanup()
+    }
+    expect(remove).toHaveBeenCalledExactlyOnceWith('failed')
   })
 
   test('re-renders widget when theme changes between light and dark', async () => {

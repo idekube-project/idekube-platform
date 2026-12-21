@@ -65,7 +65,9 @@ function removeActiveWidget() {
 }
 
 function isCurrent(seq: number): boolean {
-  return state.value.status !== 'unmounted' && state.value.seq === seq
+  return (
+    (state.value.status === 'ready' || state.value.status === 'loading') && state.value.seq === seq
+  )
 }
 
 async function renderWidget() {
@@ -83,9 +85,6 @@ async function renderWidget() {
       theme: dark.value ? 'dark' : 'light',
       callback: (value: string) => {
         if (!isCurrent(seq)) return
-        if (state.value.status !== 'ready') {
-          state.value = { status: 'ready', seq, widgetId }
-        }
         token.value = value
       },
       'expired-callback': () => {
@@ -94,8 +93,10 @@ async function renderWidget() {
       },
       'error-callback': () => {
         if (!isCurrent(seq)) return
-        token.value = ''
+        const widget = state.value
         state.value = { status: 'failed', seq }
+        if (widget.status === 'ready') turnstile.remove(widget.widgetId)
+        token.value = ''
         emit('failed')
       },
     })
