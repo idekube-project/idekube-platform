@@ -348,6 +348,9 @@ func unpackLimited(in io.Reader, dir string, maxBytes int64, maxEntries int) err
 			if err := root.MkdirAll(name, mode|0o700); err != nil {
 				return err
 			}
+			if err := root.Chmod(name, mode|0o700); err != nil {
+				return err
+			}
 			dirs = append(dirs, stamped{name, header})
 		case tar.TypeSymlink:
 			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
@@ -369,7 +372,7 @@ func unpackLimited(in io.Reader, dir string, maxBytes int64, maxEntries int) err
 			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			f, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0o200)
+			f, err := replaceFile(root, name, mode)
 			if err != nil {
 				return err
 			}
