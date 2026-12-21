@@ -268,6 +268,11 @@ func TestRollingUpgradeGitAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyClaim(0)
+	if n, err := q.UpdateAccountSealed(ctx, store.UpdateAccountSealedParams{
+		ID: id, AccessToken: []byte("rotated"), OldAccessToken: a.AccessToken, OldRefreshToken: a.RefreshToken,
+	}); err != nil || n != 0 {
+		t.Fatalf("reseal raced an active disconnect: n=%d err=%v", n, err)
+	}
 	if _, err := q.BeginRevokingAccount(ctx, unlink); !db.IsNotFound(err) {
 		t.Fatal("claimed a live unlink")
 	}

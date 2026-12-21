@@ -134,6 +134,7 @@ SELECT id, access_token, refresh_token FROM git_accounts WHERE id = $1;
 UPDATE git_accounts
 SET access_token = @access_token, refresh_token = @refresh_token
 WHERE id = @id
+  AND (refresh_lease_until IS NULL OR refresh_lease_until <= now())
   AND access_token = @old_access_token
   AND refresh_token IS NOT DISTINCT FROM @old_refresh_token;
 

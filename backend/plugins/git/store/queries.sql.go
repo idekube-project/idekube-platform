@@ -649,6 +649,7 @@ const updateAccountSealed = `-- name: UpdateAccountSealed :execrows
 UPDATE git_accounts
 SET access_token = $1, refresh_token = $2
 WHERE id = $3
+  AND (refresh_lease_until IS NULL OR refresh_lease_until <= now())
   AND access_token = $4
   AND refresh_token IS NOT DISTINCT FROM $5
 `
