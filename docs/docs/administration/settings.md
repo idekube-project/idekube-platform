@@ -243,7 +243,8 @@ These environment variables are read once at start. The chart and the Docker Com
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
 | `IDEKUBE_SECRET_KEY` | an insecure development key (rejected in release builds) | Signs access tokens and workspace sessions, and seals sensitive database columns (worker mTLS CA keys, TOTP seeds, variables, cluster SSH keys, user webhooks, Git tokens, Canvas keys/tokens). Must be at least 32 bytes in release builds; back it up externally and see [Rotating the secret key](security.md#rotating-the-secret-key). |
 | `IDEKUBE_PREVIOUS_SECRET_KEYS` | unset | Keys the secret key replaced, newest first, comma-separated: what they signed or sealed is still accepted until `idekube reseal` completes and old tokens expire. |
-| `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |
+| `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | HTTP listen address. |
+| `IDEKUBE_TLS_CERT_FILE`, `IDEKUBE_TLS_KEY_FILE`, `IDEKUBE_TLS_PORT` | unset, unset, `8443` | Set both PEM paths to enable an additional HTTPS listener. The Helm chart mounts the [internal certificate](../getting-started/install.md#generated-secrets) by default. |
 | `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
 | `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |
 | `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`, `IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`, unset | First administrator, created by `idekube migrate`. Without a password one is generated and logged once. |

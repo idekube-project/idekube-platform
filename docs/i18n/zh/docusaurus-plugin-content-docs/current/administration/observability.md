@@ -55,7 +55,7 @@ flowchart TB
 
 健康探测、Prometheus 指标、依赖诊断和可选的 Go 性能分析位于专用的内部运维端口，与业务流量分离：
 
-- **API 服务器运维端口**：`9090`（`IDEKUBE_OPS_PORT`、`apiserver.opsPort`）。业务 Ingress 只将 `/v1` 路由到 `8080` 端口，Chart 的 NetworkPolicy 会阻止 Prometheus 访问 `:8080`，同时将 `:9090` 限制为仅允许捆绑的 Prometheus 和 `networkPolicy.opsFrom` 对等方访问。
+- **API 服务器运维端口**：`9090`（`IDEKUBE_OPS_PORT`、`apiserver.opsPort`）。业务 Ingress 将 `/v1` 路由到 `8080` 端口。启用经过验证的工作节点 Ingress 时，`/v1/workers/connect` 会被路由到 `8443` 端口。Chart 的 NetworkPolicy 将 `:9090` 限制为仅允许捆绑的 Prometheus 和 `networkPolicy.opsFrom` 对等方访问。
 - **工作节点 Agent 运维端口**：`9091`（`IDEKUBE_METRICS_LISTEN`、`agent.metricsPort`），与 `:8081` 上的 Sidecar 传输分离，使工作空间 Pod 无法访问指标、探测或对等方状态。
 
 | 端点 | 端口 | 含义 |

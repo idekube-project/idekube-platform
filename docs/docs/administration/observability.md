@@ -55,7 +55,7 @@ One binary and chart support three observability footprints:
 
 Health probes, Prometheus metrics, dependency diagnostics, and optional Go profiling live on dedicated internal ops ports separated from business traffic:
 
-- **API server ops port**: `9090` (`IDEKUBE_OPS_PORT`, `apiserver.opsPort`). The business Ingress routes `/v1` to port `8080` only, and the chart's NetworkPolicy blocks Prometheus from `:8080` while restricting `:9090` to bundled Prometheus and `networkPolicy.opsFrom` peers.
+- **API server ops port**: `9090` (`IDEKUBE_OPS_PORT`, `apiserver.opsPort`). The business Ingress routes `/v1` to port `8080` and the verified worker-link Ingress routes `/v1/workers/connect` to port `8443` when enabled. The chart’s NetworkPolicy separates the business ports from the ops plane by restricting `:9090` to bundled Prometheus and `networkPolicy.opsFrom` peers.
 - **Worker agent ops port**: `9091` (`IDEKUBE_METRICS_LISTEN`, `agent.metricsPort`), separated from sidecar transfers on `:8081` so workspace pods cannot reach metrics, probes, or peer standing.
 
 | Endpoint | Port | Meaning |

@@ -3,7 +3,12 @@
 {{- $metricsPort := int (.Values.agent.metricsPort | default 0) -}}
 {{- $effectiveMetricsPort := int (include "worker.metricsPort" .) -}}
 {{- $envoyMetricsPort := int (dig "metricsPort" 9902 (.Values.gateway | default dict) | default 0) -}}
-{{- $hasCA := or .Values.controlPlane.caBundle .Values.controlPlane.existingCASecret -}}
+{{- $bundledTLS := and .Values.bundled (dig "controlPlaneTLS" "enabled" true .Values.global) -}}
+{{- $caSecret := .Values.controlPlane.existingCASecret -}}
+{{- if $bundledTLS -}}
+{{- $caSecret = dig "controlPlaneTLS" "existingCASecret" "" .Values.global | default (printf "%s-apiserver-tls-ca" (.Release.Name | trunc 40 | trimSuffix "-")) -}}
+{{- end -}}
+{{- $hasCA := or .Values.controlPlane.caBundle $caSecret -}}
 {{- $tracing := .Values.agent.tracing | default dict -}}
 # Where the sidecars of workspaces reach the agents.
 apiVersion: v1
@@ -65,7 +70,7 @@ spec:
       labels: {{- include "worker.selector" . | nindent 8 }}
       annotations:
         checksum/gateway: {{ include (print $.Template.BasePath "/gateway.yaml") . | sha256sum }}
-        {{- if and .Values.controlPlane.caBundle (not .Values.controlPlane.existingCASecret) }}
+        {{- if and .Values.controlPlane.caBundle (not $caSecret) }}
         checksum/ca: {{ .Values.controlPlane.caBundle | sha256sum }}
         {{- end }}
         prometheus.io/scrape: "true"
@@ -116,7 +121,7 @@ spec:
             # Read at every dial: a rotated token reaches the agent without a restart.
             - name: IDEKUBE_WORKER_TOKEN_FILE
               value: /etc/idekube/token/token
-            {{- if or .Values.bundled .Values.controlPlane.insecure }}
+            {{- if and (not $bundledTLS) (or .Values.bundled .Values.controlPlane.insecure) }}
             - name: IDEKUBE_INSECURE
               value: "true"
             {{- end }}
@@ -301,10 +306,10 @@ spec:
           secret:
             secretName: {{ .Values.workspaces.tlsSecret }}
         {{- end }}
-        {{- if .Values.controlPlane.existingCASecret }}
+        {{- if $caSecret }}
         - name: ca
           secret:
-            secretName: {{ .Values.controlPlane.existingCASecret }}
+            secretName: {{ $caSecret }}
             items: [{key: ca.crt, path: ca.crt}]
         {{- else if .Values.controlPlane.caBundle }}
         - name: ca

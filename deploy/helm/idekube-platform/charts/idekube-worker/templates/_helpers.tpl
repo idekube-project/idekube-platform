@@ -25,7 +25,11 @@ there never reaches the release's own objects. */}}
 {{/* The control plane of the same release, when bundled, or the given one. */}}
 {{- define "worker.controlPlane" -}}
 {{- if .Values.bundled -}}
+{{- if dig "controlPlaneTLS" "enabled" true .Values.global -}}
+{{- printf "https://%s-apiserver-tls.%s.svc.cluster.local:8443" (.Release.Name | trunc 40 | trimSuffix "-") .Release.Namespace -}}
+{{- else -}}
 {{- printf "http://%s-apiserver.%s.svc.cluster.local:8080" (.Release.Name | trunc 40 | trimSuffix "-") .Release.Namespace -}}
+{{- end -}}
 {{- else -}}
 {{- required "set controlPlane.url" .Values.controlPlane.url -}}
 {{- end -}}

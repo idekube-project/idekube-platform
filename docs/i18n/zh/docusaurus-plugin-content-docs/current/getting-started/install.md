@@ -17,7 +17,7 @@ title: 使用 Helm 安装
 - **两条指向 ingress 控制器的 DNS 记录：**
   - 平台主机，例如 `idekube.example.org`；
   - 工作空间域名的通配符记录，例如 `*.ws.example.org`。每个工作空间都在 `<id>.ws.example.org` 上提供服务。
-- **TLS secret（生产环境推荐）：** 一个用于平台主机的 TLS secret 和一个用于工作空间域名的通配符 TLS secret，两者都位于发布命名空间。chart 不会创建证书。
+- **TLS secret（生产环境推荐）：** 一个用于平台主机的 TLS secret 和一个用于工作空间域名的通配符 TLS secret，两者都位于发布命名空间。请单独提供对外证书，内部 API 证书由 chart 另行配置。
   - Let's Encrypt 通配符证书需要 DNS-01 挑战。
   - `*.example.org` 的通配符证书只匹配一个子域名层级，**不**涵盖 `*.ws.example.org`；请签发涵盖 `*.ws.example.org` 的证书（或将工作空间放在根域下一级）。
   - 平台通过 HTTPS 提供服务时，工作空间也必须始终通过 HTTPS 提供服务：浏览器的混合内容规则会阻止纯 HTTP 工作空间，导致平台 UI 中的文件浏览和任务日志无法使用。
@@ -32,15 +32,17 @@ title: 使用 Helm 安装
 在不执行 `NetworkPolicy` 的 CNI（例如 Flannel 或默认 `kind`）上，`networkPolicy.enabled: true` 和工作空间网络隔离会静默失效，导致 PostgreSQL、Valkey、API 服务器（包括可信代理的 `X-Forwarded-For` 处理）、sidecar 端口和跨租户工作空间流量暴露。安装后检查**工作节点**或**网络**页面，确认网络策略得到执行；参见[网络](../administration/network.md#enforcement)。
 :::
 
-:::caution `networkPolicy.ingressNamespace` 默认值（`ingress-nginx`）
-`networkPolicy.ingressNamespace` 默认为 `ingress-nginx`。如果 ingress 控制器运行在另一个命名空间（例如 Traefik、Envoy Gateway、Istio 或自定义命名空间），请将 `networkPolicy.ingressNamespace` 设置为该命名空间（或在 `networkPolicy.apiserverFrom` 下添加对端），否则平台 API 和工作空间网关会丢弃 ingress 流量并返回 502/504。
+:::caution Ingress 命名空间
+将 `networkPolicy.ingressNamespace` 设置为控制器所在的命名空间，例如 `ingress-nginx`。默认值为空，允许工作空间命名空间之外的其他命名空间访问。如果使用的控制器并非 ingress-nginx，请显式设置 `ingress.className`。
 :::
 
 :::caution 内置 PostgreSQL 和 Valkey 不是高可用部署
 内置 PostgreSQL 和 Valkey 是单副本实例，适用于评估和小型部署。生产环境需要高可用时，请禁用它们并连接外部托管或复制服务；参见[高可用](../administration/high-availability.md)。
 :::
 
-本地工作节点的 Agent 在集群内连接 API 服务器的 Service，因此网络策略必须允许该流量。
+本地工作节点通过 HTTPS 连接 `<release>-apiserver-tls.<namespace>.svc.cluster.local:8443`。如果设置了额外的网络策略，请允许此流量。对于远程工作节点，请启用对外 TLS，并保护 Ingress 控制器到上游的连接。使用默认类或 `nginx` 时，chart 假定控制器是 ingress-nginx。独立的 Ingress 对 `/v1/workers/connect` 路径进行精确匹配，以 HTTPS 转发并验证上游主机名和证书。网页和其他 API 路径保留原来的路由。
+
+如果使用其他控制器，请设置类名，并为工作节点路径配置同样经过验证的 HTTPS 上游。控制器支持时可设置 `ingress.workerTLS.enabled=true` 并指定控制器的 `ingress.workerTLS.annotations`，也可自行配置此精确路由。禁用此路由后，通用的 `/v1` Ingress 会以 HTTP 转发。
 
 ## 安装 {#install}
 
@@ -75,11 +77,14 @@ helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
 | 配置值 | 默认值 | 含义 |
 |---|---|---|
 | `ingress.enabled` | `true` | 为平台主机创建 Ingress。 |
-| `ingress.className` | `nginx` | 平台 Ingress 的 Ingress 类。工作空间使用 `worker.gateway.ingress.className`。 |
+| `ingress.className` | `""` | 平台 Ingress 的 Ingress 类。工作空间使用 `worker.gateway.ingress.className`。 |
 | `ingress.host` | `idekube.example.org` | 用户访问平台的地址。 |
 | `ingress.trustedProxies`、`.trustedProxyHops` | `[]`、`""`（后端默认 `1`） | API 前面代理的 CIDR（`security.trusted_proxies`）和最大 `X-Forwarded-For` 跳数（`security.trusted_proxy_hops`）；参见[安全](../administration/security.md#the-clients-address)。 |
-| `ingress.annotations` | `proxy-body-size: "16m"`，读取/发送超时 `3600`（ingress-nginx） | 平台 Ingress 上的注解。 |
+| `ingress.annotations` | `{}` | 平台 Ingress 上的注解。 |
 | `ingress.tls.enabled`、`ingress.tls.secretName` | `false`、`""` | 使用此 secret 通过 HTTPS 提供平台服务。 |
+| `global.controlPlaneTLS.enabled` | `true` | 在内部提供 HTTPS。只有在开发环境中才可设为 `false`，允许内置 Agent 以明文发送凭据。 |
+| `global.controlPlaneTLS.existingSecret`、`.existingCASecret` | `""`、`""` | 可使用已有 Secret 分别提供 API 服务器证书和密钥及 CA 证书包。两个名称须同时设置。 |
+| `ingress.workerTLS.enabled`、`.annotations` | 自动、`{}` | 工作节点连接通过 HTTPS 到达上游。启用内部 TLS 且类名为空或 `nginx` 时自动启用。 |
 | `worker.enabled` | `true` | 在此集群中安装工作节点 `local`。不安装它时，必须先登记一个工作节点，用户才能创建工作空间。 |
 | `worker.workspaces.namespace` | `""` | 工作空间运行的命名空间。为空时为 `<release>-workspaces`，Agent 不在其中，其权限永远不会及于平台自身的对象；除非该命名空间就是发布命名空间，否则 chart 会创建它。 |
 | `worker.workspaces.domain` | `""` | 工作空间域名。为空时，工作空间仍会运行，但无法访问。 |
@@ -97,7 +102,7 @@ helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
 | `postgresql.enabled`、`externalDatabase.url` | `true`、`""` | 使用内置 PostgreSQL 或外部 PostgreSQL。 |
 | `valkey.enabled`、`externalValkey.url` | `true`、`""` | 使用内置 Valkey 或外部 Valkey。 |
 | `prometheus.enabled`、`filebeat.enabled` | `false` | 参见[可观测性](../administration/observability.md)。 |
-| `networkPolicy.enabled`、`.ingressNamespace`、`.apiserverFrom` | `true`、`ingress-nginx`、`[]` | 只允许 ingress 控制器和平台自身 Pod 访问 API 服务器、PostgreSQL 和 Valkey 的网络策略；参见[安全](../administration/security.md#the-clients-address)。设置为你的 ingress 控制器所在命名空间。 |
+| `networkPolicy.enabled`、`.ingressNamespace`、`.apiserverFrom` | `true`、`""`、`[]` | 只允许 ingress 控制器和平台自身 Pod 访问 API 服务器、PostgreSQL 和 Valkey 的网络策略；参见[安全](../administration/security.md#the-clients-address)。设置为你的 ingress 控制器所在命名空间。 |
 | `global.imageRegistry`、`global.imagePullSecrets` | `""`、`[]` | 参见[离线安装](../administration/air-gapped.md)。 |
 
 仓库中的 `deploy/helm/idekube-platform/values.yaml` 列出了所有配置值。
@@ -105,6 +110,8 @@ helm install idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
 chart 会将 `ingress.host` 和 `ingress.tls.enabled` 转换为运行时设置 `platform.external_url`。工作空间域名和协议由本地工作节点的 Agent 上报。
 
 ## 生成的 secret {#generated-secrets}
+
+Helm 创建私有 CA 和配套的 API 证书，有效期为 3,650 天。升级时 Helm 会复用两个 Secret。`<release>-apiserver-tls` 包含仅供 API 服务器使用的 `tls.crt` 和 `tls.key`。`<release>-apiserver-tls-ca` 仅包含供 Agent 和 Ingress 控制器使用的 `ca.crt`。CA 签名私钥会被丢弃。使用 GitOps 时，请配置两个已有 Secret，并为上述内部服务主机名签发证书。请监控过期时间并提前轮换证书。更换 CA 时，先部署同时包含新旧 CA 的证书包并重启 Agent。然后更新服务端证书并重启 API Pod。待所有 API Pod 均使用新证书后，从证书包中移除旧 CA 并重启 Agent。
 
 发布 secret（以发布名称命名，上文为 `idekube`）保存 `secret-key`、`admin-password`、`postgres-password`、`valkey-password`、`worker-token`（本地工作节点的）、`database-url` 和 `valkey-url`。每次升级都会从现有 secret 读回生成的值，因此它们保持稳定。
 
@@ -124,5 +131,7 @@ chart 会将 `ingress.host` 和 `ingress.tls.enabled` 转换为运行时设置 `
 helm upgrade idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
   --version <version> --namespace idekube --values values.yaml
 ```
+
+从仅支持 HTTP 的版本升级时，旧版 Agent 仍可使用端口 8080 上的 API 服务。HTTPS 服务只选择新版 API 副本。为避免远程 Agent 短暂中断，可在首次升级时设置 `ingress.workerTLS.enabled=false`，待 TLS 服务就绪后再启用经过验证的 Ingress 路由。
 
 新 Pod 启动时会自动运行迁移。并发副本会在数据库中串行执行迁移。

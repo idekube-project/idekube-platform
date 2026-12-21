@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -551,6 +552,34 @@ func (app *App) Handler() http.Handler {
 	return app.API.Handler(app.metrics.Observe, app.Deps.Guard)
 }
 
+// listenAPI binds the TLS and HTTP endpoints before readiness. The HTTP
+// endpoint keeps serving existing reverse proxies and older bundled agents
+// during the first rolling upgrade.
+func listenAPI(ctx context.Context, cfg config.Config, addr string) ([]net.Listener, error) {
+	var lc net.ListenConfig
+	plain, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	listeners := []net.Listener{plain}
+	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			_ = plain.Close()
+			return nil, fmt.Errorf("load API server TLS certificate: %w", err)
+		}
+		secure, err := lc.Listen(ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.TLSPort)))
+		if err != nil {
+			_ = plain.Close()
+			return nil, fmt.Errorf("listen for API server TLS: %w", err)
+		}
+		listeners = append(listeners, tls.NewListener(secure, &tls.Config{
+			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert},
+		}))
+	}
+	return listeners, nil
+}
+
 // Serve runs the API, internal ops plane, and background work until ctx ends.
 // It then reports not ready and goes on serving while load balancers notice;
 // drains requests while work loops hand back what they run; has modules end
@@ -603,18 +632,20 @@ func (app *App) Serve(ctx context.Context) error {
 	}
 
 	server := app.httpServer()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", server.Addr)
+	listeners, err := listenAPI(ctx, app.Config, server.Addr)
 	if err == nil {
-		failed := make(chan error, 1)
-		go func() { failed <- server.Serve(ln) }()
+		failed := make(chan error, len(listeners))
+		for _, ln := range listeners {
+			go func() { failed <- server.Serve(ln) }()
+		}
 		if app.ops != nil {
 			app.ops.SetReady(true)
 		}
-		app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", ln.Addr().String())
+		app.log.Info("ready", "version", config.Version, "modules", len(app.Modules), "address", listeners[0].Addr().String(), "tls", len(listeners) > 1)
 
 		select {
 		case err = <-failed:
+			_ = server.Close()
 			if app.ops != nil {
 				app.ops.SetReady(false)
 			}

@@ -243,7 +243,8 @@ agent 会在几秒内收到更改后的设置。工作空间在下次启动时�
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey 连接。 |
 | `IDEKUBE_SECRET_KEY` | 不安全的开发密钥（发布版本会拒绝） | 为访问令牌和工作空间会话签名，并密封敏感数据库列（工作节点 mTLS CA 密钥、TOTP 种子、变量、集群 SSH 密钥、用户 webhook、Git 令牌、Canvas 密钥/令牌）。发布版本中必须至少为 32 字节；请在外部备份，并见[轮换密钥](security.md#rotating-the-secret-key)。 |
 | `IDEKUBE_PREVIOUS_SECRET_KEYS` | 未设置 | 被当前密钥替换的旧密钥，最新者在前，以逗号分隔：在 `idekube reseal` 完成且旧令牌过期之前，旧密钥签名或密封的内容仍会被接受。 |
-| `IDEKUBE_HOST`、`IDEKUBE_PORT` | `0.0.0.0`、`8080` | 监听地址。 |
+| `IDEKUBE_HOST`、`IDEKUBE_PORT` | `0.0.0.0`、`8080` | HTTP 监听地址。 |
+| `IDEKUBE_TLS_CERT_FILE`、`IDEKUBE_TLS_KEY_FILE`、`IDEKUBE_TLS_PORT` | 未设置、未设置、`8443` | 同时设置两个 PEM 文件路径以额外启用 HTTPS 监听端口。Helm chart 默认挂载[内部证书](../getting-started/install.md#generated-secrets)。 |
 | `IDEKUBE_LOG_LEVEL`、`IDEKUBE_LOG_JSON` | `INFO`、`false` | 日志。 |
 | `IDEKUBE_SETTINGS_FILE` | 未设置 | 部署设置文件的路径。 |
 | `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`、`IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`、未设置 | 由 `idekube migrate` 创建的首位管理员。未提供密码时，会生成一个密码并仅记录一次。 |

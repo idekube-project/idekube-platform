@@ -1,0 +1,53 @@
+{{- $ingress := .Values.ingress -}}
+{{- $workerTLS := $ingress.workerTLS | default dict -}}
+{{- $nginx := or (eq $ingress.className "nginx") (not $ingress.className) -}}
+{{- $secure := dig "controlPlaneTLS" "enabled" true .Values.global -}}
+{{- $enabled := $workerTLS.enabled -}}
+{{- if kindIs "invalid" $enabled -}}
+{{- $enabled = and $nginx $secure -}}
+{{- end -}}
+{{- if and $ingress.enabled $enabled -}}
+{{- if not $secure -}}
+{{- fail "ingress.workerTLS requires global.controlPlaneTLS.enabled" -}}
+{{- end -}}
+{{- $name := printf "%s-apiserver-tls" (include "idekube.fullname" .) -}}
+{{- $fqdn := printf "%s.%s.svc.cluster.local" $name .Release.Namespace -}}
+{{- $ca := dig "controlPlaneTLS" "existingCASecret" "" .Values.global | default (printf "%s-ca" $name) -}}
+{{- $annotations := $workerTLS.annotations | default dict -}}
+{{- if $nginx -}}
+{{- $annotations = mergeOverwrite (deepCopy $annotations) (dict
+  "nginx.ingress.kubernetes.io/backend-protocol" "HTTPS"
+  "nginx.ingress.kubernetes.io/proxy-ssl-secret" (printf "%s/%s" .Release.Namespace $ca)
+  "nginx.ingress.kubernetes.io/proxy-ssl-name" $fqdn
+  "nginx.ingress.kubernetes.io/proxy-ssl-server-name" "on"
+  "nginx.ingress.kubernetes.io/proxy-ssl-verify" "on") -}}
+{{- else if not $annotations -}}
+{{- fail "specify ingress.workerTLS.annotations for upstream TLS verification by your ingress controller" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+  annotations:
+    {{- mergeOverwrite (deepCopy ($ingress.annotations | default dict)) $annotations | toYaml | nindent 4 }}
+spec:
+  {{- with $ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ $ingress.host | quote }}]
+      secretName: {{ $ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ $ingress.host | quote }}
+      http:
+        paths:
+          - path: /v1/workers/connect
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $name }}
+                port: {name: https}
+{{- end }}

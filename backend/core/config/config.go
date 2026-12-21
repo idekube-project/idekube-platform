@@ -34,10 +34,13 @@ type Config struct {
 	// still read.
 	PreviousSecretKeys []string `env:"PREVIOUS_SECRET_KEYS" envSeparator:","`
 
-	Host     string `env:"HOST" envDefault:"0.0.0.0"`
-	Port     int    `env:"PORT" envDefault:"8080"`
-	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON  bool   `env:"LOG_JSON"`
+	Host        string `env:"HOST" envDefault:"0.0.0.0"`
+	Port        int    `env:"PORT" envDefault:"8080"`
+	TLSPort     int    `env:"TLS_PORT" envDefault:"8443"`
+	TLSCertFile string `env:"TLS_CERT_FILE"`
+	TLSKeyFile  string `env:"TLS_KEY_FILE"`
+	LogLevel    string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON     bool   `env:"LOG_JSON"`
 
 	// Internal ops HTTP listener (probes, /metrics, /internal/v1/telemetry/summary,
 	// opt-in /debug/pprof). Defaults to "9090" when IDEKUBE_OPS_PORT is unset;

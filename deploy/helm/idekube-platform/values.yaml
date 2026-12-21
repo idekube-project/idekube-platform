@@ -9,6 +9,13 @@ global:
   # worker when set; the chart does not create or modify the release Secret.
   existingSecret: ""
 
+  # HTTPS for the bundled agent and worker-link ingress. Disable only in development.
+  # To manage certificates externally, supply both Secret names in this namespace.
+  controlPlaneTLS:
+    enabled: true
+    existingSecret: ""    # tls.crt and tls.key
+    existingCASecret: ""  # ca.crt only
+
 apiserver:
   image:
     registry: ghcr.io
@@ -124,6 +131,11 @@ ingress:
   #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
   #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
   annotations: {}
+  # Separate exact worker-link path with HTTPS to the API. Automatic for ingress-nginx.
+  workerTLS:
+    enabled: null
+    # For a non-nginx controller, enable explicitly and configure upstream TLS verification.
+    annotations: {}
   tls:
     enabled: false
     secretName: ""
@@ -253,7 +265,7 @@ externalValkey:
 
 networkPolicy:
   # Only the ingress controller and the bundled worker's agents reach business
-  # port :8080; only Prometheus / opsFrom peers reach internal ops ports (:9090,
+  # ports :8080 and :8443; only Prometheus / opsFrom peers reach internal ops ports (:9090,
   # :9091, :9902); only the API servers reach PostgreSQL and Valkey; and only
   # the ingress controller reaches the bundled Envoy gateway so workspace pods
   # cannot spoof X-Forwarded-For or hit Envoy directly.
@@ -265,7 +277,7 @@ networkPolicy:
   # when ingress is enabled so non-nginx controllers work without blocking traffic
   # while tenant workspace pods remain blocked from direct gateway/API access.
   ingressNamespace: ""
-  # More NetworkPolicy peers that reach the API servers' business port (:8080).
+  # More NetworkPolicy peers that reach the API servers' business ports.
   apiserverFrom: []
   # NetworkPolicy peers allowed to reach the internal ops/metrics ports
   # (apiserver :9090, bundled agent :9091, Envoy stats :9902), e.g. an external

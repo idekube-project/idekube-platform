@@ -17,7 +17,7 @@ The chart installs the control plane and, in the same cluster, one [worker](../a
 - **Two DNS records pointing at the ingress controller:**
   - the platform host, for example `idekube.example.org`;
   - a wildcard for the workspace domain, for example `*.ws.example.org`. Each workspace is served on `<id>.ws.example.org`.
-- **TLS secrets (recommended for production):** a TLS secret for the platform host and a wildcard TLS secret for the workspace domain, both in the release namespace. The chart does not create certificates.
+- **TLS secrets (recommended for production):** a TLS secret for the platform host and a wildcard TLS secret for the workspace domain, both in the release namespace. Supply these public certificates separately from the internal API certificate.
   - Let's Encrypt wildcard certificates require a DNS-01 challenge.
   - A wildcard certificate for `*.example.org` matches only one subdomain level and does **not** cover `*.ws.example.org`; issue a certificate covering `*.ws.example.org` (or serve workspaces one level below the apex).
   - Serve workspaces over HTTPS whenever the platform is served over HTTPS: plain HTTP workspaces are blocked by browser Mixed Content rules, breaking file browsing and task logs from the platform UI.
@@ -32,15 +32,17 @@ The chart installs the control plane and, in the same cluster, one [worker](../a
 On CNIs that do not enforce `NetworkPolicy` (such as Flannel or default `kind`), `networkPolicy.enabled: true` and workspace network isolation are silent no-ops — leaving PostgreSQL, Valkey, the API server (including trusted-proxy `X-Forwarded-For` handling), sidecar ports and cross-tenant workspace traffic exposed. Check the **Workers** or **Network** page after install to confirm enforcement; see [Network](../administration/network.md#enforcement).
 :::
 
-:::caution `networkPolicy.ingressNamespace` default (`ingress-nginx`)
-`networkPolicy.ingressNamespace` defaults to `ingress-nginx`. If your ingress controller runs in another namespace (for example Traefik, Envoy Gateway, Istio, or a custom namespace), set `networkPolicy.ingressNamespace` to that namespace (or add peers under `networkPolicy.apiserverFrom`), otherwise the platform API and workspace gateway drop ingress traffic with 502/504.
+:::caution Ingress namespace
+Set `networkPolicy.ingressNamespace` to the controller's namespace, for example `ingress-nginx`. The empty default allows ingress from any namespace except the workspaces namespace. Set `ingress.className` explicitly if your controller is not ingress-nginx.
 :::
 
 :::caution Bundled PostgreSQL and Valkey are not HA
 The bundled PostgreSQL and Valkey are single-replica instances intended for evaluation and small deployments. For production high availability, disable them and connect external managed or replicated services; see [High availability](../administration/high-availability.md).
 :::
 
-The local worker's agent dials the API server's Service inside the cluster, so network policies must allow that traffic.
+The local worker connects over HTTPS to `<release>-apiserver-tls.<namespace>.svc.cluster.local:8443`. Allow this traffic in any extra network policies. For remote workers, enable public TLS and protect the upstream hop from the ingress controller. With the default class or `nginx`, the chart assumes ingress-nginx. A separate Ingress routes exactly `/v1/workers/connect` over HTTPS and validates the upstream hostname and certificate. The web UI and other API paths keep their existing routes.
+
+For another controller, set its class name and configure an equivalent verified HTTPS upstream for the worker path. Set `ingress.workerTLS.enabled=true` with controller-specific `ingress.workerTLS.annotations` when supported, or provide this exact route externally. With the route disabled the general `/v1` ingress forwards HTTP.
 
 ## Install
 
@@ -75,11 +77,14 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | Value | Default | Meaning |
 |---|---|---|
 | `ingress.enabled` | `true` | Create the Ingress for the platform host. |
-| `ingress.className` | `nginx` | Ingress class of the platform Ingress. Set `worker.gateway.ingress.className` for workspaces. |
+| `ingress.className` | `""` | Ingress class of the platform Ingress. Set `worker.gateway.ingress.className` for workspaces. |
 | `ingress.host` | `idekube.example.org` | Where users reach the platform. |
 | `ingress.trustedProxies`, `.trustedProxyHops` | `[]`, `""` (backend default `1`) | CIDRs of proxies in front of the API (`security.trusted_proxies`) and maximum `X-Forwarded-For` hops (`security.trusted_proxy_hops`); see [Security](../administration/security.md#the-clients-address). |
-| `ingress.annotations` | `proxy-body-size: "16m"`, read/send timeout `3600` (ingress-nginx) | Annotations on the platform Ingress. |
+| `ingress.annotations` | `{}` | Annotations on the platform Ingress. |
 | `ingress.tls.enabled`, `ingress.tls.secretName` | `false`, `""` | Serve the platform over HTTPS with this secret. |
+| `global.controlPlaneTLS.enabled` | `true` | Serve HTTPS internally. Set to `false` only in development to allow the bundled agent to send credentials in plaintext. |
+| `global.controlPlaneTLS.existingSecret`, `.existingCASecret` | `""`, `""` | Optional existing Secrets for the API server key pair and CA bundle. Supply both together. |
+| `ingress.workerTLS.enabled`, `.annotations` | automatic, `{}` | Route worker connections through an HTTPS upstream. Enabled automatically with internal TLS for the empty or `nginx` class. |
 | `worker.enabled` | `true` | Install the worker `local` in this cluster. Without it, enroll a worker before anyone can create a workspace. |
 | `worker.workspaces.namespace` | `""` | Namespace workspaces run in. Empty is `<release>-workspaces`, apart from the agent, whose permissions there never reach the platform's own objects; the chart creates it unless it is the release namespace. |
 | `worker.workspaces.domain` | `""` | Workspace domain. Empty leaves workspaces running but unreachable. |
@@ -97,7 +102,7 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 | `postgresql.enabled`, `externalDatabase.url` | `true`, `""` | Bundled PostgreSQL, or an external one. |
 | `valkey.enabled`, `externalValkey.url` | `true`, `""` | Bundled Valkey, or an external one. |
 | `prometheus.enabled`, `filebeat.enabled` | `false` | See [Observability](../administration/observability.md). |
-| `networkPolicy.enabled`, `.ingressNamespace`, `.apiserverFrom` | `true`, `ingress-nginx`, `[]` | Network policies that admit only the ingress controller and the platform's own pods to the API servers, PostgreSQL and Valkey; see [Security](../administration/security.md#the-clients-address). Set the namespace of your ingress controller. |
+| `networkPolicy.enabled`, `.ingressNamespace`, `.apiserverFrom` | `true`, `""`, `[]` | Network policies that admit only the ingress controller and the platform's own pods to the API servers, PostgreSQL and Valkey; see [Security](../administration/security.md#the-clients-address). Set the namespace of your ingress controller. |
 | `global.imageRegistry`, `global.imagePullSecrets` | `""`, `[]` | See [Air-gapped installs](../administration/air-gapped.md). |
 
 `deploy/helm/idekube-platform/values.yaml` in the repository lists every value.
@@ -105,6 +110,8 @@ Every API server pod runs `idekube migrate` in an init container before it serve
 The chart turns `ingress.host` and `ingress.tls.enabled` into the runtime setting `platform.external_url`. The workspace domain and scheme are reported by the local worker's agent.
 
 ## Generated secrets
+
+Helm creates a private CA and a matching API certificate valid for 3,650 days. Helm reuses two Secrets on upgrade. `<release>-apiserver-tls` holds `tls.crt` and `tls.key` for the API server alone. `<release>-apiserver-tls-ca` holds only `ca.crt` for the agent and the ingress controller. The CA signing key is discarded. For GitOps, use the two existing Secret settings and issue the certificate for the internal service hostname above. Monitor expiry and rotate the certificate before it expires. When changing the CA, first deploy a bundle containing both CAs and restart the agents. Then update the serving certificate and restart the API pods. Remove the previous CA from the bundle and restart the agents once all API pods use the new certificate.
 
 The release secret (named after the release, `idekube` above) holds `secret-key`, `admin-password`, `postgres-password`, `valkey-password`, `worker-token` (the local worker's), `database-url` and `valkey-url`. Generated values are read back from the existing secret on every upgrade, so they stay stable.
 
@@ -124,5 +131,7 @@ Changing `secretKey` alone invalidates every access token and workspace session,
 helm upgrade idekube oci://ghcr.io/idekube-project/charts/idekube-platform \
   --version <version> --namespace idekube --values values.yaml
 ```
+
+During an upgrade from an HTTP-only release, the existing API service on port 8080 remains available to older agents. The HTTPS service selects only updated API replicas. To avoid a gap for remote agents, keep `ingress.workerTLS.enabled=false` on the first upgrade and enable the verified ingress route once the TLS service is ready.
 
 Migrations run automatically when the new pods start. Concurrent replicas serialize the migration in the database.

@@ -1,6 +1,7 @@
 {{- $name := printf "%s-apiserver" (include "idekube.fullname" .) -}}
 {{- $selector := dict "root" . "component" "apiserver" -}}
 {{- $secret := include "idekube.secretName" . -}}
+{{- $tls := dig "controlPlaneTLS" "enabled" true .Values.global -}}
 {{- $hasReadUrl := or .Values.externalDatabase.readUrl (dig "readUrl" "" (.Values.database | default dict)) .Values.existingSecret (dig "existingSecret" "" (.Values.global | default dict)) -}}
 {{- $autoscaling := .Values.apiserver.autoscaling | default dict -}}
 {{- $pdb := .Values.apiserver.pdb | default dict -}}
@@ -95,7 +96,11 @@ spec:
     matchLabels: {{- include "idekube.selector" $selector | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "idekube.selector" $selector | nindent 8 }}
+      labels:
+        {{- include "idekube.selector" $selector | nindent 8 }}
+        {{- if $tls }}
+        idekube.io/control-plane-tls: "true"
+        {{- end }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ $opsPort | quote }}
@@ -145,6 +150,12 @@ spec:
           args: ["serve"]
           env:
             {{- include "idekube.apiserver.env" (dict "root" . "secret" $secret "hasReadUrl" $hasReadUrl) | nindent 12 }}
+            {{- if $tls }}
+            - name: IDEKUBE_TLS_CERT_FILE
+              value: /etc/idekube-tls/tls.crt
+            - name: IDEKUBE_TLS_KEY_FILE
+              value: /etc/idekube-tls/tls.key
+            {{- end }}
             - name: IDEKUBE_OPS_PORT
               value: {{ $opsPort | quote }}
             {{- if .Values.apiserver.pprofEnabled }}
@@ -172,6 +183,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if $tls }}
+            - name: https
+              containerPort: 8443
+            {{- end }}
             - name: ops
               containerPort: {{ $opsPort }}
           startupProbe:
@@ -197,7 +212,18 @@ spec:
             - name: settings
               mountPath: /etc/idekube
               readOnly: true
+            {{- if $tls }}
+            - name: control-plane-tls
+              mountPath: /etc/idekube-tls
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if $tls }}
+        - name: control-plane-tls
+          secret:
+            secretName: {{ dig "controlPlaneTLS" "existingSecret" "" .Values.global | default (printf "%s-tls" $name) }}
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
         # Mounted as a directory so that edits reach running pods without a restart.
         - name: settings
           configMap:
