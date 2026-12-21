@@ -183,6 +183,26 @@ func (p Parsed) Err() error {
 
 var yamlLine = regexp.MustCompile(`line (\d+): `)
 
+const maxDocumentBytes = 256 << 10
+
+// Charge every reference before Decode materializes aliases. Depth also
+// bounds recursive aliases, even when their scalars are empty.
+func fitsDocument(n *yaml.Node, remaining *int, depth int) bool {
+	*remaining -= 8 + len(n.Value)
+	if *remaining < 0 || depth > 128 {
+		return false
+	}
+	if n.Kind == yaml.AliasNode {
+		return fitsDocument(n.Alias, remaining, depth+1)
+	}
+	for _, child := range n.Content {
+		if !fitsDocument(child, remaining, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
 // Parse reads a document as written, checks it against what the workers
 // offer and the extensions of the plugins that are on, and locates every
 // problem.
@@ -208,6 +228,10 @@ func Parse(source string, offers worker.Config, extensions ...Extension) Parsed 
 	if top.Kind != yaml.MappingNode {
 		return fail(top.Line, "a template is a mapping of fields")
 	}
+	budget := maxDocumentBytes
+	if !fitsDocument(top, &budget, 1) {
+		return fail(top.Line, "the expanded template is too large or too deeply nested")
+	}
 	var generic any
 	if err := top.Decode(&generic); err != nil {
 		return fail(top.Line, err.Error())
@@ -215,6 +239,9 @@ func Parse(source string, offers worker.Config, extensions ...Extension) Parsed 
 	raw, err := json.Marshal(generic)
 	if err != nil {
 		return fail(top.Line, "every key must be a string")
+	}
+	if len(raw) > maxDocumentBytes {
+		return fail(top.Line, "the template exceeds 256 KiB as JSON")
 	}
 	parsed.Document = raw
 	spec, problems := read(raw)
@@ -310,6 +337,9 @@ func resolve(d document) (Spec, []Problem) {
 	}
 	for _, q := range quantities {
 		if q.value == "" {
+			if q.least > 0 {
+				fail(q.path, "expected a quantity of at least %s", q.unit)
+			}
 			continue
 		}
 		parsed, err := resource.ParseQuantity(string(q.value))

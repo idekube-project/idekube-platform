@@ -293,3 +293,21 @@ tasks:
 		t.Fatal("root task without init or command must fail validation")
 	}
 }
+
+func TestTemplateExpansionAndRequiredLimits(t *testing.T) {
+	const base = "name: test\nimage: nginx\n"
+	for _, doc := range []string{
+		"resources: {cpu: ''}",
+		"resources: {memory: null}",
+		"x-data: &data [*data]",
+		"x-value: &v " + strings.Repeat("a", 1024) + "\nx-items: [" + strings.Repeat("*v,", 256) + "]",
+		"x-value: " + strings.Repeat("<", 48000),
+	} {
+		if Parse(base+doc, offers).Err() == nil {
+			t.Error("accepted an invalid resource or oversized document")
+		}
+	}
+	if err := Parse(base+"x-value: &v hello\nenv: {TEXT: *v}", offers).Err(); err != nil {
+		t.Fatal(err)
+	}
+}

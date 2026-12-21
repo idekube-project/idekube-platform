@@ -283,6 +283,9 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if err := s.admitted(ctx, tx, admission, asked); err != nil {
 		return Workspace{}, IdleOut{}, err
 	}
+	if admission.CPUm < 100 || admission.MemoryMB < 128 {
+		return Workspace{}, IdleOut{}, apierr.Invalid("a workspace needs at least 100 mCPU and 128 MiB")
+	}
 	w.CPUm, w.MemoryMB = admission.CPUm, admission.MemoryMB
 	applyCreateState(&w, start, time.Now(), security.Token(32), security.Token(32))
 	storageMB := int64(0)

@@ -66,6 +66,8 @@ Who may do what:
 
 ## The language
 
+After YAML aliases expand, a template must fit in 256 KiB including structural overhead and its JSON representation must fit in 256 KiB. Nesting is limited to 128 levels. Omit CPU or memory to use the default. Empty and null quantities are invalid.
+
 A template is a YAML mapping (JSON works too, it is YAML). Fields not listed here are kept and ignored, so a template written for a plugin or a newer release still loads; the editor warns about them in case of a typo. Fields whose name starts with `x-` are yours and never warned about.
 
 | Field | Default | Meaning |
