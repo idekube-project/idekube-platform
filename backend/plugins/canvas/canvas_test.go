@@ -844,7 +844,7 @@ object_storage:
 	}
 }
 
-func TestPlatformDeleteAndUpsertPruneVerifiers(t *testing.T) {
+func TestPlatformRegistrationCannotReplaceVerifier(t *testing.T) {
 	if testing.Short() {
 		t.Skip("extended test")
 	}
@@ -867,7 +867,11 @@ func TestPlatformDeleteAndUpsertPruneVerifiers(t *testing.T) {
 		Audit:    audit.New(ev),
 	})
 
-	a := api.New(infra.pool, st, apierr.NewErrors(), "test")
+	classifier := apierr.NewErrors()
+	if err := classifier.Declare(platformConstraints); err != nil {
+		t.Fatal(err)
+	}
+	a := api.New(infra.pool, st, classifier, "test")
 	adminID := uuid.New()
 	a.Authenticate(func(_ context.Context, _ db.DBTX, _ string) (*authz.Principal, error) {
 		return authz.NewPrincipal(adminID, "admin", []string{"canvas_admin"}, map[string][]string{"canvas_admin": {Manage}}), nil
@@ -923,21 +927,16 @@ func TestPlatformDeleteAndUpsertPruneVerifiers(t *testing.T) {
 		t.Fatal("jwks1 verifier should remain cached while P2 still uses it")
 	}
 
-	// Upserting P2 with a new JWKS URL prunes jwks1.
-	if rec := doReq(http.MethodPost, "/v1/canvas/platforms", makeBody("P2", "c2", jwks2.URL)); rec.Code != http.StatusCreated {
-		t.Fatalf("upsert P2: %d %s", rec.Code, rec.Body.String())
+	if rec := doReq(http.MethodPost, "/v1/canvas/platforms", makeBody("P2", "c2", jwks2.URL)); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate registration: %d %s", rec.Code, rec.Body.String())
 	}
 	c.mu.Lock()
 	_, hasOld := c.verifier[jwks1.URL]
 	c.mu.Unlock()
-	if hasOld {
-		t.Fatal("jwks1 verifier should be pruned after P2 switched to jwks2")
+	if !hasOld {
+		t.Fatal("a rejected registration invalidated the original verifier")
 	}
 
-	// Caching jwks2 and then deleting P2 prunes jwks2.
-	if _, err := c.keys(jwks2.URL); err != nil {
-		t.Fatalf("keys(jwks2): %v", err)
-	}
 	if rec := doReq(http.MethodDelete, "/v1/canvas/platforms/"+p2.ID.String(), ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete P2: %d %s", rec.Code, rec.Body.String())
 	}

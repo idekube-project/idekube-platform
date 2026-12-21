@@ -76,6 +76,10 @@ type Canvas struct {
 	stop       context.CancelFunc
 }
 
+var platformConstraints = map[string]*apierr.Error{
+	"uq_canvas_platforms_issuer_client_id": apierr.Conflict("conflict", "this LMS issuer and client ID are already registered"),
+}
+
 func New(d *module.Deps, p *modules.Platform) *module.Module {
 	ctx, stop := context.WithCancel(context.Background())
 	c := &Canvas{d: d, p: p, verifier: map[string]jwksVerifier{}, ctx: ctx, stop: stop}
@@ -90,9 +94,7 @@ func New(d *module.Deps, p *modules.Platform) *module.Module {
 			Title:       "Canvas",
 			Description: "Lets teachers place activities with their course files in Canvas, and any LMS that speaks LTI 1.3, from which students land in a workspace.",
 		},
-		Constraints: map[string]*apierr.Error{
-			"uq_canvas_platforms_issuer_client_id": apierr.Conflict("conflict", "this LMS issuer and client ID are already registered"),
-		},
+		Constraints: platformConstraints,
 		Migrations:  module.Migrations(migrations),
 		Routes:      c.routes,
 		Settings:    []settings.Entry{Section},
