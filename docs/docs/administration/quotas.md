@@ -11,7 +11,7 @@ A quota limits what one [team](teams.md) may hold at once (concurrent resource c
 | `memory_mb` | MiB | Memory limits of workspaces whose desired state is running. |
 | `gpu` | devices | GPUs and NPUs, of any class, of workspaces whose desired state is running. |
 | `storage_mb` | MiB | Size of every volume of the team that is not being deleted, attached or not, including home volumes. |
-| `archive_mb` | MiB | What the archives of its archived volumes hold, compressed. |
+| `archive_mb` | MiB | An upload reserves the volume’s full size. After upload the compressed size counts until restore or deletion. |
 | `bandwidth_mbps` | Mbit/s | Bandwidth limits of workspaces whose desired state is running, where workspaces are limited (below). |
 
 Stopping a workspace releases its CPU, memory, GPU and bandwidth. It still counts as a workspace and its volumes still count as storage.

@@ -85,10 +85,10 @@ DELETE FROM volumes WHERE id = $1
 RETURNING external_claim;
 
 -- name: StorageUsage :one
--- What a team's volumes hold: a fully archived one (PVC released) holds what
--- its archive does, or its size until that is known. Adopted external volumes are excluded.
+-- An upload reserves the volume size. Keep counting the compressed archive
+-- through PVC release and restore until the transfer finishes.
 SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
-    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived' AND phase = 'archived'), 0)::bigint AS archive_mb
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive IS NOT NULL), 0)::bigint AS archive_mb
 FROM volumes
 WHERE team_id = @team_id AND deleted_at IS NULL AND external_claim = ''
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));

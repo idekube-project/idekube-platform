@@ -379,6 +379,13 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	if err := checkCopying(ctx, q, []string{volume.ID}); err != nil {
 		return volume, err
 	}
+	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+	if err != nil {
+		return volume, err
+	}
+	if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "archive_mb", N: volume.SizeMB}); err != nil {
+		return volume, err
+	}
 	archiving, err := q.Archive(ctx, store.ArchiveParams{ID: volume.ID, TransferID: new(uuid.New())})
 	if db.IsNotFound(err) {
 		return volume, apierr.Conflict("volume_not_ready", "only a ready volume is archived")
@@ -527,7 +534,7 @@ func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
 		})
 		// One that cannot be archived now, e.g. its worker is outdated, is
 		// tried again at the next run.
-		if conflict, ok := errors.AsType[*apierr.Error](err); err != nil && (!ok || conflict.Status != http.StatusConflict) {
+		if conflict, ok := errors.AsType[*apierr.Error](err); err != nil && (!ok || (conflict.Status != http.StatusConflict && conflict.Code != "quota_exceeded.archive_mb")) {
 			return err
 		}
 	}

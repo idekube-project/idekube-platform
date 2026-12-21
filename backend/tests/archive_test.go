@@ -72,6 +72,51 @@ func TestWorkspaces_ExclusiveSourceWaitsForClone(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
 }
 
+func TestWorkspaces_ArchiveQuotaIncludesConcurrentUploads(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	e.bucket()
+	team := e.personal(alice)
+	set := func(limit int) {
+		t.Helper()
+		resp := e.PATCH("/v1/teams/"+team, root, map[string]any{"quota": map[string]any{"archive_mb": limit}})
+		expect(t, resp.status, http.StatusOK, resp.body)
+		expect(t, num(e.GET("/v1/teams/"+team, alice).get("usage", "quota", "archive_mb")), int64(limit))
+	}
+	var ids []string
+	for _, name := range []string{"one", "two"} {
+		id := e.POST("/v1/volumes", alice, map[string]any{
+			"name": name, "size_mb": 128, "worker_id": e.local.String(),
+		}).get("id").(string)
+		ids = append(ids, id)
+	}
+	e.reconcile()
+	archive := func(id string) response { return e.POST("/v1/volumes/"+id+"/archive", alice, nil) }
+	set(0)
+	expect(t, archive(ids[0]).get("code"), any("quota_exceeded.archive_mb"))
+	set(128)
+	attempts := make(chan response, len(ids))
+	for _, id := range ids {
+		go func() { attempts <- archive(id) }()
+	}
+	var accepted, denied int
+	for range ids {
+		r := <-attempts
+		switch r.status {
+		case http.StatusOK:
+			accepted++
+		case http.StatusUnprocessableEntity:
+			expect(t, r.get("code"), any("quota_exceeded.archive_mb"))
+			denied++
+		default:
+			t.Fatalf("archive request failed: %d %v", r.status, r.body)
+		}
+	}
+	expect(t, accepted, 1)
+	expect(t, denied, 1)
+	expect(t, num(e.GET("/v1/teams/"+team, alice).get("usage", "used", "archive_mb")), 128)
+}
+
 func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()

@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -46,17 +48,34 @@ const (
 
 // Quota caps what a team holds at once. Compute counts only while it runs.
 type Quota struct {
-	Workspaces int64 `json:"workspaces" required:"false" default:"10" minimum:"0"`
-	CPUm       int64 `json:"cpu_m" unit:"millicores" required:"false" default:"8000" minimum:"0"`
-	MemoryMB   int64 `json:"memory_mb" unit:"mebibytes" required:"false" default:"16384" minimum:"0"`
-	StorageMB  int64 `json:"storage_mb" unit:"mebibytes" required:"false" default:"51200" minimum:"0"`
-	GPU        int64 `json:"gpu" required:"false" default:"0" minimum:"0"`
+	Workspaces int64 `json:"workspaces" required:"false" minimum:"0"`
+	CPUm       int64 `json:"cpu_m" unit:"millicores" required:"false" minimum:"0"`
+	MemoryMB   int64 `json:"memory_mb" unit:"mebibytes" required:"false" minimum:"0"`
+	StorageMB  int64 `json:"storage_mb" unit:"mebibytes" required:"false" minimum:"0"`
+	GPU        int64 `json:"gpu" required:"false" minimum:"0"`
 	// What its running workspaces may send and receive each way, together.
-	BandwidthMbps int64 `json:"bandwidth_mbps" unit:"megabits" required:"false" default:"10000" minimum:"0" doc:"What its running workspaces may send and receive each way, together, where workspaces are limited."`
+	BandwidthMbps int64 `json:"bandwidth_mbps" unit:"megabits" required:"false" minimum:"0" doc:"What its running workspaces may send and receive each way, together, where workspaces are limited."`
 	// What archives of its volumes hold, apart from storage.
-	ArchiveMB int64 `json:"archive_mb" unit:"mebibytes" required:"false" default:"512000" minimum:"0" doc:"What the archives of its volumes may hold, compressed."`
+	ArchiveMB int64 `json:"archive_mb" unit:"mebibytes" required:"false" minimum:"0" doc:"What the archives of its volumes may hold, compressed."`
 	// Devices of a class, within gpu; a class not listed is limited by gpu alone.
 	Accelerators map[string]int64 `json:"accelerators" required:"false" doc:"Devices of each class a team may run at once, within gpu; a class not listed is limited by gpu alone."`
+}
+
+// Huma applies default tags to explicit zeros. Advertise the defaults in
+// the schema and populate only absent fields while decoding the request.
+func (Quota) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	for field, value := range DefaultQuota().dimensions() {
+		s.Properties[field].Default = value
+	}
+	return s
+}
+
+func (q *Quota) UnmarshalJSON(raw []byte) error {
+	type plain Quota
+	if reflect.ValueOf(*q).IsZero() {
+		*q = DefaultQuota()
+	}
+	return json.Unmarshal(raw, (*plain)(q))
 }
 
 func DefaultQuota() Quota {
