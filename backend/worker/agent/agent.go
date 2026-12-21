@@ -1107,22 +1107,18 @@ func (a *Agent) syncExternalVolumes(ctx context.Context, conn *link.Conn) error 
 		if !done {
 			return errors.New("external volume list exceeded page limit")
 		}
-		a.Cluster.WatchExternalVolumes(all)
 		a.mu.Lock()
 		if a.extSync.conn != conn {
 			a.mu.Unlock()
 			return nil
 		}
-		a.extSync.version = version
-		if a.extSync.state == extPending {
-			a.extSync.wantVersion = version
-		}
-		if a.extSync.wantVersion == a.extSync.version {
+		if a.extSync.state == extPending || a.extSync.wantVersion == version {
+			a.extSync.version = version
 			a.extSync.state = extSynced
 			a.mu.Unlock()
+			a.Cluster.WatchExternalVolumes(all)
 			return nil
 		}
-		a.extSync.state = extStale
 		a.mu.Unlock()
 	}
 	select {
@@ -1529,10 +1525,10 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 		a.extSync.wantVersion = body.ExternalVolumesNotice.GetVersion()
 		need := false
 		if a.extSync.state != extUnsupported {
-			if a.extSync.state == extSynced && a.extSync.wantVersion != a.extSync.version {
+			if a.extSync.state == extPending || a.extSync.state == extSynced && a.extSync.wantVersion != a.extSync.version {
 				a.extSync.state = extStale
 			}
-			need = a.extSync.state == extPending || a.extSync.state == extStale
+			need = a.extSync.state == extStale
 		}
 		a.mu.Unlock()
 		if need {

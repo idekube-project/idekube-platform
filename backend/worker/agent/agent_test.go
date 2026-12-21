@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -838,6 +839,35 @@ func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
 		}
 		if got := cluster.latest(); len(got) != 0 {
 			t.Fatalf("watched after clear = %+v, want empty", got)
+		}
+	})
+
+	t.Run("notice during initial fetch supersedes its last page, even for an empty list", func(t *testing.T) {
+		cluster := &extSyncCluster{}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		ready := make(chan struct{})
+		close(ready)
+		var calls atomic.Int32
+		_, conn := linkPair(t, func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+			page := &workerv1.ExternalVolumesPage{}
+			if calls.Add(1) == 1 {
+				page.Version = "v1"
+				page.Volumes = []*workerv1.ExternalVolume{{Id: "removed", Claim: "old-pvc"}}
+				if _, err := a.answer(ctx, ready, &workerv1.Frame{Body: &workerv1.Frame_ExternalVolumesNotice{
+					ExternalVolumesNotice: &workerv1.ExternalVolumesNotice{Version: ""},
+				}}); err != nil {
+					return nil, err
+				}
+			}
+			return &workerv1.Frame{Body: &workerv1.Frame_ExternalVolumesPage{ExternalVolumesPage: page}}, nil
+		}, a.handle(ready))
+		for range 2 {
+			if err := a.syncExternalVolumes(t.Context(), conn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls.Load() != 2 || len(cluster.watched) != 1 || len(cluster.latest()) != 0 {
+			t.Fatalf("requests = %d, installed watches = %v", calls.Load(), cluster.watched)
 		}
 	})
 
