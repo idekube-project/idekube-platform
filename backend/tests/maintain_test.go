@@ -113,6 +113,7 @@ func TestWorkspaces_OperatorOperationalIsolation(t *testing.T) {
 	volBatchArchive := e.POST("/v1/volumes/batch", op, map[string]any{"ids": []string{volRWO}, "action": "archive"})
 	expect(t, volBatchArchive.status, http.StatusOK, volBatchArchive.body)
 	expect(t, volBatchArchive.get("succeeded", 0), any(volRWO))
+	e.putArchive(volRWO)
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+volRWO, op).get("phase"), any("archived"))
 

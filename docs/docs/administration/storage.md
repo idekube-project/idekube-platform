@@ -92,6 +92,8 @@ A volume is archived only while no workspace that runs, or is starting, mounts i
 
 The worker's leading agent runs a job, `transfer-<volume>`, with the sidecar's image, which mounts the claim, writes what it holds as a tar stream compressed with zstd in parts of 32 MiB, and writes a manifest last, so that an archive cut short is never read as whole; a restore reads it back into a new claim, never outside it. Like a workspace's fetches, the job asks the agent for where each object goes, with a token only it holds, and the control plane names it with a link signed for an hour: the store's credentials never reach the worker. The job runs as the sidecar's user: a file it cannot read fails the archive, which is then given up on, **Stop archiving**, and leaves the volume as it was. Archives are kept under `archives/<volume>/<transfer>/` and removed once restored, or with their volume.
 
+Before releasing the source claim, the control plane reads the manifest and checks the complete sequence of parts and their combined size. A failed check keeps the source claim intact. Use **Stop archiving** to discard an incomplete upload.
+
 Archives are charged apart, per GiB they hold compressed (`billing.prices.archive_gib`), and counted against the team's `archive_mb` quota, 500 GiB by default, not against its storage. Each upload reserves the source volume’s size against the archive quota. The compressed size counts after upload, including during restore. The volume's worker must run a release that does transfers (`volume.transfer.v1`).
 
 ## Storage of the platform itself

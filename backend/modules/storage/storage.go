@@ -1274,8 +1274,8 @@ func (v *Volumes) handle(ctx context.Context, claimed reconcile.Claimed) (reconc
 	if err != nil {
 		return reconcile.Outcome{}, err
 	}
-	if volume.WorkerID == nil {
-		// Removing the worker detached the archive and fenced this claim.
+	if volume.WorkerID == nil || volume.Claims != claimed.Claims || volume.Generation != claimed.Generation {
+		// A new claim or a worker removal superseded this reconciliation.
 		return reconcile.Outcome{Phase: volume.Phase}, nil
 	}
 	driver, err := v.workers.Registry.Get(*volume.WorkerID, worker.Volume)

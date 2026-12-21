@@ -422,10 +422,11 @@ UPDATE volumes SET archive = 'out', transfer_id = @transfer_id, phase = 'archivi
 WHERE id = @id AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL AND external_claim = ''
 RETURNING *;
 
--- name: Archived :exec
+-- name: Archived :execrows
 -- Its archive is made: its claim goes, and what it holds is kept.
 UPDATE volumes SET archive = 'archived', archived_mb = @archived_mb, archived_at = now(), generation = generation + 1
-WHERE id = @id AND archive = 'out' AND transfer_id = @transfer_id;
+WHERE id = @id AND archive = 'out' AND transfer_id = @transfer_id
+  AND generation = @generation AND claims = @claims AND deleted_at IS NULL;
 
 -- name: Restore :one
 UPDATE volumes
@@ -443,7 +444,8 @@ RETURNING *;
 -- name: Restored :execrows
 -- It holds what its archive did again: a plain volume.
 UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archived_at = NULL, last_used_at = now()
-WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id;
+WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id
+  AND generation = @generation AND claims = @claims AND deleted_at IS NULL;
 
 -- name: CancelArchive :one
 -- An archive that failed to be made is given up on: the volume stays and returns to pending for reconcile.

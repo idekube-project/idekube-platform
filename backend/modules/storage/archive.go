@@ -2,11 +2,14 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/sidecar"
 )
 
 // An archived volume's contents are in the object store, under the
@@ -125,19 +129,89 @@ func transferOf(volume store.Volume) *workerv1.Transfer {
 	return &workerv1.Transfer{Id: volume.TransferID.String(), Direction: direction}
 }
 
+var errIncompleteArchive = errors.New("archive verification failed: invalid manifest or incomplete parts")
+
+func (v *Volumes) archiveBytes(ctx context.Context, key string) (int64, error) {
+	const maxManifest = 64 << 10
+	var manifestBytes, total int64
+	seen := map[int]bool{}
+	err := v.d.Objects.WalkPrefix(ctx, key, func(obj objectstore.Object) error {
+		name := strings.TrimPrefix(obj.Name, key)
+		if !object.MatchString(name) || obj.Size <= 0 {
+			return errIncompleteArchive
+		}
+		if name == "manifest" {
+			if manifestBytes != 0 || obj.Size > maxManifest {
+				return errIncompleteArchive
+			}
+			manifestBytes = obj.Size
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(name, "part-"))
+		if err != nil || seen[n] || obj.Size > sidecar.PartSize {
+			return errIncompleteArchive
+		}
+		seen[n] = true
+		total += obj.Size
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if manifestBytes == 0 || total == 0 {
+		return 0, errIncompleteArchive
+	}
+	r, err := v.d.Objects.Open(ctx, key+"manifest")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = r.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(r, manifestBytes+1))
+	if err != nil {
+		return 0, err
+	}
+	var manifest sidecar.Manifest
+	if int64(len(raw)) != manifestBytes || json.Unmarshal(raw, &manifest) != nil ||
+		manifest.Parts != len(seen) || manifest.Bytes != total {
+		return 0, errIncompleteArchive
+	}
+	for i := range manifest.Parts {
+		if !seen[i] {
+			return 0, errIncompleteArchive
+		}
+	}
+	return total, nil
+}
+
 // transferred records what a volume's transfer did once its worker says it
 // is done: archived, its claim is to go; restored, it is a plain volume.
 func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconcile.Outcome, error) {
 	switch *volume.Archive {
 	case archiveOut:
-		held, err := v.d.Objects.Size(ctx, prefix(volume.ID, *volume.TransferID))
+		held, err := v.archiveBytes(ctx, prefix(volume.ID, *volume.TransferID))
+		if errors.Is(err, errIncompleteArchive) {
+			return reconcile.Outcome{Phase: "failed", Message: errIncompleteArchive.Error()}, nil
+		}
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
+		sizeMB := (held + (1 << 20) - 1) >> 20
 		err = db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
-			if err := store.New(tx).Archived(ctx, store.ArchivedParams{
-				ID: volume.ID, TransferID: volume.TransferID, ArchivedMb: new(max(held>>20, 1)),
-			}); err != nil {
+			if sizeMB > volume.SizeMB {
+				locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+				if err != nil {
+					return err
+				}
+				if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{
+					Dimension: "archive_mb", Held: volume.SizeMB, N: sizeMB - volume.SizeMB,
+				}); err != nil {
+					return err
+				}
+			}
+			n, err := store.New(tx).Archived(ctx, store.ArchivedParams{
+				ID: volume.ID, TransferID: volume.TransferID, ArchivedMb: &sizeMB, Generation: volume.Generation, Claims: volume.Claims,
+			})
+			if err != nil || n == 0 {
 				return err
 			}
 			v.requested(tx)
@@ -146,7 +220,7 @@ func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconci
 		return reconcile.Outcome{Phase: archiving, Message: "releasing active storage", Requeue: reconcile.Retry}, err
 	default:
 		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
-			n, err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID})
+			n, err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID, Generation: volume.Generation, Claims: volume.Claims})
 			if err != nil || n == 0 {
 				return err
 			}

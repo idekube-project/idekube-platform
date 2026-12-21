@@ -105,21 +105,33 @@ func (q *Queries) Archive(ctx context.Context, arg ArchiveParams) (Volume, error
 	return i, err
 }
 
-const archived = `-- name: Archived :exec
+const archived = `-- name: Archived :execrows
 UPDATE volumes SET archive = 'archived', archived_mb = $1, archived_at = now(), generation = generation + 1
 WHERE id = $2 AND archive = 'out' AND transfer_id = $3
+  AND generation = $4 AND claims = $5 AND deleted_at IS NULL
 `
 
 type ArchivedParams struct {
 	ArchivedMb *int64
 	ID         string
 	TransferID *uuid.UUID
+	Generation int32
+	Claims     int32
 }
 
 // Its archive is made: its claim goes, and what it holds is kept.
-func (q *Queries) Archived(ctx context.Context, arg ArchivedParams) error {
-	_, err := q.db.Exec(ctx, archived, arg.ArchivedMb, arg.ID, arg.TransferID)
-	return err
+func (q *Queries) Archived(ctx context.Context, arg ArchivedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, archived,
+		arg.ArchivedMb,
+		arg.ID,
+		arg.TransferID,
+		arg.Generation,
+		arg.Claims,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const archivedMounts = `-- name: ArchivedMounts :many
@@ -1682,16 +1694,24 @@ func (q *Queries) Restore(ctx context.Context, arg RestoreParams) (Volume, error
 const restored = `-- name: Restored :execrows
 UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archived_at = NULL, last_used_at = now()
 WHERE id = $1 AND archive = 'in' AND transfer_id = $2
+  AND generation = $3 AND claims = $4 AND deleted_at IS NULL
 `
 
 type RestoredParams struct {
 	ID         string
 	TransferID *uuid.UUID
+	Generation int32
+	Claims     int32
 }
 
 // It holds what its archive did again: a plain volume.
 func (q *Queries) Restored(ctx context.Context, arg RestoredParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restored, arg.ID, arg.TransferID)
+	result, err := q.db.Exec(ctx, restored,
+		arg.ID,
+		arg.TransferID,
+		arg.Generation,
+		arg.Claims,
+	)
 	if err != nil {
 		return 0, err
 	}

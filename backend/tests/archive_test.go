@@ -117,6 +117,55 @@ func TestWorkspaces_ArchiveQuotaIncludesConcurrentUploads(t *testing.T) {
 	expect(t, num(e.GET("/v1/teams/"+team, alice).get("usage", "used", "archive_mb")), 128)
 }
 
+func (e *env) putArchiveFiles(id string, objects map[string]string) {
+	e.t.Helper()
+	var transfer uuid.UUID
+	e.scan(&transfer, "SELECT transfer_id FROM volumes WHERE id = $1", id)
+	for name, data := range objects {
+		if err := e.app.Deps.Objects.Put(e.ctx, "archives/"+id+"/"+transfer.String()+"/"+name, strings.NewReader(data)); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+func (e *env) putArchive(id string) {
+	e.putArchiveFiles(id, map[string]string{"manifest": `{"parts":1,"bytes":4}`, "part-00000": "data"})
+}
+
+func TestWorkspaces_ArchiveVerificationRetainsTheOnlyCopy(t *testing.T) {
+	e := setup(t)
+	e.bucket()
+	alice := e.alice()
+	for _, tc := range []struct {
+		name    string
+		objects map[string]string
+	}{
+		{"missing", map[string]string{"part-00000": "a"}},
+		{"empty", map[string]string{"manifest": `{"parts":0,"bytes":0}`}},
+		{"missing-part", map[string]string{"manifest": `{"parts":2,"bytes":2}`, "part-00000": "aa"}},
+		{"gap", map[string]string{"manifest": `{"parts":1,"bytes":1}`, "part-00001": "a"}},
+		{"size", map[string]string{"manifest": `{"parts":1,"bytes":2}`, "part-00000": "a"}},
+		{"trailing", map[string]string{"manifest": `{"parts":1,"bytes":1}{}`, "part-00000": "a"}},
+		{"oversize", map[string]string{"manifest": strings.Repeat(" ", 1<<16+1), "part-00000": "a"}},
+	} {
+		id := e.POST("/v1/volumes", alice, map[string]any{
+			"name": tc.name, "size_mb": 128, "worker_id": e.local.String(),
+		}).get("id").(string)
+		e.reconcile()
+		path := "/v1/volumes/" + id
+		expect(t, e.POST(path+"/archive", alice, nil).status, http.StatusOK)
+		e.putArchiveFiles(id, tc.objects)
+		e.reconcile()
+		result := e.GET(path, alice)
+		expect(t, result.get("phase"), any("failed"), tc.name)
+		expect(t, result.get("archive"), any("out"))
+		expect(t, len(e.driver.volumeDeletes()), 0)
+		expect(t, e.POST(path+"/archive/cancel", alice, nil).status, http.StatusOK)
+		e.reconcile()
+		expect(t, e.GET(path, alice).get("phase"), any("ready"))
+	}
+}
+
 func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	e := setup(t)
 	alice := e.alice()
@@ -157,6 +206,8 @@ func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	}
 	_ = response.Body.Close()
 	expect(t, response.StatusCode, http.StatusOK)
+
+	e.putArchiveFiles(id, map[string]string{"manifest": `{"parts":1,"bytes":3145728}`})
 
 	// Done, its claim goes and it holds what its archive does.
 	e.driver.volumeSeen = nil
@@ -300,6 +351,7 @@ func TestWorkspaces_VolumeRestoredToAnotherWorkerAndArchivedFilter(t *testing.T)
 
 	// Archive the volume on the local worker.
 	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).status, http.StatusOK)
+	e.putArchive(id)
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+id, alice).get("phase"), any("archived"))
 
