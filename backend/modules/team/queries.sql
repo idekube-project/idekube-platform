@@ -236,7 +236,7 @@ LEFT JOIN team_plan_overrides po
  AND po.expires_at > @at::timestamptz
 WHERE t.status = 'active' AND t.id > @after
 ORDER BY t.id
-LIMIT @lim;
+LIMIT @lim FOR NO KEY UPDATE OF t;
 
 -- name: JoinTeam :exec
 -- Makes someone a member with a role; an owner stays one.

@@ -237,7 +237,7 @@ LEFT JOIN team_plan_overrides po
  AND po.expires_at > $1::timestamptz
 WHERE t.status = 'active' AND t.id > $2
 ORDER BY t.id
-LIMIT $3
+LIMIT $3 FOR NO KEY UPDATE OF t
 `
 
 type ActiveTeamsAfterParams struct {

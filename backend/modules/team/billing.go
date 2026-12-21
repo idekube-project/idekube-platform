@@ -386,13 +386,6 @@ func (t *Teams) expireTeam(ctx context.Context, tx *db.Tx, teamID uuid.UUID, now
 func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	now := t.now()
 	billing := BillingSection.Of(t.d.Settings)
-	var book plans
-	if billing.Enforce {
-		var err error
-		if book, err = t.plans(ctx, t.d.Pool); err != nil {
-			return err
-		}
-	}
 	after := uuid.Nil
 	expiredTeams, suspended := 0, 0
 	expiredMillis := int64(0)
@@ -407,7 +400,7 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 			break
 		}
 		for chunk := range slices.Chunk(ids, expireBatch) {
-			teamsN, millisN, stopped, err := t.expireCreditsChunk(ctx, chunk, now, billing, book)
+			teamsN, millisN, stopped, err := t.expireCreditsChunk(ctx, chunk, now, billing)
 			if err != nil {
 				return err
 			}
@@ -433,13 +426,19 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
-func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now time.Time, billing Billing, book plans) (int, int64, int, error) {
+func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now time.Time, billing Billing) (int, int64, int, error) {
 	expiredTeams, suspended := 0, 0
 	expiredMillis := int64(0)
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 		teams, err := store.New(tx).LockActiveTeams(ctx, ids)
 		if err != nil {
 			return err
+		}
+		var book plans
+		if billing.Enforce {
+			if book, err = t.plans(ctx, tx); err != nil {
+				return err
+			}
 		}
 		for _, team := range teams {
 			expired, err := t.expireTeam(ctx, tx, team.ID, now)
@@ -549,15 +548,8 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 
 	billing := BillingSection.Of(t.d.Settings)
-	var book plans
-	if billing.Enforce {
-		if book, err = t.plans(ctx, t.d.Pool); err != nil {
-			return len(dueRows), 0, 0, err
-		}
-	}
-
 	if len(ids) <= meterChunk {
-		n, stopped, err := t.meterChunk(ctx, ids, activeBefore, idleBefore, now, billing, book)
+		n, stopped, err := t.meterChunk(ctx, ids, activeBefore, idleBefore, now, billing)
 		return len(dueRows), n, stopped, err
 	}
 
@@ -568,7 +560,7 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	// never contend on the same team row.
 	for chunk := range slices.Chunk(ids, meterChunk) {
 		g.Go(func() error {
-			n, stopped, err := t.meterChunk(gctx, chunk, activeBefore, idleBefore, now, billing, book)
+			n, stopped, err := t.meterChunk(gctx, chunk, activeBefore, idleBefore, now, billing)
 			metered.Add(int64(n))
 			suspended.Add(int64(stopped))
 			return err
@@ -578,7 +570,7 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	return len(dueRows), int(metered.Load()), int(suspended.Load()), err
 }
 
-func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing, book plans) (int, int, error) {
+func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing) (int, int, error) {
 	n, suspended := 0, 0
 	var suspendIDs []uuid.UUID
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
@@ -594,6 +586,12 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 		n = len(teams)
 		if n == 0 {
 			return nil
+		}
+		var book plans
+		if billing.Enforce {
+			if book, err = t.plans(ctx, tx); err != nil {
+				return err
+			}
 		}
 		var activeIDs, idleIDs []uuid.UUID
 		for _, team := range teams {
@@ -789,15 +787,16 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 	granted := int64(0)
 	after := uuid.Nil
 	now := t.now()
-	book, err := t.plans(ctx, t.d.Pool)
-	if err != nil {
-		return err
-	}
 	for {
+		var err error
 		var page []store.ActiveTeamsAfterRow
-		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		err = db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 			q := store.New(tx)
 			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{At: now, After: after, Lim: allowanceBatch}); err != nil {
+				return err
+			}
+			book, err := t.plans(ctx, tx)
+			if err != nil {
 				return err
 			}
 			var grantedIDs []uuid.UUID
@@ -808,10 +807,14 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 				}
 				teamGranted := int64(0)
 				for _, allowance := range policy.Allowances {
+					amount := millis(allowance.Credits)
+					if amount <= 0 {
+						continue
+					}
 					start := periodStart(allowance.Period, now)
 					key := fmt.Sprintf("allowance:%s:%s", allowance.Period, start.Format(time.DateOnly))
 					n, err := q.AddCredit(ctx, store.AddCreditParams{
-						TeamID: team.ID, At: start, Kind: "allowance", Amount: millis(allowance.Credits), Key: &key,
+						TeamID: team.ID, At: start, Kind: "allowance", Amount: amount, Key: &key,
 						Note: allowance.Period + " allowance", ActorName: "system",
 					})
 					if err != nil {
