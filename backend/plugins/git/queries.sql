@@ -5,28 +5,13 @@ SELECT * FROM git_accounts WHERE user_id = $1 ORDER BY host;
 SELECT * FROM git_accounts WHERE id = $1 AND user_id = $2;
 
 -- name: SaveAccount :one
--- Connecting a host again replaces what was kept for it.
-INSERT INTO git_accounts (user_id, host, provider, auth_kind, status, login, username, access_token, refresh_token, expires_at, author_name, author_email, scope)
-VALUES (
-    @user_id, @host, @provider::varchar(64),
-    CASE WHEN @provider::varchar(64) <> '' THEN 'oauth' ELSE 'pat' END,
-    'active', @login, @username, @access_token, @refresh_token, @expires_at, @author_name, @author_email, @scope
-)
+-- The provider write resets the credential state for all writer versions.
+INSERT INTO git_accounts (user_id, host, provider, login, username, access_token, refresh_token, expires_at, author_name, author_email, scope)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (user_id, host) DO UPDATE SET
-    provider = excluded.provider,
-    auth_kind = excluded.auth_kind,
-    status = 'active',
-    login = excluded.login,
-    username = excluded.username,
-    access_token = excluded.access_token,
-    refresh_token = excluded.refresh_token,
-    expires_at = excluded.expires_at,
-    author_name = excluded.author_name,
-    author_email = excluded.author_email,
-    scope = excluded.scope,
-    refresh_lease_until = NULL,
-    refresh_retry_at = NULL,
-    last_refresh_error = ''
+    provider = excluded.provider, login = excluded.login, username = excluded.username,
+    access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at,
+    author_name = excluded.author_name, author_email = excluded.author_email, scope = excluded.scope
 RETURNING *;
 
 -- name: DeleteAccount :one
@@ -34,25 +19,28 @@ DELETE FROM git_accounts WHERE id = $1 AND user_id = $2 RETURNING host;
 
 -- name: DeleteAccountIfTokensMatch :one
 DELETE FROM git_accounts
-WHERE id = $1 AND user_id = $2
-  AND access_token = $3
-  AND refresh_token IS NOT DISTINCT FROM $4
+WHERE id = @id AND user_id = @user_id AND status = 'revoking'
+  AND refresh_lease_until = @lease_until AND refresh_lease_until > now()
+  AND access_token = @access_token
+  AND refresh_token IS NOT DISTINCT FROM @refresh_token
 RETURNING host;
 
 -- name: BeginRevokingAccount :one
--- Marks an account revoking before calling upstream token revocation so a
--- concurrent refresh cannot race with unlink.
+-- Both versions register refresh leases in refresh_lease_until. Backoff alone
+-- must not block the user from disconnecting.
 UPDATE git_accounts
-SET status = 'revoking', refresh_lease_until = NULL
-WHERE id = @id AND user_id = @user_id
-  AND status IN ('active', 'reauth_required')
+SET status = 'revoking',
+    refresh_lease_until = now() + make_interval(secs => @lease_s::double precision),
+    refresh_retry_at = now() + make_interval(secs => @lease_s::double precision)
+WHERE id = @id AND user_id = @user_id AND status = @status
   AND (refresh_lease_until IS NULL OR refresh_lease_until <= now())
 RETURNING *;
 
 -- name: CancelRevokingAccount :exec
 UPDATE git_accounts
-SET status = @status
-WHERE id = @id AND user_id = @user_id AND status = 'revoking';
+SET status = @status, refresh_lease_until = NULL, refresh_retry_at = @retry_at
+WHERE id = @id AND user_id = @user_id AND status = 'revoking'
+  AND refresh_lease_until = @lease_until;
 
 -- name: Expiring :many
 -- Accounts whose token runs out soon and can be refreshed, excluding accounts
@@ -72,7 +60,8 @@ LIMIT 100;
 -- never spent concurrently across replicas without holding a DB lock or
 -- connection across the external OAuth HTTP call.
 UPDATE git_accounts
-SET refresh_lease_until = now() + make_interval(secs => @lease_s::double precision)
+SET refresh_lease_until = now() + make_interval(secs => @lease_s::double precision),
+    refresh_retry_at = now() + make_interval(secs => @lease_s::double precision)
 WHERE id = @id
   AND status = 'active'
   AND auth_kind = 'oauth'
@@ -98,7 +87,7 @@ SET access_token = @access_token,
     refresh_retry_at = NULL,
     last_refresh_error = ''
 WHERE id = @id
-  AND status = 'active'
+  AND status = 'active' AND refresh_lease_until = @lease_until AND refresh_lease_until > now()
   AND access_token = @old_access_token
   AND refresh_token IS NOT DISTINCT FROM @old_refresh_token;
 
@@ -121,7 +110,7 @@ SET status = 'reauth_required',
     refresh_lease_until = NULL,
     refresh_retry_at = NULL,
     last_refresh_error = @last_error
-WHERE id = @id
+WHERE id = @id AND status = 'active' AND refresh_lease_until = @lease_until AND refresh_lease_until > now()
   AND refresh_token IS NOT DISTINCT FROM @old_refresh_token;
 
 -- name: DeferRefresh :exec
@@ -132,7 +121,7 @@ UPDATE git_accounts
 SET refresh_lease_until = NULL,
     refresh_retry_at = now() + make_interval(secs => @delay_s::double precision),
     last_refresh_error = @last_error
-WHERE id = @id
+WHERE id = @id AND status = 'active' AND refresh_lease_until = @lease_until AND refresh_lease_until > now()
   AND refresh_token IS NOT DISTINCT FROM @old_refresh_token;
 
 -- name: ListAccountsForReseal :many

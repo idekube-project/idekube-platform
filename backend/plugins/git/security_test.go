@@ -3,7 +3,9 @@ package git
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/oauth2"
 
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -42,6 +45,19 @@ func TestForgeClientDisablesRedirects(t *testing.T) {
 	}
 }
 
+func TestRefreshFailureUsesOnlyOAuthErrorCode(t *testing.T) {
+	for body, want := range map[string]error{
+		`{"error":"invalid_grant","error_description":"token"}`: errRefreshRejected,
+		`{"error":"busy","error_description":"invalid_grant"}`:  errRefreshFailed,
+		`private response body`:                                 errRefreshFailed,
+	} {
+		err := refreshFailure(&oauth2.RetrieveError{Body: []byte(body)})
+		if !errors.Is(err, want) || err.Error() != want.Error() {
+			t.Fatalf("unexpected error category: %v", err)
+		}
+	}
+}
+
 func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("extended test")
@@ -61,9 +77,10 @@ func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 		case "revoked-refresh":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"token revoked"}`))
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"echo-revoked-refresh","error_uri":"https://example.com/echo"}`))
 		case "flaky-refresh":
 			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("echo-flaky-refresh"))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -101,6 +118,12 @@ func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 	}
 
 	g := &Git{d: &module.Deps{Pool: pool, Settings: st, Signer: signer1}}
+	creds, _, _, err := g.repoCredentials(t.Context(), pool, user1, []Clone{
+		{URL: forgeSrv.URL + "/u1/one.git"}, {URL: forgeSrv.URL + "/u1/two.git"},
+	}, true)
+	if err != nil || len(creds) != 0 {
+		t.Fatalf("rejected account provided %d credentials, err=%v", len(creds), err)
+	}
 	job := &jobs.Job{Kind: "git.refresh"}
 	if err := g.refresh(t.Context(), job); err != nil {
 		t.Fatalf("refresh: %v", err)
@@ -121,6 +144,11 @@ func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 	}
 	if got2.RefreshToken == nil || got2.RefreshRetryAt == nil || !got2.RefreshRetryAt.After(time.Now()) {
 		t.Fatalf("expected transient failure to defer refresh_retry_at, got %+v", got2)
+	}
+
+	if got1.Status != string(StatusReauthRequired) || accountOut(got1).LastError != errRefreshRejected.Error() ||
+		got2.Status != string(StatusActive) || accountOut(got2).LastError != errRefreshFailed.Error() {
+		t.Fatal("unexpected account status or unsafe provider failure detail")
 	}
 
 	// Neither failing account may occupy the next Expiring() batch (no HoL starvation).
@@ -156,6 +184,119 @@ func TestGitRefreshInvalidGrantClearsTransientDefersAndReseal(t *testing.T) {
 	}
 	if plain, err := signer2Only.Open(reloaded2.RefreshToken); err != nil || string(plain) != "flaky-refresh" {
 		t.Fatalf("resealed refresh token = (%q, %v)", string(plain), err)
+	}
+}
+
+func TestRollingUpgradeGitAccounts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("extended test")
+	}
+	pool := testPool(t)
+	ctx, user := t.Context(), uuid.New()
+	q := store.New(pool)
+	if _, err := pool.Exec(ctx, "INSERT INTO users (id) VALUES ($1)", user); err != nil {
+		t.Fatal(err)
+	}
+	legacySave := func(provider string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		err := pool.QueryRow(ctx, `INSERT INTO git_accounts (user_id, host, provider, login, username, access_token, refresh_token, expires_at)
+			VALUES ($1, 'https://forge.test', $2, 'alice', 'alice', 'sealed', 'renew', now() - interval '1 minute')
+			ON CONFLICT (user_id, host) DO UPDATE SET provider = excluded.provider, access_token = excluded.access_token,
+			    refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, refresh_retry_at = NULL RETURNING id`,
+			user, provider).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := legacySave("forge")
+	get := func() store.GitAccount {
+		t.Helper()
+		a, err := q.GetAccount(ctx, store.GetAccountParams{ID: id, UserID: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	legacyClaim := func(want int64) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `UPDATE git_accounts SET refresh_retry_at = now() + interval '30 seconds'
+			WHERE id = $1 AND refresh_token IS NOT NULL AND expires_at < now()
+			AND (refresh_retry_at IS NULL OR refresh_retry_at <= now())`, id)
+		if err != nil || tag.RowsAffected() != want {
+			t.Fatalf("old refresh claim: %d, %v, want %d", tag.RowsAffected(), err, want)
+		}
+	}
+	if ids, err := q.Expiring(ctx, 0); err != nil || len(ids) != 1 || ids[0] != id || authKindOf(get()) != AuthOAuth {
+		t.Fatalf("legacy account not eligible for renewal: %v, %v", ids, err)
+	}
+	claim := store.ClaimAccountForRefreshParams{ID: id, LeaseS: refreshLease.Seconds()}
+	unlink := store.BeginRevokingAccountParams{ID: id, UserID: user, Status: string(StatusActive), LeaseS: revokeLease.Seconds()}
+	legacyClaim(1)
+	if get().RefreshLeaseUntil == nil {
+		t.Fatal("legacy claim did not register the shared lease")
+	}
+	if _, err := q.ClaimAccountForRefresh(ctx, claim); !db.IsNotFound(err) {
+		t.Fatalf("new refresh overlapped legacy claim: %v", err)
+	}
+	if _, err := q.BeginRevokingAccount(ctx, unlink); !db.IsNotFound(err) {
+		t.Fatalf("unlink overlapped legacy claim: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE git_accounts SET refresh_retry_at = now() + interval '30 minutes' WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.BeginRevokingAccount(ctx, unlink); err != nil {
+		t.Fatalf("legacy backoff blocked disconnect: %v", err)
+	}
+	legacySave("forge")
+	legacyClaim(1)
+	if _, err := pool.Exec(ctx, "UPDATE git_accounts SET refresh_token = NULL, refresh_retry_at = NULL WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	if get().Status != string(StatusReauthRequired) {
+		t.Fatal("legacy invalid_grant not reflected in lifecycle")
+	}
+	legacySave("forge")
+	if _, err := q.ClaimAccountForRefresh(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	legacyClaim(0)
+	legacySave("forge")
+	a, err := q.BeginRevokingAccount(ctx, unlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyClaim(0)
+	if _, err := q.BeginRevokingAccount(ctx, unlink); !db.IsNotFound(err) {
+		t.Fatal("claimed a live unlink")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE git_accounts SET refresh_lease_until = now() - interval '1 second',
+		refresh_retry_at = now() - interval '1 second' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	legacyClaim(0)
+	unlink.Status = string(StatusRevoking)
+	reclaimed, err := q.BeginRevokingAccount(ctx, unlink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CancelRevokingAccount(ctx, store.CancelRevokingAccountParams{
+		ID: id, UserID: user, Status: string(StatusActive), LeaseUntil: a.RefreshLeaseUntil,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.DeleteAccountIfTokensMatch(ctx, store.DeleteAccountIfTokensMatchParams{
+		ID: id, UserID: user, LeaseUntil: a.RefreshLeaseUntil, AccessToken: a.AccessToken, RefreshToken: a.RefreshToken,
+	}); !db.IsNotFound(err) {
+		t.Fatal("old unlink could delete a newer claim")
+	}
+	if current := get(); current.Status != string(StatusRevoking) || !current.RefreshLeaseUntil.Equal(*reclaimed.RefreshLeaseUntil) {
+		t.Fatal("old unlink could cancel a newer claim")
+	}
+	legacySave("")
+	if pat := get(); authKindOf(pat) != AuthPAT || pat.Status != string(StatusActive) || pat.RefreshRetryAt != nil || pat.RefreshLeaseUntil != nil {
+		t.Fatal("legacy PAT reconnect did not reset credential state")
 	}
 }
 
@@ -195,7 +336,11 @@ func testMultiConnPool(t *testing.T, maxConns int) *pgxpool.Pool {
 	t.Cleanup(pool.Close)
 
 	var migSQL strings.Builder
-	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql", "migrations/00004_refresh_retry.sql", "migrations/00005_account_state_machine.sql"} {
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
 		migration, err := migrations.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)

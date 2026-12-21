@@ -41,22 +41,30 @@ func (q *Queries) AddRepository(ctx context.Context, arg AddRepositoryParams) er
 
 const beginRevokingAccount = `-- name: BeginRevokingAccount :one
 UPDATE git_accounts
-SET status = 'revoking', refresh_lease_until = NULL
-WHERE id = $1 AND user_id = $2
-  AND status IN ('active', 'reauth_required')
+SET status = 'revoking',
+    refresh_lease_until = now() + make_interval(secs => $1::double precision),
+    refresh_retry_at = now() + make_interval(secs => $1::double precision)
+WHERE id = $2 AND user_id = $3 AND status = $4
   AND (refresh_lease_until IS NULL OR refresh_lease_until <= now())
 RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at, auth_kind, status, refresh_lease_until, last_refresh_error
 `
 
 type BeginRevokingAccountParams struct {
+	LeaseS float64
 	ID     uuid.UUID
 	UserID uuid.UUID
+	Status string
 }
 
-// Marks an account revoking before calling upstream token revocation so a
-// concurrent refresh cannot race with unlink.
+// Both versions register refresh leases in refresh_lease_until. Backoff alone
+// must not block the user from disconnecting.
 func (q *Queries) BeginRevokingAccount(ctx context.Context, arg BeginRevokingAccountParams) (GitAccount, error) {
-	row := q.db.QueryRow(ctx, beginRevokingAccount, arg.ID, arg.UserID)
+	row := q.db.QueryRow(ctx, beginRevokingAccount,
+		arg.LeaseS,
+		arg.ID,
+		arg.UserID,
+		arg.Status,
+	)
 	var i GitAccount
 	err := row.Scan(
 		&i.ID,
@@ -84,24 +92,34 @@ func (q *Queries) BeginRevokingAccount(ctx context.Context, arg BeginRevokingAcc
 
 const cancelRevokingAccount = `-- name: CancelRevokingAccount :exec
 UPDATE git_accounts
-SET status = $1
-WHERE id = $2 AND user_id = $3 AND status = 'revoking'
+SET status = $1, refresh_lease_until = NULL, refresh_retry_at = $2
+WHERE id = $3 AND user_id = $4 AND status = 'revoking'
+  AND refresh_lease_until = $5
 `
 
 type CancelRevokingAccountParams struct {
-	Status string
-	ID     uuid.UUID
-	UserID uuid.UUID
+	Status     string
+	RetryAt    *time.Time
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	LeaseUntil *time.Time
 }
 
 func (q *Queries) CancelRevokingAccount(ctx context.Context, arg CancelRevokingAccountParams) error {
-	_, err := q.db.Exec(ctx, cancelRevokingAccount, arg.Status, arg.ID, arg.UserID)
+	_, err := q.db.Exec(ctx, cancelRevokingAccount,
+		arg.Status,
+		arg.RetryAt,
+		arg.ID,
+		arg.UserID,
+		arg.LeaseUntil,
+	)
 	return err
 }
 
 const claimAccountForRefresh = `-- name: ClaimAccountForRefresh :one
 UPDATE git_accounts
-SET refresh_lease_until = now() + make_interval(secs => $1::double precision)
+SET refresh_lease_until = now() + make_interval(secs => $1::double precision),
+    refresh_retry_at = now() + make_interval(secs => $1::double precision)
 WHERE id = $2
   AND status = 'active'
   AND auth_kind = 'oauth'
@@ -184,14 +202,15 @@ UPDATE git_accounts
 SET refresh_lease_until = NULL,
     refresh_retry_at = now() + make_interval(secs => $1::double precision),
     last_refresh_error = $2
-WHERE id = $3
-  AND refresh_token IS NOT DISTINCT FROM $4
+WHERE id = $3 AND status = 'active' AND refresh_lease_until = $4 AND refresh_lease_until > now()
+  AND refresh_token IS NOT DISTINCT FROM $5
 `
 
 type DeferRefreshParams struct {
 	DelayS          float64
 	LastError       string
 	ID              uuid.UUID
+	LeaseUntil      *time.Time
 	OldRefreshToken []byte
 }
 
@@ -203,6 +222,7 @@ func (q *Queries) DeferRefresh(ctx context.Context, arg DeferRefreshParams) erro
 		arg.DelayS,
 		arg.LastError,
 		arg.ID,
+		arg.LeaseUntil,
 		arg.OldRefreshToken,
 	)
 	return err
@@ -226,15 +246,17 @@ func (q *Queries) DeleteAccount(ctx context.Context, arg DeleteAccountParams) (s
 
 const deleteAccountIfTokensMatch = `-- name: DeleteAccountIfTokensMatch :one
 DELETE FROM git_accounts
-WHERE id = $1 AND user_id = $2
-  AND access_token = $3
-  AND refresh_token IS NOT DISTINCT FROM $4
+WHERE id = $1 AND user_id = $2 AND status = 'revoking'
+  AND refresh_lease_until = $3 AND refresh_lease_until > now()
+  AND access_token = $4
+  AND refresh_token IS NOT DISTINCT FROM $5
 RETURNING host
 `
 
 type DeleteAccountIfTokensMatchParams struct {
 	ID           uuid.UUID
 	UserID       uuid.UUID
+	LeaseUntil   *time.Time
 	AccessToken  []byte
 	RefreshToken []byte
 }
@@ -243,6 +265,7 @@ func (q *Queries) DeleteAccountIfTokensMatch(ctx context.Context, arg DeleteAcco
 	row := q.db.QueryRow(ctx, deleteAccountIfTokensMatch,
 		arg.ID,
 		arg.UserID,
+		arg.LeaseUntil,
 		arg.AccessToken,
 		arg.RefreshToken,
 	)
@@ -468,19 +491,25 @@ SET status = 'reauth_required',
     refresh_lease_until = NULL,
     refresh_retry_at = NULL,
     last_refresh_error = $1
-WHERE id = $2
-  AND refresh_token IS NOT DISTINCT FROM $3
+WHERE id = $2 AND status = 'active' AND refresh_lease_until = $3 AND refresh_lease_until > now()
+  AND refresh_token IS NOT DISTINCT FROM $4
 `
 
 type MarkReauthRequiredParams struct {
 	LastError       string
 	ID              uuid.UUID
+	LeaseUntil      *time.Time
 	OldRefreshToken []byte
 }
 
 // Transitions an OAuth account to reauth_required and records why.
 func (q *Queries) MarkReauthRequired(ctx context.Context, arg MarkReauthRequiredParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markReauthRequired, arg.LastError, arg.ID, arg.OldRefreshToken)
+	result, err := q.db.Exec(ctx, markReauthRequired,
+		arg.LastError,
+		arg.ID,
+		arg.LeaseUntil,
+		arg.OldRefreshToken,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -521,9 +550,9 @@ SET access_token = $1,
     refresh_retry_at = NULL,
     last_refresh_error = ''
 WHERE id = $4
-  AND status = 'active'
-  AND access_token = $5
-  AND refresh_token IS NOT DISTINCT FROM $6
+  AND status = 'active' AND refresh_lease_until = $5 AND refresh_lease_until > now()
+  AND access_token = $6
+  AND refresh_token IS NOT DISTINCT FROM $7
 `
 
 type RefreshedIfTokensMatchParams struct {
@@ -531,6 +560,7 @@ type RefreshedIfTokensMatchParams struct {
 	RefreshToken    []byte
 	ExpiresAt       *time.Time
 	ID              uuid.UUID
+	LeaseUntil      *time.Time
 	OldAccessToken  []byte
 	OldRefreshToken []byte
 }
@@ -541,6 +571,7 @@ func (q *Queries) RefreshedIfTokensMatch(ctx context.Context, arg RefreshedIfTok
 		arg.RefreshToken,
 		arg.ExpiresAt,
 		arg.ID,
+		arg.LeaseUntil,
 		arg.OldAccessToken,
 		arg.OldRefreshToken,
 	)
@@ -551,27 +582,12 @@ func (q *Queries) RefreshedIfTokensMatch(ctx context.Context, arg RefreshedIfTok
 }
 
 const saveAccount = `-- name: SaveAccount :one
-INSERT INTO git_accounts (user_id, host, provider, auth_kind, status, login, username, access_token, refresh_token, expires_at, author_name, author_email, scope)
-VALUES (
-    $1, $2, $3::varchar(64),
-    CASE WHEN $3::varchar(64) <> '' THEN 'oauth' ELSE 'pat' END,
-    'active', $4, $5, $6, $7, $8, $9, $10, $11
-)
+INSERT INTO git_accounts (user_id, host, provider, login, username, access_token, refresh_token, expires_at, author_name, author_email, scope)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (user_id, host) DO UPDATE SET
-    provider = excluded.provider,
-    auth_kind = excluded.auth_kind,
-    status = 'active',
-    login = excluded.login,
-    username = excluded.username,
-    access_token = excluded.access_token,
-    refresh_token = excluded.refresh_token,
-    expires_at = excluded.expires_at,
-    author_name = excluded.author_name,
-    author_email = excluded.author_email,
-    scope = excluded.scope,
-    refresh_lease_until = NULL,
-    refresh_retry_at = NULL,
-    last_refresh_error = ''
+    provider = excluded.provider, login = excluded.login, username = excluded.username,
+    access_token = excluded.access_token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at,
+    author_name = excluded.author_name, author_email = excluded.author_email, scope = excluded.scope
 RETURNING id, user_id, host, provider, login, username, access_token, refresh_token, expires_at, created_at, updated_at, author_name, author_email, scope, refresh_retry_at, auth_kind, status, refresh_lease_until, last_refresh_error
 `
 
@@ -589,7 +605,7 @@ type SaveAccountParams struct {
 	Scope        string
 }
 
-// Connecting a host again replaces what was kept for it.
+// The provider write resets the credential state for all writer versions.
 func (q *Queries) SaveAccount(ctx context.Context, arg SaveAccountParams) (GitAccount, error) {
 	row := q.db.QueryRow(ctx, saveAccount,
 		arg.UserID,

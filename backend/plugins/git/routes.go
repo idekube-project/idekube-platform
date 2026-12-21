@@ -75,6 +75,28 @@ type connecting struct {
 
 func (g *Git) stateKey(s string) string { return g.d.Bus.Key("git", "state", s) }
 
+func (g *Git) revoke(ctx context.Context, account store.GitAccount) (bool, string, error) {
+	if authKindOf(account) == AuthPAT {
+		return false, "personal_token", nil
+	}
+	p, ok := g.provider(account.Provider)
+	if !ok {
+		return false, "provider_removed", nil
+	}
+	access, err := g.d.Signer.Open(account.AccessToken)
+	if err != nil {
+		return false, "", err
+	}
+	var refresh []byte
+	if account.RefreshToken != nil {
+		refresh, err = g.d.Signer.Open(account.RefreshToken)
+		if err != nil {
+			return false, "", err
+		}
+	}
+	return revokeToken(ctx, p, string(access), string(refresh))
+}
+
 func (g *Git) routes(a *api.API) {
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "git") }
 	readScope := api.Scoped("git:read", "account:read")
@@ -130,89 +152,48 @@ func (g *Git) routes(a *api.API) {
 			errAccountChanged := errors.New("account tokens rotated concurrently")
 
 			for range maxUnlinkAttempts {
-				// Read the account and transition to revoking (non-force) strictly outside
-				// the upstream HTTP call so no connection is held across HTTP calls while
-				// preventing a concurrent refresh from spending the refresh token.
-				account, err := store.New(g.d.Pool).GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
+				q := store.New(g.d.Pool)
+				prev, err := q.GetAccount(ctx, store.GetAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
 				if db.IsNotFound(err) {
 					return nil, apierr.NotFound("not_found", "no such account")
 				}
 				if err != nil {
 					return nil, err
 				}
-				prevStatus := cmp.Or(account.Status, string(StatusActive))
-				markedRevoking := false
-				if !in.Force {
-					claimed, cerr := store.New(g.d.Pool).BeginRevokingAccount(ctx, store.BeginRevokingAccountParams{
-						ID: in.AccountID, UserID: r.Actor.ID,
-					})
-					if db.IsNotFound(cerr) {
-						return nil, apierr.Conflict("conflict", "account credentials are being updated concurrently; try again")
-					}
-					if cerr != nil {
-						return nil, cerr
-					}
-					account = claimed
-					markedRevoking = true
+				account, err := q.BeginRevokingAccount(ctx, store.BeginRevokingAccountParams{
+					ID: prev.ID, UserID: prev.UserID, Status: prev.Status,
+					LeaseS: revokeLease.Seconds(),
+				})
+				if db.IsNotFound(err) {
+					return nil, apierr.Conflict("conflict", "account credentials are being updated concurrently; try again")
 				}
-				restoreStatus := func() {
-					if markedRevoking {
+				if err != nil {
+					return nil, err
+				}
+				revoked, note, err := g.revoke(ctx, account)
+				if err != nil {
+					if !in.Force {
 						rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-						_ = store.New(g.d.Pool).CancelRevokingAccount(rctx, store.CancelRevokingAccountParams{
-							ID: in.AccountID, UserID: r.Actor.ID, Status: prevStatus,
-						})
-						cancel()
-					}
-				}
-				var revoked bool
-				var note string
-				if authKindOf(account) == AuthPAT {
-					note = "personal_token"
-				} else if p, ok := g.provider(account.Provider); !ok {
-					note = "provider_removed"
-				} else {
-					access, err := g.d.Signer.Open(account.AccessToken)
-					if err != nil {
-						restoreStatus()
-						return nil, err
-					}
-					var refresh []byte
-					if account.RefreshToken != nil {
-						refresh, err = g.d.Signer.Open(account.RefreshToken)
-						if err != nil {
-							restoreStatus()
-							return nil, err
+						defer cancel()
+						if releaseErr := q.CancelRevokingAccount(rctx, store.CancelRevokingAccountParams{
+							ID: account.ID, UserID: account.UserID, Status: prev.Status,
+							LeaseUntil: account.RefreshLeaseUntil, RetryAt: prev.RefreshRetryAt,
+						}); releaseErr != nil {
+							return nil, releaseErr
 						}
+						return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "could not revoke the token on %s", account.Provider)
 					}
-					revoked, note, err = revokeToken(ctx, p, string(access), string(refresh))
-					if err != nil {
-						if !in.Force {
-							restoreStatus()
-							return nil, apierr.New(http.StatusBadGateway, "git_revoke_failed", "%s could not revoke the token: %v", p.Name, err)
-						}
-						logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", p.Name, "error", err)
-						revoked, note = false, "forced_local"
-					}
+					logging.For("git").WarnContext(ctx, "upstream token revocation failed; forced local unlink", "account", account.ID, "provider", account.Provider)
+					revoked, note = false, "forced_local"
 				}
 
 				err = db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
-					var host string
-					var derr error
-					if in.Force {
-						host, derr = store.New(tx).DeleteAccount(ctx, store.DeleteAccountParams{ID: in.AccountID, UserID: r.Actor.ID})
-						if db.IsNotFound(derr) {
-							return apierr.NotFound("not_found", "no such account")
-						}
-					} else {
-						host, derr = store.New(tx).DeleteAccountIfTokensMatch(ctx, store.DeleteAccountIfTokensMatchParams{
-							ID:           in.AccountID,
-							UserID:       r.Actor.ID,
-							AccessToken:  account.AccessToken,
-							RefreshToken: account.RefreshToken,
-						})
-						if db.IsNotFound(derr) {
-							return errAccountChanged
-						}
+					host, derr := store.New(tx).DeleteAccountIfTokensMatch(ctx, store.DeleteAccountIfTokensMatchParams{
+						ID: account.ID, UserID: account.UserID, LeaseUntil: account.RefreshLeaseUntil,
+						AccessToken: account.AccessToken, RefreshToken: account.RefreshToken,
+					})
+					if db.IsNotFound(derr) {
+						return errAccountChanged
 					}
 					if derr != nil {
 						return derr
@@ -288,11 +269,11 @@ func (g *Git) routes(a *api.API) {
 		}
 		connected, err := g.connected(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"), browser.Value)
 		if err != nil {
-			logging.For("git").WarnContext(r.Context(), "connecting an account failed", "error", err)
 			code := "connection_failed"
 			if known, ok := errors.AsType[*apierr.Error](err); ok {
 				code = known.Code
 			}
+			logging.For("git").WarnContext(r.Context(), "connecting an account failed", "code", code)
 			back("git_error=" + url.QueryEscape(code))
 			return
 		}
@@ -316,10 +297,15 @@ func (g *Git) routes(a *api.API) {
 			if !ok {
 				return nil, apierr.BadRequest("not_listable", "only accounts connected through a provider list their repositories")
 			}
-			if account.RefreshToken != nil && account.ExpiresAt != nil && time.Until(*account.ExpiresAt) <= 0 {
-				if refreshed, ok, err := g.refreshAccount(ctx, account.ID, 0); err == nil && ok {
-					account = refreshed
+			if !AccountStatus(account.Status).CanProvideCredentials() {
+				return nil, apierr.Conflict("conflict", "git account is not active")
+			}
+			if account.ExpiresAt != nil && !account.ExpiresAt.After(time.Now()) {
+				refreshed, ok, err := g.refreshAccount(ctx, account.ID, 0)
+				if err != nil || !ok {
+					return nil, apierr.New(http.StatusBadGateway, "provider_failed", "could not refresh the git account")
 				}
+				account = refreshed
 			}
 			token, err := g.d.Signer.Open(account.AccessToken)
 			if err != nil {
@@ -409,11 +395,11 @@ func (g *Git) connected(ctx context.Context, nonce, code, browser string) (strin
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
 	token, err := oauthForScope(p, g.callback(), scope).Exchange(httpCtx, code)
 	if err != nil {
-		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code: %v", p.Name, err)
+		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s refused the code", p.Name)
 	}
 	who, err := identity(ctx, p, token.AccessToken)
 	if err != nil {
-		return "", apierr.New(http.StatusBadGateway, "provider_failed", "%s: %v", p.Name, err)
+		return "", apierr.New(http.StatusBadGateway, "provider_failed", "could not read the account on %s", p.Name)
 	}
 	host, err := hostOf(p.BaseURL, g.allowInsecureHTTP())
 	if err != nil {
