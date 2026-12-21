@@ -196,6 +196,7 @@ type Principal struct {
 	Session string
 	// Prefix of the API token used, e.g. idk_ab12cd34; empty for a session.
 	TokenPrefix string
+	TokenID     uuid.UUID
 	// Who acts as the account, if someone does.
 	Impersonator *Impersonator
 	// Whether the API token is authorized to pass delegated end-user subject/group headers.

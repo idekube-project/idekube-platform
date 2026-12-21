@@ -322,13 +322,17 @@ func (u *Users) accountRoutes(a *api.API) {
 	revokeAll.Description = "Sign an account out everywhere."
 	api.Register(a, revokeAll, api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *UserPath) (*struct{}, error) {
-			user, err := Get(ctx, r.Tx, in.UserID, false)
+			user, err := Get(ctx, r.Tx, in.UserID, true)
 			if err != nil {
 				return nil, err
 			}
 			if err := MustManage(ctx, r.Tx, r.Actor, user); err != nil {
 				return nil, err
 			}
+			if _, err := store.New(r.Tx).SignOut(ctx, user.ID); err != nil {
+				return nil, err
+			}
+			u.notifyAuthz(r.Tx, user.ID)
 			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
 				return nil, err
 			}

@@ -443,6 +443,15 @@ func PrincipalWithVersion(ctx context.Context, q db.DBTX, id uuid.UUID) (*authz.
 	return principalOf(rows[0].ID, rows[0].Username, grants), rows[0].CredentialsVersion, nil
 }
 
+// ScopeToToken rechecks a workspace credential's parent token on the primary.
+func ScopeToToken(ctx context.Context, q db.DBTX, p *authz.Principal, id uuid.UUID) (*authz.Principal, error) {
+	token, err := store.New(q).LiveAPIToken(ctx, store.LiveAPITokenParams{ID: id, UserID: p.ID})
+	if err != nil {
+		return nil, err
+	}
+	return p.WithToken(token.Prefix, token.Scopes), nil
+}
+
 // Sessions are the sign-in sessions of every account.
 func (u *Users) Sessions() *Sessions {
 	return NewSessions(u.d.Bus, u.d.Signer)
