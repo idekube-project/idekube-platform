@@ -40,6 +40,7 @@ Providers can also be set in the chart's `settings.auth.providers`, but the depl
 | `name` | required | Identifier used in URLs: lower-case letters, digits and `-`, up to 32 characters. |
 | `display_name` | `""` | Label of the sign-in button. Falls back to `name`. |
 | `client_id`, `client_secret` | required | Client credentials. |
+| `allow_private_networks` | `false` | Opt in for a trusted provider that requires private network addresses. Discovery, token exchange and user information requests check the destination at connection time and never follow redirects. Discovered token and user information endpoints must share the issuer origin unless configured explicitly. |
 | `issuer` | `""` | OIDC issuer. Its discovery document (`/.well-known/openid-configuration`) supplies any endpoint left empty below. |
 | `authorization_url`, `token_url`, `userinfo_url` | `""` | Explicit endpoints. Set all three and leave `issuer` empty for a plain OAuth 2.0 provider. |
 | `scopes` | `["openid", "profile", "email"]` | Requested scopes. |
@@ -78,7 +79,7 @@ First sign-ins of one identity at once make one account. Someone signed in may a
 
 A failed sign-in returns the browser to the sign-in page with an error code: `oidc_denied`, `oidc_state` (the attempt took longer than 10 minutes), `oidc_filtered`, `oidc_no_user`, `oidc_no_account`, `account_inactive` or `oidc_failed`. The API server logs the cause.
 
-Several providers can be configured at once; each gets its own button. A signed-in user can **link** further providers to the same account on their profile (Security tab): the platform sends them through the provider and attaches the returned identity instead of signing in. An identity already linked to another account is refused. A user may unlink a provider unless it is their only way to sign in.
+Several providers can be configured at once; each gets its own button. A signed-in user can **link** further providers to the same account on their profile (Security tab): the platform sends them through the provider and attaches the returned identity instead of signing in. The initiating session must still be active and its credentials version unchanged on return. Each account can link only one identity per provider. An identity already linked to another account is refused. A user may unlink a provider unless it is their only way to sign in.
 
 Sign-ins through a provider skip the platform's [two-step verification](../using/account.md#two-step-verification); the provider's own protection applies.
 

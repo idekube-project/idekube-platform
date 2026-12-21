@@ -215,3 +215,21 @@ test('useTeamSearch exposes error and recovers via refetch', async () => {
     unmount()
   }
 })
+
+test('a member cannot open or operate a workspace whose creator is gone', async () => {
+  mockGet((path) =>
+    path === '/v1/users/me'
+      ? { id: 'member', permissions: [] }
+      : { items: [{ id: 'team', my_role: 'member' }], total: 1 },
+  )
+  const { value: access, unmount } = mountComposable(() => useWorkspaceAccess())
+  try {
+    await vi.waitFor(() =>
+      expect(access.canAccess({ team_id: 'team', created_by: 'member' })).toBe(true),
+    )
+    expect(access.canAccess({ team_id: 'team', created_by: null })).toBe(false)
+    expect(access.canMaintain({ team_id: 'team', created_by: null })).toBe(false)
+  } finally {
+    unmount()
+  }
+})

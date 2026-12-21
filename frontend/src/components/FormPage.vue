@@ -6,7 +6,7 @@ import { onBeforeRouteLeave, RouterLink, type RouteLocationRaw } from 'vue-route
 import { Button } from '@/components/ui/button'
 import State from '@/components/common/State.vue'
 import { confirm } from '@/composables/confirm'
-import { errorText } from '@/i18n/errors'
+import { diagnosticText } from '@/i18n/errors'
 
 const props = defineProps<{
   title: string
@@ -18,6 +18,7 @@ const props = defineProps<{
   loading: boolean
   disabled?: boolean
   error?: unknown
+  errorTitle?: string
   retry?: () => void
 }>()
 defineEmits<{ submit: [] }>()
@@ -48,11 +49,11 @@ useEventListener(window, 'beforeunload', (event) => props.dirty && event.prevent
   </div>
 
   <State
-    v-if="error"
+    v-if="error || errorTitle"
     :icon="CircleAlert"
     tone="danger"
-    :title="t('table.loadFailed')"
-    :body="errorText(error)"
+    :title="errorTitle ?? t('table.loadFailed')"
+    :body="error ? diagnosticText(error) : undefined"
   >
     <Button v-if="retry" variant="outline" @click="retry">{{ t('common.retry') }}</Button>
   </State>

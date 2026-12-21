@@ -28,18 +28,11 @@ const { t } = useI18n()
 const { durationText } = useBillingText()
 
 type Mode = 'permanent' | ExpiryPreset | 'custom_duration' | 'custom_date'
-
-const mode = ref<Mode>(props.required ? '7d' : 'permanent')
-const amount = ref<number | string>(7)
-const unit = ref<ExpiryUnit>('d')
-const localDateTime = ref('')
-
-// Track the last value emitted by this picker so external resets sync cleanly
-// while in-progress edits (including preset-matching or temporarily blank custom
-// inputs) never snap the active mode back.
-let lastEmittedRef: ExpiryValue | undefined
-let lastEmittedKey = ''
-const valueKey = (v: ExpiryValue | undefined) => `${v?.expires_in ?? ''}|${v?.expires_at ?? ''}`
+type PickerState =
+  | { mode: 'permanent' }
+  | { mode: ExpiryPreset }
+  | { mode: 'custom_duration'; amount: number | string; unit: ExpiryUnit }
+  | { mode: 'custom_date'; localDateTime: string }
 
 function toLocalDateTimeInput(iso: string): string {
   const date = new Date(iso)
@@ -59,77 +52,103 @@ const minLocalDateTime = computed(() => {
   return toLocalDateTimeInput(soon.toISOString())
 })
 
-function syncFromModel(val: ExpiryValue | undefined) {
+function parseModel(val: ExpiryValue | undefined): { state: PickerState; normalized: boolean } {
   if (val?.expires_at && !props.relativeOnly) {
-    mode.value = 'custom_date'
-    localDateTime.value = toLocalDateTimeInput(val.expires_at)
-    return
+    return {
+      state: { mode: 'custom_date', localDateTime: toLocalDateTimeInput(val.expires_at) },
+      normalized: false,
+    }
   }
   if (val?.expires_in) {
     const spec = val.expires_in.trim().toLowerCase()
     if ((EXPIRY_PRESETS as readonly string[]).includes(spec)) {
-      mode.value = spec as ExpiryPreset
-      return
+      return { state: { mode: spec as ExpiryPreset }, normalized: false }
     }
     const parsed = parseRelativeSpec(spec)
     if (parsed) {
-      mode.value = 'custom_duration'
-      amount.value = parsed.amount
-      unit.value = parsed.unit
-      return
+      return {
+        state: { mode: 'custom_duration', amount: parsed.amount, unit: parsed.unit },
+        normalized: false,
+      }
     }
   }
   if (props.required) {
-    mode.value = '7d'
-    emitCurrent()
-  } else {
-    mode.value = 'permanent'
+    return { state: { mode: '7d' }, normalized: true }
   }
+  return { state: { mode: 'permanent' }, normalized: false }
 }
 
-function emitCurrent() {
-  let next: ExpiryValue
-  if (mode.value === 'permanent') {
-    next = {}
-  } else if (mode.value === 'custom_duration') {
-    const raw = typeof amount.value === 'number' ? amount.value : Number(amount.value)
+function serializeState(current: PickerState): ExpiryValue {
+  if (current.mode === 'permanent') return {}
+  if (current.mode === 'custom_duration') {
+    const raw = typeof current.amount === 'number' ? current.amount : Number(current.amount)
     const n = Number.isFinite(raw) ? Math.floor(raw) : 0
-    next = n >= 1 ? { expires_in: `${n}${unit.value}` } : {}
-  } else if (mode.value === 'custom_date') {
-    const parsed = localDateTime.value ? new Date(localDateTime.value) : null
-    next = parsed && !Number.isNaN(parsed.getTime()) ? { expires_at: parsed.toISOString() } : {}
-  } else {
-    next = { expires_in: mode.value }
+    return n >= 1 ? { expires_in: `${n}${current.unit}` } : {}
   }
-  lastEmittedRef = next
-  lastEmittedKey = valueKey(next)
+  if (current.mode === 'custom_date') {
+    const parsed = current.localDateTime ? new Date(current.localDateTime) : null
+    return parsed && !Number.isNaN(parsed.getTime()) ? { expires_at: parsed.toISOString() } : {}
+  }
+  return { expires_in: current.mode }
+}
+
+const state = ref<PickerState>(props.required ? { mode: '7d' } : { mode: 'permanent' })
+// Reference to the last object emitted by this picker so our own emissions echo back
+// without snapping active custom modes, while parent resets (a new object) re-parse cleanly.
+let emitted: ExpiryValue | undefined
+
+function commit(nextState: PickerState) {
+  state.value = nextState
+  const next = serializeState(nextState)
+  emitted = next
   model.value = next
 }
 
 watch(
   () => model.value,
   (val) => {
-    if (toRaw(val) === lastEmittedRef && valueKey(val) === lastEmittedKey) return
-    syncFromModel(val)
+    if (toRaw(val) === emitted) return
+    const parsed = parseModel(val)
+    if (parsed.normalized) commit(parsed.state)
+    else state.value = parsed.state
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 )
 
 function onModeChange(next: string) {
-  mode.value = next as Mode
-  if (mode.value === 'custom_date' && !localDateTime.value) {
-    localDateTime.value = defaultLocalDateTime()
+  const mode = next as Mode
+  if (mode === 'permanent') {
+    commit({ mode: 'permanent' })
+  } else if (mode === 'custom_duration') {
+    const prev = state.value.mode === 'custom_duration' ? state.value : null
+    const raw = prev ? Number(prev.amount) : 7
+    commit({
+      mode: 'custom_duration',
+      amount: Number.isFinite(raw) && raw >= 1 ? raw : 7,
+      unit: prev?.unit ?? 'd',
+    })
+  } else if (mode === 'custom_date') {
+    const prev = state.value.mode === 'custom_date' ? state.value.localDateTime : ''
+    commit({ mode: 'custom_date', localDateTime: prev || defaultLocalDateTime() })
+  } else {
+    commit({ mode })
   }
-  if (mode.value === 'custom_duration') {
-    const raw = typeof amount.value === 'number' ? amount.value : Number(amount.value)
-    if (!Number.isFinite(raw) || raw < 1) amount.value = 7
-  }
-  emitCurrent()
 }
 
-watch([amount, unit, localDateTime], () => {
-  if (mode.value === 'custom_duration' || mode.value === 'custom_date') emitCurrent()
-})
+function setAmount(next: number | string | null) {
+  if (state.value.mode !== 'custom_duration') return
+  commit({ ...state.value, amount: next ?? '' })
+}
+
+function setUnit(next: string) {
+  if (state.value.mode !== 'custom_duration') return
+  commit({ ...state.value, unit: next as ExpiryUnit })
+}
+
+function setLocalDateTime(next: string | number | null) {
+  if (state.value.mode !== 'custom_date') return
+  commit({ mode: 'custom_date', localDateTime: next == null ? '' : String(next) })
+}
 
 const modeOptions = computed(() => [
   ...(props.required ? [] : [{ value: 'permanent', label: t('billing.validity.permanent') }]),
@@ -146,30 +165,37 @@ const unitOptions = computed(() =>
 <template>
   <div class="space-y-2">
     <OptionSelect
-      :model-value="mode"
+      :model-value="state.mode"
       :aria-label="t('billing.validityLabel')"
       :options="modeOptions"
       @update:model-value="onModeChange"
     />
-    <div v-if="mode === 'custom_duration'" class="grid grid-cols-[1fr_9rem] gap-2">
+    <div v-if="state.mode === 'custom_duration'" class="grid grid-cols-[1fr_9rem] gap-2">
       <Input
-        v-model="amount"
+        :model-value="state.amount"
         type="number"
         min="1"
         max="10000"
         step="1"
         required
         :aria-label="t('billing.expiry.amount')"
+        @update:model-value="setAmount"
       />
-      <OptionSelect v-model="unit" :aria-label="t('billing.expiry.unit')" :options="unitOptions" />
+      <OptionSelect
+        :model-value="state.unit"
+        :aria-label="t('billing.expiry.unit')"
+        :options="unitOptions"
+        @update:model-value="setUnit"
+      />
     </div>
     <Input
-      v-else-if="mode === 'custom_date'"
-      v-model="localDateTime"
+      v-else-if="state.mode === 'custom_date'"
+      :model-value="state.localDateTime"
       type="datetime-local"
       :min="minLocalDateTime"
       required
       :aria-label="t('billing.expiry.exactDate')"
+      @update:model-value="setLocalDateTime"
     />
   </div>
 </template>

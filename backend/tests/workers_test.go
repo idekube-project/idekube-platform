@@ -382,9 +382,10 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	initial := cluster.inventoryReports.Load()
 	journal := agent.NewJournal(slog.Default().Handler())
 	a := agent.New(agent.Options{
-		URL: e.server.URL, Token: token, Domain: domain, Scheme: "https",
+		URL: e.server.URL, Insecure: true, Token: token, Domain: domain, Scheme: "https",
 		Version: "test", Instance: instance, Cluster: cluster, Log: slog.New(journal), Journal: journal,
 	})
 	go func() {
@@ -396,7 +397,9 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 		<-done
 	})
 	e.t.Cleanup(stop)
-	e.eventually("the agent connects", func() bool { return a.Connected() && cluster.config() != nil })
+	e.eventually("the agent completes its initial snapshot", func() bool {
+		return a.Connected() && cluster.config() != nil && cluster.inventoryReports.Load() > initial
+	})
 	return a, stop
 }
 
@@ -616,6 +619,16 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	if err := hello("ws.two.example.org"); err != nil {
 		t.Fatal(err)
 	}
+	workerID := mustUUID(t, created.get("worker", "id").(string))
+	if _, err := e.fleet.Registry.Get(workerID, worker.Workspace); !errors.Is(err, worker.ErrMaintenance) {
+		t.Fatalf("worker before initial snapshot: %v", err)
+	}
+	if _, err := conn.Call(e.ctx, &workerv1.Frame{Body: &workerv1.Frame_Statuses{Statuses: &workerv1.Statuses{Page: 1, Last: true}}}); err == nil {
+		t.Fatal("accepted an incomplete snapshot")
+	}
+	if slices.Contains(e.fleet.Registry.Held(worker.Workspace), workerID) {
+		t.Fatal("incomplete snapshot released a worker")
+	}
 	// What a newer agent asks that this release cannot read is refused, not served.
 	_, err = conn.Call(e.ctx, &workerv1.Frame{})
 	if remote, ok := errors.AsType[link.RemoteError](err); !ok || remote.Code != workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
@@ -635,6 +648,9 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 	for _, o := range reply.GetOrphans().GetObjects() {
 		orphans = append(orphans, o.Kind+"/"+o.Id)
 	}
+	if !slices.Contains(e.fleet.Registry.Held(worker.Workspace), workerID) {
+		t.Fatal("complete snapshot did not release a worker")
+	}
 	slices.Sort(orphans)
 	if err != nil || !slices.Equal(orphans, []string{"volume/lost", "workspace/gone"}) {
 		t.Fatalf("got %v, %v", orphans, err)
@@ -652,7 +668,7 @@ func TestWorkers_AgentsAuthenticatedAndServeDistinctDomains(t *testing.T) {
 		`idekube_worker_agents{worker="two"} 1`,
 		// The agent of worker one told what its cluster holds as it connected.
 		`idekube_link_requests_total{direction="served",kind="statuses",result="ok"} 2`,
-		`idekube_link_requests_total{direction="served",kind="statuses",result="error"} 1`,
+		`idekube_link_requests_total{direction="served",kind="statuses",result="error"} 2`,
 	} {
 		if !strings.Contains(string(raw), line+"\n") {
 			t.Errorf("no %s", line)
@@ -1683,4 +1699,355 @@ func TestWorkers_MountSubPathOutdatedAgent(t *testing.T) {
 	})
 	expect(t, remountFail.status, http.StatusUnprocessableEntity, remountFail.body)
 	expect(t, remountFail.get("code"), any("worker_outdated"), remountFail.body)
+}
+
+func TestWorkers_RequestsRoundPerPodAndShortfallsRepeat(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	id := e.GET("/v1/workers/locations", alice).get(0, "id").(string)
+	e.exec(`UPDATE workers SET inventory = jsonb_set('{"cpu_m": 4000, "memory_mb": 16384, "largest_cpu_m": 4000,
+		"largest_memory_mb": 8192}', '{reported_at}', to_jsonb(now())) WHERE id = $1`, id)
+	set := func(cpu, memory int) string {
+		t.Helper()
+		r := e.PATCH("/v1/workers/"+id, root, map[string]any{"overrides": map[string]any{
+			"cpu_overcommit": 10, "memory_overcommit": 4,
+			"capacity": map[string]any{"cpu_m": cpu, "memory_mb": memory},
+		}})
+		expect(t, r.status, http.StatusOK, r.body)
+		return r.get("shortfall").(string)
+	}
+	template := e.publish(root, "name: rounded\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n", "public")
+	create := func() response {
+		return e.POST("/v1/workspaces", alice, map[string]any{"name": "pod", "template_id": template, "worker_id": id,
+			"cpu_m": 101, "memory_mb": 129})
+	}
+	expect(t, set(32, 100), "")
+	first := create()
+	expect(t, first.status, http.StatusCreated, first.body)
+	expect(t, create().status, http.StatusCreated)
+	expect(t, create().get("code"), any("worker_full"))
+	expect(t, set(33, 98), "")
+	expect(t, create().get("code"), any("worker_full"))
+	expect(t, set(33, 99), "")
+	expect(t, create().status, http.StatusCreated)
+	path := "/v1/workspaces/" + first.get("id").(string)
+	expect(t, e.PATCH(path, alice, map[string]any{"cpu_m": 110, "memory_mb": 132}).status, http.StatusOK)
+	expect(t, e.PATCH(path, alice, map[string]any{"cpu_m": 111}).get("code"), any("worker_full"))
+	expect(t, e.PATCH(path, alice, map[string]any{"memory_mb": 133}).get("code"), any("worker_full"))
+	for range 2 {
+		lacks := set(32, 98)
+		if !strings.Contains(lacks, "33 mCPU requested of 32") || !strings.Contains(lacks, "99 MiB requested of 98") {
+			t.Fatalf("shortfall = %q", lacks)
+		}
+		expect(t, set(32, 98), lacks)
+		expect(t, set(33, 99), "")
+	}
+	var notices int
+	e.scan(&notices, "SELECT count(*) FROM events WHERE type = 'worker.short'")
+	expect(t, notices, 2)
+}
+
+func TestWorkers_ConcurrentBatchesLockCapacityInWorkerOrder(t *testing.T) {
+	e := setup(t)
+	root := e.admin()
+	workers := []string{}
+	for _, name := range []string{"a", "b"} {
+		out := e.POST("/v1/workers", root, map[string]any{"name": "batch-" + name})
+		expect(t, out.status, http.StatusCreated, out.body)
+		id := out.get("worker", "id").(string)
+		workers = append(workers, id)
+		expect(t, e.PATCH("/v1/workers/"+id, root, map[string]any{
+			"overrides": map[string]any{"capacity": map[string]any{"cpu_m": 4000}},
+		}).status, http.StatusOK)
+	}
+	slices.Sort(workers)
+	template := e.publish(root, "name: batch\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n", "public")
+	users := []headers{e.alice(), e.user("bob")}
+	batches := make([][]string, len(users))
+	for i, user := range users {
+		for _, id := range workers {
+			ws := e.workspace(user, template, map[string]any{"start": false, "worker_id": id})
+			batches[i] = append(batches[i], ws["id"].(string))
+		}
+		slices.Sort(batches[i])
+		for j, id := range batches[i] {
+			e.exec("UPDATE workspaces SET worker_id = $2 WHERE id = $1", id, workers[(i+j)%2])
+		}
+	}
+	holder, err := e.app.Deps.Pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(e.ctx) }()
+	if _, err := holder.Exec(e.ctx, "SELECT pg_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))", workers[0]); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan response, len(users))
+	for i, user := range users {
+		go func() {
+			results <- e.POST("/v1/workspaces/batch", user, map[string]any{"action": "start", "ids": batches[i]})
+		}()
+	}
+	e.eventually("both teams wait for the same first worker", func() bool {
+		var waiting int
+		e.scan(&waiting, `SELECT count(*) FROM pg_locks g JOIN pg_locks w USING (locktype, database, classid, objid, objsubid)
+			WHERE g.locktype = 'advisory' AND g.pid = $1 AND g.granted AND NOT w.granted`, holder.Conn().PgConn().PID())
+		return waiting == 2
+	})
+	var free bool
+	err = holder.QueryRow(e.ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))", workers[1]).Scan(&free)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, free, true)
+	if err := holder.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range users {
+		done := <-results
+		expect(t, done.status, http.StatusOK, done.body)
+		expect(t, len(done.get("succeeded").([]any)), 2, done.body)
+	}
+}
+
+func TestWorkers_LogicalCapacityLimitsOnSharedCluster(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+
+	// Disable overcommit and configure two accelerator classes for deterministic limits.
+	cfg := worker.DefaultConfig()
+	cfg.CPUOvercommit = 1
+	cfg.MemoryOvercommit = 1
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{
+			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",
+			ExtraResources: map[string]int64{}, Annotations: map[string]string{},
+			NodeSelector: map[string]string{}, Tolerations: []worker.Toleration{},
+		},
+		{
+			Name: "h100", Title: "NVIDIA H100", Resource: "nvidia.com/h100",
+			ExtraResources: map[string]int64{}, Annotations: map[string]string{},
+			NodeSelector: map[string]string{}, Tolerations: []worker.Toleration{},
+		},
+	}
+	e.configure("worker", cfg)
+
+	// Two logical workers sharing one physical 64-core / 256 GiB / 8-GPU Kubernetes cluster.
+	sharedInv := func() *workerv1.Inventory {
+		return &workerv1.Inventory{
+			CpuM: 64000, MemoryMb: 262144, LargestCpuM: 64000, LargestMemoryMb: 262144,
+			Accelerators: map[string]uint32{"nvidia": 8, "h100": 4},
+		}
+	}
+
+	w1Created := e.POST("/v1/workers", root, map[string]any{"name": "shared-a"})
+	expect(t, w1Created.status, http.StatusCreated, w1Created.body)
+	w1ID := w1Created.get("worker", "id").(string)
+	w1Cluster := &fakeCluster{FakeDriver: fakeDriver(), inventory: sharedInv()}
+	_, stopW1 := e.runAgent(w1Created.get("token").(string), "shared-a", "ws.shared-a.example.org", w1Cluster)
+	defer stopW1()
+
+	w2Created := e.POST("/v1/workers", root, map[string]any{"name": "shared-b"})
+	expect(t, w2Created.status, http.StatusCreated, w2Created.body)
+	w2ID := w2Created.get("worker", "id").(string)
+	w2Cluster := &fakeCluster{FakeDriver: fakeDriver(), inventory: sharedInv()}
+	_, stopW2 := e.runAgent(w2Created.get("token").(string), "shared-b", "ws.shared-b.example.org", w2Cluster)
+	defer stopW2()
+
+	// Cordon local worker so placement only considers shared-a and shared-b.
+	e.exec("UPDATE workers SET state = 'cordoned' WHERE name = 'local'")
+
+	e.eventually("shared workers report physical inventory", func() bool {
+		return num(e.worker(w1ID).get("inventory", "cpu_m")) == 64000 &&
+			num(e.worker(w2ID).get("inventory", "cpu_m")) == 64000
+	})
+
+	// Set tight logical capacity caps on shared-a (2 cores, 4 GiB, 6 GiB storage, 1 nvidia, 0 h100)
+	// and larger caps on shared-b (4 cores, 8 GiB, 20 GiB storage, 2 nvidia, 1 h100).
+	expect(t, e.PATCH("/v1/workers/"+w1ID, root, map[string]any{
+		"overrides": map[string]any{
+			"capacity": map[string]any{
+				"cpu_m":        2000,
+				"memory_mb":    4096,
+				"storage_mb":   6144,
+				"accelerators": map[string]any{"nvidia": 1, "h100": 0},
+			},
+		},
+	}).status, http.StatusOK)
+	expect(t, e.PATCH("/v1/workers/"+w2ID, root, map[string]any{
+		"overrides": map[string]any{
+			"capacity": map[string]any{
+				"cpu_m":        4000,
+				"memory_mb":    8192,
+				"storage_mb":   20480,
+				"accelerators": map[string]any{"nvidia": 2, "h100": 1},
+			},
+		},
+	}).status, http.StatusOK)
+
+	// Worker API exposes effective capped capacity alongside raw cluster inventory.
+	w1 := e.worker(w1ID)
+	expect(t, num(w1.get("capacity", "cpu_m")), int64(2000))
+	expect(t, num(w1.get("capacity", "memory_mb")), int64(4096))
+	expect(t, num(w1.get("capacity", "storage_mb")), int64(6144))
+	expect(t, w1.get("capacity", "capped"), any(true))
+	expect(t, num(w1.get("allocatable", "cpu_m")), int64(2000))
+	expect(t, num(w1.get("allocatable", "memory_mb")), int64(4096))
+	expect(t, num(w1.get("allocatable", "storage_mb")), int64(6144))
+
+	// /v1/workers/locations reports capped accelerator totals (1 nvidia, 0 h100 on shared-a).
+	locs := e.GET("/v1/workers/locations", alice)
+	expect(t, locs.status, http.StatusOK, locs.body)
+	for _, item := range locs.body.([]any) {
+		if dig(item, "id").(string) != w1ID {
+			continue
+		}
+		totals := map[string]int64{}
+		for _, d := range dig(item, "accelerator_details").([]any) {
+			totals[dig(d, "name").(string)] = num(dig(d, "total"))
+		}
+		if totals["nvidia"] != 1 || totals["h100"] != 0 {
+			t.Fatalf("shared-a location totals = %v, want nvidia:1 h100:0", totals)
+		}
+	}
+
+	// Generous team quota so worker logical caps are what bind.
+	quota := map[string]any{"workspaces": 20, "cpu_m": 64000, "memory_mb": 262144, "storage_mb": 102400, "gpu": 16}
+	expect(t, e.PATCH("/v1/teams/"+e.personal(alice), root, map[string]any{"quota": quota}).status, http.StatusOK)
+
+	tmplPlain := e.publish(root, "name: plain\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n", "public")
+	tmplHome := e.publish(root, "name: with-home\nimage: nginx\nhealth: \"\"\nhome: /home/coder\nresources:\n  cpu: 1\n  memory: 1Gi\n  storage: 4Gi\n", "public")
+	tmplGPU := e.publish(root, "name: gpu\nimage: nginx\nhealth: \"\"\nhome: \"\"\nresources:\n  cpu: 1\n  memory: 1Gi\n  accelerator: {classes: [nvidia, h100], count: 1}\n", "public")
+
+	// 1. Disallowed accelerator (h100 capped at 0) is rejected on shared-a even though cluster reports 4.
+	noH100 := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "no-h100", "template_id": tmplGPU, "worker_id": w1ID, "accelerator": "h100",
+	})
+	expect(t, noH100.status, http.StatusConflict, noH100.body)
+	expect(t, noH100.get("code"), any("worker_full"))
+
+	// 2. Accelerator cap (1 nvidia on shared-a): first succeeds, second fails.
+	gpu1 := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "gpu-1", "template_id": tmplGPU, "worker_id": w1ID, "accelerator": "nvidia",
+	})
+	expect(t, gpu1.status, http.StatusCreated, gpu1.body)
+	gpu2 := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "gpu-2", "template_id": tmplGPU, "worker_id": w1ID, "accelerator": "nvidia",
+	})
+	expect(t, gpu2.status, http.StatusConflict, gpu2.body)
+	expect(t, gpu2.get("code"), any("worker_full"))
+
+	// Auto-placement with nvidia skips full shared-a and lands on shared-b.
+	gpuAuto := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "gpu-auto", "template_id": tmplGPU, "accelerator": "nvidia",
+	})
+	expect(t, gpuAuto.status, http.StatusCreated, gpuAuto.body)
+	expect(t, gpuAuto.get("worker", "id"), any(w2ID))
+
+	// 3. CPU/Memory cap on shared-a (2 cores / 4 GiB; gpu-1 uses 1 core / 1 GiB):
+	//    1 core / 3 GiB fits; another 1 core fails.
+	memFit := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "mem-fit", "template_id": tmplPlain, "worker_id": w1ID, "cpu_m": 1000, "memory_mb": 3072,
+	})
+	expect(t, memFit.status, http.StatusCreated, memFit.body)
+	cpuOver := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "cpu-over", "template_id": tmplPlain, "worker_id": w1ID, "cpu_m": 1000, "memory_mb": 512,
+	})
+	expect(t, cpuOver.status, http.StatusConflict, cpuOver.body)
+	expect(t, cpuOver.get("code"), any("worker_full"))
+
+	// Stop both workspaces on shared-a to free compute while testing storage cap (6144 MiB).
+	expect(t, e.POST("/v1/workspaces/"+gpu1.get("id").(string)+"/stop", alice, nil).status, http.StatusOK)
+	expect(t, e.POST("/v1/workspaces/"+memFit.get("id").(string)+"/stop", alice, nil).status, http.StatusOK)
+
+	// 4. Storage cap on shared-a (6144 MiB):
+	//    Create 4096 MiB volume -> fits (4096 / 6144).
+	vol1 := e.POST("/v1/volumes", alice, map[string]any{"name": "v1", "size_mb": 4096, "worker_id": w1ID})
+	expect(t, vol1.status, http.StatusCreated, vol1.body)
+	vol1ID := vol1.get("id").(string)
+
+	//    Create another 3072 MiB volume -> exceeds 6144 -> rejected.
+	volOver := e.POST("/v1/volumes", alice, map[string]any{"name": "v-over", "size_mb": 3072, "worker_id": w1ID})
+	expect(t, volOver.status, http.StatusConflict, volOver.body)
+	expect(t, volOver.get("code"), any("worker_full"))
+
+	//    Resize v1 from 4096 -> 7168 exceeds 6144 -> rejected; 4096 -> 5120 fits.
+	growOver := e.PATCH("/v1/volumes/"+vol1ID, alice, map[string]any{"size_mb": 7168})
+	expect(t, growOver.status, http.StatusConflict, growOver.body)
+	expect(t, growOver.get("code"), any("worker_full"))
+	expect(t, e.PATCH("/v1/volumes/"+vol1ID, alice, map[string]any{"size_mb": 5120}).status, http.StatusOK)
+
+	//    Workspace with 4096 MiB home volume on shared-a (5120 + 4096 > 6144) -> rejected.
+	homeOver := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "home-over", "template_id": tmplHome, "worker_id": w1ID, "storage_mb": 4096,
+	})
+	expect(t, homeOver.status, http.StatusConflict, homeOver.body)
+	expect(t, homeOver.get("code"), any("worker_full"))
+
+	//    Mounting an unbound 2048 MiB volume onto shared-a (5120 + 2048 > 6144) -> rejected.
+	unbound := e.POST("/v1/volumes", alice, map[string]any{"name": "unbound-2g", "size_mb": 2048})
+	expect(t, unbound.status, http.StatusCreated, unbound.body)
+	bindOver := e.POST("/v1/workspaces", alice, map[string]any{
+		"name": "bind-over", "template_id": tmplPlain, "worker_id": w1ID,
+		"volumes": []any{map[string]any{"volume_id": unbound.get("id").(string), "mount_path": "/data"}},
+	})
+	expect(t, bindOver.status, http.StatusConflict, bindOver.body)
+	expect(t, bindOver.get("code"), any("worker_full"))
+
+	// 5. Lowering storage cap below currently allocated storage (5120 MiB) sets shortfall immediately.
+	lowered := e.PATCH("/v1/workers/"+w1ID, root, map[string]any{
+		"overrides": map[string]any{
+			"capacity": map[string]any{
+				"cpu_m":        2000,
+				"memory_mb":    4096,
+				"storage_mb":   2048,
+				"accelerators": map[string]any{"nvidia": 1, "h100": 0},
+			},
+		},
+	})
+	expect(t, lowered.status, http.StatusOK, lowered.body)
+	if sf, _ := lowered.get("shortfall").(string); !strings.Contains(sf, "5120 MiB storage allocated of 2048") {
+		t.Fatalf("expected immediate storage shortfall after lowering cap, got %q", sf)
+	}
+
+	// 6. Concurrent admission against a capped worker must never oversubscribe its logical cap.
+	w3Created := e.POST("/v1/workers", root, map[string]any{"name": "shared-race"})
+	expect(t, w3Created.status, http.StatusCreated, w3Created.body)
+	w3ID := w3Created.get("worker", "id").(string)
+	// No agent connected (unreported inventory): logical caps must STILL be enforced!
+	expect(t, e.PATCH("/v1/workers/"+w3ID, root, map[string]any{
+		"overrides": map[string]any{
+			"capacity": map[string]any{
+				"cpu_m":        2000,
+				"memory_mb":    4096,
+				"storage_mb":   2048,
+				"accelerators": map[string]any{"nvidia": 1},
+			},
+		},
+	}).status, http.StatusOK)
+
+	const callers = 6
+	var wg sync.WaitGroup
+	statuses := make([]int, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			res := e.POST("/v1/workspaces", alice, map[string]any{
+				"name": fmt.Sprintf("race-%d", idx), "template_id": tmplGPU,
+				"worker_id": w3ID, "accelerator": "nvidia",
+			})
+			statuses[idx] = res.status
+		}(i)
+	}
+	wg.Wait()
+	created := 0
+	for _, code := range statuses {
+		if code == http.StatusCreated {
+			created++
+		}
+	}
+	if created != 1 {
+		t.Fatalf("concurrent capped-worker starts: %d succeeded (statuses=%v), want exactly 1", created, statuses)
+	}
 }

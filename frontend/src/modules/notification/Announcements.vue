@@ -39,6 +39,8 @@ const { data, error, refetch } = useQuery({
     params: { query: { limit: pageSize, offset: offset.value } },
   })),
   placeholderData: keepPreviousData,
+  refetchInterval: ({ state }) =>
+    state.data?.items.some(({ status }) => status && status !== 'sent') ? 2000 : false,
 })
 
 const columns = computed(() => [
@@ -222,7 +224,12 @@ const audienceOf = (a: Schemas['Audience']) =>
         t('modules.notification.byEmail')
       }}</Badge>
     </template>
-    <template #cell-recipients="{ row }">{{ row.recipients }}</template>
+    <template #cell-recipients="{ row }">
+      <span v-if="row.status && row.status !== 'sent'" role="status">{{
+        t('modules.notification.delivering')
+      }}</span>
+      <span v-else>{{ row.recipients }}</span>
+    </template>
     <template #cell-when="{ row }">
       <span class="text-muted-foreground">
         {{ relativeTime(row.created_at, locale) }} · {{ row.author_name }}

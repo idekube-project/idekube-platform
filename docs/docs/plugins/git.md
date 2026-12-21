@@ -35,6 +35,8 @@ Disconnecting a GitHub or GitLab OAuth account revokes the token upstream before
 
 **Only workspaces of someone's personal team use their accounts.** Members of a team may open the team's workspaces, so those get nobody's credentials and clone public repositories only.
 
+While an account is `revoking`, refresh and credential delivery pause. If a disconnect is interrupted, retry it after the 45-second lease expires. An overlapping request can return `409`. If the provider rejects a refresh token, the account enters `reauth_required`. Reconnect it to restore access for all repositories on that host. The account API reports only a fixed error category in `last_error`.
+
 ## Repositories in workspaces
 
 A template names the repositories every workspace clones:

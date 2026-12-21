@@ -145,6 +145,44 @@ func (slow) Public() (code, message string) {
 	return "worker_slow", "the system is responding slowly; it will be retried automatically"
 }
 
+// connState is the explicit lifecycle state of a Conn.
+type connState int32
+
+const (
+	connInit connState = iota
+	connHandshaking
+	connOpen
+	connClosing
+	connClosed
+)
+
+// frameKind classifies a wire frame from its header fields (Id, ReplyTo, Cancel).
+type frameKind uint8
+
+const (
+	frameNotice frameKind = iota
+	frameRequest
+	frameReply
+	frameCancel
+)
+
+func classifyHeader(id, replyTo, cancel uint64) frameKind {
+	switch {
+	case replyTo != 0:
+		return frameReply
+	case cancel != 0:
+		return frameCancel
+	case id != 0:
+		return frameRequest
+	default:
+		return frameNotice
+	}
+}
+
+func classifyFrame(frame *workerv1.Frame) frameKind {
+	return classifyHeader(frame.GetId(), frame.GetReplyTo(), frame.GetCancel())
+}
+
 type Conn struct {
 	ws       *websocket.Conn
 	handle   Handler
@@ -153,6 +191,7 @@ type Conn struct {
 	log      *slog.Logger
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
+	state    atomic.Int32
 	next     atomic.Uint64
 	// Frames to write, by one writer, with the link's context: a caller that
 	// gives up must not end the link.
@@ -217,19 +256,22 @@ func (c *Conn) Context() context.Context { return c.ctx }
 
 // Close ends the link, telling the peer why.
 func (c *Conn) Close(code websocket.StatusCode, reason string) {
-	c.cancel(ErrClosed)
-	_ = c.ws.Close(code, reason)
+	c.beginClose(ErrClosed, code, reason, false)
 }
 
 // RequireHandshake closes the link if HandshakeDone is not called within d of
 // Run starting. Must be called before Run.
 func (c *Conn) RequireHandshake(d time.Duration) {
+	if connState(c.state.Load()) != connInit {
+		return
+	}
 	c.handshakeTimeout = d
 	c.handshakeDone = make(chan struct{})
 }
 
 // HandshakeDone marks the initial handshake complete, disarming RequireHandshake.
 func (c *Conn) HandshakeDone() {
+	c.state.CompareAndSwap(int32(connHandshaking), int32(connOpen))
 	if c.handshakeDone != nil {
 		c.handshakeOnce.Do(func() { close(c.handshakeDone) })
 	}
@@ -238,8 +280,38 @@ func (c *Conn) HandshakeDone() {
 // closeNow tears down the underlying WebSocket immediately without waiting for
 // a peer close handshake, used when a peer stalls or violates handshake/queue limits.
 func (c *Conn) closeNow() {
-	c.cancel(ErrClosed)
-	_ = c.ws.CloseNow()
+	c.beginClose(ErrClosed, 0, "", true)
+}
+
+// beginClose transitions the connection into connClosing at most once. If Run
+// was never started (connInit), it immediately completes teardown.
+func (c *Conn) beginClose(cause error, code websocket.StatusCode, reason string, immediate bool) {
+	for {
+		cur := connState(c.state.Load())
+		if cur == connClosing || cur == connClosed {
+			return
+		}
+		if c.state.CompareAndSwap(int32(cur), int32(connClosing)) {
+			c.cancel(cause)
+			if immediate {
+				_ = c.ws.CloseNow()
+			} else {
+				_ = c.ws.Close(code, reason)
+			}
+			if cur == connInit {
+				c.finishClose()
+			}
+			return
+		}
+	}
+}
+
+func (c *Conn) finishClose() {
+	c.fail()
+	c.out.close()
+	c.notices.close()
+	c.bgNotices.close()
+	c.state.Store(int32(connClosed))
 }
 
 // pushUrgent queues a reply or cancel frame, closing the link immediately if
@@ -254,14 +326,19 @@ func (c *Conn) pushUrgent(frame *workerv1.Frame) {
 // Run serves the link until it ends, then waits for what serves it to stop,
 // and returns why it ended.
 func (c *Conn) Run() error {
+	startState := connOpen
+	if c.handshakeTimeout > 0 && c.handshakeDone != nil {
+		startState = connHandshaking
+	}
+	if !c.state.CompareAndSwap(int32(connInit), int32(startState)) {
+		return context.Cause(c.ctx)
+	}
 	defer func() {
 		c.running.Wait()
-		c.out.close()
-		c.notices.close()
-		c.bgNotices.close()
+		c.finishClose()
 	}()
 	defer c.fail()
-	if c.handshakeTimeout > 0 && c.handshakeDone != nil {
+	if startState == connHandshaking {
 		c.running.Go(func() {
 			timer := time.NewTimer(c.handshakeTimeout)
 			defer timer.Stop()
@@ -281,6 +358,7 @@ func (c *Conn) Run() error {
 		_, data, err := c.ws.Read(c.ctx)
 		if err != nil {
 			c.cancel(err)
+			c.state.Store(int32(connClosing))
 			return context.Cause(c.ctx)
 		}
 		frame := &workerv1.Frame{}
@@ -290,16 +368,16 @@ func (c *Conn) Run() error {
 			continue
 		}
 		c.observe.Frame("read", kind(frame), len(data))
-		switch {
-		case frame.ReplyTo != 0:
+		switch classifyFrame(frame) {
+		case frameReply:
 			c.deliver(frame)
-		case frame.Cancel != 0:
+		case frameCancel:
 			c.mu.Lock()
 			if stop, ok := c.serving[frame.Cancel]; ok {
 				stop()
 			}
 			c.mu.Unlock()
-		case frame.Id == 0:
+		case frameNotice:
 			target, qName := c.notices, "notices"
 			if isBackgroundNotice(frame) {
 				target, qName = c.bgNotices, "bg_notices"
@@ -309,7 +387,7 @@ func (c *Conn) Run() error {
 				c.Close(websocket.StatusPolicyViolation, "notices arrive faster than they are served")
 				return err
 			}
-		default:
+		case frameRequest:
 			c.request(frame)
 		}
 	}
@@ -479,10 +557,10 @@ func (c *Conn) malformed(data []byte, err error) {
 	id, replyTo := header(data)
 	c.log.Warn("a malformed frame was refused", "id", id, "reply_to", replyTo, "error", err)
 	refusal := "malformed frame: " + err.Error()
-	switch {
-	case replyTo != 0:
+	switch classifyHeader(id, replyTo, 0) {
+	case frameReply:
 		c.deliver(&workerv1.Frame{ReplyTo: replyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
-	case id != 0:
+	case frameRequest:
 		c.pushUrgent(&workerv1.Frame{ReplyTo: id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_INVALID})
 	}
 }
@@ -542,8 +620,7 @@ func (c *Conn) write(frame *workerv1.Frame) {
 		err = c.ws.Write(c.ctx, websocket.MessageBinary, data)
 	}
 	if err != nil && c.ctx.Err() == nil {
-		c.cancel(err)
-		_ = c.ws.Close(websocket.StatusInternalError, "writing failed")
+		c.beginClose(err, websocket.StatusInternalError, "writing failed", false)
 	}
 }
 
@@ -553,10 +630,10 @@ func (c *Conn) oversized(frame *workerv1.Frame, size int) {
 	c.queueObs.Drop("out", "oversized")
 	refusal := fmt.Sprintf("a frame of %d bytes is larger than the %d a link carries", size, MaxFrame)
 	c.log.Warn("an oversized frame was not sent", "frame", fmt.Sprintf("%T", frame.GetBody()), "bytes", size)
-	switch {
-	case frame.ReplyTo != 0:
+	switch classifyFrame(frame) {
+	case frameReply:
 		c.write(&workerv1.Frame{ReplyTo: frame.ReplyTo, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_TOO_LARGE})
-	case frame.Id != 0:
+	case frameRequest:
 		c.deliver(&workerv1.Frame{ReplyTo: frame.Id, Error: refusal, ErrorCode: workerv1.ErrorCode_ERROR_CODE_TOO_LARGE})
 	}
 }

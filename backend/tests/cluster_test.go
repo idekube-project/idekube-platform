@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/idekube-project/idekube-platform/backend/core/events"
+	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
@@ -123,8 +126,39 @@ func TestCluster_RunsNodesTogether(t *testing.T) {
 		expect(t, e.GET("/v1/workspaces/"+node, alice).get("desired").(string), "stopped")
 	}
 
-	expect(t, e.DELETE("/v1/clusters/"+id, alice).status, http.StatusNoContent)
+	path := "/v1/clusters/" + id
+	expect(t, e.DELETE(path, alice).status, http.StatusNoContent)
+	for range 2 {
+		// A replay is a no-op and must not produce another audit event.
+		req, err := http.NewRequestWithContext(e.ctx, http.MethodDelete, e.server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", alice["Authorization"])
+		res, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		expect(t, res.StatusCode, http.StatusNoContent)
+		expect(t, e.GET(path, alice).get("phase"), any("deleting"))
+		e.run("cluster.watch")
+	}
+	var count int
+	e.scan(&count, "SELECT count(*) FROM cluster_members WHERE cluster_id = $1", id)
+	expect(t, count, len(nodes))
+	e.scan(&count, "SELECT count(*) FROM audit_logs WHERE action = 'cluster.delete'")
+	expect(t, count, 1)
+	expect(t, e.GET(path+"/variables", alice).status, http.StatusNotFound)
+	expect(t, e.GET(path+"/network", alice).status, http.StatusNotFound)
+	expect(t, e.PUT(path+"/variables/X", alice, map[string]any{"value": "1"}).status, http.StatusNotFound)
+	expect(t, e.DELETE(path+"/variables/X", alice).status, http.StatusNotFound)
+	expect(t, e.PUT(path+"/network", alice, map[string]any{"rules": []any{}}).status, http.StatusNotFound)
 	e.reconcile()
+	expect(t, e.GET(path, alice).status, http.StatusNotFound)
+	e.run("cluster.watch")
+	e.scan(&count, "SELECT count(*) FROM cluster_clusters WHERE id = $1", id)
+	expect(t, count, 0)
 	for _, node := range nodes {
 		expect(t, e.GET("/v1/workspaces/"+node, alice).status, http.StatusNotFound)
 	}
@@ -157,6 +191,37 @@ func TestCluster_AdmittedWhole(t *testing.T) {
 	expect(t, chosen.get("code").(string), "worker_full", chosen.body)
 }
 
+func TestCluster_StopEventRechecksNodeAfterRestart(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	made := e.cluster(alice, e.template(), 2, nil)
+	expect(t, made.status, http.StatusCreated, made.body)
+	e.reconcile()
+	path := "/v1/clusters/" + made.get("id").(string)
+	node := nodesOf(made)[0]
+	payload, err := json.Marshal(events.Event{Type: "workspace.stop", Target: node, Detail: map[string]any{"reason": "credit"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, ok := e.app.Jobs.Kind("cluster.on.workspace.stop")
+	expect(t, ok, true)
+	deliver := func() {
+		t.Helper()
+		if err := kind.Run(e.ctx, &jobs.Job{Payload: payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.exec("UPDATE workspaces SET desired = 'stopped' WHERE id = $1", node)
+	deliver()
+	expect(t, e.GET(path, alice).get("desired"), any("stopped"))
+	e.reconcile()
+	expect(t, e.POST(path+"/start", alice, nil).status, http.StatusOK)
+	deliver()
+	e.reconcile()
+	deliver()
+	expect(t, e.GET(path, alice).get("phase"), any("running"))
+}
+
 func TestCluster_WatchStopsClusterWhole(t *testing.T) {
 	e := setup(t)
 	alice, template := e.alice(), e.template()
@@ -168,7 +233,7 @@ func TestCluster_WatchStopsClusterWhole(t *testing.T) {
 
 	// A node that did not get to run in time, and a cluster nobody used.
 	e.exec(`UPDATE workspaces SET phase = 'starting' WHERE id = $1`, nodesOf(stuck)[1])
-	e.exec(`UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(stuck))
+	e.exec(`UPDATE workspaces SET starting_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(stuck))
 	e.exec(`UPDATE cluster_clusters SET started_at = now() - interval '1 hour' WHERE id IN ($1, $2)`,
 		stuck.get("id"), idle.get("id"))
 	// A cluster grown long after it started waits for its new node by that
@@ -180,7 +245,7 @@ func TestCluster_WatchStopsClusterWhole(t *testing.T) {
 	expect(t, grown.status, http.StatusCreated, grown.body)
 	e.reconcile()
 	e.exec(`UPDATE cluster_clusters SET started_at = now() - interval '1 hour' WHERE id = $1`, grown.get("id"))
-	e.exec(`UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(grown))
+	e.exec(`UPDATE workspaces SET starting_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(grown))
 	grow := e.PATCH("/v1/clusters/"+grown.get("id").(string), alice, map[string]any{"size": 3})
 	expect(t, grow.status, http.StatusOK, grow.body)
 	e.exec(`UPDATE workspaces SET last_active_at = now() - interval '1 hour' WHERE id = ANY($1)`, nodesOf(idle))

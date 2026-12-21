@@ -2,7 +2,6 @@ package team
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/authz"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
-	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/team/store"
@@ -322,6 +320,20 @@ func (t *Teams) Grant(ctx context.Context, tx *db.Tx, actor *authz.Principal, te
 			}
 		}
 	}
+	billing := BillingSection.Of(t.d.Settings)
+	if billing.Enforce && TeamStatus(team.Status) == TeamActive {
+		book, err := t.plans(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		credit, err := t.creditWith(ctx, tx, book, team)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
+			return nil, err
+		}
+	}
 	return expiresAt, nil
 }
 
@@ -374,13 +386,6 @@ func (t *Teams) expireTeam(ctx context.Context, tx *db.Tx, teamID uuid.UUID, now
 func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	now := t.now()
 	billing := BillingSection.Of(t.d.Settings)
-	var book plans
-	if billing.Enforce {
-		var err error
-		if book, err = t.plans(ctx, t.d.Pool); err != nil {
-			return err
-		}
-	}
 	after := uuid.Nil
 	expiredTeams, suspended := 0, 0
 	expiredMillis := int64(0)
@@ -395,7 +400,7 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 			break
 		}
 		for chunk := range slices.Chunk(ids, expireBatch) {
-			teamsN, millisN, stopped, err := t.expireCreditsChunk(ctx, chunk, now, billing, book)
+			teamsN, millisN, stopped, err := t.expireCreditsChunk(ctx, chunk, now, billing)
 			if err != nil {
 				return err
 			}
@@ -421,13 +426,19 @@ func (t *Teams) ExpireCredits(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
-func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now time.Time, billing Billing, book plans) (int, int64, int, error) {
+func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now time.Time, billing Billing) (int, int64, int, error) {
 	expiredTeams, suspended := 0, 0
 	expiredMillis := int64(0)
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 		teams, err := store.New(tx).LockActiveTeams(ctx, ids)
 		if err != nil {
 			return err
+		}
+		var book plans
+		if billing.Enforce {
+			if book, err = t.plans(ctx, tx); err != nil {
+				return err
+			}
 		}
 		for _, team := range teams {
 			expired, err := t.expireTeam(ctx, tx, team.ID, now)
@@ -449,7 +460,7 @@ func (t *Teams) expireCreditsChunk(ctx context.Context, ids []uuid.UUID, now tim
 			if credit.exhausted() == "" {
 				continue
 			}
-			if _, err := t.fare(ctx, tx, team, credit, 0, billing, now); err != nil {
+			if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
 				return err
 			}
 			if t.d.Ownership != nil {
@@ -537,15 +548,8 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 
 	billing := BillingSection.Of(t.d.Settings)
-	var book plans
-	if billing.Enforce {
-		if book, err = t.plans(ctx, t.d.Pool); err != nil {
-			return len(dueRows), 0, 0, err
-		}
-	}
-
 	if len(ids) <= meterChunk {
-		n, stopped, err := t.meterChunk(ctx, ids, activeBefore, idleBefore, now, billing, book)
+		n, stopped, err := t.meterChunk(ctx, ids, activeBefore, idleBefore, now, billing)
 		return len(dueRows), n, stopped, err
 	}
 
@@ -556,7 +560,7 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	// never contend on the same team row.
 	for chunk := range slices.Chunk(ids, meterChunk) {
 		g.Go(func() error {
-			n, stopped, err := t.meterChunk(gctx, chunk, activeBefore, idleBefore, now, billing, book)
+			n, stopped, err := t.meterChunk(gctx, chunk, activeBefore, idleBefore, now, billing)
 			metered.Add(int64(n))
 			suspended.Add(int64(stopped))
 			return err
@@ -566,7 +570,7 @@ func (t *Teams) meterBatchDue(ctx context.Context, every time.Duration) (int, in
 	return len(dueRows), int(metered.Load()), int(suspended.Load()), err
 }
 
-func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing, book plans) (int, int, error) {
+func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, idleBefore, now time.Time, billing Billing) (int, int, error) {
 	n, suspended := 0, 0
 	var suspendIDs []uuid.UUID
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
@@ -582,6 +586,12 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 		n = len(teams)
 		if n == 0 {
 			return nil
+		}
+		var book plans
+		if billing.Enforce {
+			if book, err = t.plans(ctx, tx); err != nil {
+				return err
+			}
 		}
 		var activeIDs, idleIDs []uuid.UUID
 		for _, team := range teams {
@@ -638,7 +648,7 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 					return err
 				}
 			}
-			state := team.CreditState
+			state := CreditState(team.CreditState)
 			exhausted := false
 			usedChecked := false
 			if billing.Enforce && team.Status == "active" {
@@ -646,11 +656,11 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 				if err != nil {
 					return err
 				}
-				perHour := 0.0
+				var perHour *float64
 				if hours > 0 {
-					perHour = float64(total) / milli / hours
+					perHour = new(float64(total) / milli / hours)
 				}
-				if state, err = t.fare(ctx, tx, team, credit, perHour, billing, now); err != nil {
+				if state, err = t.reconcileCreditState(ctx, tx, team, credit, perHour, billing, now); err != nil {
 					return err
 				}
 				if credit.exhausted() != "" {
@@ -670,7 +680,7 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 			}
 			// Teams holding only passive storage/archives (no running compute or
 			// traffic) enter the 15m idle cadence; elapsed hours still bill storage.
-			canIdle := team.Status == "active" && state == "ok" && !exhausted && !hasActiveComputeOrTraffic(charged, settled)
+			canIdle := team.Status == "active" && state == CreditOK && !exhausted && !hasActiveComputeOrTraffic(charged, settled)
 			if canIdle && !team.MeteredIdle && !usedChecked && t.d.Ownership != nil {
 				used, err := t.d.Ownership.Usage(ctx, tx, team.ID, nil)
 				if err != nil {
@@ -731,45 +741,9 @@ func (t *Teams) meterChunk(ctx context.Context, ids []uuid.UUID, activeBefore, i
 	return n, suspended, err
 }
 
-// fare records how a team fares with its credit, spending perHour now, and
-// publishes it each time that comes to be worse than fine.
-func (t *Teams) fare(ctx context.Context, tx *db.Tx, team store.Team, credit Credit, perHour float64, billing Billing, now time.Time) (string, error) {
-	state, since := "ok", (*time.Time)(nil)
-	switch {
-	case credit.Balance <= 0:
-		since = cmp.Or(team.ExhaustedAt, &now)
-		state = "exhausted"
-		if billing.GraceDays > 0 && now.Sub(*since) >= time.Duration(billing.GraceDays)*24*time.Hour {
-			state = "frozen"
-		}
-	case credit.exhausted() != "":
-		state = "exhausted"
-	case perHour > 0 && credit.Balance/perHour < float64(billing.WarnHours):
-		state = "low"
-	}
-	if state == team.CreditState && (since == nil) == (team.ExhaustedAt == nil) {
-		return state, nil
-	}
-	if err := store.New(tx).SetCreditState(ctx, store.SetCreditStateParams{ID: team.ID, CreditState: state, ExhaustedAt: since}); err != nil {
-		return state, err
-	}
-	if state == "ok" || state == team.CreditState {
-		return state, nil
-	}
-	hours := 0.0
-	if perHour > 0 {
-		hours = credit.Balance / perHour
-	}
-	return state, t.d.Events.Publish(ctx, tx, events.Event{
-		ID: fmt.Sprintf("team.credit_%s:%s:%d", state, team.ID, now.UnixMicro()), Type: "team.credit_" + state, Target: team.ID.String(),
-		Detail: map[string]any{"name": team.Name, "balance": fmt.Sprintf("%.2f", credit.Balance), "hours": fmt.Sprintf("%.0f", hours),
-			"days": fmt.Sprint(billing.GraceDays)},
-	})
-}
-
 // Frozen says whether a team's storage is frozen, for want of credit for
 // longer than the grace it is given.
-func Frozen(team store.Team) bool { return team.CreditState == "frozen" }
+func Frozen(team store.Team) bool { return CreditState(team.CreditState) == CreditFrozen }
 
 func running(used map[string]int64) bool {
 	return used["cpu_m"] > 0 || used["memory_mb"] > 0 || used["gpu"] > 0
@@ -813,33 +787,63 @@ func (t *Teams) Allowances(ctx context.Context, job *jobs.Job) error {
 	granted := int64(0)
 	after := uuid.Nil
 	now := t.now()
-	book, err := t.plans(ctx, t.d.Pool)
-	if err != nil {
-		return err
-	}
 	for {
+		var err error
 		var page []store.ActiveTeamsAfterRow
-		err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
+		err = db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
 			q := store.New(tx)
 			if page, err = q.ActiveTeamsAfter(ctx, store.ActiveTeamsAfterParams{At: now, After: after, Lim: allowanceBatch}); err != nil {
 				return err
 			}
+			book, err := t.plans(ctx, tx)
+			if err != nil {
+				return err
+			}
+			var grantedIDs []uuid.UUID
 			for _, team := range page {
 				policy, err := t.policyOf(book, team.PersonalUserID, team.PlanID, team.CreditPolicy)
 				if err != nil {
 					return err
 				}
+				teamGranted := int64(0)
 				for _, allowance := range policy.Allowances {
+					amount := millis(allowance.Credits)
+					if amount <= 0 {
+						continue
+					}
 					start := periodStart(allowance.Period, now)
 					key := fmt.Sprintf("allowance:%s:%s", allowance.Period, start.Format(time.DateOnly))
 					n, err := q.AddCredit(ctx, store.AddCreditParams{
-						TeamID: team.ID, At: start, Kind: "allowance", Amount: millis(allowance.Credits), Key: &key,
+						TeamID: team.ID, At: start, Kind: "allowance", Amount: amount, Key: &key,
 						Note: allowance.Period + " allowance", ActorName: "system",
 					})
 					if err != nil {
 						return err
 					}
 					granted += n
+					teamGranted += n
+				}
+				if teamGranted > 0 {
+					grantedIDs = append(grantedIDs, team.ID)
+				}
+			}
+			billing := BillingSection.Of(t.d.Settings)
+			if billing.Enforce && len(grantedIDs) > 0 {
+				locked, err := q.LockActiveTeams(ctx, grantedIDs)
+				if err != nil {
+					return err
+				}
+				for _, team := range locked {
+					if CreditState(team.CreditState) == CreditOK {
+						continue
+					}
+					credit, err := t.creditWith(ctx, tx, book, team)
+					if err != nil {
+						return err
+					}
+					if _, err := t.reconcileCreditState(ctx, tx, team, credit, nil, billing, now); err != nil {
+						return err
+					}
 				}
 			}
 			return nil

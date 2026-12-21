@@ -407,16 +407,48 @@ func TestWorkspaces_VolumeSharedWithTeam(t *testing.T) {
 	expect(t, mount(at(false)).status, http.StatusOK)
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", bob, nil).status, http.StatusOK)
 	e.reconcile()
+	e.bucket()
 	expect(t, e.DELETE("/v1/volumes/"+data+"/shares/"+lab, alice).status, http.StatusNoContent)
+	// An old generation can still be observed before the unshare event runs.
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", ws)
+	e.reconcile()
+	archive := func() response { return e.POST("/v1/volumes/"+data+"/archive", alice, nil) }
+	expect(t, archive().get("code"), any("volume_in_use"))
 	e.work()
+	expect(t, archive().get("code"), any("volume_in_use"))
 	expect(t, len(e.GET("/v1/volumes/"+data, alice).get("mounts").([]any)), 0)
 	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase").(string), "starting")
 	expect(t, e.GET("/v1/volumes/"+data, bob).status, http.StatusNotFound)
+	e.reconcile()
+	expect(t, archive().status, http.StatusOK)
 }
 
 // A volume is cloned into a team of the cloner's: a new volume on its
 // worker, filled from it before it is ready, from one the cloner sees,
 // their team's or one shared with it.
+func TestWorkspaces_LegacyCloneWriters(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	source := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024}).get("id").(string)
+	e.workspace(alice, e.template(), map[string]any{"volumes": []any{map[string]any{"volume_id": source, "mount_path": "/data"}}})
+	e.reconcile()
+	e.exec(`INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, worker_id, phase, clone_of)
+		SELECT 'legacy-copy', team_id, created_by, 'copy', size_mb, class, worker_id, 'pending', id FROM volumes WHERE id = $1`, source)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING}
+	e.reconcile()
+	expect(t, e.driver.volume("legacy-copy").GetCloneOf(), source)
+	e.exec("UPDATE volumes SET bound_at = now() WHERE id = 'legacy-copy' AND bound_at IS NULL")
+	var pending bool
+	e.scan(&pending, "SELECT clone_pending FROM volumes WHERE id = 'legacy-copy'")
+	expect(t, pending, false)
+	e.exec("UPDATE volumes SET bound_at = NULL, generation = generation + 1 WHERE id = 'legacy-copy'")
+	e.reconcile()
+	expect(t, e.driver.volume("legacy-copy").GetCloneOf(), "")
+	var provenance string
+	e.scan(&provenance, "SELECT clone_of FROM volumes WHERE id = 'legacy-copy'")
+	expect(t, provenance, source)
+}
+
 func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
@@ -465,6 +497,94 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	e.POST("/v1/users", e.admin(), map[string]any{"username": "mon", "password": "mon-password", "roles": []string{"user", "monitor"}})
 	mon := e.login("mon", "mon-password")
 	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
+}
+
+func TestWorkspaces_ResizeCannotSkipAPendingClone(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "source", "size_mb": 256, "worker_id": e.local.String(),
+	}).get("id").(string)
+	e.reconcile()
+	clone := e.POST("/v1/volumes/"+id+"/clone", alice, map[string]any{"name": "copy"})
+	expect(t, clone.status, http.StatusCreated, clone.body)
+	copyID := clone.get("id").(string)
+	path := "/v1/volumes/" + copyID
+	expect(t, clone.get("resizable"), any(false))
+	expect(t, e.PATCH(path, alice, map[string]any{"size_mb": 512}).get("code"), any("volume_not_ready"))
+
+	e.exec("UPDATE volumes SET size_mb = 512 WHERE id = $1", copyID)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, CapacityMb: 256}
+	e.reconcile()
+	after := e.GET(path, alice)
+	expect(t, after.get("phase"), any("pending"))
+	expect(t, num(after.get("size_mb")), 256)
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", copyID)
+	e.reconcile()
+	expect(t, e.driver.volume(copyID).GetCloneOf(), id)
+	expect(t, e.GET(path, alice).get("resizable"), any(true))
+}
+
+func TestWorkspaces_DeletingVolumeOwnerDetachesOtherTeams(t *testing.T) {
+	e := setup(t)
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob := e.alice(), e.user("bob")
+	owner := e.team(alice, "owner", nil)
+	consumer := e.team(alice, "consumer", map[string]string{"bob": "member"})
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "data", "size_mb": 256, "worker_id": e.local.String(), "class": "nfs", "team_id": owner,
+	}).get("id").(string)
+	expect(t, e.PUT("/v1/volumes/"+id+"/shares/"+consumer, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
+	ws := e.workspace(bob, e.template(), map[string]any{
+		"team_id": consumer, "volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}},
+	})["id"].(string)
+	e.reconcile()
+	expect(t, len(e.driver.workspace(ws).Mounts), 2)
+	expect(t, e.DELETE("/v1/teams/"+owner, alice).status, http.StatusNoContent)
+	var mounts int
+	e.scan(&mounts, "SELECT count(*) FROM volume_mounts WHERE volume_id = $1", id)
+	expect(t, mounts, 0)
+	e.work()
+	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase"), any("starting"))
+	e.reconcile()
+	expect(t, len(e.driver.workspace(ws).Mounts), 1)
+	e.run("team.collect_deleted")
+	expect(t, e.GET("/v1/teams/"+owner, alice).status, http.StatusNotFound)
+}
+
+func TestWorkspaces_SharedVolumeCloneRequiresMembershipAboveViewer(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.alice(), e.user("bob")
+	team := e.team(alice, "lab", map[string]string{"bob": "viewer"})
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "demo", "size_mb": 256, "worker_id": e.local.String(),
+	}).get("id").(string)
+	e.reconcile()
+	path := "/v1/volumes/" + id
+	expect(t, e.PUT(path+"/shares/"+team, alice, map[string]any{"access": "clone"}).status, http.StatusOK)
+	expect(t, e.GET(path, bob).status, http.StatusOK)
+	expect(t, e.POST(path+"/clone", bob, map[string]any{"name": "copy"}).status, http.StatusForbidden)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	expect(t, e.PATCH("/v1/teams/"+team+"/members/"+bobID, alice, map[string]any{"role": "member"}).status, http.StatusNoContent)
+	expect(t, e.POST(path+"/clone", bob, map[string]any{"name": "copy"}).status, http.StatusCreated)
+}
+
+func TestWorkspaces_MountMetadataRequiresCurrentMembership(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.alice(), e.user("bob")
+	team := e.team(alice, "lab", map[string]string{"bob": "member"})
+	ws := e.workspace(bob, e.template(), map[string]any{"team_id": team})["id"].(string)
+	path := "/v1/volumes?workspace_id=" + ws
+	expect(t, num(e.GET(path, bob).get("total")), 1)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	expect(t, e.DELETE("/v1/teams/"+team+"/members/"+bobID, alice).status, http.StatusNoContent)
+	hidden := e.GET(path, bob)
+	expect(t, num(hidden.get("total")), 0)
+	expect(t, len(hidden.get("items").([]any)), 0)
+	expect(t, num(e.GET(path, alice).get("total")), 1)
 }
 
 func TestWorkspaces_TeamVolumePrivateAndSharedModes(t *testing.T) {

@@ -85,6 +85,7 @@ type CreditSchedule struct {
 	CreatedName      string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Status           string
 }
 
 type Event struct {
@@ -460,6 +461,9 @@ type Workspace struct {
 	EndUserSubject     string
 	GroupSlug          string
 	StopReason         string
+	StartupDiagnostic  string
+	StartingAt         *time.Time
+	SealedTokens       []byte
 }
 
 type WorkspaceIdleLimit struct {

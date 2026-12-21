@@ -34,23 +34,28 @@ tasks:
   - {name: serve, command: python -m http.server}
 `
 
-// sidecarToken is what the workspace's agent configures its sidecar with.
-func (e *env) sidecarToken(id string) string {
+func (e *env) workspaceTokens(id string) (string, string) {
 	e.t.Helper()
-	var token string
-	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT sidecar_token FROM workspaces WHERE id = $1", id).Scan(&token); err != nil {
+	var sealed []byte
+	e.scan(&sealed, "SELECT sealed_tokens FROM workspaces WHERE id = $1 AND access_token = '' AND sidecar_token = ''", id)
+	raw, err := e.app.Deps.Signer.Open(sealed)
+	if err != nil {
 		e.t.Fatal(err)
 	}
+	var pair struct{ Access, Sidecar string }
+	if err := json.Unmarshal(raw, &pair); err != nil {
+		e.t.Fatal(err)
+	}
+	return pair.Access, pair.Sidecar
+}
+
+func (e *env) sidecarToken(id string) string {
+	_, token := e.workspaceTokens(id)
 	return token
 }
 
-// accessToken is what the workspace's sidecar presents.
 func (e *env) accessToken(id string) string {
-	e.t.Helper()
-	var token string
-	if err := e.app.Deps.Pool.QueryRow(e.ctx, "SELECT access_token FROM workspaces WHERE id = $1", id).Scan(&token); err != nil {
-		e.t.Fatal(err)
-	}
+	token, _ := e.workspaceTokens(id)
 	return token
 }
 

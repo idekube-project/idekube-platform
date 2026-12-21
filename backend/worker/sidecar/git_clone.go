@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // Git object format and pack/index checksums use SHA-1.
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -67,6 +68,20 @@ type cloneOnlyTask struct {
 	cred    gitCredPair
 }
 
+type cloneStepState uint8
+
+const (
+	clonePending cloneStepState = iota
+	cloneRunning
+	cloneSucceeded
+	cloneFailed
+)
+
+type cloneStepRecord struct {
+	state    cloneStepState
+	specHash string
+}
+
 // cloneOnlyRunner performs clone_only repository clones directly inside the
 // trusted sidecar container using os.OpenRoot confinement. Credentials for
 // clone_only repositories stay strictly inside this runner and are never
@@ -83,10 +98,32 @@ type cloneOnlyRunner struct {
 	baseCtx context.Context
 	cancel  context.CancelFunc
 
-	done     map[string]bool
-	inFlight map[string]bool
-	sem      chan struct{}
-	wg       sync.WaitGroup
+	steps map[string]cloneStepRecord
+	sem   chan struct{}
+	wg    sync.WaitGroup
+}
+
+func cloneSpecHash(t cloneOnlyTask) string {
+	// Include credential presence/identity without storing plaintext secrets.
+	h := sha256.New()
+	_, _ = h.Write([]byte(t.rawURL))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(t.ref))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(t.dir))
+	_, _ = h.Write([]byte{0})
+	if t.shallow {
+		_, _ = h.Write([]byte("1"))
+	} else {
+		_, _ = h.Write([]byte("0"))
+	}
+	_, _ = h.Write([]byte{0})
+	if t.hasCred {
+		_, _ = h.Write([]byte(t.cred.username))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(t.cred.password))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 func newCloneOnlyRunner(dir, tasksDir string, mounts []Mount, started time.Time, log *slog.Logger) *cloneOnlyRunner {
@@ -99,8 +136,7 @@ func newCloneOnlyRunner(dir, tasksDir string, mounts []Mount, started time.Time,
 		started:  started,
 		baseCtx:  ctx,
 		cancel:   cancel,
-		done:     map[string]bool{},
-		inFlight: map[string]bool{},
+		steps:    map[string]cloneStepRecord{},
 		sem:      make(chan struct{}, maxConcurrentClones),
 	}
 	r.loadDone()
@@ -151,7 +187,7 @@ func (r *cloneOnlyRunner) loadDone() {
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		if sid := strings.TrimSpace(line); sid != "" {
-			r.done[sid] = true
+			r.steps[sid] = cloneStepRecord{state: cloneSucceeded}
 		}
 	}
 }
@@ -163,9 +199,11 @@ func (r *cloneOnlyRunner) persistDoneLocked() {
 	if _, err := os.Stat(r.dir); err != nil {
 		return
 	}
-	keys := make([]string, 0, len(r.done))
-	for k := range r.done {
-		keys = append(keys, k)
+	keys := make([]string, 0, len(r.steps))
+	for k, rec := range r.steps {
+		if rec.state == cloneSucceeded {
+			keys = append(keys, k)
+		}
 	}
 	slices.Sort(keys)
 	var b strings.Builder
@@ -176,11 +214,19 @@ func (r *cloneOnlyRunner) persistDoneLocked() {
 	_ = write(filepath.Join(r.dir, cloneDoneFile), b.String(), 0o644)
 }
 
-func (r *cloneOnlyRunner) markDone(stepID string) {
+func (r *cloneOnlyRunner) setStepState(stepID string, state cloneStepState, specHash string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.done[stepID] {
-		r.done[stepID] = true
+	prev := r.steps[stepID]
+	if state == clonePending {
+		delete(r.steps, stepID)
+		if prev.state == cloneSucceeded {
+			r.persistDoneLocked()
+		}
+		return
+	}
+	r.steps[stepID] = cloneStepRecord{state: state, specHash: specHash}
+	if state == cloneSucceeded && prev.state != cloneSucceeded {
 		r.persistDoneLocked()
 	}
 }
@@ -241,37 +287,53 @@ func (r *cloneOnlyRunner) sync(cfg *workerv1.SidecarConfig) {
 
 	r.mu.Lock()
 	doneChanged := false
-	for sid := range r.done {
-		if !activeSteps[sid] {
-			delete(r.done, sid)
-			doneChanged = true
+	for sid, rec := range r.steps {
+		if !activeSteps[sid] && rec.state != cloneRunning {
+			if rec.state == cloneSucceeded {
+				doneChanged = true
+			}
+			delete(r.steps, sid)
 		}
 	}
 	if doneChanged {
 		r.persistDoneLocked()
 	}
 
-	var toRun []cloneOnlyTask
+	type scheduledClone struct {
+		task     cloneOnlyTask
+		specHash string
+	}
+	var toRun []scheduledClone
 	for _, task := range pending {
-		if r.done[task.stepID] || r.inFlight[task.stepID] {
+		specHash := cloneSpecHash(task)
+		rec := r.steps[task.stepID]
+		switch rec.state {
+		case cloneSucceeded, cloneRunning:
 			continue
+		case cloneFailed:
+			// Only retry a failed clone when its spec (URL, branch, dir, or credentials) changes.
+			if rec.specHash == specHash {
+				continue
+			}
+		case clonePending:
 		}
 		if targetExistsInMounts(task.dir, r.mounts) {
-			r.done[task.stepID] = true
+			r.steps[task.stepID] = cloneStepRecord{state: cloneSucceeded, specHash: specHash}
 			r.persistDoneLocked()
 			_ = writeTaskFileInRoot(r.tasksDir, task.stepID+".exit", "0\n")
 			continue
 		}
-		r.inFlight[task.stepID] = true
-		toRun = append(toRun, task)
+		r.steps[task.stepID] = cloneStepRecord{state: cloneRunning, specHash: specHash}
+		toRun = append(toRun, scheduledClone{task: task, specHash: specHash})
 	}
 	baseCtx := r.baseCtx
 	r.mu.Unlock()
 
-	for _, task := range toRun {
+	for _, item := range toRun {
 		r.wg.Add(1)
-		go func(t cloneOnlyTask) {
+		go func(t cloneOnlyTask, specHash string) {
 			defer r.wg.Done()
+			outcome := clonePending
 			defer func() {
 				if rec := recover(); rec != nil {
 					if r.log != nil {
@@ -279,13 +341,12 @@ func (r *cloneOnlyRunner) sync(cfg *workerv1.SidecarConfig) {
 					}
 					_ = appendTaskLogInRoot(r.tasksDir, t.stepID+".log", "clone failed: internal error\n")
 					_ = writeTaskFileInRoot(r.tasksDir, t.stepID+".exit", "1\n")
+					outcome = cloneFailed
 				}
 				// Ensure credentials cannot linger in the task struct.
 				t.cred = gitCredPair{}
 				t.hasCred = false
-				r.mu.Lock()
-				delete(r.inFlight, t.stepID)
-				r.mu.Unlock()
+				r.setStepState(t.stepID, outcome, specHash)
 			}()
 
 			select {
@@ -294,12 +355,12 @@ func (r *cloneOnlyRunner) sync(cfg *workerv1.SidecarConfig) {
 			case <-baseCtx.Done():
 				return
 			}
-			r.execute(baseCtx, &t)
-		}(task)
+			outcome = r.execute(baseCtx, &t)
+		}(item.task, item.specHash)
 	}
 }
 
-func (r *cloneOnlyRunner) execute(ctx context.Context, task *cloneOnlyTask) {
+func (r *cloneOnlyRunner) execute(ctx context.Context, task *cloneOnlyTask) cloneStepState {
 	cloneCtx, cancel := context.WithTimeout(ctx, cloneStepTimeout)
 	defer cancel()
 
@@ -317,19 +378,19 @@ func (r *cloneOnlyRunner) execute(ctx context.Context, task *cloneOnlyTask) {
 	if err != nil {
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			// Sidecar is shutting down; leave state clean for next start.
-			return
+			return clonePending
 		}
 		if r.log != nil {
 			r.log.Warn("clone_only repository failed", "step", task.stepID, "dir", task.dir, "error", err)
 		}
 		_ = appendTaskLogInRoot(r.tasksDir, task.stepID+".log", fmt.Sprintf("error: %s\n", err.Error()))
 		_ = writeTaskFileInRoot(r.tasksDir, task.stepID+".exit", "1\n")
-		return
+		return cloneFailed
 	}
 
-	r.markDone(task.stepID)
 	_ = appendTaskLogInRoot(r.tasksDir, task.stepID+".log", "clone completed\n")
 	_ = writeTaskFileInRoot(r.tasksDir, task.stepID+".exit", "0\n")
+	return cloneSucceeded
 }
 
 func (r *cloneOnlyRunner) cloneIntoVolume(ctx context.Context, task *cloneOnlyTask) error {

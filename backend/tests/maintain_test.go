@@ -1,13 +1,17 @@
 package tests
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/modules/access"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 	"github.com/idekube-project/idekube-platform/backend/worker"
 )
 
@@ -33,9 +37,7 @@ func TestWorkspaces_OperatorOperationalIsolation(t *testing.T) {
 
 	// Verify operator holds maintain permissions and NOT manage permissions.
 	opMe := e.GET("/v1/users/me", op)
-	opUserID := opMe.get("id").(string)
 	opPersonal := opMe.get("personal_team_id").(string)
-	admUserID := e.GET("/v1/users/me", adm).get("id").(string)
 	alicePersonal := e.personal(alice)
 	var opPerms []string
 	for _, p := range opMe.get("permissions").([]any) {
@@ -111,6 +113,7 @@ func TestWorkspaces_OperatorOperationalIsolation(t *testing.T) {
 	volBatchArchive := e.POST("/v1/volumes/batch", op, map[string]any{"ids": []string{volRWO}, "action": "archive"})
 	expect(t, volBatchArchive.status, http.StatusOK, volBatchArchive.body)
 	expect(t, volBatchArchive.get("succeeded", 0), any(volRWO))
+	e.putArchive(volRWO)
 	e.reconcile()
 	expect(t, e.GET("/v1/volumes/"+volRWO, op).get("phase"), any("archived"))
 
@@ -130,7 +133,17 @@ func TestWorkspaces_OperatorOperationalIsolation(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/token", op, nil).status, http.StatusForbidden)
 
 	// Gateway ext_authz Access.admits() rejects operator even with a validly signed session token.
-	opSignedSession := e.app.Deps.Signer.Encode(access.Audience(wsID), opUserID, time.Hour)
+	signFor := func(h headers) string {
+		t.Helper()
+		claims, err := e.app.Deps.Signer.DecodeClaims(user.Access, strings.TrimPrefix(h["Authorization"], "Bearer "))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.app.Deps.Signer.EncodeClaims(access.Audience(wsID), security.Claims{
+			Subject: claims.Subject, Session: fmt.Sprintf("v%d|%s", *claims.CredentialsVersion, claims.Session),
+		}, time.Hour)
+	}
+	opSignedSession := signFor(op)
 	opAuthz, err := remote.agent.Authorize(e.ctx, &workerv1.Authorize{Workspace: wsID, Session: opSignedSession})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +199,7 @@ func TestWorkspaces_OperatorOperationalIsolation(t *testing.T) {
 	// 3. Admin (workspace:manage + storage:manage) retains full break-glass access.
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/session", adm, map[string]any{}).status, http.StatusOK)
 	expect(t, e.POST("/v1/workspaces/"+wsID+"/token", adm, nil).status, http.StatusOK)
-	admSignedSession := e.app.Deps.Signer.Encode(access.Audience(wsID), admUserID, time.Hour)
+	admSignedSession := signFor(adm)
 	admAuthz, err := remote.agent.Authorize(e.ctx, &workerv1.Authorize{Workspace: wsID, Session: admSignedSession})
 	if err != nil {
 		t.Fatal(err)

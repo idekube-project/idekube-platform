@@ -41,7 +41,7 @@ import { errorText } from '@/i18n/errors'
 import { relativeTime, size } from '@/lib/format'
 import { clone, type JsonSchema } from '@/lib/schemaForm'
 import { setWorkerTokenHandoff, summarizeInstallConfig } from '@/lib/workerInstall'
-import { workerStatus } from '@/lib/workers'
+import { classifyWorker, withWorkerCapacity, workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
 const cores = (m: number) => t('worker.cores', { n: Math.round(m / 100) / 10 })
@@ -57,6 +57,7 @@ const {
   refetch,
 } = useQuery({
   ...apiQuery('/v1/workers/{worker_id}', () => ({ params: { path: { worker_id: id.value } } })),
+  select: withWorkerCapacity,
   refetchInterval: ({ state }) => (state.data?.state === 'draining' ? 3_000 : 15_000),
 })
 const { data: defaults } = useQuery({
@@ -81,7 +82,6 @@ const titleDraft = ref('')
 const titleBaseline = ref('')
 const scheduling = ref({ state: 'active', weight: 1 as number | null })
 const schedulingBaseline = ref({ state: 'active', weight: 1 as number | null })
-const statePickerKey = ref(0)
 const overrides = ref<Record<string, unknown>>({})
 const overridesBaseline = ref('{}')
 let bypassingGuard = false
@@ -197,7 +197,6 @@ function saveScheduling() {
 
 function discardScheduling() {
   scheduling.value = { ...schedulingBaseline.value }
-  statePickerKey.value++
 }
 
 const updateOverrides = useAction(
@@ -299,8 +298,10 @@ async function rotateSidecarCa() {
 }
 
 type ResumeState = 'active' | 'cordoned'
-const resuming = ref(false)
-const resumeTarget = ref<ResumeState>('active')
+type WorkerModal =
+  { kind: 'none' } | { kind: 'resume'; target: ResumeState } | { kind: 'remove'; force: boolean }
+
+const modal = ref<WorkerModal>({ kind: 'none' })
 const resume = useAction(
   (state: ResumeState) =>
     unwrap(
@@ -313,40 +314,33 @@ const resume = useAction(
     invalidate: ['workers'],
     success: (state) => (state === 'cordoned' ? t('worker.resumedCordoned') : t('worker.resumed')),
     done: () => {
-      resuming.value = false
+      modal.value = { kind: 'none' }
     },
   },
 )
+const workerView = computed(() => (worker.value ? classifyWorker(worker.value) : null))
+const held = computed(() => workerView.value?.held ?? false)
+const draining = computed(() => workerView.value?.draining ?? false)
+const canDrain = computed(() => workerView.value?.canDrain ?? false)
 function openResume(target: ResumeState) {
-  resumeTarget.value = target
-  resuming.value = true
+  if (!workerView.value?.canResume) return
+  modal.value = { kind: 'resume', target }
+}
+function openRemove() {
+  modal.value = { kind: 'remove', force: false }
+}
+function closeModal() {
+  modal.value = { kind: 'none' }
 }
 function onStateSelect(next: string) {
   if (worker.value?.state === 'maintenance') {
     if (next === 'active' || next === 'cordoned') {
       openResume(next)
     }
-    // Reset Segmented back to maintenance: leaving maintenance goes through resume confirmation.
-    statePickerKey.value++
     return
   }
   scheduling.value.state = next
 }
-const held = computed(
-  () => worker.value?.state === 'maintenance' || !!worker.value?.agents.some((a) => a.maintenance),
-)
-const draining = computed(() => worker.value?.state === 'draining')
-const MANUAL_MAINTENANCE = 'an administrator put the worker in maintenance'
-const safetyHeld = computed(
-  () =>
-    !!worker.value?.maintenance_reason ||
-    !!worker.value?.agents.some(
-      (a) => a.connected && a.maintenance && a.maintenance !== MANUAL_MAINTENANCE,
-    ),
-)
-const canDrain = computed(
-  () => worker.value?.state === 'maintenance' && !!worker.value.online && !safetyHeld.value,
-)
 const drainAction = useAction(
   () =>
     unwrap(
@@ -398,20 +392,19 @@ async function confirmForget(held: Held) {
   if (ok) forget.mutate(held)
 }
 
-const removing = ref(false)
-const force = ref(false)
 const inUse = computed(() => (worker.value?.workspaces ?? 0) + (worker.value?.volumes ?? 0) > 0)
 const remove = useAction(
-  () =>
+  (forceDelete: boolean) =>
     unwrap(
       api.DELETE('/v1/workers/{worker_id}', {
-        params: { path: { worker_id: id.value }, query: { force: force.value } },
+        params: { path: { worker_id: id.value }, query: { force: forceDelete } },
       }),
     ),
   {
     invalidate: ['workers'],
     success: () => t('worker.removed'),
     done: () => {
+      modal.value = { kind: 'none' }
       bypassingGuard = true
       void router.push({ name: 'workers' })
     },
@@ -496,7 +489,7 @@ const remove = useAction(
           <p class="text-muted-foreground">
             {{
               worker.maintenance_reason ||
-              worker.agents.find((a) => a.maintenance)?.maintenance ||
+              worker.agents.find((a) => a.connected && a.maintenance)?.maintenance ||
               t('worker.maintenanceByHand')
             }}
           </p>
@@ -519,14 +512,14 @@ const remove = useAction(
           </Button>
           <Button
             variant="outline"
-            :loading="resume.isPending.value && resumeTarget === 'cordoned'"
+            :loading="resume.isPending.value && resume.variables.value === 'cordoned'"
             @click="openResume('cordoned')"
           >
             <Ban aria-hidden="true" />{{ t('worker.resumeCordoned') }}
           </Button>
           <Button
             variant="outline"
-            :loading="resume.isPending.value && resumeTarget === 'active'"
+            :loading="resume.isPending.value && resume.variables.value === 'active'"
             @click="openResume('active')"
           >
             <Play aria-hidden="true" />{{ t('worker.resumeActive') }}
@@ -626,16 +619,62 @@ const remove = useAction(
             {{ t('worker.runningOf', { running: worker.running, total: worker.workspaces }) }}
           </dd>
           <dt class="text-muted-foreground">{{ t('worker.volumes') }}</dt>
-          <dd class="tabular-nums">{{ worker.volumes }}</dd>
-          <template v-if="worker.inventory.cpu_m">
+          <dd class="tabular-nums">
+            {{ worker.volumes }}
+            <span v-if="worker.allocated.storage_mb" class="text-muted-foreground">
+              · {{ size(worker.allocated.storage_mb, locale) }}
+            </span>
+          </dd>
+          <template
+            v-if="
+              worker.capacity.cpu_m ||
+              worker.capacity.memory_mb ||
+              worker.capacity.storage_mb ||
+              worker.capacity.capped
+            "
+          >
             <dt class="text-muted-foreground">{{ t('worker.capacity') }}</dt>
-            <dd class="tabular-nums">
-              {{ t('worker.cores', { n: Math.round(worker.inventory.cpu_m / 1000) }) }} ·
-              {{ size(worker.inventory.memory_mb, locale) }}
+            <dd class="space-y-0.5 tabular-nums">
+              <div class="flex flex-wrap items-center gap-2">
+                <span>
+                  {{
+                    [
+                      worker.capacity.cpu_m ? cores(worker.capacity.cpu_m) : '',
+                      worker.capacity.memory_mb ? size(worker.capacity.memory_mb, locale) : '',
+                      worker.capacity.storage_mb ? size(worker.capacity.storage_mb, locale) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '—'
+                  }}
+                </span>
+                <Badge v-if="worker.capacity.capped" variant="secondary">
+                  {{ t('worker.capped') }}
+                </Badge>
+              </div>
+              <p
+                v-if="worker.capacity.capped && worker.inventory.cpu_m"
+                class="text-muted-foreground text-xs"
+              >
+                {{
+                  t('worker.clusterReported', {
+                    cpu: cores(worker.inventory.cpu_m),
+                    memory: size(worker.inventory.memory_mb, locale),
+                  })
+                }}
+              </p>
             </dd>
+          </template>
+          <template
+            v-if="
+              worker.allocatable.cpu_m ||
+              worker.allocatable.memory_mb ||
+              worker.allocatable.storage_mb
+            "
+          >
             <dt class="text-muted-foreground">{{ t('worker.allocated') }}</dt>
             <dd class="grid max-w-80 gap-2">
               <Meter
+                v-if="worker.allocatable.cpu_m"
                 :label="t('resources.cpu_m')"
                 :used="worker.allocated.cpu_m"
                 :limit="worker.allocatable.cpu_m"
@@ -647,6 +686,7 @@ const remove = useAction(
                 "
               />
               <Meter
+                v-if="worker.allocatable.memory_mb"
                 :label="t('resources.memory_mb')"
                 :used="worker.allocated.memory_mb"
                 :limit="worker.allocatable.memory_mb"
@@ -657,13 +697,25 @@ const remove = useAction(
                   })
                 "
               />
+              <Meter
+                v-if="worker.allocatable.storage_mb"
+                :label="t('resources.storage_mb')"
+                :used="worker.allocated.storage_mb"
+                :limit="worker.allocatable.storage_mb"
+                :text="
+                  t('worker.allocatedOf', {
+                    used: size(worker.allocated.storage_mb, locale),
+                    of: size(worker.allocatable.storage_mb, locale),
+                  })
+                "
+              />
             </dd>
           </template>
-          <template v-if="Object.keys(worker.inventory.accelerators).length">
+          <template v-if="Object.keys(worker.capacity.accelerators).length">
             <dt class="text-muted-foreground">{{ t('worker.devices') }}</dt>
             <dd>
               <span
-                v-for="(count, name) in worker.inventory.accelerators"
+                v-for="(count, name) in worker.capacity.accelerators"
                 :key="name"
                 class="mr-3 tabular-nums"
               >
@@ -700,7 +752,6 @@ const remove = useAction(
           <fieldset :disabled="!manage || draining" class="flex flex-wrap items-end gap-4">
             <FormField :label="t('worker.state')">
               <Segmented
-                :key="statePickerKey"
                 :model-value="scheduling.state"
                 :label="t('worker.state')"
                 :options="[
@@ -902,7 +953,7 @@ const remove = useAction(
       </FormSection>
 
       <FormSection v-if="manage" :title="t('worker.remove')" :hint="t('worker.removeConfirm')">
-        <Button variant="destructive" @click="removing = true">
+        <Button variant="destructive" @click="openRemove">
           <Trash2 aria-hidden="true" />{{ t('worker.remove') }}
         </Button>
       </FormSection>
@@ -912,39 +963,57 @@ const remove = useAction(
 
   <FormDialog
     v-if="worker"
-    v-model:open="resuming"
+    :open="modal.kind === 'resume'"
     :title="t('worker.resumeTitle', { name: worker.title || worker.name })"
     :description="t('worker.resumeBody')"
-    :action="resumeTarget === 'cordoned' ? t('worker.resumeCordoned') : t('worker.resumeActive')"
+    :action="
+      modal.kind === 'resume' && modal.target === 'cordoned'
+        ? t('worker.resumeCordoned')
+        : t('worker.resumeActive')
+    "
     :loading="resume.isPending.value"
-    @submit="resume.mutate(resumeTarget)"
+    @update:open="(open) => !open && closeModal()"
+    @submit="modal.kind === 'resume' && resume.mutate(modal.target)"
   >
-    <FormField :label="t('worker.resumeTarget')">
-      <Segmented
-        v-model="resumeTarget"
-        :label="t('worker.resumeTarget')"
-        :options="[
-          { value: 'active', label: t('worker.active') },
-          { value: 'cordoned', label: t('worker.cordoned') },
-        ]"
-      />
-    </FormField>
-    <p class="text-muted-foreground text-sm">
-      {{
-        resumeTarget === 'cordoned' ? t('worker.resumeCordonedHint') : t('worker.resumeActiveHint')
-      }}
-    </p>
+    <template v-if="modal.kind === 'resume'">
+      <FormField :label="t('worker.resumeTarget')">
+        <Segmented
+          :model-value="modal.target"
+          :label="t('worker.resumeTarget')"
+          :options="[
+            { value: 'active', label: t('worker.active') },
+            { value: 'cordoned', label: t('worker.cordoned') },
+          ]"
+          @update:model-value="
+            (next) =>
+              (modal = { kind: 'resume', target: next === 'cordoned' ? 'cordoned' : 'active' })
+          "
+        />
+      </FormField>
+      <p class="text-muted-foreground text-sm">
+        {{
+          modal.target === 'cordoned'
+            ? t('worker.resumeCordonedHint')
+            : t('worker.resumeActiveHint')
+        }}
+      </p>
+    </template>
   </FormDialog>
   <FormDialog
-    v-model:open="removing"
+    :open="modal.kind === 'remove'"
     :title="t('worker.remove')"
     :description="t('worker.removeConfirm')"
     :action="t('worker.remove')"
     :loading="remove.isPending.value"
-    @submit="remove.mutate()"
+    @update:open="(open) => !open && closeModal()"
+    @submit="modal.kind === 'remove' && remove.mutate(modal.force)"
   >
-    <label v-if="inUse" class="flex items-start gap-3">
-      <Checkbox :model-value="force" class="mt-0.5" @update:model-value="force = $event === true" />
+    <label v-if="inUse && modal.kind === 'remove'" class="flex items-start gap-3">
+      <Checkbox
+        :model-value="modal.force"
+        class="mt-0.5"
+        @update:model-value="(v) => (modal = { kind: 'remove', force: v === true })"
+      />
       <span>
         <span class="font-medium">{{ t('worker.force') }}</span>
         <span class="text-muted-foreground block">

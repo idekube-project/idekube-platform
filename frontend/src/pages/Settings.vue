@@ -98,19 +98,21 @@ const confirmDiscard = () =>
     action: t('form.discard'),
   })
 
-let allowSectionSwitch = false
+let pendingSection: string | null = null
 async function selectSection(name: string) {
   if (name === section.value?.name) return
   if (dirty.value && !(await confirmDiscard())) return
-  allowSectionSwitch = true
+  pendingSection = name
   active.value = name
 }
 
 onBeforeRouteUpdate((to, from) => {
-  if (allowSectionSwitch) {
-    allowSectionSwitch = false
+  const next = typeof to.query.section === 'string' ? to.query.section : ''
+  if (pendingSection !== null && next === pendingSection) {
+    pendingSection = null
     return true
   }
+  pendingSection = null
   if (to.query.section === from.query.section || !dirty.value) return true
   return confirmDiscard()
 })

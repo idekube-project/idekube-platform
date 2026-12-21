@@ -56,8 +56,6 @@ SELECT * FROM canvas_platforms WHERE issuer = @issuer AND (@client_id::text = ''
 -- name: SavePlatform :one
 INSERT INTO canvas_platforms (title, issuer, client_id, base_url, auth_url, token_url, jwks_url)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (issuer, client_id) DO UPDATE SET
-    base_url = excluded.base_url, auth_url = excluded.auth_url, token_url = excluded.token_url, jwks_url = excluded.jwks_url
 RETURNING *;
 
 -- name: UpdatePlatform :one
@@ -137,16 +135,36 @@ RETURNING *;
 -- name: GetActivity :one
 SELECT * FROM canvas_activities WHERE id = $1;
 
+-- name: BeginSync :one
+UPDATE canvas_activities
+SET sync_state = 'syncing'
+WHERE id = $1
+RETURNING requested_generation;
+
 -- name: Bundled :execrows
-UPDATE canvas_activities SET bundle = $2, bundle_bytes = $3, state = 'ready', status_message = '', synced_at = now()
-WHERE id = $1;
+UPDATE canvas_activities
+SET bundle = @bundle,
+    bundle_bytes = @bundle_bytes,
+    state = 'ready',
+    sync_state = 'ready',
+    synced_generation = @generation,
+    status_message = '',
+    synced_at = now()
+WHERE id = @id AND requested_generation = @generation;
 
 -- name: BundleFailed :exec
-UPDATE canvas_activities SET state = CASE WHEN bundle = '' THEN 'failed' ELSE state END, status_message = $2
-WHERE id = $1;
+UPDATE canvas_activities
+SET state = CASE WHEN bundle = '' THEN 'failed' ELSE state END,
+    sync_state = 'failed',
+    status_message = @status_message
+WHERE id = @id AND requested_generation = @generation;
 
 -- name: Resync :exec
-UPDATE canvas_activities SET status_message = '' WHERE id = $1;
+UPDATE canvas_activities
+SET requested_generation = requested_generation + 1,
+    sync_state = 'pending',
+    status_message = ''
+WHERE id = $1;
 
 -- name: WorkspaceOf :one
 SELECT workspace_id FROM canvas_workspaces WHERE activity_id = $1 AND user_id = $2;

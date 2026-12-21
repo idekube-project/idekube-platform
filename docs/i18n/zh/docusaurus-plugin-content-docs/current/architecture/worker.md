@@ -122,6 +122,8 @@ message Observation {
 
 ### 追赶状态 {#catching-up}
 
+新连接在首份完整快照通过所有安全检查之前不接收命令。如果集群代次领先于数据库，或者首次连接的 Agent 报告已有数据缺失，控制平面会将工作节点置于维护状态，并且不返回孤立资源。恢复后，受影响的连接会重新建立以再次比较快照。
+
 变更发生时会推送，但断开的连接会错过它们，连接结束时排队的通知也会丢失。Agent 不会重放这些变更，而是在每次连接时以及每十分钟根据 informer 缓存构建并发送快照，控制平面将其与工作节点的数据行比较。只有存在差异的行会被标记为到期：对象缺失、对象由另一个代次应用，或实际状况与数据行所述不同，例如 Pod 在连接断开期间崩溃。因此，运行中的工作空间不会按计时器被重复应用；控制平面重启后，发送的命令数量等于有差异的资源数量，而不是工作节点持有的资源总数。
 
 Agent 每十分钟先发送简要快照。控制平面为每条连接保存最近一次完整快照的摘要，以及快照所比较数据行在比较完成后的哈希；两者都相同时，再次比较也会得到相同结果，因此控制平面会回复两者相同，并附上该快照发现的孤立资源。否则，或者当较早版本的控制平面不认识该帧时，Agent 会发送完整快照。两端都会压缩 512 字节及以上的帧（`permessage-deflate`，各自独立压缩）；`idekube_link_frames_total` 和 `idekube_link_frame_bytes_total` 在任一端统计每种帧的数量和字节开销。
@@ -214,9 +216,9 @@ Agent 通过 informer 了解每个工作空间的 StatefulSet 和就绪 Pod。�
 
 `worker/kubernetes` 使用字段管理器 `idekube`，通过服务器端应用来应用这些对象，并强制解决冲突。工作空间的 Pod 绝不会被原地替换：规格变化时，驱动先将其 StatefulSet 缩容到零，等待集群中不再存在该工作空间的 Pod（从 API 服务器而非 informer 读取），然后才以 1 个副本应用新规格。已停止的工作空间也以同样方式缩容到零，随后删除其 StatefulSet；其声明会保留。较早版本用于运行工作空间的 Deployment 会像旧 Pod 一样被移除。
 
-只要 Agent 知道自己的命名空间和 Pod 标签（`IDEKUBE_AGENT_NAMESPACE` 和 `IDEKUBE_AGENT_LABELS`，由 chart 设置），Sidecar 端口 `7070` 和 `7071` 就始终严格限制为仅工作节点的 Agent Pod 可访问。工作空间网络隔离关闭时，一个共享的命名空间级 Sidecar 防护 NetworkPolicy 会限制端口 `7070` 和 `7071`，同时保持所有其他工作空间流量开放。隔离开启时（`spec.network`），每个工作空间都会得到一个 NetworkPolicy `ws-<id>`，在 StatefulSet 之前应用，并在工作空间的 Pod 全部消失后删除：入站允许 Agent 的 Pod，并在所有非 Agent 规则中排除 `7070` 和 `7071`；出站始终允许工作空间通过 Agent 的控制/传输端口（`8081`）访问 Agent 的 Pod，并通过端口 53 访问集群 DNS 服务器（`worker.dns` 指定的 Pod 和地址，端口 53 上不允许任何其他主机），默认阻止私有、链路本地和云元数据 CIDR，然后在其上叠加规格中的规则。没有 `IDEKUBE_AGENT_NAMESPACE` 和 `IDEKUBE_AGENT_LABELS` 时，带有 `network` 的规格为 `FAILED`。
+只要 Agent 知道自己的命名空间和 Pod 标签（`IDEKUBE_AGENT_NAMESPACE` 和 `IDEKUBE_AGENT_LABELS`，由 chart 设置），Sidecar 端口 `7070` 和 `7071` 就始终严格限制为仅工作节点的 Agent Pod 可访问。工作空间网络隔离关闭时，一个仅匹配该 Agent 所属发行实例的共享 Sidecar 防护 NetworkPolicy 会限制端口 `7070` 和 `7071`，同时保持所有其他工作空间流量开放。隔离开启时（`spec.network`），每个工作空间都会得到一个 NetworkPolicy `ws-<id>`，在 StatefulSet 之前应用，并在工作空间的 Pod 全部消失后删除：入站允许 Agent 的 Pod，并在所有非 Agent 规则中排除 `7070` 和 `7071`；出站始终允许工作空间通过 Agent 的控制/传输端口（`8081`）访问 Agent 的 Pod，并通过端口 53 访问集群 DNS 服务器（`worker.dns` 指定的 Pod 和地址，端口 53 上不允许任何其他主机），默认阻止私有、链路本地和云元数据 CIDR，然后在其上叠加规格中的规则。没有 `IDEKUBE_AGENT_NAMESPACE` 和 `IDEKUBE_AGENT_LABELS` 时，带有 `network` 的规格为 `FAILED`。
 
-Agent 在启动时和每小时检查集群是否执行网络策略；如果一次检查无法确定，则五分钟后再次检查。它使用 Sidecar 镜像以 `probe` 模式运行 Deployment `idekube-netcheck-<agent>`，连接到其 Pod，为其添加不允许任何流量的 NetworkPolicy，并观察连接是否停止。它在资源清单中报告 `enforced`、`unenforced` 或 `unknown` 及原因，并移除这些对象；Agent 死亡时遗留的对象，会在一刻钟后的下一次检查中移除。资源清单报告带有 Agent 获取报告的时间；由于控制平面并发处理帧，早于已保留报告的报告会被丢弃。规格如果要求工作节点设置未提供的设备类、运行时、网络或存储卷类，就会在不接触集群的情况下变为 `FAILED`。
+Agent 在启动时和每小时检查集群是否执行网络策略；如果一次检查无法确定，则五分钟后再次检查。它使用 Sidecar 镜像以 `probe` 模式运行 Deployment `idekube-netcheck-<agent>`，连接到其 Pod，为其添加不允许任何流量的 NetworkPolicy，并观察连接是否停止。它在资源清单中报告 `enforced`、`unenforced` 或 `unknown` 及原因，并移除这些对象；Agent 死亡时遗留的对象，会在一刻钟后的下一次检查中移除。资源清单报告带有 Agent 获取报告的时间；由于控制平面并发处理帧，早于已保留报告的报告会被丢弃。规格如果要求工作节点设置未提供的设备类、运行时、网络或存储卷类，就会变为 `FAILED`。对于已运行的工作空间，Agent 仍会应用其网络隔离策略。
 
 它报告：
 

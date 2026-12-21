@@ -579,7 +579,7 @@ func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
 		_, inTx := q.(*db.Tx)
 		mu.Lock()
 		calls = append(calls, authCall{fresh: FreshAuth(ctx), inTx: inTx})
-		shouldFail := failSecondCall && inTx
+		shouldFail := failSecondCall && FreshAuth(ctx)
 		mu.Unlock()
 		if shouldFail {
 			return nil, apierr.Unauthorized("invalid_token", "revoked mid-request")
@@ -617,13 +617,13 @@ func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
 
 	// Mutating POST uses cached auth before body validation (blocking unauth/403
 	// before schema validation without opening a write tx) AND runs the single
-	// authoritative WithFreshAuth check inside the primary request tx.
+	// authoritative check directly on the primary pool, leaving the handler's transaction lazy.
 	calls = nil
 	if rec := doReq(t, a.Mux, http.MethodPost, "/v1/mutate", "tok"); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mutate = %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(calls) != 2 || calls[0].fresh || calls[0].inTx || !calls[1].fresh || !calls[1].inTx {
-		t.Fatalf("POST /v1/mutate calls = %+v, want [cached pool, fresh tx]", calls)
+	if len(calls) != 2 || calls[0].fresh || calls[0].inTx || !calls[1].fresh || calls[1].inTx {
+		t.Fatalf("POST /v1/mutate calls = %+v, want [cached pool, fresh pool]", calls)
 	}
 
 	// Personal GET and Fresh GET bypass authCache against the primary pool without opening a write tx.
@@ -637,7 +637,7 @@ func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
 		}
 	}
 
-	// Revocation taking effect between middleware and primary tx stops handler execution.
+	// Revocation taking effect between middleware and handler stops handler execution.
 	calls = nil
 	handlerRan = false
 	failSecondCall = true
@@ -645,7 +645,7 @@ func TestFreshAuthBypassOnMutationsPersonalAndFreshRoutes(t *testing.T) {
 		t.Fatalf("mid-request revocation status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 	if handlerRan {
-		t.Fatal("handler must not run when fresh tx re-validation fails")
+		t.Fatal("handler must not run when fresh re-validation fails")
 	}
 	failSecondCall = false
 

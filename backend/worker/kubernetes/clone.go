@@ -84,47 +84,83 @@ func cloneJob(id, fromClaim, namespace string, cfg worker.Config, labels map[str
 			WithTemplate(corev1ac.PodTemplateSpec().WithLabels(labels).WithSpec(pod)))
 }
 
+// cloneState is the explicit phase of a volume clone job.
+type cloneState uint8
+
+const (
+	cloneNotNeeded cloneState = iota
+	cloneWaitingConfig
+	cloneCreateJob
+	cloneSucceeded
+	cloneFailed
+	cloneRunning
+)
+
+func classifyClone(spec *workerv1.VolumeSpec, claim *corev1.PersistentVolumeClaim, job *batchv1.Job, sidecarImage string) cloneState {
+	if spec.CloneOf == "" || claim.Annotations[ClonedAnnotation] == "true" {
+		return cloneNotNeeded
+	}
+	if job == nil {
+		if sidecarImage == "" {
+			return cloneWaitingConfig
+		}
+		return cloneCreateJob
+	}
+	if job.Status.Succeeded > 0 {
+		return cloneSucceeded
+	}
+	if slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
+		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
+	}) {
+		return cloneFailed
+	}
+	return cloneRunning
+}
+
 // fill has the claim of a volume cloned from another filled, and says how
 // that goes: nil once it is.
 func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *corev1.PersistentVolumeClaim) (*workerv1.Observation, error) {
 	if spec.CloneOf == "" || claim.Annotations[ClonedAnnotation] == "true" {
 		return nil, nil
 	}
-	if spec.CloneOfClaim != "" {
-		if err := worker.ValidateClaimName(spec.CloneOfClaim); err != nil {
-			return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
-		}
-	}
-	sourceClaim := cmp.Or(spec.CloneOfClaim, VolumeName(spec.CloneOf))
 	client, ns := d.client, d.namespace
 	cfg := d.settings()
-	if cfg.Sidecar.Image == "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
-	}
-	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, sourceClaim, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
-	} else if err != nil {
+	jobs := client.BatchV1().Jobs(ns)
+	var job *batchv1.Job
+	got, err := jobs.Get(ctx, cloneJobName(spec.Id), metav1.GetOptions{})
+	if err == nil {
+		job = got
+	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
-	jobs := client.BatchV1().Jobs(ns)
-	job, err := jobs.Get(ctx, cloneJobName(spec.Id), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+
+	switch classifyClone(spec, claim, job, cfg.Sidecar.Image) {
+	case cloneNotNeeded:
+		return nil, nil
+	case cloneWaitingConfig:
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
+	case cloneCreateJob:
+		if spec.CloneOfClaim != "" {
+			if err := worker.ValidateClaimName(spec.CloneOfClaim); err != nil {
+				return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+			}
+		}
+		sourceClaim := cmp.Or(spec.CloneOfClaim, VolumeName(spec.CloneOf))
+		if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, sourceClaim, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
+		} else if err != nil {
+			return nil, err
+		}
 		labels := map[string]string{VolumeLabel: spec.Id}
 		maps.Copy(labels, d.agent.Owned())
 		if w := d.worker.Load(); w != nil && *w != "" {
 			labels[WorkerLabel] = *w
 		}
-		_, err = jobs.Apply(ctx, cloneJob(spec.Id, sourceClaim, ns, cfg, labels, claim), applyOptions)
-		if err != nil {
+		if _, err := jobs.Apply(ctx, cloneJob(spec.Id, sourceClaim, ns, cfg, labels, claim), applyOptions); err != nil {
 			return nil, err
 		}
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying data from source volume"), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case job.Status.Succeeded > 0:
+	case cloneSucceeded:
 		patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:"true"}}}`, ClonedAnnotation)
 		if _, err := client.CoreV1().PersistentVolumeClaims(ns).Patch(ctx, claim.Name, types.MergePatchType,
 			[]byte(patch), metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
@@ -132,11 +168,10 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 		}
 		background := metav1.DeletePropagationBackground
 		return nil, ignoreNotFound(jobs.Delete(ctx, job.Name, metav1.DeleteOptions{PropagationPolicy: &background}))
-	case slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
-		return c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue
-	}):
+	case cloneFailed:
 		logging.For("kubernetes").WarnContext(ctx, "volume clone job failed", "volume", spec.Id, "source", spec.CloneOf, "job", job.Name)
 		return worker.Seen(workerv1.Phase_PHASE_FAILED, "copying data from source volume failed; delete the clone and try again"), nil
+	default:
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying data from source volume"), nil
 	}
-	return worker.Seen(workerv1.Phase_PHASE_PENDING, "copying data from source volume"), nil
 }

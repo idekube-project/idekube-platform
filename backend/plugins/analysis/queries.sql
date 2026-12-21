@@ -1,9 +1,10 @@
 -- name: Event :exec
-INSERT INTO analysis_events (id, day, user_id, subject, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING;
+INSERT INTO analysis_events (id, day, user_id, subject, kind) VALUES ($1, $2, (SELECT id FROM users WHERE id = sqlc.narg('user_id')::uuid FOR KEY SHARE), $3, $4)
+ON CONFLICT (id) DO NOTHING;
 
 -- name: EventBatch :exec
 INSERT INTO analysis_events (id, day, user_id, subject, kind)
-SELECT a.id, b.day, NULLIF(c.user_id, '')::uuid, s.subject, d.kind
+SELECT a.id, b.day, (SELECT u.id FROM users u WHERE u.id = NULLIF(c.user_id, '')::uuid FOR KEY SHARE), s.subject, d.kind
 FROM unnest(@ids::text[]) WITH ORDINALITY AS a(id, ord)
 JOIN unnest(@days::date[]) WITH ORDINALITY AS b(day, ord) USING (ord)
 JOIN unnest(@user_ids::text[]) WITH ORDINALITY AS c(user_id, ord) USING (ord)

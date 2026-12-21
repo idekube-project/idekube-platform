@@ -74,7 +74,7 @@ export function useWorkspaceActions() {
       track(workspace, 'start', () =>
         unwrap(api.POST('/v1/workspaces/{workspace_id}/start', byId(workspace))),
       ),
-    { invalidate, success: ({ name }) => t('workspace.starting', { name }) },
+    { invalidate, diagnostics: true, success: ({ name }) => t('workspace.starting', { name }) },
   )
   const stop = useAction(
     (workspace: Workspace) =>
@@ -92,10 +92,10 @@ export function useWorkspaceActions() {
           }),
         )
         const failed = result.failed[workspace.id]
-        if (failed) throw new ApiError(failed.code, failed.message, 409)
+        if (failed) throw new ApiError(failed.code, failed.message, 0)
         return result
       }),
-    { invalidate, success: ({ name }) => t('workspace.restarting', { name }) },
+    { invalidate, diagnostics: true, success: ({ name }) => t('workspace.restarting', { name }) },
   )
   const remove = useAction(
     (workspace: Workspace) => unwrap(api.DELETE('/v1/workspaces/{workspace_id}', byId(workspace))),

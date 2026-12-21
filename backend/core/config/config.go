@@ -34,10 +34,13 @@ type Config struct {
 	// still read.
 	PreviousSecretKeys []string `env:"PREVIOUS_SECRET_KEYS" envSeparator:","`
 
-	Host     string `env:"HOST" envDefault:"0.0.0.0"`
-	Port     int    `env:"PORT" envDefault:"8080"`
-	LogLevel string `env:"LOG_LEVEL" envDefault:"INFO"`
-	LogJSON  bool   `env:"LOG_JSON"`
+	Host        string `env:"HOST" envDefault:"0.0.0.0"`
+	Port        int    `env:"PORT" envDefault:"8080"`
+	TLSPort     int    `env:"TLS_PORT" envDefault:"8443"`
+	TLSCertFile string `env:"TLS_CERT_FILE"`
+	TLSKeyFile  string `env:"TLS_KEY_FILE"`
+	LogLevel    string `env:"LOG_LEVEL" envDefault:"INFO"`
+	LogJSON     bool   `env:"LOG_JSON"`
 
 	// Internal ops HTTP listener (probes, /metrics, /internal/v1/telemetry/summary,
 	// opt-in /debug/pprof). Defaults to "9090" when IDEKUBE_OPS_PORT is unset;
@@ -68,6 +71,13 @@ func Load() (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	keys := cfg.PreviousSecretKeys[:0]
+	for _, raw := range cfg.PreviousSecretKeys {
+		if key := strings.TrimSpace(raw); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	cfg.PreviousSecretKeys = keys
 	if cfg.Replica == "" {
 		cfg.Replica, _ = os.Hostname()
 	}
@@ -78,7 +88,7 @@ func Load() (Config, error) {
 }
 
 // ValidateSecretKey refuses startup in release builds (Version != "dev") when
-// IDEKUBE_SECRET_KEY is still the development default or shorter than 32 bytes.
+// any signing key is still the development default or shorter than 32 bytes.
 func (c Config) ValidateSecretKey() error {
 	if Version == "dev" {
 		return nil
@@ -89,6 +99,12 @@ func (c Config) ValidateSecretKey() error {
 	}
 	if len(key) < MinSecretKeyLen {
 		return fmt.Errorf("IDEKUBE_SECRET_KEY must be at least %d bytes in release builds (got %d)", MinSecretKeyLen, len(key))
+	}
+	for i, raw := range c.PreviousSecretKeys {
+		key := strings.TrimSpace(raw)
+		if key == DefaultSecretKey || len(key) < MinSecretKeyLen {
+			return fmt.Errorf("IDEKUBE_PREVIOUS_SECRET_KEYS entry %d must be a non-default key of at least %d bytes", i+1, MinSecretKeyLen)
+		}
 	}
 	return nil
 }

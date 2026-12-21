@@ -270,7 +270,7 @@ export function useWorkspaceAccess() {
     const role = roleOf(resource.team_id)
     return (
       atLeast(role, 'admin') ||
-      (atLeast(role, 'member') && (!resource.created_by || resource.created_by === me.value?.id))
+      (atLeast(role, 'member') && !!resource.created_by && resource.created_by === me.value?.id)
     )
   }
   const canMaintain = (resource: { team_id: string; created_by?: string | null }) =>

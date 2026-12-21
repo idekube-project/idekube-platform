@@ -19,7 +19,6 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/valkey-io/valkey-go"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
@@ -32,6 +31,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/backup/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
 
 const (
@@ -48,8 +48,6 @@ const (
 	// Grace window for a due scheduled slot so slight job jitter does not skip it,
 	// while a restart hours later never backfills stale runs.
 	scheduleWindow = 5 * time.Minute
-	// Minimum age before an untracked object under backups/ is deleted as an orphan.
-	orphanGrace = time.Hour
 	// How long pruned/failed backup_runs history rows are retained.
 	oldRunRetentionDays = 90
 	// Long timeout for large database snapshots.
@@ -227,20 +225,45 @@ func (p pgRunStore) lastScheduled(ctx context.Context) (time.Time, error) {
 func (p pgRunStore) startRun(ctx context.Context, actor string) (store.BackupRun, error) {
 	return store.New(p.d.Pool).StartRun(ctx, actor)
 }
+
+// RunStatus is the explicit lifecycle state of a backup_runs row.
+type RunStatus string
+
+const (
+	StatusRunning RunStatus = "running"
+	StatusDone    RunStatus = "done"
+	StatusFailed  RunStatus = "failed"
+	StatusPruned  RunStatus = "pruned"
+)
+
+var errRunNotRunning = errors.New("backup run is no longer in running state")
+
 func (p pgRunStore) setRunName(ctx context.Context, id int64, name string) error {
-	return store.New(p.d.Pool).SetRunName(ctx, store.SetRunNameParams{ID: id, Name: name})
+	n, err := store.New(p.d.Pool).SetRunName(ctx, store.SetRunNameParams{ID: id, Name: name})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errRunNotRunning
+	}
+	return nil
 }
 func (p pgRunStore) finishFailed(ctx context.Context, arg store.FinishRunParams) error {
-	return store.New(p.d.Pool).FinishRun(ctx, arg)
+	_, err := store.New(p.d.Pool).FinishRun(ctx, arg)
+	return err
 }
 func (p pgRunStore) finishDone(ctx context.Context, arg store.FinishRunParams) error {
 	// Mark the run done and enqueue retention pruning atomically, so prune
 	// failures retry independently without re-dumping the database.
 	return db.In(ctx, p.d.Pool, func(tx *db.Tx) error {
-		if err := store.New(tx).FinishRun(ctx, arg); err != nil {
+		n, err := store.New(tx).FinishRun(ctx, arg)
+		if err != nil {
 			return err
 		}
-		_, err := p.d.Jobs.Enqueue(ctx, tx, prune, nil, jobs.Options{Key: jobs.ScheduleKey(prune)})
+		if n == 0 {
+			return errRunNotRunning
+		}
+		_, err = p.d.Jobs.Enqueue(ctx, tx, prune, nil, jobs.Options{Key: jobs.ScheduleKey(prune)})
 		return err
 	})
 }
@@ -261,6 +284,7 @@ func (p pgRunStore) pruneOldRuns(ctx context.Context, days int32) (int64, error)
 }
 
 type Backups struct {
+	users    *user.Users
 	d        *module.Deps
 	runs     runStore
 	readPool func() *pgxpool.Pool
@@ -286,8 +310,9 @@ func newBackups(d *module.Deps) *Backups {
 	return b
 }
 
-func New(d *module.Deps) *module.Module {
+func New(d *module.Deps, users *user.Users) *module.Module {
 	b := newBackups(d)
+	b.users = users
 	return &module.Module{
 		Name:        Name,
 		Migrations:  module.Migrations(migrations),
@@ -369,7 +394,7 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	// leaves a traceable key for backup.prune to clean up.
 	if err := b.runs.setRunName(ctx, run.ID, name); err != nil {
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		_ = b.runs.finishFailed(finishCtx, store.FinishRunParams{ID: run.ID, Status: "failed", Error: err.Error()})
+		_ = b.runs.finishFailed(finishCtx, store.FinishRunParams{ID: run.ID, Status: string(StatusFailed), Name: name, Error: err.Error()})
 		cancel()
 		return err
 	}
@@ -388,21 +413,28 @@ func (b *Backups) scheduled(ctx context.Context, job *jobs.Job) error {
 	if takeErr := <-taken; err == nil {
 		err = takeErr
 	}
-	finish := store.FinishRunParams{ID: run.ID, Status: "done", Name: name, Bytes: counted.n, Tables: int32(len(manifest.Tables))}
+	// Preserve name on failed runs too so ListOrphanCandidateNames sweeps the
+	// S3 object immediately if best-effort Delete fails or the store is down.
+	finish := store.FinishRunParams{ID: run.ID, Status: string(StatusDone), Name: name, Bytes: counted.n, Tables: int32(len(manifest.Tables))}
 	if err != nil {
 		logging.For("backup").WarnContext(ctx, "backup failed", "run", run.ID, "error", err)
 		errs := b.d.Errors
 		if errs == nil {
 			errs = apierr.NewErrors()
 		}
-		finish.Status, finish.Name, finish.Error = "failed", "", errs.Classify(err).Message
+		finish.Status, finish.Error = string(StatusFailed), errs.Classify(err).Message
 	}
 	// Detach from ctx so a job timeout or cancellation still transitions
 	// backup_runs out of 'running' instead of blocking backups for 6 hours.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	if finish.Status == "done" {
+	if finish.Status == string(StatusDone) {
 		if finishErr := b.runs.finishDone(finishCtx, finish); finishErr != nil {
+			if errors.Is(finishErr, errRunNotRunning) && b.d.Objects.Available() {
+				delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+				_ = b.d.Objects.Delete(delCtx, name)
+				delCancel()
+			}
 			return finishErr
 		}
 		job.Result = map[string]any{"name": name, "bytes": counted.n, "status": finish.Status}
@@ -487,14 +519,14 @@ func (b *Backups) sweepOrphans(ctx context.Context) (int, error) {
 	for _, name := range candidateList {
 		candidates[name] = struct{}{}
 	}
-	now := b.now()
+	// Unknown keys can belong to a newer snapshot than a restored database.
 	var toDelete []string
 	if err := b.d.Objects.WalkPrefix(ctx, "backups/", func(obj objectstore.Object) error {
 		if _, keep := active[obj.Name]; keep {
 			return nil
 		}
 		_, knownOrphan := candidates[obj.Name]
-		if knownOrphan || now.Sub(obj.LastModified) >= orphanGrace {
+		if knownOrphan {
 			toDelete = append(toDelete, obj.Name)
 		}
 		return nil
@@ -542,29 +574,6 @@ func runOut(r store.BackupRun) RunOut {
 		ID: r.ID, Name: r.Name, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Bytes: r.Bytes,
 		Tables: r.Tables, Error: r.Error, ActorName: r.ActorName,
 	}
-}
-
-// confirmed requires a non-impersonated sign-in session that recently proved
-// its identity via step-up confirmation (matching user.Users.Confirmed).
-func (b *Backups) confirmed(ctx context.Context, actor *authz.Principal) error {
-	if actor == nil {
-		return apierr.Unauthorized("unauthorized", "missing bearer token")
-	}
-	if actor.Impersonator != nil {
-		return apierr.Forbidden("impersonating", "only %s may do this, not someone acting as them", actor.Username)
-	}
-	if actor.Session == "" {
-		return apierr.Forbidden("reauth_required", "sign in to do this; an API token cannot")
-	}
-	if b.d.Bus == nil || b.d.Bus.Client == nil {
-		return apierr.Forbidden("reauth_required", "confirm who you are first")
-	}
-	key := b.d.Bus.Key("sessions", "confirmed", actor.Session)
-	until, err := b.d.Bus.Client.Do(ctx, b.d.Bus.Client.B().Get().Key(key).Build()).AsInt64()
-	if valkey.IsValkeyNil(err) || (err == nil && until <= b.now().Unix()) {
-		return apierr.Forbidden("reauth_required", "confirm who you are first")
-	}
-	return err
 }
 
 func (b *Backups) routes(a *api.API) {
@@ -647,17 +656,17 @@ func (b *Backups) routes(a *api.API) {
 
 	download := op(http.MethodGet, "/v1/backups/{backup_id}/download", "download_backup")
 	download.Description = "A link that reads a backup from the object store for a quarter of an hour."
-	api.Register(a, download, api.Require(Manage),
+	api.Register(a, download, api.Require(Manage).Fresh(),
 		func(ctx context.Context, r *api.Request, in *struct {
 			ID int64 `path:"backup_id"`
 		},
 		) (*api.Body[struct {
 			URL string `json:"url"`
 		}], error) {
-			if err := b.confirmed(ctx, r.Actor); err != nil {
+			if err := b.users.Confirmed(ctx, r.Actor); err != nil {
 				return nil, err
 			}
-			run, err := store.New(r.Tx).GetRun(ctx, in.ID)
+			run, err := store.New(b.d.Pool).GetRun(ctx, in.ID)
 			if db.IsNotFound(err) || err == nil && run.Status != "done" {
 				return nil, apierr.NotFound("not_found", "no such backup")
 			}

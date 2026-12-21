@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -114,6 +115,21 @@ end
 return id
 `)
 
+	// mfaPeek returns the user ID for a live, expiring ticket without burning an
+	// attempt (used when starting a WebAuthn assertion challenge).
+	mfaPeek = valkey.NewLuaScript(`
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl <= 0 then
+  if pttl == -1 then redis.call('DEL', KEYS[1]) end
+  return false
+end
+local id = redis.call('HGET', KEYS[1], 'user')
+if not id then
+  return false
+end
+return id
+`)
+
 	// mfaSetWebAuthn stores WebAuthn challenge state only while the ticket is
 	// still live with a TTL.
 	mfaSetWebAuthn = valkey.NewLuaScript(`
@@ -125,7 +141,39 @@ end
 redis.call('HSET', KEYS[1], 'webauthn', ARGV[1])
 return 1
 `)
+
+	// mfaTakeWebAuthn atomically reads and consumes the single-use WebAuthn
+	// challenge from a live ticket so a challenge cannot be verified twice.
+	mfaTakeWebAuthn = valkey.NewLuaScript(`
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl <= 0 then
+  if pttl == -1 then redis.call('DEL', KEYS[1]) end
+  return false
+end
+local raw = redis.call('HGET', KEYS[1], 'webauthn')
+if not raw then
+  return false
+end
+redis.call('HDEL', KEYS[1], 'webauthn')
+return raw
+`)
 )
+
+// peekTicket returns the ticket's active account without incrementing attempts.
+func (a *Auth) peekTicket(ctx context.Context, tx *db.Tx, ticket string) (store.User, error) {
+	id, err := mfaPeek.Exec(ctx, a.d.Bus.Client, []string{a.challengeKey(ticket)}, nil).ToString()
+	if valkey.IsValkeyNil(err) {
+		return store.User{}, expired
+	}
+	if err != nil {
+		return store.User{}, err
+	}
+	u, err := activeUser(ctx, tx, id)
+	if errors.Is(err, invalidToken) {
+		return store.User{}, expired
+	}
+	return u, err
+}
 
 // attempt counts one try against a ticket and returns its account. Counting
 // happens before checking, so concurrent guesses share the same budget.
@@ -283,7 +331,7 @@ func asMap(v any) (map[string]any, error) {
 }
 
 func (a *Auth) webauthnLogin(ctx context.Context, tx *db.Tx, ticket string) (map[string]any, error) {
-	u, err := a.attempt(ctx, tx, ticket)
+	u, err := a.peekTicket(ctx, tx, ticket)
 	if err != nil {
 		return nil, err
 	}
@@ -315,8 +363,7 @@ func (a *Auth) webauthnVerify(ctx context.Context, tx *db.Tx, in WebAuthnAsserti
 	if err != nil {
 		return Tokens{}, err
 	}
-	c := a.d.Bus.Client
-	raw, err := c.Do(ctx, c.B().Hget().Key(a.challengeKey(in.Ticket)).Field("webauthn").Build()).ToString()
+	raw, err := mfaTakeWebAuthn.Exec(ctx, a.d.Bus.Client, []string{a.challengeKey(in.Ticket)}, nil).ToString()
 	if valkey.IsValkeyNil(err) {
 		return Tokens{}, apierr.BadRequest("webauthn_not_started", "ask for the WebAuthn options first")
 	}
@@ -442,6 +489,14 @@ func keyID(encoded string) ([]byte, error) {
 	return id, nil
 }
 
+func (a *Auth) consumeEnrollment(tx *db.Tx, key, raw string) {
+	tx.OnCommit(func(ctx context.Context) {
+		if err := a.d.Bus.DeleteIfEqual(ctx, key, raw); err != nil {
+			slog.WarnContext(ctx, "could not clear completed MFA enrollment", "logger", "auth", "error", err)
+		}
+	})
+}
+
 func (a *Auth) enrollKey(kind string, id uuid.UUID) string {
 	return a.d.Bus.Key("mfa", "enroll", kind, id.String())
 }
@@ -464,10 +519,10 @@ func (a *Auth) reauth(ctx context.Context, actor *authz.Principal, u store.User,
 	return err
 }
 
-// firstFactor hands out recovery codes with the first second factor.
+// firstFactor hands out recovery codes when the account has no second factor yet.
 func firstFactor(ctx context.Context, tx *db.Tx, u store.User) ([]string, error) {
-	count, err := store.New(tx).CountRecoveryCodes(ctx, u.ID)
-	if err != nil || count > 0 {
+	mfa, err := user.MFAOf(ctx, tx, u)
+	if err != nil || mfa.Enabled() {
 		return []string{}, err
 	}
 	return newRecoveryCodes(ctx, tx, u.ID)
@@ -598,7 +653,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID, TotpSecret: sealed}); err != nil {
 				return nil, err
 			}
-			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(a.enrollKey("totp", u.ID)).Build()).Error() })
+			a.consumeEnrollment(req.Tx, a.enrollKey("totp", u.ID), string(sealed))
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "totp"})
 		})
@@ -694,7 +749,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 				return nil, err
 			}
 			c := a.d.Bus.Client
-			raw, err := c.Do(ctx, c.B().Getdel().Key(a.enrollKey("webauthn", u.ID)).Build()).ToString()
+			raw, err := c.Do(ctx, c.B().Get().Key(a.enrollKey("webauthn", u.ID)).Build()).ToString()
 			if valkey.IsValkeyNil(err) {
 				return nil, apierr.BadRequest("webauthn_not_started", "start adding the key again")
 			}
@@ -732,6 +787,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}); err != nil {
 				return nil, err
 			}
+			a.consumeEnrollment(req.Tx, a.enrollKey("webauthn", u.ID), raw)
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "webauthn", "name": in.Body.Name})
 		})

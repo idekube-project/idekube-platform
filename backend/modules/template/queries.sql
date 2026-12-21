@@ -37,7 +37,8 @@ WHERE CASE @scope::text
   AND (@q::text = '' OR t.name ILIKE '%' || @q || '%');
 
 -- name: CreateTemplate :one
-INSERT INTO templates (team_id, name, created_by) VALUES ($1, $2, $3)
+INSERT INTO templates (team_id, name, created_by, visibility)
+VALUES ($1, $2, $3, CASE WHEN $1::uuid IS NULL THEN 'public' ELSE 'team' END)
 RETURNING *;
 
 -- name: UpdateTemplate :exec
@@ -54,7 +55,14 @@ WHERE t.id = $1 AND r.template_id = t.id
   AND r.number = coalesce(t.published, (SELECT max(number) FROM template_revisions WHERE template_id = t.id));
 
 -- name: MoveTemplate :exec
-UPDATE templates SET team_id = $2 WHERE id = $1;
+UPDATE templates
+SET team_id = $2,
+    visibility = CASE
+        WHEN $2::uuid IS NULL THEN 'public'
+        WHEN team_id IS NULL THEN 'team'
+        ELSE visibility
+    END
+WHERE id = $1;
 
 -- name: DeleteTemplate :exec
 DELETE FROM templates WHERE id = $1;

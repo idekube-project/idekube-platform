@@ -20,11 +20,13 @@ import type { components } from '@/api/sidecar.d'
 import { Button } from '@/components/ui/button'
 import FormField from '@/components/common/FormField.vue'
 import FormDialog from '@/components/common/FormDialog.vue'
+import QueryFailure from '@/components/common/QueryFailure.vue'
 import IconButton from '@/components/common/IconButton.vue'
 import { Input } from '@/components/ui/input'
 import { confirm } from '@/composables/confirm'
+import { useAction } from '@/composables/action'
 import { toast } from '@/composables/toast'
-import { errorText } from '@/i18n/errors'
+import { diagnosticText } from '@/i18n/errors'
 import { bytes, relativeTime } from '@/lib/format'
 
 type Entry = components['schemas']['Entry']
@@ -47,7 +49,9 @@ const crumbs = computed(() => {
   const out = [{ label: t('files.volumes'), path: '' }]
   if (!here || here.path === '/') return out
   const top = queryClient.getQueryData(filesQuery(props.workspace, '').queryKey)
-  const mount = top?.entries.find((e) => here.path === e.path || here.path.startsWith(`${e.path}/`))
+  const mount = top?.entries
+    .filter((e) => here.path === e.path || here.path.startsWith(`${e.path}/`))
+    .sort((a, b) => b.path.length - a.path.length)[0]
   if (!mount) return [...out, { label: here.path, path: here.path }]
   out.push({ label: mount.path, path: mount.path })
   let at = mount.path
@@ -63,26 +67,32 @@ async function act(run: () => Promise<unknown>, done: string) {
     await run()
     toast.success(done)
   } catch (error) {
-    toast.error(errorText(error))
+    toast.error(diagnosticText(error))
   } finally {
     await refresh()
   }
 }
 
 const folder = reactive({ open: false, name: '' })
-const createFolder = () =>
-  act(
-    async () => {
-      const { client } = await sidecar(props.workspace)
-      await call(
-        client.POST('/.idekube/api/folders', {
-          params: { query: { path: `${path.value}/${folder.name}` } },
-        }),
-      )
+const createFolder = useAction(
+  async (name: string) => {
+    const { client } = await sidecar(props.workspace)
+    await call(
+      client.POST('/.idekube/api/folders', {
+        params: { query: { path: `${path.value}/${name}` } },
+      }),
+    )
+    return name
+  },
+  {
+    invalidate: ['sidecar'],
+    success: (name) => t('files.folderCreated', { name }),
+    done: () => {
       folder.open = false
+      folder.name = ''
     },
-    t('files.folderCreated', { name: folder.name }),
-  )
+  },
+)
 
 async function remove(entry: Entry) {
   const ok = await confirm({
@@ -132,14 +142,14 @@ async function upload(files: FileList | null) {
 }
 
 const get = (entry: Entry) =>
-  download(props.workspace, entry.path).catch((error) => toast.error(errorText(error)))
+  download(props.workspace, entry.path).catch((error) => toast.error(diagnosticText(error)))
 </script>
 
 <template>
   <section class="space-y-2.5">
     <header class="flex flex-wrap items-center gap-2">
       <h3 class="flex-1 font-semibold">{{ t('files.title') }}</h3>
-      <template v-if="path">
+      <template v-if="path && listing.data.value && !listing.error.value">
         <Button
           variant="outline"
           size="sm"
@@ -170,7 +180,13 @@ const get = (entry: Entry) =>
         </button>
       </template>
     </nav>
-    <p v-if="listing.error.value" class="text-destructive">{{ t('files.unavailable') }}</p>
+    <QueryFailure
+      v-if="listing.error.value"
+      :title="t('files.unavailable')"
+      :error="listing.error.value"
+      @retry="listing.refetch()"
+    />
+    <p v-else-if="listing.isPending.value" role="status">{{ t('common.loading') }}</p>
     <ul v-else class="border-border divide-border divide-y rounded-lg border">
       <li v-if="path">
         <button
@@ -191,7 +207,7 @@ const get = (entry: Entry) =>
         <button
           type="button"
           class="hover:bg-accent flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
-          :disabled="!entry.dir"
+          :disabled="!entry.dir || !!entry.error"
           @click="path = entry.path"
         >
           <HardDrive
@@ -207,11 +223,18 @@ const get = (entry: Entry) =>
           <span v-if="!entry.dir" class="text-muted-foreground shrink-0 text-xs tabular-nums">{{
             bytes(entry.size, locale)
           }}</span>
-          <span class="text-muted-foreground hidden shrink-0 text-xs sm:inline">{{
+          <span v-if="entry.error" class="text-destructive text-xs break-words">{{
+            entry.error
+          }}</span>
+          <span v-else class="text-muted-foreground hidden shrink-0 text-xs sm:inline">{{
             relativeTime(entry.modified, locale)
           }}</span>
         </button>
+        <Button v-if="entry.error" variant="outline" size="sm" @click="listing.refetch()">{{
+          t('common.retry')
+        }}</Button>
         <IconButton
+          v-else
           :label="entry.dir ? t('files.downloadFolder') : t('files.download')"
           @click="get(entry)"
         >
@@ -234,8 +257,8 @@ const get = (entry: Entry) =>
     v-model:open="folder.open"
     :title="t('files.newFolder')"
     :action="t('files.create')"
-    :loading="false"
-    @submit="createFolder"
+    :loading="createFolder.isPending.value"
+    @submit="createFolder.mutate(folder.name)"
   >
     <FormField :label="t('common.name')">
       <Input v-model="folder.name" required pattern="[^\/]+" maxlength="255" />

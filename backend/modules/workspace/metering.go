@@ -63,21 +63,21 @@ func openUsageSession(ctx context.Context, tx *db.Tx, w store.Workspace, now tim
 	})
 }
 
-func closeUsageSession(ctx context.Context, tx *db.Tx, workspaceID string, now time.Time, reason string) error {
+func closeUsageSession(ctx context.Context, tx *db.Tx, workspaceID string, now time.Time, reason CloseReason) error {
 	return store.New(tx).CloseUsageSession(ctx, store.CloseUsageSessionParams{
 		StoppedAt:   now,
-		Reason:      reason,
+		Reason:      string(reason),
 		WorkspaceID: workspaceID,
 	})
 }
 
-func closeUsageSessions(ctx context.Context, tx *db.Tx, workspaceIDs []string, now time.Time, reason string) error {
+func closeUsageSessions(ctx context.Context, tx *db.Tx, workspaceIDs []string, now time.Time, reason CloseReason) error {
 	if len(workspaceIDs) == 0 {
 		return nil
 	}
 	return store.New(tx).CloseUsageSessions(ctx, store.CloseUsageSessionsParams{
 		StoppedAt:    now,
-		Reason:       reason,
+		Reason:       string(reason),
 		WorkspaceIds: workspaceIDs,
 	})
 }
@@ -123,7 +123,7 @@ func (s *Workspaces) settle(ctx context.Context, tx *db.Tx, teamID uuid.UUID, no
 	if deltaBytes > 0 {
 		// team.Prices.of(Traffic) multiplies by 3600/(1<<30), so deltaBytes/3600
 		// unit-hours prices every transferred byte accurately.
-		settled[team.Traffic] = float64(deltaBytes) / 3600.0
+		settled[team.Traffic] = deltaBytes / 3600.0
 	}
 	return settled, nil
 }
@@ -214,10 +214,10 @@ func (s *Workspaces) RecordTraffic(ctx context.Context, workerID uuid.UUID, at i
 		row := byID[sample.WorkspaceID]
 		row.ID = sample.WorkspaceID
 		if sample.RxBytes > 0 {
-			row.RxBytes += sample.RxBytes
+			row.RxBytes += min(sample.RxBytes, math.MaxInt64-row.RxBytes)
 		}
 		if sample.TxBytes > 0 {
-			row.TxBytes += sample.TxBytes
+			row.TxBytes += min(sample.TxBytes, math.MaxInt64-row.TxBytes)
 		}
 		byID[sample.WorkspaceID] = row
 	}

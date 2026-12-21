@@ -72,15 +72,74 @@ const (
 	busyRetryMax = time.Second
 )
 
+// OutcomeAction classifies the explicit disposition of a reconcile Outcome.
+type OutcomeAction uint8
+
+const (
+	ActionRecord   OutcomeAction = iota // record observed phase and park row
+	ActionRequeue                       // record observed phase and re-check after Requeue
+	ActionFinalize                      // external resource is gone; finalize row
+)
+
 // Outcome is what a handler observed. A zero Requeue parks the row until its
 // next change.
 type Outcome struct {
 	// Empty keeps the phase the row has.
 	Phase   string
 	Message string
-	Requeue time.Duration
+	// Operator evidence goes only to Recorded, never the public status message.
+	Diagnostic string
+	Requeue    time.Duration
 	// The external resource is gone: finalize the row.
 	Gone bool
+}
+
+// Action returns the unambiguous scheduling disposition of o.
+// Gone always wins over Requeue/Phase.
+func (o Outcome) Action() OutcomeAction {
+	switch {
+	case o.Gone:
+		return ActionFinalize
+	case o.Requeue > 0:
+		return ActionRequeue
+	default:
+		return ActionRecord
+	}
+}
+
+// RecordOutcome constructs an Outcome that records phase/message and parks the row.
+func RecordOutcome(phase, message string) Outcome {
+	return Outcome{Phase: phase, Message: message}
+}
+
+// RequeueOutcome constructs an Outcome that records phase/message and re-checks after wait.
+func RequeueOutcome(phase, message string, wait time.Duration) Outcome {
+	return Outcome{Phase: phase, Message: message, Requeue: wait}
+}
+
+// FinalizeOutcome constructs an Outcome signaling the external resource is gone.
+func FinalizeOutcome() Outcome {
+	return Outcome{Gone: true}
+}
+
+// rowLeaseState classifies the scheduling state of a reconciled row from
+// (claims == claimed.Claims, reconcile_at IS NOT NULL).
+type rowLeaseState uint8
+
+const (
+	rowLeaseLost   rowLeaseState = iota // another replica took over (claims mismatch)
+	rowLeased                           // still exclusively leased by this claim
+	rowLeasedDirty                      // still leased, but changed/nudged mid-flight (reconcile_at IS NOT NULL)
+)
+
+func classifyRowLease(claims, expectedClaims int32, due bool) rowLeaseState {
+	if claims != expectedClaims {
+		return rowLeaseLost
+	}
+	if due {
+		return rowLeasedDirty
+	}
+	return rowLeased
 }
 
 // Claimed is a row this replica holds the lease on.
@@ -111,7 +170,7 @@ type Reconciler struct {
 	// Recorded runs in the recording transaction after every outcome that
 	// is recorded, with the phase it left the row in: what was observed is
 	// of the spec the row asks for now.
-	Recorded func(ctx context.Context, tx *db.Tx, id, phase string) error
+	Recorded func(ctx context.Context, tx *db.Tx, id, phase, diagnostic string) error
 	// Concurrency overrides the default Batch slot count when non-nil and
 	// returning a positive value; read dynamically as slots are filled.
 	Concurrency func() int
@@ -353,49 +412,62 @@ func (r *Reconciler) Record(ctx context.Context, claimed *Claimed, failed error)
 		err := tx.QueryRow(ctx, fmt.Sprintf(
 			"SELECT claims, reconcile_at IS NOT NULL, phase, failures FROM %s WHERE id = $1 FOR NO KEY UPDATE", table),
 			claimed.ID).Scan(&claims, &due, &phase, &failures)
-		switch {
-		case db.IsNotFound(err):
+		if db.IsNotFound(err) {
 			return nil
-		case err != nil:
+		}
+		if err != nil {
 			return err
-		case claims != claimed.Claims:
+		}
+		switch classifyRowLease(claims, claimed.Claims, due) {
+		case rowLeaseLost:
 			// Another replica took the row over.
 			return nil
-		case due:
+		case rowLeasedDirty:
 			// Changed or nudged meanwhile: what was observed may be stale.
-			_, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET lease_until = NULL WHERE id = $1", table), claimed.ID)
-			return err
+			// Release the lease and wake the loop immediately so the row does not wait for Poll.
+			if _, err := tx.Exec(ctx, fmt.Sprintf("UPDATE %s SET lease_until = NULL WHERE id = $1", table), claimed.ID); err != nil {
+				return err
+			}
+			if r.loop != nil {
+				tx.OnCommit(func(ctx context.Context) { _ = r.loop.Wake(ctx) })
+			}
+			return nil
+		case rowLeased:
 		}
 		if failed != nil {
 			return r.failed(ctx, tx, claimed, failures, failed)
 		}
 		outcome := claimed.outcome
-		if outcome.Gone {
+		switch outcome.Action() {
+		case ActionFinalize:
 			return r.Finalize(ctx, tx, claimed.ID)
-		}
-		var requeue *float64
-		if outcome.Requeue > 0 {
-			seconds := outcome.Requeue.Seconds()
-			requeue = &seconds
-		}
-		to := cmp.Or(outcome.Phase, phase)
-		_, err = tx.Exec(ctx, fmt.Sprintf(`
-			UPDATE %s SET phase = $2, status_code = '', status_message = $3, observed_generation = $4, failures = 0,
-				lease_until = NULL, reconcile_at = now() + make_interval(secs => $5)
-			WHERE id = $1`, table),
-			claimed.ID, to, text.Clip(outcome.Message, 500), claimed.Generation, requeue)
-		if err != nil {
-			return err
-		}
-		if r.Recorded != nil {
-			if err := r.Recorded(ctx, tx, claimed.ID, to); err != nil {
+		case ActionRecord, ActionRequeue:
+			var requeue *float64
+			if outcome.Action() == ActionRequeue {
+				seconds := outcome.Requeue.Seconds()
+				requeue = &seconds
+			}
+			to := cmp.Or(outcome.Phase, phase)
+			_, err = tx.Exec(ctx, fmt.Sprintf(`
+				UPDATE %s SET phase = $2, status_code = '', status_message = $3, observed_generation = $4, failures = 0,
+					lease_until = NULL, reconcile_at = now() + make_interval(secs => $5)
+				WHERE id = $1`, table),
+				claimed.ID, to, text.Clip(outcome.Message, 500), claimed.Generation, requeue)
+			if err != nil {
 				return err
 			}
-		}
-		if to == phase || r.Changed == nil {
+			if r.Recorded != nil {
+				if err := r.Recorded(ctx, tx, claimed.ID, to, outcome.Diagnostic); err != nil {
+					return err
+				}
+			}
+			if to == phase || r.Changed == nil {
+				return nil
+			}
+			return r.Changed(ctx, tx, claimed.ID, phase, to)
+		default:
 			return nil
 		}
-		return r.Changed(ctx, tx, claimed.ID, phase, to)
 	})
 }
 

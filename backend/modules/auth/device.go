@@ -19,6 +19,16 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
 
+// DeviceStatus is the explicit lifecycle state of a device_authorizations row.
+type DeviceStatus string
+
+const (
+	DevicePending  DeviceStatus = "pending"
+	DeviceApproved DeviceStatus = "approved"
+	DeviceDenied   DeviceStatus = "denied"
+	DeviceConsumed DeviceStatus = "consumed"
+)
+
 const (
 	deviceTTL          = 600
 	deviceOutcomeTTL   = 120
@@ -274,12 +284,16 @@ func (a *Auth) deviceRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := q.ApproveDeviceAuthorization(ctx, authstore.ApproveDeviceAuthorizationParams{
+			approved, err := q.ApproveDeviceAuthorization(ctx, authstore.ApproveDeviceAuthorizationParams{
 				Digest:        rec.Digest,
 				SealedOutcome: a.d.Signer.Seal(rawOutcome),
 				OutcomeTtlS:   deviceOutcomeTTL,
-			}); err != nil {
+			})
+			if err != nil {
 				return nil, err
+			}
+			if approved == 0 {
+				return nil, errDeviceCodeInvalid
 			}
 			if err := a.d.Audit.Record(ctx, req.Tx, req.Actor, "auth.device_authorize", req.Actor.ID.String(), audit.Detail{
 				"name": issued.Name, "prefix": issued.Prefix, "client_ip": rec.ClientIP,
@@ -342,8 +356,8 @@ func (a *Auth) deviceRoutes(r *api.API) {
 			if time.Now().After(rec.ExpiresAt) {
 				return nil, apierr.BadRequest("device_code_invalid", "invalid or expired device code")
 			}
-			switch rec.Status {
-			case "approved":
+			switch DeviceStatus(rec.Status) {
+			case DeviceApproved:
 				plain, err := a.d.Signer.Open(rec.SealedOutcome)
 				if err != nil {
 					return nil, err
@@ -352,13 +366,17 @@ func (a *Auth) deviceRoutes(r *api.API) {
 				if err := json.Unmarshal(plain, &issued); err != nil {
 					return nil, err
 				}
-				if err := q.ConsumeDeviceAuthorization(ctx, digest); err != nil {
+				consumed, err := q.ConsumeDeviceAuthorization(ctx, digest)
+				if err != nil {
 					return nil, err
 				}
+				if consumed == 0 {
+					return nil, apierr.BadRequest("device_code_invalid", "invalid or expired device code")
+				}
 				return api.Reply(issued), nil
-			case "denied":
+			case DeviceDenied:
 				return nil, apierr.Forbidden("device_denied", "the sign-in request was denied")
-			case "pending":
+			case DevicePending:
 				return nil, apierr.BadRequest("authorization_pending", "waiting for approval in the browser")
 			default:
 				return nil, apierr.BadRequest("device_code_invalid", "invalid or expired device code")

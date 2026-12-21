@@ -227,6 +227,13 @@ func (t *Teams) accept(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 		team store.Team
 		err  error
 	)
+	u, err := user.Get(ctx, tx, actor.ID, true)
+	if err != nil {
+		return err
+	}
+	if u.Status != "active" {
+		return apierr.Forbidden("account_inactive", "account is not active")
+	}
 	if i.Role == "owner" {
 		lockIDs := []uuid.UUID{i.TeamID}
 		if pID, ok, perr := personalTeamID(ctx, tx, actor.ID); perr != nil {

@@ -33,6 +33,8 @@ The editor on the Templates page starts from examples for every image of the [`i
 
 A template of no team is **global**, the platform's own: everyone may create workspaces from it once it publishes a revision, and only those who hold `template:manage` change it. They create one by turning on **Global template** in the editor, or `"global": true` in `POST /v1/templates`. Those who hold both `template:manage` and `team:manage` see every template on the Templates page and **Move** one to another team or make it global (`POST /v1/templates/{id}/move` with `team_id`, or `null`). Workspaces made from a template that moves are left as they are and keep starting from it.
 
+Only team templates have **Share with everyone** and **Limit to the team** actions. To restrict a global template, first move it to a team.
+
 ## From draft to published
 
 ```mermaid
@@ -63,6 +65,8 @@ Who may do what:
 | Use | Members of the template's team; everyone once a reviewer chooses **Share with everyone** from the **More actions** (`…`) menu at the top right of the template's page (or for global templates, as soon as published). |
 
 ## The language
+
+After YAML aliases expand, a template must fit in 256 KiB including structural overhead and its JSON representation must fit in 256 KiB. Nesting is limited to 128 levels. Omit CPU or memory to use the default. Empty and null quantities are invalid.
 
 A template is a YAML mapping (JSON works too, it is YAML). Fields not listed here are kept and ignored, so a template written for a plugin or a newer release still loads; the editor warns about them in case of a typo. Fields whose name starts with `x-` are yours and never warned about.
 

@@ -617,19 +617,19 @@ func TestSidecarShardingRollingUpgradeMixedOldAndNewZeroOrphans(t *testing.T) {
 		follower := New(Options{Cluster: hub.view(), Instance: "uid-f", Peers: "agents-headless:9091", Log: slog.New(slog.DiscardHandler)})
 		attachMockControlPlane(t, follower, &wantRev)
 
-		if own := leader.sidecarOwnership(); !own.active || !own.selfOwnsAll || own.shardPeers != 1 {
-			t.Fatalf("leader fallback ownership = %+v, want active selfOwnsAll shardPeers=1", own)
+		if own := leader.sidecarOwnership(); own.mode != ownershipAll || own.shardPeers != 1 {
+			t.Fatalf("leader fallback ownership = %+v, want ownershipAll shardPeers=1", own)
 		}
-		if own := follower.sidecarOwnership(); own.active || own.shardPeers != 0 {
+		if own := follower.sidecarOwnership(); own.active() || own.shardPeers != 0 {
 			t.Fatalf("follower fallback ownership = %+v, want inactive", own)
 		}
 
 		// Synced empty ring (cold start before first readiness probe): leader still covers 100%.
 		hub.setPeers(nil, true)
-		if own := leader.sidecarOwnership(); !own.active || !own.selfOwnsAll || own.shardPeers != 1 {
-			t.Fatalf("leader empty-ring ownership = %+v, want active selfOwnsAll shardPeers=1", own)
+		if own := leader.sidecarOwnership(); own.mode != ownershipAll || own.shardPeers != 1 {
+			t.Fatalf("leader empty-ring ownership = %+v, want ownershipAll shardPeers=1", own)
 		}
-		if own := follower.sidecarOwnership(); own.active {
+		if own := follower.sidecarOwnership(); own.active() {
 			t.Fatalf("follower empty-ring ownership = %+v, want inactive", own)
 		}
 	})
@@ -726,14 +726,14 @@ func TestSidecarShardingDisconnectedDrainingLeavingAndMaintenanceGuards(t *testi
 	//   transfer jobs still reach the agent Service on :8081, while pausing sidecar pushes.
 	// - Per-pod Leave() (SIGTERM shutdown) fails Ready() immediately and stops pushing.
 	attachMockControlPlane(t, a, &wantRev)
-	a.draining.Store(true)
+	a.opMode.Store(int32(modeDraining))
 	if err := a.Ready(); err != nil {
 		t.Fatalf("draining agent Ready() = %v, want nil so volume-archival transfers reach :8081", err)
 	}
-	if own := a.sidecarOwnership(); own.active {
+	if own := a.sidecarOwnership(); own.active() {
 		t.Fatalf("draining agent ownership = %+v, want inactive", own)
 	}
-	a.draining.Store(false)
+	a.opMode.Store(int32(modeNormal))
 
 	leaving := New(Options{
 		Cluster: hub.view(), Instance: "uid-b", Peers: "agents-headless:9091",
@@ -747,11 +747,11 @@ func TestSidecarShardingDisconnectedDrainingLeavingAndMaintenanceGuards(t *testi
 	if err := leaving.Ready(); err == nil {
 		t.Fatal("leaving agent reported Ready() == nil")
 	}
-	if own := leaving.sidecarOwnership(); own.active {
+	if own := leaving.sidecarOwnership(); own.active() {
 		t.Fatalf("leaving agent ownership = %+v, want inactive", own)
 	}
 
-	// 4. Maintenance hold (a.Held() != "") blocks pushing on EVERY agent (leader AND follower).
+	// 4. Maintenance hold blocks pushing on EVERY agent (leader AND follower).
 	follower := New(Options{
 		Cluster: hub.view(), Instance: "uid-b", Peers: "agents-headless:9091",
 		SidecarPushers: 4, Log: slog.New(slog.DiscardHandler),
@@ -760,8 +760,10 @@ func TestSidecarShardingDisconnectedDrainingLeavingAndMaintenanceGuards(t *testi
 	for _, ag := range []*Agent{a, follower} {
 		ag.mu.Lock()
 		ag.memory.Maintenance = worker.ManualMaintenance
+		ag.memory.HoldKind = worker.HoldManual
+		ag.opMode.Store(int32(modeManualHold))
 		ag.mu.Unlock()
-		if own := ag.sidecarOwnership(); own.active {
+		if own := ag.sidecarOwnership(); own.active() {
 			t.Fatalf("agent %s (leader=%v) active during maintenance: %+v", ag.Instance, ag.leading.Load(), own)
 		}
 	}

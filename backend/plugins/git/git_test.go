@@ -1,7 +1,6 @@
 package git
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -454,71 +453,7 @@ func TestRepositoriesFiltersAndBounds(t *testing.T) {
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	baseURL := cmp.Or(os.Getenv("IDEKUBE_TEST_DATABASE_URL"), "postgresql://idekube:idekube@127.0.0.1:5432/idekube_test")
-	adminPool, err := pgxpool.New(t.Context(), baseURL)
-	if err != nil {
-		t.Skipf("postgres unavailable: %v", err)
-	}
-	if err := adminPool.Ping(t.Context()); err != nil {
-		adminPool.Close()
-		t.Skipf("postgres unavailable: %v", err)
-	}
-	schema := "test_git_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := adminPool.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
-		adminPool.Close()
-		t.Fatalf("create schema: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = adminPool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
-		adminPool.Close()
-	})
-
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		t.Fatalf("parse db url: %v", err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	q.Set("pool_max_conns", "1")
-	u.RawQuery = q.Encode()
-
-	pool, err := db.Open(t.Context(), u.String())
-	if err != nil {
-		t.Fatalf("open pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-
-	var migSQL strings.Builder
-	for _, name := range []string{"migrations/00001_git.sql", "migrations/00002_git_identity.sql", "migrations/00003_repo_modes.sql", "migrations/00004_refresh_retry.sql"} {
-		migration, err := migrations.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		up, _, _ := strings.Cut(string(migration), "-- +goose Down")
-		up = strings.TrimPrefix(up, "-- +goose Up")
-		migSQL.WriteString(up)
-		migSQL.WriteByte('\n')
-	}
-	if _, err := pool.Exec(t.Context(), `
-		CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS trigger AS $$
-		BEGIN NEW.updated_at = now(); RETURN NEW; END;
-		$$ LANGUAGE plpgsql;
-		CREATE TABLE settings (
-			name varchar(64) PRIMARY KEY,
-			value jsonb NOT NULL DEFAULT '{}',
-			updated_at timestamptz NOT NULL DEFAULT now()
-		);
-		CREATE TABLE users (
-			id uuid PRIMARY KEY,
-			username varchar(64) NOT NULL DEFAULT '',
-			display_name varchar(128) NOT NULL DEFAULT '',
-			email varchar(254)
-		);
-		CREATE TABLE workspaces (id varchar(16) PRIMARY KEY);
-	`+migSQL.String()); err != nil {
-		t.Fatalf("apply schema: %v", err)
-	}
-	return pool
+	return testMultiConnPool(t, 1)
 }
 
 func TestListRepositoriesDoesNotHoldDBTransaction(t *testing.T) {
@@ -848,6 +783,11 @@ func TestDeleteAccountRevokesUpstreamOutsideDBTxAndSupportsForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	status.set(http.StatusNoContent)
+	if _, err := pool.Exec(t.Context(), `UPDATE git_accounts SET status = 'revoking',
+		refresh_lease_until = now() - interval '1 second', refresh_retry_at = now() - interval '1 second'
+		WHERE id = $1`, acct2.ID); err != nil {
+		t.Fatal(err)
+	}
 	rec = doDelete("/v1/git/accounts/" + acct2.ID.String())
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clean delete = %d %s, want 200", rec.Code, rec.Body.String())

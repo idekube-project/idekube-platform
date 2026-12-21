@@ -12,8 +12,9 @@ const resolveLocale = (value: string): Locale => (isLocale(value) ? value : 'en'
 const detected =
   navigator.languages.map((language) => language.slice(0, 2).toLowerCase()).find(isLocale) ?? 'en'
 
-export const locale = useStorage<Locale>('idekube.locale', detected, localStorage, {
+export const locale = useStorage<Locale>('idekube.locale', detected, undefined, {
   writeDefaults: false,
+  onError: () => {},
 })
 
 export const i18n = createI18n({

@@ -151,6 +151,8 @@ curl -X PATCH https://idekube.example.org/v1/settings/workspaces \
 | `registry_mirrors` | `{}` | 镜像仓库主机到镜像前缀的映射。见[离线安装](air-gapped.md)。 |
 | `cpu_overcommit` | `10` | 运行中工作空间的 CPU 限制总和可达集群 CPU 的多少倍。每个工作空间向调度器请求其限制除以此值后的 CPU。 |
 | `memory_overcommit` | `4` | 内存的超额分配倍数。大于 1 时，工作空间可能因其他工作空间占用内存而被终止。 |
+| `capacity` | 全为 `0` / `{}` | 逻辑容量上限（`cpu_m`、`memory_mb`、`storage_mb`、`accelerators`），不依赖集群上报的物理容量，适用于多个工作节点共享同一物理 Kubernetes 集群。`0`（或未列出的加速器类别）表示该维度不限额；将某加速器类别设为 `0` 表示禁止在该工作节点使用该类别。 |
+| `stop_timeout_s` | `60` | 仅当终止中的 Pod 从未分配到节点时，Agent 才会在超时后强制删除它。`0` 禁用强制删除。已分配节点的 Pod 必须等 Kubernetes 完成终止才能替换或清理。节点失联时，手动删除 Pod 前须先隔离节点。 |
 | `node_selector` | `{}` | 工作空间 Pod 的节点选择器。 |
 | `accelerators` | 一个类别，`nvidia` | 模板可请求的设备类别：名称、标题、扩展资源、RuntimeClass、节点选择器和容忍度。见[模板](templates.md#device-classes-and-runtimes)。 |
 | `runtimes` | `[]` | 模板可指定的 RuntimeClass。 |
@@ -241,7 +243,8 @@ agent 会在几秒内收到更改后的设置。工作空间在下次启动时�
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey 连接。 |
 | `IDEKUBE_SECRET_KEY` | 不安全的开发密钥（发布版本会拒绝） | 为访问令牌和工作空间会话签名，并密封敏感数据库列（工作节点 mTLS CA 密钥、TOTP 种子、变量、集群 SSH 密钥、用户 webhook、Git 令牌、Canvas 密钥/令牌）。发布版本中必须至少为 32 字节；请在外部备份，并见[轮换密钥](security.md#rotating-the-secret-key)。 |
 | `IDEKUBE_PREVIOUS_SECRET_KEYS` | 未设置 | 被当前密钥替换的旧密钥，最新者在前，以逗号分隔：在 `idekube reseal` 完成且旧令牌过期之前，旧密钥签名或密封的内容仍会被接受。 |
-| `IDEKUBE_HOST`、`IDEKUBE_PORT` | `0.0.0.0`、`8080` | 监听地址。 |
+| `IDEKUBE_HOST`、`IDEKUBE_PORT` | `0.0.0.0`、`8080` | HTTP 监听地址。 |
+| `IDEKUBE_TLS_CERT_FILE`、`IDEKUBE_TLS_KEY_FILE`、`IDEKUBE_TLS_PORT` | 未设置、未设置、`8443` | 同时设置两个 PEM 文件路径以额外启用 HTTPS 监听端口。Helm chart 默认挂载[内部证书](../getting-started/install.md#generated-secrets)。 |
 | `IDEKUBE_LOG_LEVEL`、`IDEKUBE_LOG_JSON` | `INFO`、`false` | 日志。 |
 | `IDEKUBE_SETTINGS_FILE` | 未设置 | 部署设置文件的路径。 |
 | `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`、`IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`、未设置 | 由 `idekube migrate` 创建的首位管理员。未提供密码时，会生成一个密码并仅记录一次。 |

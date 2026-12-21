@@ -1,4 +1,4 @@
-import { ApiError } from '@/api/client'
+import { ApiError, HTTP_STATUS_CODES } from '@/api/client'
 import { i18n } from '.'
 
 export interface ErrorDetail {
@@ -6,16 +6,8 @@ export interface ErrorDetail {
   message: string
 }
 
-const HTTP_STATUS_CODES: Record<number, string> = {
-  400: 'bad_request',
-  401: 'unauthorized',
-  403: 'forbidden',
-  404: 'not_found',
-  408: 'timeout',
-  409: 'conflict',
-  413: 'request_entity_too_large',
-  429: 'too_many_requests',
-  500: 'internal_error',
+const HTTP_STATUS_LABELS: Record<number, string> = {
+  ...HTTP_STATUS_CODES,
   502: 'bad_gateway',
   503: 'service_unavailable',
   504: 'gateway_timeout',
@@ -61,14 +53,30 @@ function formatQuotaResource(raw: string): string {
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
     const code =
-      (!error.code || error.code === 'unknown') && error.status in HTTP_STATUS_CODES
-        ? HTTP_STATUS_CODES[error.status]!
+      (!error.code || error.code === 'unknown') && error.status in HTTP_STATUS_LABELS
+        ? HTTP_STATUS_LABELS[error.status]!
         : error.code
     return bodyText({ code, message: error.message })
   }
   if (isCancelled(error)) return i18n.global.t('errors.cancelled')
   if (isNetworkError(error)) return i18n.global.t('errors.network')
   return i18n.global.t('errors.unknown')
+}
+
+export function diagnosticText(error: unknown): string {
+  const summary = errorText(error)
+  if (!(error instanceof ApiError)) return summary
+  const detail = error.message.trim()
+  const status = error.status ? `HTTP ${error.status}` : ''
+  return [
+    summary,
+    [status, error.code, detail !== status && !summary.includes(detail) ? detail : '']
+      .filter(Boolean)
+      .join(' · '),
+    error.requestId ? `X-Request-ID ${error.requestId}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 // bodyText says what an error body means, in the reader's language when the
@@ -95,11 +103,21 @@ export function bodyText({ code, message }: { code: string; message: string }): 
 
 // statusText says why the platform cannot get a resource where it should
 // be, by its code, or else what its worker said of it.
-export function statusText(resource: { status_code?: string; status_message: string }): string {
+export function statusText(
+  resource: { status_code?: string; status_message: string },
+  detailed = false,
+): string {
   const { status_code: code, status_message: message } = resource
   if (!code) return message
   const { t } = i18n.global
-  return hasLeafMessage(`status.${code}`) ? t(`status.${code}`) : bodyText({ code, message })
+  const summary = hasLeafMessage(`status.${code}`)
+    ? t(`status.${code}`)
+    : bodyText({ code, message })
+  if (!detailed) return summary
+  return [
+    summary,
+    [code, summary.includes(message) ? '' : message].filter(Boolean).join(' · '),
+  ].join('\n')
 }
 
 /**

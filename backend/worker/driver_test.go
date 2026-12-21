@@ -316,6 +316,24 @@ func TestANewerDriverOfAnInstanceReplacesTheOlder(t *testing.T) {
 	}
 }
 
+func TestPendingAgentCannotBeReleasedByReplacedLink(t *testing.T) {
+	r := NewRegistry()
+	id := uuid.New()
+	wakes := 0
+	r.OnAttach(func() { wakes++ })
+	detach, staleHold := r.AttachHeld(id, "agent", driver{"old"}, []string{Workspace}, nil)
+	_, hold := r.AttachHeld(id, "agent", driver{"new"}, []string{Workspace}, nil)
+	staleHold(false)
+	detach()
+	if len(r.Held(Workspace)) != 0 || wakes != 0 {
+		t.Fatal("pending link made claimable before its own snapshot")
+	}
+	hold(false)
+	if len(r.Held(Workspace)) != 1 || wakes != 1 {
+		t.Fatal("validated link did not wake the worker")
+	}
+}
+
 // An agent that holds its cluster as it is is sent nothing: its worker's
 // rows are not claimed here until it is resumed.
 func TestAWorkerInMaintenanceIsSentNothing(t *testing.T) {

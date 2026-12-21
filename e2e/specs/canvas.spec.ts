@@ -1,15 +1,10 @@
-// The Canvas plugin against the development Canvas (`make minikube.canvas`):
-// an administrator registers the platform from Canvas's own pages, a teacher
-// places an activity with course files in a module, and a student lands in a
-// workspace that has them: the first course of accounts.yaml, its first
-// teacher and its first student. Neither is signed in by the LMS: each signs
-// in to IDEKube with their own account and connects it at their first launch. CANVAS_SEED names the ids `make
-// minikube.canvas` seeded, canvas.json unless it says.
+// This spec needs a disposable Canvas installation and a fresh seeded course.
+// The IDEKube platform can also hold registrations for other LMS installations.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import type { BrowserContext, Page } from '@playwright/test'
 import { account, accounts, administrator, person } from '../lib/accounts.ts'
-import { baseURL, context } from '../lib/environment'
+import { baseURL, context, namespace } from '../lib/environment'
 import { expect, sleep, test, unique, until, type Json } from '../lib/fixtures'
 import { inWorkspace, kubectl } from '../lib/kube'
 import { coder } from '../lib/templates'
@@ -21,7 +16,20 @@ test(
   'a teacher places course files that a student’s workspace receives',
   { tag: ['@plugins', '@extended', '@canvas'] },
   async ({ platform, admin }) => {
-    const seed = JSON.parse(readFileSync(process.env.CANVAS_SEED ?? 'canvas.json', 'utf8'))
+    const canvasNamespace = process.env.CANVAS_NAMESPACE
+    if (!canvasNamespace || canvasNamespace === 'idekube-dev' || canvasNamespace === namespace) {
+      throw new Error('Set CANVAS_NAMESPACE to the namespace of a disposable Canvas installation')
+    }
+    const host = execFileSync(
+      'kubectl',
+      ['--context', context, '-n', canvasNamespace, 'get', 'ingress', 'canvas', '-o', 'jsonpath={.spec.rules[0].host}'],
+      { encoding: 'utf8' },
+    ).trim()
+    const canvas = process.env.CANVAS_URL ?? `https://${host}`
+    expect(canvas).toBe(`https://${host}`)
+    if (!process.env.CANVAS_SEED)
+      throw new Error('Set CANVAS_SEED to the seed file of the disposable Canvas installation')
+    const seed = JSON.parse(readFileSync(process.env.CANVAS_SEED, 'utf8'))
     const course = accounts.canvas.courses[0]!
     const courseID = seed.courses[course.code]
     const [canvasAdmin, teacher, student] = [
@@ -29,35 +37,19 @@ test(
       person(course.teachers[0]!),
       person(course.students[0]!),
     ]
-    const canvas =
-      process.env.CANVAS_URL ??
-      `https://${execFileSync('kubectl', ['--context', context, '-n', 'idekube-dev', 'get', 'ingress', 'canvas', '-o', 'jsonpath={.spec.rules[0].host}'], { encoding: 'utf8' }).trim()}`
-    await platform.plugin('canvas', true)
-    // The development Canvas runs on the local cluster's private address.
-    await platform.settings('canvas', { allow_private_networks: true })
-    for (const p of await admin.get('/v1/canvas/platforms')) await admin.delete(`/v1/canvas/platforms/${p.id}`)
-    // What earlier runs registered in Canvas goes too.
-    execFileSync(
-      'kubectl',
-      [
-        '--context',
-        context,
-        '-n',
-        'idekube-dev',
-        'exec',
-        '-i',
-        'deploy/canvas',
-        '--',
-        'bash',
-        '-c',
-        'cd /work/canvas-source && bundle exec rails runner -',
-      ],
-      {
-        input:
-          'ContextExternalTool.where(name: "IDEKube").destroy_all\nDeveloperKey.where(name: "IDEKube").each(&:destroy)\nContextModule.where(name: "Week 1").destroy_all\n',
-        stdio: ['pipe', 'ignore', 'ignore'],
-      },
-    )
+    expect(String(courseID)).toMatch(/^\d+$/)
+    if (!(await admin.get('/v1/plugins')).find((p: Json) => p.name === 'canvas')?.enabled) {
+      await platform.plugin('canvas', true)
+    }
+    const existing: Json[] = await admin.get('/v1/canvas/platforms')
+    const before = new Set(existing.map((p) => p.id))
+    if (existing.some((p) => p.base_url && new URL(p.base_url).origin === canvas)) {
+      throw new Error('Use an unregistered, disposable Canvas installation for this test')
+    }
+    const settings = (await admin.get('/v1/settings')).find((s: Json) => s.name === 'canvas')
+    if (!settings.value.allow_private_networks) await platform.settings('canvas', { allow_private_networks: true })
+    let platformID = ''
+    let clientID = ''
     const name = `Canvas lab ${unique()}`
     const template = await platform.template(coder(name))
     const inCanvas = async (login: string, password: string): Promise<{ context: BrowserContext; page: Page }> => {
@@ -81,9 +73,12 @@ test(
       await page.waitForURL(/\/lti\/launches\//)
       await page.getByRole('button', { name: 'Connect and continue' }).click()
     }
-    // What earlier runs connected went with the registrations above.
     const owner = await inCanvas(canvasAdmin.login, canvasAdmin.password)
     const ours = platform.watch(await owner.context.newPage())
+    const registration = () =>
+      ours.getByRole('row').filter({
+        has: ours.getByText(`${canvas} · ${clientID}`, { exact: true }),
+      })
 
     await test.step('an administrator registers the platform from Canvas', async () => {
       await ours.goto('/login')
@@ -92,7 +87,6 @@ test(
       await ours.keyboard.press('Enter')
       await ours.waitForURL((url) => url.pathname === '/')
       await ours.goto('/canvas')
-      await ours.getByText('No LMS registered').waitFor()
       await ours.getByRole('button', { name: 'Register with an LMS' }).first().click()
       const dialog = ours.getByRole('dialog')
       await dialog.getByText('/v1/canvas/register').first().waitFor()
@@ -120,12 +114,33 @@ test(
         15,
       )
       await register.getByRole('button', { name: 'Continue' }).click()
+      await until(
+        'the new Canvas registration',
+        async () => {
+          const added = (await admin.get('/v1/canvas/platforms')).filter(
+            (p: Json) => !before.has(p.id) && p.base_url === canvas,
+          )
+          if (!added.length) return false
+          expect(added).toHaveLength(1)
+          platformID = added[0].id
+          clientID = added[0].client_id
+          return true
+        },
+        60,
+      )
+      expect(platformID).toMatch(/^[a-f0-9-]{36}$/)
+      expect(clientID).toBeTruthy()
+      platform.later(async () => {
+        const registrations: Json[] = await admin.get('/v1/canvas/platforms')
+        const own = registrations.find((p) => p.id === platformID && p.base_url === canvas && p.client_id === clientID)
+        if (own && !before.has(own.id)) await admin.delete(`/v1/canvas/platforms/${own.id}`)
+      })
       await register.getByText('Placements').first().waitFor()
       await register.getByRole('button', { name: 'Enable & Close' }).click()
       await register.waitFor({ state: 'detached' })
       // Canvas installs a dynamically registered app unavailable to courses.
       await page.goto(`${canvas}/accounts/1/apps/manage`)
-      await page.getByRole('link', { name: 'IDEKube' }).first().click()
+      await page.getByRole('link', { name: 'IDEKube', exact: true }).click()
       await page.getByRole('button', { name: /Modify availability/ }).click()
       const availability = page.getByRole('dialog').last()
       await availability.getByRole('combobox').click()
@@ -134,19 +149,19 @@ test(
       await page.getByText('Available', { exact: true }).first().waitFor()
 
       await ours.reload()
-      await ours.getByText(canvas.replace('https://', '')).first().waitFor()
-      expect((await admin.get('/v1/canvas/platforms'))[0]?.client_id).toBeTruthy()
+      await expect(registration()).toBeVisible()
     })
 
     await test.step('the administrator gives it a developer key for files', async () => {
-      await ours.getByRole('button', { name: 'Edit' }).first().click()
+      await registration().getByRole('button', { name: 'Edit', exact: true }).click()
       const dialog = ours.getByRole('dialog')
       await dialog.getByLabel('Developer key for files (client id)').fill(seed.api_client_id)
       await dialog.getByLabel('Its secret').fill(seed.api_client_secret)
       await dialog.getByRole('button', { name: 'Save' }).click()
-      await ours.getByText('Teachers pick them').waitFor()
-      const saved = (await admin.get('/v1/canvas/platforms'))[0]
-      expect(saved.api_client_id).toBe(seed.api_client_id)
+      await registration().getByText('Teachers pick them').waitFor()
+      const saved: Json[] = await admin.get('/v1/canvas/platforms')
+      expect(saved.find((p) => p.id === platformID)?.api_client_id).toBe(seed.api_client_id)
+      expect(saved.filter((p) => before.has(p.id))).toEqual(existing)
     })
 
     const teamName = `Course team ${unique()}`
@@ -163,16 +178,15 @@ test(
       const { context, page } = await inCanvas(teacher.login, teacher.password)
       await page.goto(`${canvas}/courses/${courseID}/modules`)
       await page.waitForLoadState('networkidle')
-      if (!(await page.locator('.context_module:not(#context_module_blank)', { hasText: 'Week 1' }).count())) {
-        await page.getByRole('button', { name: 'Create a new Module' }).first().click()
-        await page.getByLabel('Module Name').fill('Week 1')
-        await page.getByRole('button', { name: 'Add Module' }).click()
-        await page.locator('.context_module:not(#context_module_blank)', { hasText: 'Week 1' }).waitFor()
-      }
-      await page.locator('.add_module_item_link').first().click()
+      const modules = page.locator('.context_module:not(#context_module_blank)')
+      await expect(modules, 'Publish All requires an empty, disposable course').toHaveCount(0)
+      await page.getByRole('button', { name: 'Create a new Module' }).first().click()
+      await page.getByLabel('Module Name').fill('Week 1')
+      await page.getByRole('button', { name: 'Add Module' }).click()
+      await modules.filter({ hasText: 'Week 1' }).locator('.add_module_item_link').click()
       const adding = page.getByRole('dialog').last()
       await adding.locator('select').first().selectOption({ label: 'External Tool' })
-      await adding.getByText('IDEKube', { exact: true }).first().click()
+      await adding.getByText('IDEKube', { exact: true }).click()
       let frame = page.frames().find((f) => f.url().startsWith(`${baseURL()}/lti/deep-link/`))
       await until(
         'the picker',
@@ -254,10 +268,12 @@ test(
       const open = tab.getByRole('button', { name: 'Open workspace' })
       await open.waitFor()
       await until('running', () => open.isEnabled(), 240)
-      const [activity] = psql(
-        "select id from canvas_activities where title = 'Lab 1' order by created_at desc limit 1",
-      ).split('|')
-      ws = psql(`select workspace_id from canvas_workspaces where activity_id = '${activity}'`)
+      const activity = new URL(tab.url()).pathname.split('/').filter(Boolean).at(-1)
+      expect(activity).toMatch(/^[a-f0-9-]{36}$/)
+      ws = psql(`select w.workspace_id from canvas_workspaces w
+        join canvas_activities a on a.id = w.activity_id
+        where a.id = '${activity}' and a.platform_id = '${platformID}' and a.template_id = '${template.id}'`)
+      expect(ws).toMatch(/^[a-z0-9-]+$/)
       platform.later(async () => {
         await admin.delete(`/v1/workspaces/${ws}`)
         await until('gone', async () => (await admin.raw('GET', `/v1/workspaces/${ws}`)).status() === 404)
@@ -281,7 +297,9 @@ test(
     })
 
     await test.step('the course uses the bound team and adds the student who chose it', async () => {
-      const team = psql(`select c.team_id from canvas_courses c where c.title = '${course.name}'`)
+      const team = psql(
+        `select team_id from canvas_courses where platform_id = '${platformID}' and api_id = '${courseID}'`,
+      )
       expect(team).toBe(sharedTeam.id)
       const members = psql(
         `select string_agg(u.username || ':' || m.role, ',' order by m.role) from team_members m join users u on u.id = m.user_id where m.team_id = '${team}'`,

@@ -71,7 +71,6 @@ func Audience(id string) string { return "ws:" + id }
 type Access struct {
 	d          *module.Deps
 	workspaces *workspace.Workspaces
-	principals *user.PrincipalCache
 	sessions   *user.Sessions
 	api        atomic.Pointer[api.API]
 	log        *slog.Logger
@@ -88,7 +87,6 @@ func New(d *module.Deps, workspaces *workspace.Workspaces, fleet *workers.Worker
 		}, []string{"result"}),
 	}
 	if d != nil && d.Bus != nil {
-		a.principals = user.NewPrincipalCache(d.Bus)
 		a.sessions = user.NewSessions(d.Bus, d.Signer)
 	}
 	d.Metrics.MustRegister(a.authorizations)
@@ -306,15 +304,24 @@ type candidate struct {
 }
 
 // accessMeta binds workspace tickets, cookies and sidecar tokens to the
-// account's credentials_version and sign-in session ID (plus a single-use
+// account's credentials_version and parent session or API token (plus a single-use
 // ticket ID for tickets), packed into Claims.Session as "v<ver>|<sid>[|<jti>]",
 // alongside any impersonator claim carried in Claims.Actor.
 type accessMeta struct {
 	credVersion  int64
-	hasVersion   bool
 	sessionID    string
+	tokenID      uuid.UUID
 	ticketID     string
 	impersonator *security.Actor
+}
+
+const apiParent = "api:"
+
+func credentialParent(p *authz.Principal) string {
+	if p.TokenID != uuid.Nil {
+		return apiParent + p.TokenID.String()
+	}
+	return p.Session
 }
 
 func encodeAccessMeta(credVersion int64, sessionID, ticketID string) string {
@@ -326,19 +333,22 @@ func encodeAccessMeta(credVersion int64, sessionID, ticketID string) string {
 }
 
 func decodeAccessMeta(raw string) (accessMeta, bool) {
-	if raw == "" {
-		// Tokens minted before session/version binding remain valid until expiry.
-		return accessMeta{}, true
-	}
 	parts := strings.Split(raw, "|")
-	if len(parts) < 2 || len(parts) > 3 || !strings.HasPrefix(parts[0], "v") {
+	if len(parts) < 2 || len(parts) > 3 || parts[1] == "" || !strings.HasPrefix(parts[0], "v") {
 		return accessMeta{}, false
 	}
 	ver, err := strconv.ParseInt(parts[0][1:], 10, 64)
 	if err != nil {
 		return accessMeta{}, false
 	}
-	meta := accessMeta{credVersion: ver, hasVersion: true, sessionID: parts[1]}
+	meta := accessMeta{credVersion: ver, sessionID: parts[1]}
+	if rawID, ok := strings.CutPrefix(meta.sessionID, apiParent); ok {
+		id, err := uuid.Parse(rawID)
+		if err != nil || id == uuid.Nil {
+			return accessMeta{}, false
+		}
+		meta.tokenID = id
+	}
 	if len(parts) == 3 {
 		meta.ticketID = parts[2]
 	}
@@ -369,11 +379,10 @@ func (a *Access) consumeTicket(ctx context.Context, jti string) bool {
 	if valkey.IsValkeyNil(err) {
 		return false
 	}
-	// Fall back to stateless short-TTL verification only when Valkey is down.
 	if a.log != nil {
-		a.log.WarnContext(ctx, "consuming single-use workspace ticket failed; falling back to short-TTL verification", "error", err)
+		a.log.WarnContext(ctx, "consuming single-use workspace ticket failed", "error", err)
 	}
-	return true
+	return false
 }
 
 func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Authorize) (*workerv1.Authorized, error) {
@@ -386,7 +395,7 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 		if credential == "" {
 			continue
 		}
-		if h, ok := a.holder(in.Workspace, credential); ok {
+		if h, ok := a.holder(in.Workspace, credential); ok && (i == 0) == (h.meta.ticketID != "") {
 			candidates[n] = candidate{held: h, isTicket: i == 0}
 			n++
 		}
@@ -417,6 +426,11 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 			if until := time.Unix(c.held.meta.impersonator.Until, 0); until.Before(expires) {
 				expires = until
 			}
+		}
+		// An API token can be deleted independently of its owner. Grant this
+		// request only, including on gateways that retain stale decisions.
+		if c.held.meta.tokenID != uuid.Nil {
+			expires = time.Now()
 		}
 		out := &workerv1.Authorized{Allowed: true, ExpiresAt: expires.UnixMilli()}
 		if c.isTicket {
@@ -474,54 +488,40 @@ func (a *Access) holder(workspaceID, token string) (held, bool) {
 	return held{account: id, expires: claims.Expires, meta: meta}, true
 }
 
-func (a *Access) principalAndVersion(ctx context.Context, q db.DBTX, account uuid.UUID, minVersion *int64) (*authz.Principal, int64, error) {
-	if a.principals != nil {
-		return a.principals.GetVersionMin(ctx, q, account, minVersion)
-	}
-	return user.PrincipalWithVersion(ctx, q, account)
-}
+var writeScope = api.Scoped("workspaces:write", workspace.Manage)
 
-func (a *Access) sessionActive(ctx context.Context, account uuid.UUID, sessionID string, liveVersion int64, claimVersion *int64) (bool, error) {
-	if sessionID == "" || a.sessions == nil {
-		return true, nil
-	}
-	return a.sessions.Verify(ctx, account, sessionID, liveVersion, claimVersion, false)
-}
-
-// admits tells whether an account is active, its bound credentials version,
-// sign-in session, and any impersonator are still valid, and it is still
-// allowed to open the workspace. It reads autocommit on the primary pool with
-// no transaction so replication lag cannot poison PrincipalCache or admit
-// revoked access.
+// Every gateway decision, including ticket exchange, applies the current
+// account, parent credential and workspace policy from the primary.
 func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bool, error) {
 	pool := a.d.Pool
-	var minVersion *int64
-	if h.meta.hasVersion {
-		v := h.meta.credVersion
-		minVersion = &v
-	}
-	principal, version, err := a.principalAndVersion(ctx, pool, h.account, minVersion)
+	principal, version, err := user.PrincipalWithVersion(ctx, pool, h.account)
 	if _, gone := errors.AsType[*apierr.Error](err); gone {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if h.meta.hasVersion && version != h.meta.credVersion {
+	if version != h.meta.credVersion || h.meta.sessionID == "" {
 		return false, nil
 	}
-	if h.meta.sessionID != "" {
-		var claimVer *int64
-		if h.meta.hasVersion {
-			v := h.meta.credVersion
-			claimVer = &v
+	if h.meta.tokenID != uuid.Nil {
+		if h.meta.impersonator != nil {
+			return false, nil
 		}
-		active, err := a.sessionActive(ctx, h.account, h.meta.sessionID, version, claimVer)
+		principal, err = user.ScopeToToken(ctx, pool, principal, h.meta.tokenID)
+		if db.IsNotFound(err) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
-		if !active {
+		if !principal.AllowsAnyScope(writeScope.Scopes()...) {
 			return false, nil
+		}
+	} else if a.sessions != nil {
+		active, err := a.sessions.Verify(ctx, h.account, h.meta.sessionID, version, &h.meta.credVersion, false)
+		if err != nil || !active {
+			return false, err
 		}
 	}
 	if h.meta.impersonator != nil {
@@ -552,20 +552,11 @@ func (a *Access) session(ws workspace.Workspace, account uuid.UUID, meta accessM
 	if meta.impersonator != nil {
 		ttl = max(time.Second, min(ttl, time.Until(time.Unix(meta.impersonator.Until, 0))))
 	}
-	var value string
-	if meta.hasVersion || meta.impersonator != nil {
-		session := ""
-		if meta.hasVersion {
-			session = encodeAccessMeta(meta.credVersion, meta.sessionID, "")
-		}
-		value = a.d.Signer.EncodeClaims(Audience(ws.Workspace.ID), security.Claims{
-			Subject: account.String(),
-			Session: session,
-			Actor:   meta.impersonator,
-		}, ttl)
-	} else {
-		value = a.d.Signer.Encode(Audience(ws.Workspace.ID), account.String(), ttl)
-	}
+	value := a.d.Signer.EncodeClaims(Audience(ws.Workspace.ID), security.Claims{
+		Subject: account.String(),
+		Session: encodeAccessMeta(meta.credVersion, meta.sessionID, ""),
+		Actor:   meta.impersonator,
+	}, ttl)
 	sameSite := http.SameSiteLaxMode
 	secure := ws.Worker.Scheme == "https"
 	partitioned := false
@@ -739,7 +730,6 @@ func actorFromPrincipal(p *authz.Principal) *security.Actor {
 func (a *Access) routes(r *api.API) {
 	a.api.Store(r)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workspaces") }
-	writeScope := api.Scoped("workspaces:write", workspace.Manage)
 
 	api.Register(r, op(http.MethodPost, "/v1/workspaces/{workspace_id}/session", "open_workspace"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {
@@ -778,7 +768,7 @@ func (a *Access) routes(r *api.API) {
 				}
 			}
 			expires := time.Now().Add(ttl)
-			meta := encodeAccessMeta(version, r.Actor.Session, "")
+			meta := encodeAccessMeta(version, credentialParent(r.Actor), "")
 			return api.Reply(WorkspaceToken{
 				Token: a.d.Signer.EncodeClaims(Audience(ws.Workspace.ID), security.Claims{
 					Subject: r.Actor.ID.String(),
@@ -833,7 +823,7 @@ func (a *Access) openURL(ctx context.Context, q db.DBTX, actor *authz.Principal,
 	}
 	ticket := a.d.Signer.EncodeClaims(Audience(w.ID), security.Claims{
 		Subject: actor.ID.String(),
-		Session: encodeAccessMeta(version, actor.Session, jti),
+		Session: encodeAccessMeta(version, credentialParent(actor), jti),
 		Actor:   wsActor,
 	}, ttl)
 	query = append(query, worker.TicketParam+"="+url.QueryEscape(ticket))

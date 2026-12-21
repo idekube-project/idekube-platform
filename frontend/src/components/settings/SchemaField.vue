@@ -88,7 +88,9 @@ const enumOptions = computed(() => [
   ...props.field.options.map((option) => ({ value: option, label: optionLabel(option) })),
 ])
 const isAcceleratorMap = computed(
-  () => (props.def === 'Prices' || props.def === 'Quota') && props.field.key === 'accelerators',
+  () =>
+    (props.def === 'Prices' || props.def === 'Quota' || props.def === 'CapacityConfig') &&
+    props.field.key === 'accelerators',
 )
 const { classes: acceleratorClasses } = useAccelerators(isAcceleratorMap)
 const keyOptions = computed(() =>

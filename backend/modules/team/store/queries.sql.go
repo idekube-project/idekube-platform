@@ -237,7 +237,7 @@ LEFT JOIN team_plan_overrides po
  AND po.expires_at > $1::timestamptz
 WHERE t.status = 'active' AND t.id > $2
 ORDER BY t.id
-LIMIT $3
+LIMIT $3 FOR NO KEY UPDATE OF t
 `
 
 type ActiveTeamsAfterParams struct {
@@ -333,7 +333,14 @@ func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
 
 const advanceCreditSchedule = `-- name: AdvanceCreditSchedule :exec
 UPDATE credit_schedules
-SET next_run_at = $1, last_slot_at = $2, last_error = $3
+SET next_run_at = $1,
+    last_slot_at = $2,
+    last_error = $3,
+    status = CASE
+        WHEN NOT enabled THEN 'disabled'
+        WHEN $1::timestamptz IS NULL AND $3::text <> '' THEN 'error'
+        ELSE 'active'
+    END
 WHERE id = $4
 `
 
@@ -509,7 +516,7 @@ func (q *Queries) ChargeUsage(ctx context.Context, arg ChargeUsageParams) error 
 }
 
 const claimDueCreditSchedules = `-- name: ClaimDueCreditSchedules :many
-SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at FROM credit_schedules
+SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status FROM credit_schedules
 WHERE enabled
   AND target_kind = 'plan'
   AND target_plan_id IS NOT NULL
@@ -556,6 +563,7 @@ func (q *Queries) ClaimDueCreditSchedules(ctx context.Context, arg ClaimDueCredi
 			&i.CreatedName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -831,11 +839,15 @@ func (q *Queries) CreatePlan(ctx context.Context, arg CreatePlanParams) (TeamPla
 
 const createPlanCreditSchedule = `-- name: CreatePlanCreditSchedule :one
 INSERT INTO credit_schedules (
-    name, description, enabled, target_kind, target_team_id, target_plan_id,
+    name, description, enabled, status, target_kind, target_team_id, target_plan_id,
     cron_expr, timezone, credits, validity_spec, note, next_run_at, created_by, created_name
 )
-VALUES ($1, $2, $3, 'plan', NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at
+VALUES (
+    $1, $2, $3,
+    CASE WHEN NOT $3 THEN 'disabled' ELSE 'active' END,
+    'plan', NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12
+)
+RETURNING id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status
 `
 
 type CreatePlanCreditScheduleParams struct {
@@ -891,6 +903,7 @@ func (q *Queries) CreatePlanCreditSchedule(ctx context.Context, arg CreatePlanCr
 		&i.CreatedName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -1378,7 +1391,7 @@ func (q *Queries) ExpiringSummary(ctx context.Context, arg ExpiringSummaryParams
 }
 
 const getCreditSchedule = `-- name: GetCreditSchedule :one
-SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at FROM credit_schedules WHERE id = $1
+SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status FROM credit_schedules WHERE id = $1
 `
 
 func (q *Queries) GetCreditSchedule(ctx context.Context, id uuid.UUID) (CreditSchedule, error) {
@@ -1406,6 +1419,7 @@ func (q *Queries) GetCreditSchedule(ctx context.Context, id uuid.UUID) (CreditSc
 		&i.CreatedName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -1571,7 +1585,7 @@ func (q *Queries) JoinTeam(ctx context.Context, arg JoinTeamParams) error {
 }
 
 const listAllPlanCreditSchedules = `-- name: ListAllPlanCreditSchedules :many
-SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at FROM credit_schedules
+SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status FROM credit_schedules
 WHERE target_kind = 'plan' AND target_plan_id IS NOT NULL
 ORDER BY created_at ASC, id ASC
 `
@@ -1607,6 +1621,7 @@ func (q *Queries) ListAllPlanCreditSchedules(ctx context.Context) ([]CreditSched
 			&i.CreatedName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -1847,7 +1862,7 @@ func (q *Queries) ListOwners(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID
 }
 
 const listPlanCreditSchedules = `-- name: ListPlanCreditSchedules :many
-SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at FROM credit_schedules
+SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status FROM credit_schedules
 WHERE target_kind = 'plan' AND target_plan_id = $1
 ORDER BY created_at ASC, id ASC
 `
@@ -1883,6 +1898,7 @@ func (q *Queries) ListPlanCreditSchedules(ctx context.Context, targetPlanID *uui
 			&i.CreatedName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -1895,7 +1911,7 @@ func (q *Queries) ListPlanCreditSchedules(ctx context.Context, targetPlanID *uui
 }
 
 const listPlanCreditSchedulesForUpdate = `-- name: ListPlanCreditSchedulesForUpdate :many
-SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at FROM credit_schedules
+SELECT id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status FROM credit_schedules
 WHERE target_kind = 'plan' AND target_plan_id = $1
 ORDER BY created_at ASC, id ASC
 FOR UPDATE
@@ -1932,6 +1948,7 @@ func (q *Queries) ListPlanCreditSchedulesForUpdate(ctx context.Context, targetPl
 			&i.CreatedName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -2407,6 +2424,15 @@ func (q *Queries) LockTeamsForMetering(ctx context.Context, arg LockTeamsForMete
 	return items, nil
 }
 
+const markTeamDeleting = `-- name: MarkTeamDeleting :exec
+UPDATE teams SET status = 'deleting' WHERE id = $1 AND status = 'active'
+`
+
+func (q *Queries) MarkTeamDeleting(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markTeamDeleting, id)
+	return err
+}
+
 const memberQuota = `-- name: MemberQuota :one
 SELECT role, quota FROM team_members WHERE team_id = $1 AND user_id = $2
 `
@@ -2734,7 +2760,7 @@ func (q *Queries) RemoveMember(ctx context.Context, arg RemoveMemberParams) erro
 const revokeActivePlanOverride = `-- name: RevokeActivePlanOverride :many
 UPDATE team_plan_overrides
 SET status = 'revoked', ended_by = $1, ended_name = $2, ended_at = $3::timestamptz
-WHERE team_id = $4 AND status = 'active'
+WHERE team_id = $4 AND status = 'active' AND expires_at > $3::timestamptz
 RETURNING id, team_id, plan_id, plan_name, note, starts_at, expires_at, status, created_by, created_name, ended_by, ended_name, ended_at, request_id, created_at, updated_at
 `
 
@@ -2790,7 +2816,7 @@ func (q *Queries) RevokeActivePlanOverride(ctx context.Context, arg RevokeActive
 const revokeActiveQuotaOverride = `-- name: RevokeActiveQuotaOverride :many
 UPDATE team_quota_overrides
 SET status = 'revoked', ended_by = $1, ended_name = $2, ended_at = $3::timestamptz
-WHERE team_id = $4 AND status = 'active'
+WHERE team_id = $4 AND status = 'active' AND expires_at > $3::timestamptz
 RETURNING id, team_id, quota, max_owned_teams, note, starts_at, expires_at, status, created_by, created_name, ended_by, ended_name, ended_at, request_id, created_at, updated_at
 `
 
@@ -3284,10 +3310,11 @@ func (q *Queries) UpdatePlan(ctx context.Context, arg UpdatePlanParams) (TeamPla
 const updatePlanCreditSchedule = `-- name: UpdatePlanCreditSchedule :one
 UPDATE credit_schedules
 SET name = $2, description = $3, enabled = $4,
+    status = CASE WHEN NOT $4 THEN 'disabled' ELSE 'active' END,
     cron_expr = $5, timezone = $6, credits = $7, validity_spec = $8, note = $9,
     next_run_at = $10, last_error = ''
 WHERE id = $1 AND target_kind = 'plan' AND target_plan_id = $11
-RETURNING id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at
+RETURNING id, name, description, enabled, target_kind, target_team_id, target_plan_id, cron_expr, timezone, credits, validity_spec, note, next_run_at, last_slot_at, last_run_at, last_granted_teams, last_error, created_by, created_name, created_at, updated_at, status
 `
 
 type UpdatePlanCreditScheduleParams struct {
@@ -3341,13 +3368,14 @@ func (q *Queries) UpdatePlanCreditSchedule(ctx context.Context, arg UpdatePlanCr
 		&i.CreatedName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Status,
 	)
 	return i, err
 }
 
 const updateTeam = `-- name: UpdateTeam :one
 UPDATE teams SET name = $2, description = $3, quota = $4, credit_policy = $5, status = $6, member_quota = $7, max_owned_teams = $8
-WHERE id = $1
+WHERE id = $1 AND status = 'active'
 RETURNING id, name, description, personal_user_id, quota, credit_policy, status, metered_at, created_at, updated_at, credit_state, exhausted_at, member_quota, plan_id, balance_millis, max_owned_teams, metered_idle, settled_at
 `
 

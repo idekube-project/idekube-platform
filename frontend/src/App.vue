@@ -7,11 +7,10 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import {
   clearTokens,
-  hasStoredSession,
   onSessionReset,
   refresh,
   remember,
-  sessionRestoreError,
+  sessionState,
   signedIn,
   signOutReason,
 } from './api/auth'
@@ -27,7 +26,7 @@ import { useModules } from './composables/modules'
 import { dark, paint, theme } from './composables/theme'
 import { toast } from './composables/toast'
 import { locale } from './i18n'
-import { checkRouteAccess } from './router'
+import { checkRouteAccess, safeNext } from './router'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -91,22 +90,25 @@ onScopeDispose(
   }),
 )
 
-watch(signedIn, (value) => {
-  if (value) {
-    if (!route.meta.public) {
-      void checkRouteAccess(route)
-        .then((redirect) => redirect && router.replace(redirect))
-        .catch(() => undefined)
+watch(
+  () => sessionState.value.status,
+  (status) => {
+    if (status === 'signed_in') {
+      if (!route.meta.public) {
+        void checkRouteAccess(route)
+          .then((redirect) => redirect && router.replace(redirect))
+          .catch(() => undefined)
+      }
+      return
     }
-    return
-  }
-  if (!route.meta.public && !(sessionRestoreError.value && hasStoredSession())) {
-    const keepNext = signOutReason.value === 'expired' && route.fullPath !== '/'
-    void router.replace(
-      keepNext ? { name: 'login', query: { next: route.fullPath } } : { name: 'login' },
-    )
-  }
-})
+    if (!route.meta.public && status === 'signed_out') {
+      const keepNext = signOutReason.value === 'expired' && route.fullPath !== '/'
+      void router.replace(
+        keepNext ? { name: 'login', query: { next: safeNext(route.fullPath) } } : { name: 'login' },
+      )
+    }
+  },
+)
 
 // Surface errors redirected back to authenticated pages (e.g. OIDC link or SSO re-auth)
 // and remove the query parameter so reloading does not replay the message.
@@ -122,27 +124,11 @@ watch(
   { immediate: true },
 )
 
+const retryingRestore = computed(() => sessionState.value.status === 'restoring')
 const restoreBlocked = computed(
-  () => !route.meta.public && !signedIn.value && sessionRestoreError.value && hasStoredSession(),
+  () =>
+    !route.meta.public && (retryingRestore.value || sessionState.value.status === 'restore_failed'),
 )
-const retryingRestore = ref(false)
-
-async function retryRestore() {
-  retryingRestore.value = true
-  try {
-    const ok = await refresh()
-    if (!ok && !hasStoredSession()) {
-      await router.replace({ name: 'login', query: { next: route.fullPath } })
-    }
-  } finally {
-    retryingRestore.value = false
-  }
-}
-
-function clearAndSignIn() {
-  clearTokens()
-  void router.replace({ name: 'login', query: { next: route.fullPath } })
-}
 
 const renderError = ref<unknown>()
 
@@ -199,16 +185,16 @@ async function goHome() {
           :body="t('auth.sessionRestoreBody')"
         >
           <div class="flex flex-wrap justify-center gap-2">
-            <Button :loading="retryingRestore" @click="retryRestore">
+            <Button :loading="retryingRestore" @click="refresh()">
               {{ t('common.retry') }}
             </Button>
-            <Button variant="outline" @click="clearAndSignIn">
+            <Button variant="outline" @click="clearTokens()">
               {{ t('auth.signOut') }}
             </Button>
           </div>
         </State>
       </div>
-      <RouterView v-else />
+      <RouterView v-else-if="route.meta.public || signedIn" />
       <ConfirmDialog />
       <ReauthDialog />
       <Toaster

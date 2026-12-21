@@ -980,3 +980,45 @@ func TestWorkerInstallConfigRoundTripAndEndpoints(t *testing.T) {
 		t.Fatalf("rotated artifacts mismatch: mode=%q helm=%s", rotated.Artifacts.EffectiveConfig.ExposureMode, rotated.Artifacts.HelmCommand)
 	}
 }
+
+func TestRenderInstallWorkspaceRoleGrantsPodDeleteWhilePeersRoleStaysReadOnly(t *testing.T) {
+	t.Parallel()
+
+	art, err := RenderInstallArtifacts("gpu-a", InstallConfig{}, "", "", "dev")
+	if err != nil {
+		t.Fatalf("RenderInstallArtifacts: %v", err)
+	}
+	docs := decodeManifestDocs(t, art.ManifestYAML)
+
+	podVerbs := func(roleName string) []string {
+		doc, ok := findDoc(docs, "Role", roleName)
+		if !ok {
+			t.Fatalf("Role %q not found in rendered manifest", roleName)
+		}
+		for _, rawRule := range doc.Rules {
+			rule, _ := rawRule.(map[string]any)
+			resources, _ := rule["resources"].([]any)
+			if len(resources) == 1 && resources[0] == "pods" {
+				verbsAny, _ := rule["verbs"].([]any)
+				verbs := make([]string, 0, len(verbsAny))
+				for _, v := range verbsAny {
+					if s, ok := v.(string); ok {
+						verbs = append(verbs, s)
+					}
+				}
+				return verbs
+			}
+		}
+		t.Fatalf("pods rule not found in Role %q", roleName)
+		return nil
+	}
+
+	wsVerbs := podVerbs("gpu-a-agent")
+	if !slices.Contains(wsVerbs, "delete") {
+		t.Fatalf("workspace Role pods verbs = %v, want delete included for stop_timeout_s force-delete", wsVerbs)
+	}
+	peersVerbs := podVerbs("gpu-a-agent-peers")
+	if slices.Contains(peersVerbs, "delete") || slices.Contains(peersVerbs, "patch") {
+		t.Fatalf("peers Role pods verbs = %v, must stay read-only", peersVerbs)
+	}
+}

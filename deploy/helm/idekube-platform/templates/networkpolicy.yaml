@@ -16,9 +16,12 @@ spec:
   {{- $hasApiserverOps := or .Values.prometheus.enabled $np.opsFrom }}
   ingress:{{- if not (or $hasApiserverHttp $hasApiserverOps) }} []{{- end }}
     {{- if $hasApiserverHttp }}
-    # Business traffic (:8080): ingress controller, local worker agents, and
-    # explicit apiserverFrom peers. Prometheus is intentionally blocked here.
-    - ports: [{port: http}]
+    # Keep HTTP for the regular ingress and old agents during rolling upgrades.
+    - ports:
+        - port: http
+        {{- if dig "controlPlaneTLS" "enabled" true .Values.global }}
+        - port: https
+        {{- end }}
       from:
         {{- if $np.ingressNamespace }}
         - namespaceSelector:

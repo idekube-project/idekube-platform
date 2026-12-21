@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/core/api"
@@ -59,7 +60,10 @@ func (a *Auth) identityRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			location, cookie, err := a.authorizationURL(ctx, p, pending{Next: "/profile", Link: req.Actor.ID.String()})
+			location, cookie, err := a.authorizationURL(ctx, p, pending{
+				Kind: FlowLink, Next: "/profile", Link: req.Actor.ID.String(),
+				LinkSession: req.Actor.Session, LinkVersion: req.Actor.CredentialsVersion,
+			})
 			return &linking{SetCookie: cookie, Body: LinkStart{URL: location}}, err
 		})
 
@@ -79,7 +83,9 @@ func (a *Auth) identityRoutes(r *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if u.PasswordHash == nil && len(linked) <= 1 {
+			if u.PasswordHash == nil && !slices.ContainsFunc(linked, func(identity store.UserIdentity) bool {
+				return identity.Provider != in.Provider
+			}) {
 				return nil, apierr.Conflict("last_sign_in", "set a password or link another provider first")
 			}
 			n, err := q.DeleteIdentity(ctx, store.DeleteIdentityParams{UserID: u.ID, Provider: in.Provider})

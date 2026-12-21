@@ -31,6 +31,7 @@ export default {
   noChoices: 'Aucune option correspondante.',
   chosen: 'Aucun choisi | {n} choisi | {n} choisis',
   alsoEmail: 'Envoyer aussi par e-mail',
+  delivering: 'Envoi en cours…',
   recipients: 'Destinataires',
   byEmail: 'E-mail',
   announce: 'Nouvelle annonce',

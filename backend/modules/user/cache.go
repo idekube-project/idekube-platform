@@ -436,6 +436,7 @@ func loadTokenLive(ctx context.Context, q db.DBTX, digest [32]byte) (cachedToken
 		grants[i] = holding{row.Role, row.Builtin, row.Permissions}
 	}
 	p := principalOf(first.UserID, first.Username, grants).WithToken(first.TokenPrefix, first.TokenScopes)
+	p.TokenID = first.TokenID
 	p.DelegatedSubject = first.TokenDelegatedSubject
 	p.ClientID = first.TokenClientID
 	return cachedToken{

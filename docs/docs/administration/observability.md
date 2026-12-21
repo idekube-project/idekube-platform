@@ -55,7 +55,7 @@ One binary and chart support three observability footprints:
 
 Health probes, Prometheus metrics, dependency diagnostics, and optional Go profiling live on dedicated internal ops ports separated from business traffic:
 
-- **API server ops port**: `9090` (`IDEKUBE_OPS_PORT`, `apiserver.opsPort`). The business Ingress routes `/v1` to port `8080` only, and the chart's NetworkPolicy blocks Prometheus from `:8080` while restricting `:9090` to bundled Prometheus and `networkPolicy.opsFrom` peers.
+- **API server ops port**: `9090` (`IDEKUBE_OPS_PORT`, `apiserver.opsPort`). The business Ingress routes `/v1` to port `8080` and the verified worker-link Ingress routes `/v1/workers/connect` to port `8443` when enabled. The chart’s NetworkPolicy separates the business ports from the ops plane by restricting `:9090` to bundled Prometheus and `networkPolicy.opsFrom` peers.
 - **Worker agent ops port**: `9091` (`IDEKUBE_METRICS_LISTEN`, `agent.metricsPort`), separated from sidecar transfers on `:8081` so workspace pods cannot reach metrics, probes, or peer standing.
 
 | Endpoint | Port | Meaning |
@@ -147,6 +147,10 @@ Agents maintain local `SharedInformer` caches for Pods, StatefulSets, PVCs (with
 ### Resource metrics
 
 Each worker's leading agent samples workspace CPU/memory/GPU/network, mounted volume usage, and node utilization from kubelet `/stats/summary` using least-privilege `nodes/stats` and `nodes/metrics` (`get`) RBAC (`agent.usage: false` removes both permissions and sampling).
+
+Prometheus labels longer than 48 characters are shortened with a stable suffix to distinguish similar names. A scrape emits each combination of metric and labels once.
+
+The platform ignores samples older than five minutes and limits future timestamps to one minute ahead. It retains up to 5,000 node names and 256 storage classes per worker, including partial reports. `GET /v1/usage/nodes` returns up to 10,000 nodes. Usage reports trigger at most one metrics snapshot refresh every five seconds.
 
 The **Metrics** page (`worker:read`) shows cluster summary panels, per-node gauges and history charts (including GPU utilization from `idekube_node_gpu_busy_percent` or `DCGM_FI_DEV_GPU_UTIL`), the busiest workspaces, and volume usage. The leader API replica exposes low-cardinality cluster metrics for Prometheus:
 

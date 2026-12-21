@@ -51,6 +51,11 @@ func (c *Canvas) oauth(p store.CanvasPlatform) (*oauth2.Config, error) {
 	}
 	return &oauth2.Config{
 		ClientID: p.APIClientID, ClientSecret: string(secret),
+		Scopes: []string{
+			"url:GET|/api/v1/courses/:course_id/folders",
+			"url:GET|/api/v1/courses/:course_id/files",
+			"url:GET|/api/v1/files/:id/public_url",
+		},
 		RedirectURL: platform.ExternalURL(c.d.Settings) + "/v1/canvas/oauth/callback",
 		Endpoint: oauth2.Endpoint{
 			AuthURL: p.BaseURL + "/login/oauth2/auth", TokenURL: p.BaseURL + "/login/oauth2/token",
@@ -155,12 +160,6 @@ func (c *Canvas) keep(ctx context.Context, q db.DBTX, user, p uuid.UUID, token *
 
 // How long a replica holds the Valkey lock while refreshing one token.
 const refreshLockTTL = 35 * time.Second
-
-var releaseRefreshLock = valkey.NewLuaScript(`
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0`)
 
 func (c *Canvas) refreshLockKey(user, platform uuid.UUID) string {
 	return c.d.Bus.Key("canvas", "refresh", user.String(), platform.String())
@@ -301,7 +300,7 @@ func (c *Canvas) acquireRefreshLock(ctx context.Context, user uuid.UUID, p store
 	return func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_ = releaseRefreshLock.Exec(rctx, c.d.Bus.Client, []string{lockKey}, []string{owner}).Error()
+		_ = c.d.Bus.DeleteIfEqual(rctx, lockKey, owner)
 	}, nil
 }
 
@@ -409,14 +408,9 @@ func (c *Canvas) files(ctx context.Context, p store.CanvasPlatform, course, toke
 // download opens a course file.
 func (c *Canvas) download(ctx context.Context, p store.CanvasPlatform, id, token string) (io.ReadCloser, int64, error) {
 	var file struct {
-		URL  string `json:"url"`
-		Size int64  `json:"size"`
+		URL string `json:"public_url"`
 	}
-	if _, err := apiGet(ctx, c.apiHTTPClient(), p.BaseURL+"/api/v1/files/"+url.PathEscape(id), token, &file); err != nil {
-		return nil, 0, err
-	}
-	baseParsed, err := url.Parse(p.BaseURL)
-	if err != nil {
+	if _, err := apiGet(ctx, c.apiHTTPClient(), p.BaseURL+"/api/v1/files/"+url.PathEscape(id)+"/public_url", token, &file); err != nil {
 		return nil, 0, err
 	}
 	fileParsed, err := url.Parse(file.URL)
@@ -428,18 +422,15 @@ func (c *Canvas) download(ctx context.Context, p store.CanvasPlatform, id, token
 	if err != nil {
 		return nil, 0, err
 	}
-	// Attach the LMS OAuth token only when downloading from the LMS origin itself;
-	// pre-signed object storage / CDN URLs carry their own signature and must not see it.
-	if outbound.SameOrigin(baseParsed, fileParsed) {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
+	// The signed URL authorizes this download even on the LMS origin.
+	request.Header.Set("Accept-Encoding", "identity")
 	response, err := c.downloadHTTPClient().Do(request)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("file %s: download failed", id)
 	}
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
 		return nil, 0, fmt.Errorf("file %s: the LMS answered %s", id, response.Status)
 	}
-	return response.Body, file.Size, nil
+	return response.Body, response.ContentLength, nil
 }

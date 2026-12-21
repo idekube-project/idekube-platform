@@ -53,7 +53,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `controlPlane.url` | required | Where the agent reaches the control plane. |
 | `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA: only its certificates are then trusted. |
 | `controlPlane.existingCASecret` | `""` | Existing Secret in the release namespace holding `ca.crt` for a private control plane CA. |
-| `controlPlane.insecure` | `false` | Allows an `http://` URL, which sends the token in the clear; only for a control plane reached inside the cluster. The agent refuses plain http otherwise. |
+| `controlPlane.insecure` | `false` | The agent requires `https://` or `wss://` and refuses redirects. For development only, allow `http://` or `ws://`, which expose the token and all worker traffic. |
 | `token` or `existingSecret` | required | The worker's token, or a Secret holding it under the key `token`. |
 | `workspaces.namespace` | `<release>-workspaces` | Namespace workspaces run in, apart from the agent; created by the chart unless it is the release namespace. The agent may change objects there only. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |
@@ -74,9 +74,11 @@ Two workers cannot serve the same domain: the second agent is refused until its 
 
 ## Settings of a worker
 
-A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, overcommit and node selector. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. A workspace starts only where what running workspaces request, their limits divided by the overcommit, leaves room for it; the worker's page shows the limits allocated against its capacity times the overcommit. A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
+A worker runs workspaces with the `worker` [settings](settings.md#worker): device classes, runtimes, volume classes, networks, registry mirrors, pull policy and secrets, overcommit, logical capacity limits and node selector. On a worker's page, **Settings** overrides any of these fields for that worker alone; a field left empty inherits the defaults. When several workers share one physical Kubernetes cluster, set `capacity` (`cpu_m`, `memory_mb`, `storage_mb`, `accelerators`) per worker so each worker is bounded by its own logical budget rather than trusting the physical cluster's reported capacity; when reported inventory is also present, the tighter of the two bounds applies. A workspace starts only where what running workspaces request, their limits divided by the overcommit, leaves room for it; the worker's page shows the limits allocated against its effective capacity times the overcommit (plus storage allocation against `capacity.storage_mb` when set). A device class or volume class is offered by the platform when any active worker offers it, and a workspace that asks for it is placed on a worker that does.
 
 Changes reach the agents within seconds.
+
+For admission, the platform divides each pod’s CPU and memory limits by the corresponding overcommit factor and rounds each request up to a whole millicore or MiB before adding the requests. For example, at 10× CPU overcommit, three pods limited to 101 mCPU each request 33 mCPU in total.
 
 ## Placement
 
@@ -87,7 +89,7 @@ A new workspace or volume is placed on a worker:
 - Otherwise the candidates are the **active** workers that offer what the workspace asks for (its device class, runtime, networks and volume class), run agents supporting its required features (such as `accelerator.slices.v1` for fractional slice classes), and, for devices, still have enough per-class and shared physical pool capacity free according to what their nodes report.
 - An online worker is preferred to one that is not. Among those left, the one with the least CPU of running workspaces relative to its nodes' CPU and its **weight** is chosen; volumes go to the worker with the fewest volumes relative to its weight.
 
-A workspace is refused on a worker none of whose nodes can hold it, or that lacks per-class or shared physical extended-resource capacity for the accelerators it asks, as the worker's nodes last reported; an inventory not reported for 30 minutes is not held against it. Several workspaces that go at once, such as a cluster's nodes, must also fit together besides what runs there.
+A workspace is refused on a worker none of whose nodes (or configured logical capacity) can hold it, or that lacks per-class or shared physical extended-resource capacity for the accelerators it asks, or lacks storage room under `capacity.storage_mb`. An inventory not reported for 30 minutes is not held against an uncapped worker, while configured logical `capacity` limits are always enforced from primary database state under a per-worker admission lock so concurrent requests across replicas cannot exceed them. Several workspaces that go at once, such as a cluster's nodes, must also fit together besides what runs there.
 
 Placement spreads load; it reserves nothing. Two workspaces created at the same moment may both land on the last free device, and the cluster's scheduler then keeps one pending until the device is free.
 
@@ -98,6 +100,8 @@ Users see every worker's title, whether it is online and whether it takes new wo
 ## When a worker shrinks
 
 When a worker's nodes no longer have room for what is meant to run there, e.g. once nodes were taken out or a class of accelerators is gone, its page says what it lacks and those who hold `worker:manage` are told, once each time it comes to lack something. Workspaces that do not get their room stay **starting**, saying what the scheduler waits for, until the start timeout (`workspaces.start_timeout_s`, 15 minutes by default) stops them and frees their quota; their creators are told why.
+
+Lowering a logical limit can trigger a shortfall immediately. Restoring capacity and lowering it again produces a new notification even if the inventory has not changed.
 
 ## When a worker is offline
 
@@ -139,7 +143,7 @@ A volume that was ready once holds data. When its claim is gone from its worker'
 
 **Drain** is available on a worker's page while the worker is online and manually placed in maintenance (never while held for safety after a database rollback or wiped cluster). Starting a drain (`POST /v1/workers/{id}/drain`, audited as `worker.drain`) transitions the worker to `draining`: new placements and workspace starts remain blocked, every running workspace on the worker is stopped (`workspace.worker_drain`), and once workspaces stop, every ready volume on the worker is archived to object storage. When draining finishes (or fails, e.g. if object storage is not configured), the worker returns to `maintenance` with the drain result shown on its page.
 
-**Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. You can resume directly into **active** (the default, accepting new workspaces and volumes) or **cordoned** (`POST /v1/workers/{id}/resume` with `{"state": "cordoned"}`, releasing the maintenance hold so existing workspaces and volumes reconcile while new placements remain blocked). Both options are offered in the maintenance banner and by choosing **Active** or **Cordoned** in the scheduling state selector. A resume is told to the agents connected at the time; resume again for one that was not. Changing the state leaves maintenance only through a resume, and the resumed state is recorded in `worker.resume` audit logs. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
+**Resume** the worker from its page once its database is right: its agents take the database's state from then on, and the rows that differ from the cluster are reconciled. You can resume directly into **active** (the default, accepting new workspaces and volumes) or **cordoned** (`POST /v1/workers/{id}/resume` with `{"state": "cordoned"}`, releasing the maintenance hold so existing workspaces and volumes reconcile while new placements remain blocked). Both options are offered in the maintenance banner and by choosing **Active** or **Cordoned** in the scheduling state selector. Only connected agents count toward a maintenance hold. If a disconnected agent rejoins in maintenance, resume it after it reconnects. Changing the state leaves maintenance only through a resume, and the resumed state is recorded in `worker.resume` audit logs. While a worker is held, access to its workspaces is still decided by the control plane's database: access revoked after a backup works again until it is revoked anew.
 
 ## Installing an agent again
 
@@ -151,7 +155,7 @@ Each workspace namespace belongs to one worker. If a worker is removed without d
 
 - **Rotate token** on a worker's page (or **Rotate token & embed** on its deployment page) issues a new token and embeds it in the generated install commands; the old one keeps working for an hour, the time to give the agents the new one: upgrade the worker's chart with it, or change the Secret, which the agent reads again at every connection. Its agents are disconnected when the hour ends. **Revoke** a token that leaked instead: its agents are disconnected within seconds. The local worker's token is the deployment's: rotate it by changing the release secret's `worker-token` and redeploying.
 - **Rotate sidecar CA** on a worker's page (`POST /v1/workers/{id}/rotate-ca`) generates a new sidecar mTLS certificate authority while retaining the previous CA for zero-downtime rollover, and queues running workspaces for staggered certificate renewal.
-- **Remove worker** forgets a worker that has no workspaces and no volumes, including ones it is still removing. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: each is forgotten as below, and nothing is removed from the cluster. Uninstall its chart yourself.
+- **Remove worker** forgets a worker once all workspaces and active volumes are gone. Fully archived volumes survive removal and can be restored to another worker. Forced removal also keeps the source archive of an unfinished restore. To forget a worker whose cluster is gone, check **Also forget its workspaces and volumes**: each is forgotten as below, and nothing is removed from the cluster. Uninstall its chart yourself.
 - **Waiting to be removed**, on a worker's page, lists its workspaces and volumes that were deleted and wait for its cluster to remove what they hold; so does an account or a team deleted with them, which the Users page shows under the status **Deleting**. Once the worker has been silent for five minutes, **Forget** one to remove it from the control plane alone. Each is audited as `workspace.forget` or `volume.forget`, and the volumes only a forgotten workspace mounted wait in turn.
 
 The worker permissions are `worker:read`, held by operators, monitors and administrators, and `worker:manage`, held by administrators.

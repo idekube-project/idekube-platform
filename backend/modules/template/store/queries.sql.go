@@ -101,7 +101,8 @@ func (q *Queries) CreateRevision(ctx context.Context, arg CreateRevisionParams) 
 }
 
 const createTemplate = `-- name: CreateTemplate :one
-INSERT INTO templates (team_id, name, created_by) VALUES ($1, $2, $3)
+INSERT INTO templates (team_id, name, created_by, visibility)
+VALUES ($1, $2, $3, CASE WHEN $1::uuid IS NULL THEN 'public' ELSE 'team' END)
 RETURNING id, team_id, visibility, enabled, published, name, created_by, created_at, updated_at
 `
 
@@ -496,7 +497,14 @@ func (q *Queries) LockTemplate(ctx context.Context, id uuid.UUID) (Template, err
 }
 
 const moveTemplate = `-- name: MoveTemplate :exec
-UPDATE templates SET team_id = $2 WHERE id = $1
+UPDATE templates
+SET team_id = $2,
+    visibility = CASE
+        WHEN $2::uuid IS NULL THEN 'public'
+        WHEN team_id IS NULL THEN 'team'
+        ELSE visibility
+    END
+WHERE id = $1
 `
 
 type MoveTemplateParams struct {

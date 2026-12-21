@@ -121,26 +121,28 @@ async function confirmRemove(cluster: Cluster) {
       <PhaseBadge :phase="row.phase" />
     </template>
     <template #actions="{ row }">
-      <template v-if="canMaintain(row)">
+      <template v-if="row.phase !== 'deleting'">
+        <template v-if="canMaintain(row)">
+          <IconButton
+            v-if="row.desired === 'stopped'"
+            :label="t('workspace.start')"
+            @click="start.mutate(row)"
+            ><Play
+          /></IconButton>
+          <IconButton v-else :label="t('workspace.stop')" @click="stop.mutate(row)"
+            ><CircleStop
+          /></IconButton>
+        </template>
         <IconButton
-          v-if="row.desired === 'stopped'"
-          :label="t('workspace.start')"
-          @click="start.mutate(row)"
-          ><Play
+          v-if="canAccess(row)"
+          :label="t('common.edit')"
+          @click="router.push({ name: 'cluster-edit', params: { id: row.id } })"
+          ><Pencil
         /></IconButton>
-        <IconButton v-else :label="t('workspace.stop')" @click="stop.mutate(row)"
-          ><CircleStop
+        <IconButton v-if="canMaintain(row)" :label="t('common.delete')" @click="confirmRemove(row)"
+          ><Trash2
         /></IconButton>
       </template>
-      <IconButton
-        v-if="canAccess(row)"
-        :label="t('common.edit')"
-        @click="router.push({ name: 'cluster-edit', params: { id: row.id } })"
-        ><Pencil
-      /></IconButton>
-      <IconButton v-if="canMaintain(row)" :label="t('common.delete')" @click="confirmRemove(row)"
-        ><Trash2
-      /></IconButton>
     </template>
     <template #empty>
       <State

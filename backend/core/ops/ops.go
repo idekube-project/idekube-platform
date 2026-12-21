@@ -92,6 +92,17 @@ type summarySnapshot struct {
 	at      time.Time
 }
 
+// LifecycleState is the explicit operational lifecycle of a replica's ops plane.
+type LifecycleState int32
+
+const (
+	StateStarting LifecycleState = iota
+	StateStarted
+	StateReady
+	StateDraining
+	StateStopped
+)
+
 // Server serves the isolated internal operations HTTP plane.
 type Server struct {
 	addr            string
@@ -105,8 +116,7 @@ type Server struct {
 	summaryCacheTTL time.Duration
 	summaryTimeout  time.Duration
 
-	started atomic.Bool
-	ready   atomic.Bool
+	lifecycle atomic.Int32
 
 	mu           sync.RWMutex
 	metrics      http.Handler
@@ -114,13 +124,13 @@ type Server struct {
 	dependencies []DependencyCheck
 	summary      func(ctx context.Context) (any, error)
 	listenerAddr string
+	serveDone    chan struct{}
+	serveErr     error
 
 	depsSnap    atomic.Pointer[depsSnapshot]
 	depsGroup   singleflight.Group
 	sumSnap     atomic.Pointer[summarySnapshot]
 	sumGroup    singleflight.Group
-	serveDone   chan struct{}
-	serveErr    error
 	startedOnce sync.Once
 }
 
@@ -196,17 +206,43 @@ func New(opts Options) *Server {
 // Handler returns the ops ServeMux directly (useful for httptest).
 func (s *Server) Handler() http.Handler { return s.mux }
 
-// MarkStarted flips the startup probe (/healthz/startup) from 503 to 200.
-func (s *Server) MarkStarted() { s.started.Store(true) }
+// State returns the current explicit lifecycle state of the server.
+func (s *Server) State() LifecycleState { return LifecycleState(s.lifecycle.Load()) }
 
-// Started reports whether MarkStarted has been called.
-func (s *Server) Started() bool { return s.started.Load() }
+// MarkStarted transitions StateStarting -> StateStarted, flipping /healthz/startup from 503 to 200.
+func (s *Server) MarkStarted() {
+	s.lifecycle.CompareAndSwap(int32(StateStarting), int32(StateStarted))
+}
 
-// SetReady sets whether this replica should report ready on /healthz/readiness.
-func (s *Server) SetReady(ready bool) { s.ready.Store(ready) }
+// Started reports whether the server has passed initial startup.
+func (s *Server) Started() bool { return s.State() >= StateStarted }
 
-// Ready reports the current readiness flag.
-func (s *Server) Ready() bool { return s.ready.Load() }
+// SetReady transitions between StateStarted/StateDraining and StateReady.
+// Calling SetReady(true) before MarkStarted() is ignored so a server cannot be
+// ready before startup completes; calling SetReady(false) moves StateReady -> StateDraining.
+func (s *Server) SetReady(ready bool) {
+	for {
+		cur := s.State()
+		var next LifecycleState
+		if ready {
+			if cur != StateStarted && cur != StateDraining {
+				return
+			}
+			next = StateReady
+		} else {
+			if cur != StateReady {
+				return
+			}
+			next = StateDraining
+		}
+		if s.lifecycle.CompareAndSwap(int32(cur), int32(next)) {
+			return
+		}
+	}
+}
+
+// Ready reports whether the server is in StateReady.
+func (s *Server) Ready() bool { return s.State() == StateReady }
 
 // SetMetrics replaces the /metrics handler (e.g. during app assembly).
 func (s *Server) SetMetrics(h http.Handler) {
@@ -259,14 +295,17 @@ func (s *Server) Start(ctx context.Context) error {
 			bindErr = err
 			return
 		}
+		done := make(chan struct{})
 		s.mu.Lock()
 		s.listenerAddr = ln.Addr().String()
+		s.serveDone = done
 		s.mu.Unlock()
-		s.serveDone = make(chan struct{})
 		go func() {
-			defer close(s.serveDone)
+			defer close(done)
 			if err := s.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.mu.Lock()
 				s.serveErr = err
+				s.mu.Unlock()
 				s.log.Error("ops server stopped unexpectedly", "addr", ln.Addr().String(), "error", err)
 			}
 		}()
@@ -275,17 +314,32 @@ func (s *Server) Start(ctx context.Context) error {
 	return bindErr
 }
 
-// Shutdown marks the server unready and gracefully stops the HTTP listener.
+// Shutdown marks the server draining and gracefully stops the HTTP listener.
 func (s *Server) Shutdown(ctx context.Context) error {
-	s.SetReady(false)
-	err := s.httpSrv.Shutdown(ctx)
-	if s.serveDone != nil {
-		<-s.serveDone
+	for {
+		cur := s.State()
+		if cur == StateStopped {
+			break
+		}
+		if cur == StateDraining || s.lifecycle.CompareAndSwap(int32(cur), int32(StateDraining)) {
+			break
+		}
 	}
+	err := s.httpSrv.Shutdown(ctx)
+	s.mu.RLock()
+	done := s.serveDone
+	s.mu.RUnlock()
+	if done != nil {
+		<-done
+	}
+	s.lifecycle.Store(int32(StateStopped))
 	if err != nil {
 		return err
 	}
-	return s.serveErr
+	s.mu.RLock()
+	serveErr := s.serveErr
+	s.mu.RUnlock()
+	return serveErr
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -312,7 +366,7 @@ func (s *Server) handleLiveness(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleStartup(w http.ResponseWriter, _ *http.Request) {
-	if !s.started.Load() {
+	if !s.Started() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 		return
 	}
@@ -320,7 +374,7 @@ func (s *Server) handleStartup(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
-	if !s.started.Load() || !s.ready.Load() {
+	if !s.Ready() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 		return
 	}
@@ -437,8 +491,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		now := s.now()
 		writeJSON(w, http.StatusOK, DefaultSummary{
 			Status:        "ok",
-			Started:       s.started.Load(),
-			Ready:         s.ready.Load(),
+			Started:       s.Started(),
+			Ready:         s.Ready(),
 			UptimeSeconds: max(int64(now.Sub(s.bootedAt).Seconds()), 0),
 			Goroutines:    runtime.NumGoroutine(),
 			GeneratedAt:   now,

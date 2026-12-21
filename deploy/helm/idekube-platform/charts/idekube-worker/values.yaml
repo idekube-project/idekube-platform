@@ -18,8 +18,7 @@ controlPlane:
   # Or an existing Secret in the release namespace holding the PEM bundle under
   # the key "ca.crt". Takes precedence over caBundle when set.
   existingCASecret: ""
-  # Allows an http:// url, which sends the token in the clear: only for a
-  # control plane reached inside the cluster. The bundled worker does.
+  # For development only. Allows plaintext HTTP for a standalone worker.
   insecure: false
 
 # The worker's token, shown once when it is enrolled in the control plane.

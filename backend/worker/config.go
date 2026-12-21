@@ -218,6 +218,21 @@ type VolumeClass struct {
 	Shared       bool   `json:"shared" doc:"Whether several workspaces may mount a volume at once, which the StorageClass must support (ReadWriteMany). Volumes keep what they were made with."`
 }
 
+// CapacityConfig caps the logical resources a worker may allocate, independent
+// of what its cluster reports (for instance when several workers share one
+// physical Kubernetes cluster). Zero or omitted leaves that resource uncapped.
+type CapacityConfig struct {
+	CPUm         int64            `json:"cpu_m" unit:"millicores" minimum:"0" doc:"Logical CPU ceiling (in millicores) for this worker's pod requests; workspace limits may reach this times cpu_overcommit. 0 trusts the cluster's reported CPU."`
+	MemoryMB     int64            `json:"memory_mb" unit:"mebibytes" minimum:"0" doc:"Logical memory ceiling (in MiB) for this worker's pod requests; workspace limits may reach this times memory_overcommit. 0 trusts the cluster's reported memory."`
+	StorageMB    int64            `json:"storage_mb" unit:"mebibytes" minimum:"0" doc:"Logical total volume storage ceiling (in MiB) placed on this worker. 0 imposes no limit."`
+	Accelerators map[string]int64 `json:"accelerators" doc:"Logical device ceiling per accelerator class; omitted classes trust the cluster's reported capacity, 0 disallows the class on this worker."`
+}
+
+// HasLimits reports whether any logical capacity ceiling is configured.
+func (c CapacityConfig) HasLimits() bool {
+	return c.CPUm > 0 || c.MemoryMB > 0 || c.StorageMB > 0 || len(c.Accelerators) > 0
+}
+
 // Config is how a worker runs workspaces. The control plane keeps defaults for
 // every worker and each worker's overrides, and sends the agent the result.
 type Config struct {
@@ -226,6 +241,8 @@ type Config struct {
 	RegistryMirrors  map[string]string  `json:"registry_mirrors" advanced:"true" doc:"Registry host -> mirror prefix, for air-gapped clusters."`
 	CPUOvercommit    float64            `json:"cpu_overcommit" minimum:"1" maximum:"100" doc:"How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler."`
 	MemoryOvercommit float64            `json:"memory_overcommit" minimum:"1" maximum:"100" doc:"Same, for memory. Past 1 a workspace may be killed for memory another one uses."`
+	Capacity         CapacityConfig     `json:"capacity" doc:"Logical resource limits for this worker, independent of the cluster's reported capacity (for workers sharing one physical cluster)."`
+	StopTimeoutS     int32              `json:"stop_timeout_s" unit:"seconds" minimum:"0" maximum:"86400" doc:"Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable."`
 	NodeSelector     map[string]string  `json:"node_selector" advanced:"true"`
 	Accelerators     []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes         []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`
@@ -368,6 +385,24 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if c.Capacity.CPUm < 0 {
+		return fmt.Errorf("capacity.cpu_m: %d must be non-negative", c.Capacity.CPUm)
+	}
+	if c.Capacity.MemoryMB < 0 {
+		return fmt.Errorf("capacity.memory_mb: %d must be non-negative", c.Capacity.MemoryMB)
+	}
+	if c.Capacity.StorageMB < 0 {
+		return fmt.Errorf("capacity.storage_mb: %d must be non-negative", c.Capacity.StorageMB)
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.Capacity.Accelerators)) {
+		v := c.Capacity.Accelerators[k]
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("capacity.accelerators: accelerator class name must not be empty")
+		}
+		if v < 0 {
+			return fmt.Errorf("capacity.accelerators[%q]: limit %d must be non-negative", k, v)
+		}
+	}
 	return nil
 }
 
@@ -485,6 +520,8 @@ func DefaultConfig() Config {
 	return Config{
 		ImagePullPolicy: "IfNotPresent", ImagePullSecrets: []string{},
 		RegistryMirrors: map[string]string{}, CPUOvercommit: 10, MemoryOvercommit: 4,
+		Capacity:     CapacityConfig{Accelerators: map[string]int64{}},
+		StopTimeoutS: 60,
 		NodeSelector: map[string]string{},
 		Accelerators: []AcceleratorClass{{
 			Name: "nvidia", Title: "NVIDIA GPU", Resource: "nvidia.com/gpu",

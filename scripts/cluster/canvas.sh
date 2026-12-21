@@ -16,7 +16,7 @@ set -euo pipefail
 
 CONTEXT=${CONTEXT:-idekube}
 NAMESPACE=${NAMESPACE:-idekube}
-DEV=idekube-dev
+DEV=${CANVAS_NAMESPACE:-idekube-dev}
 IMAGE=ghcr.io/edulinq/lms-docker-canvas-base:latest
 CACHE=docker.io/valkey/valkey:8-alpine
 k() { kubectl --context "$CONTEXT" "$@"; }
@@ -24,6 +24,11 @@ k() { kubectl --context "$CONTEXT" "$@"; }
 up() {
 	: "${WS_DOMAIN:?the domain of the workspaces, e.g. ws.example.org}" "${SECRET:?the TLS secret of that domain}"
 	local host=canvas.$WS_DOMAIN work
+	if [[ "$DEV" != idekube-dev ]]; then
+		[[ "$DEV" == idekube-canvas-test-* ]] || { echo "choose a namespace prefixed with idekube-canvas-test-" >&2; exit 1; }
+		[[ -z "$(k get namespace "$DEV" --ignore-not-found -o name)" ]] || { echo "use a fresh Canvas test namespace" >&2; exit 1; }
+		host=$DEV.$WS_DOMAIN
+	fi
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"' RETURN
 
@@ -208,8 +213,14 @@ wanted["courses"].each do |c|
   courses[c["code"]] = course.id
 end
 key = DeveloperKey.find_by(name: "IDEKube files") || DeveloperKey.create!(name: "IDEKube files", account: account,
-  redirect_uris: ["$platform/v1/canvas/oauth/callback"], require_scopes: false)
-key.update!(account: account, workflow_state: "active", redirect_uris: ["$platform/v1/canvas/oauth/callback"])
+  redirect_uris: ["$platform/v1/canvas/oauth/callback"])
+key.update!(account: account, workflow_state: "active", redirect_uris: ["$platform/v1/canvas/oauth/callback"],
+  require_scopes: true, scopes: %w[url:GET|/api/v1/courses/:course_id/folders url:GET|/api/v1/courses/:course_id/files url:GET|/api/v1/files/:id/public_url])
+# Disposable instances share the Canvas issuer, so give their dynamically
+# registered developer keys a separate ID range.
+if "$DEV".start_with?("idekube-canvas-test-")
+  DeveloperKey.connection.execute("SELECT setval(pg_get_serial_sequence('developer_keys', 'id'), #{SecureRandom.random_number(800_000_000) + 100_000_000})")
+end
 binding = DeveloperKeyAccountBinding.find_or_initialize_by(developer_key: key, account: account)
 binding.update!(workflow_state: "on")
 puts({ courses: courses, api_client_id: key.global_id.to_s, api_client_secret: key.api_key }.to_json)

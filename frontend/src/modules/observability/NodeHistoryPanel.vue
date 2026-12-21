@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useMe } from '@/composables/me'
 import { errorText } from '@/i18n/errors'
 import MetricsChart from './MetricsChart.vue'
+import { createHistoryPollPolicy } from './polling'
 import { useUsageText } from './text'
 
 type NodeMetric = 'cpu' | 'memory' | 'storage' | 'gpu'
@@ -50,6 +51,7 @@ watch([() => props.hasStorage, () => props.hasGpu], () => {
   }
 })
 
+const historyPollInterval = createHistoryPollPolicy()
 const history = useQuery({
   ...apiQuery('/v1/usage/history', () => ({
     params: {
@@ -62,15 +64,7 @@ const history = useQuery({
     },
   })),
   retry: false,
-  refetchInterval: ({ state }) => {
-    const err = state.error
-    if (!err) return 60_000
-    if (err instanceof ApiError && err.code === 'prometheus_unset') return false
-    if (err instanceof ApiError && err.code !== 'prometheus_unreachable' && !err.passing) {
-      return false
-    }
-    return 60_000
-  },
+  refetchInterval: historyPollInterval,
 })
 
 const unset = computed(

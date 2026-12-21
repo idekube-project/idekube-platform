@@ -9,14 +9,16 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 // idp is an identity provider that signs in whoever people[code] says.
 type idp struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	people map[string]map[string]any
+	checkPool atomic.Bool
+	server    *httptest.Server
+	mu        sync.Mutex
+	people    map[string]map[string]any
 }
 
 func (p *idp) add(code string, person map[string]any) {
@@ -28,6 +30,11 @@ func (p *idp) add(code string, person map[string]any) {
 func newIDP(t *testing.T, e *env) *idp {
 	p := &idp{people: map[string]map[string]any{}}
 	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.checkPool.Load() {
+			if held := e.app.Deps.Pool.Stat().AcquiredConns(); held != 0 {
+				t.Errorf("%s held %d PostgreSQL connections", r.URL.Path, held)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
@@ -55,7 +62,7 @@ func newIDP(t *testing.T, e *env) *idp {
 	root := e.admin()
 	e.PATCH("/v1/settings/platform", root, map[string]any{"external_url": "https://idekube.example.org"})
 	saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
-		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": p.server.URL,
+		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "allow_private_networks": true, "issuer": p.server.URL,
 		"userinfo_path": "entities[0]", "username_path": "account", "subject_path": "id",
 		"user_filter": map[string]any{"org.id": "26000"},
 	}}})
@@ -84,6 +91,7 @@ func (e *env) exchange(ticket string) response {
 func TestAuth_FirstSignInCreatesUserAndLaterOnesReuseIt(t *testing.T) {
 	e := setup(t)
 	p := newIDP(t, e)
+	p.checkPool.Store(true)
 	p.add("c1", map[string]any{"id": 42, "account": "carol", "email": "carol@example.org", "org": map[string]any{"id": "26000"}})
 	path, landed := e.signIn("c1")
 	expect(t, path, "/login/callback")
@@ -234,7 +242,7 @@ func TestAuth_OIDCTokenEndpointSupportsBasicAndPostAuth(t *testing.T) {
 			root := e.admin()
 			e.PATCH("/v1/settings/platform", root, map[string]any{"external_url": "https://idekube.example.org"})
 			saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
-				"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": server.URL,
+				"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "allow_private_networks": true, "issuer": server.URL,
 			}}})
 			expect(t, saved.status, http.StatusOK, saved.body)
 			path, landed := e.signIn("code-" + mode)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Eye, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery, rolesQuery } from '@/api/query'
@@ -66,73 +66,103 @@ const roleName = (name: string) => (te(`roles.names.${name}`) ? t(`roles.names.$
 const roleHint = (role: Role) =>
   role.description || (te(`roles.hints.${role.name}`) ? t(`roles.hints.${role.name}`) : '')
 
-const inspected = ref<Role>()
-const detailOpen = ref(false)
-function inspect(role: Role) {
-  inspected.value = role
-  detailOpen.value = true
-}
+type RoleModal =
+  | { kind: 'none' }
+  | { kind: 'inspect'; name: string }
+  | {
+      kind: 'form'
+      editing: string
+      name: string
+      description: string
+      permissions: string[]
+    }
 
-const form = reactive({
-  open: false,
-  editing: '' as string,
-  name: '',
-  description: '',
-  permissions: [] as string[],
+const modal = ref<RoleModal>({ kind: 'none' })
+const inspected = computed(() => {
+  const current = modal.value
+  return current.kind === 'inspect'
+    ? roles.data.value?.find((role) => role.name === current.name)
+    : undefined
 })
+function closeModal() {
+  modal.value = { kind: 'none' }
+}
+function inspect(role: Role) {
+  modal.value = { kind: 'inspect', name: role.name }
+}
 function edit(role?: Role) {
-  detailOpen.value = false
   permissionQuery.value = ''
-  Object.assign(form, {
-    open: true,
+  modal.value = {
+    kind: 'form',
     editing: role?.name ?? '',
     name: role?.name ?? '',
     description: role?.description ?? '',
     permissions: [...(role?.permissions ?? [])],
-  })
+  }
 }
 function toggle(permission: string, on: boolean) {
-  form.permissions = on
-    ? [...new Set([...form.permissions, permission])]
-    : form.permissions.filter((p) => p !== permission)
+  if (modal.value.kind !== 'form') return
+  modal.value.permissions = on
+    ? [...new Set([...modal.value.permissions, permission])]
+    : modal.value.permissions.filter((p) => p !== permission)
 }
 const grantableIn = (permissions: readonly PermissionItem[]) =>
   permissions.filter((p) => mine(p.name))
 const areaAllSelected = (permissions: readonly PermissionItem[]) => {
+  if (modal.value.kind !== 'form') return false
   const allowed = grantableIn(permissions)
-  return allowed.length > 0 && allowed.every((p) => form.permissions.includes(p.name))
+  return (
+    allowed.length > 0 &&
+    allowed.every((p) => modal.value.kind === 'form' && modal.value.permissions.includes(p.name))
+  )
 }
 function toggleArea(permissions: readonly PermissionItem[]) {
+  if (modal.value.kind !== 'form') return
   const allowed = grantableIn(permissions).map((p) => p.name)
   if (!allowed.length) return
-  if (allowed.every((name) => form.permissions.includes(name))) {
+  if (
+    allowed.every((name) => modal.value.kind === 'form' && modal.value.permissions.includes(name))
+  ) {
     const drop = new Set<string>(allowed)
-    form.permissions = form.permissions.filter((p) => !drop.has(p))
+    modal.value.permissions = modal.value.permissions.filter((p) => !drop.has(p))
   } else {
-    form.permissions = [...new Set([...form.permissions, ...allowed])]
+    modal.value.permissions = [...new Set([...modal.value.permissions, ...allowed])]
   }
 }
 
 const save = useAction(
-  () =>
-    form.editing
+  (payload: { editing: string; name: string; description: string; permissions: string[] }) =>
+    payload.editing
       ? unwrap(
           api.PATCH('/v1/roles/{role}', {
-            params: { path: { role: form.editing } },
-            body: { description: form.description, permissions: form.permissions },
+            params: { path: { role: payload.editing } },
+            body: { description: payload.description, permissions: payload.permissions },
           }),
         )
       : unwrap(
           api.POST('/v1/roles', {
-            body: { name: form.name, description: form.description, permissions: form.permissions },
+            body: {
+              name: payload.name,
+              description: payload.description,
+              permissions: payload.permissions,
+            },
           }),
         ),
   {
     invalidate: ['roles'],
-    success: () => t('roles.saved', { name: form.name }),
-    done: () => (form.open = false),
+    success: ({ name }) => t('roles.saved', { name }),
+    done: closeModal,
   },
 )
+function submitRole() {
+  if (modal.value.kind !== 'form') return
+  save.mutate({
+    editing: modal.value.editing,
+    name: modal.value.name,
+    description: modal.value.description,
+    permissions: [...modal.value.permissions],
+  })
+}
 const remove = useAction(
   (role: Role) => unwrap(api.DELETE('/v1/roles/{role}', { params: { path: { role: role.name } } })),
   { invalidate: ['roles', 'users'], success: ({ name }) => t('roles.deleted', { name }) },
@@ -209,7 +239,12 @@ const columns = computed(() => [
     </template>
   </DataTable>
 
-  <Modal v-model:open="detailOpen" side="right" :title="inspected ? roleName(inspected.name) : ''">
+  <Modal
+    :open="!!inspected"
+    side="right"
+    :title="inspected ? roleName(inspected.name) : ''"
+    @update:open="(open: boolean) => !open && closeModal()"
+  >
     <div v-if="inspected" class="space-y-5">
       <div class="space-y-1.5">
         <div class="flex flex-wrap items-center gap-2">
@@ -251,77 +286,84 @@ const columns = computed(() => [
   </Modal>
 
   <FormDialog
-    v-model:open="form.open"
-    :title="form.editing ? t('roles.editTitle', { name: form.editing }) : t('roles.create')"
-    :action="form.editing ? t('common.save') : t('roles.create')"
+    :open="modal.kind === 'form'"
+    :title="
+      modal.kind === 'form' && modal.editing
+        ? t('roles.editTitle', { name: modal.editing })
+        : t('roles.create')
+    "
+    :action="modal.kind === 'form' && modal.editing ? t('common.save') : t('roles.create')"
     :loading="save.isPending.value"
-    @submit="save.mutate()"
+    @update:open="(open: boolean) => !open && closeModal()"
+    @submit="submitRole"
   >
-    <FormField v-if="!form.editing" :label="t('common.name')" :hint="t('roles.nameHint')">
-      <CheckedInput v-model="form.name" required :rule="rules.role" autocomplete="off" />
-    </FormField>
-    <FormField :label="t('common.description')" :hint="t('form.optional')">
-      <Input v-model="form.description" maxlength="512" />
-    </FormField>
-    <fieldset class="space-y-3">
-      <legend class="mb-1 text-[13px] font-medium">{{ t('roles.permissions') }}</legend>
-      <SearchInput v-model="permissionQuery" :placeholder="t('roles.searchPermissions')" />
-      <p v-if="!filteredGroups.length" class="text-muted-foreground py-2 text-xs">
-        {{ t('roles.noMatchingPermissions') }}
-      </p>
-      <div v-else class="max-h-72 space-y-4 overflow-y-auto pr-1">
-        <div v-for="[area, permissions] in filteredGroups" :key="area">
-          <div class="mb-1.5 flex items-center justify-between gap-2">
-            <p class="text-muted-foreground text-xs font-medium uppercase">{{ area }}</p>
-            <Button
-              v-if="grantableIn(permissions).length"
-              type="button"
-              variant="ghost"
-              size="xs"
-              class="h-6 px-2 text-xs"
-              @click="toggleArea(permissions)"
-            >
-              {{ areaAllSelected(permissions) ? t('roles.clearArea') : t('roles.selectArea') }}
-            </Button>
+    <template v-if="modal.kind === 'form'">
+      <FormField v-if="!modal.editing" :label="t('common.name')" :hint="t('roles.nameHint')">
+        <CheckedInput v-model="modal.name" required :rule="rules.role" autocomplete="off" />
+      </FormField>
+      <FormField :label="t('common.description')" :hint="t('form.optional')">
+        <Input v-model="modal.description" maxlength="512" />
+      </FormField>
+      <fieldset class="space-y-3">
+        <legend class="mb-1 text-[13px] font-medium">{{ t('roles.permissions') }}</legend>
+        <SearchInput v-model="permissionQuery" :placeholder="t('roles.searchPermissions')" />
+        <p v-if="!filteredGroups.length" class="text-muted-foreground py-2 text-xs">
+          {{ t('roles.noMatchingPermissions') }}
+        </p>
+        <div v-else class="max-h-72 space-y-4 overflow-y-auto pr-1">
+          <div v-for="[area, permissions] in filteredGroups" :key="area">
+            <div class="mb-1.5 flex items-center justify-between gap-2">
+              <p class="text-muted-foreground text-xs font-medium uppercase">{{ area }}</p>
+              <Button
+                v-if="grantableIn(permissions).length"
+                type="button"
+                variant="ghost"
+                size="xs"
+                class="h-6 px-2 text-xs"
+                @click="toggleArea(permissions)"
+              >
+                {{ areaAllSelected(permissions) ? t('roles.clearArea') : t('roles.selectArea') }}
+              </Button>
+            </div>
+            <template v-for="permission in permissions" :key="permission.name">
+              <Tooltip v-if="!mine(permission.name)">
+                <TooltipTrigger as-child>
+                  <label
+                    class="flex cursor-not-allowed items-start gap-2.5 py-1 opacity-50"
+                    :title="t('roles.cannotGrant')"
+                  >
+                    <Checkbox
+                      class="mt-0.5"
+                      disabled
+                      :model-value="modal.permissions.includes(permission.name)"
+                    />
+                    <span>
+                      <code class="text-xs">{{ permission.name }}</code>
+                      <span class="text-muted-foreground block text-xs">{{
+                        permission.description
+                      }}</span>
+                    </span>
+                  </label>
+                </TooltipTrigger>
+                <TooltipContent>{{ t('roles.cannotGrant') }}</TooltipContent>
+              </Tooltip>
+              <label v-else class="flex items-start gap-2.5 py-1">
+                <Checkbox
+                  class="mt-0.5"
+                  :model-value="modal.permissions.includes(permission.name)"
+                  @update:model-value="(on) => toggle(permission.name, on === true)"
+                />
+                <span>
+                  <code class="text-xs">{{ permission.name }}</code>
+                  <span class="text-muted-foreground block text-xs">{{
+                    permission.description
+                  }}</span>
+                </span>
+              </label>
+            </template>
           </div>
-          <template v-for="permission in permissions" :key="permission.name">
-            <Tooltip v-if="!mine(permission.name)">
-              <TooltipTrigger as-child>
-                <label
-                  class="flex cursor-not-allowed items-start gap-2.5 py-1 opacity-50"
-                  :title="t('roles.cannotGrant')"
-                >
-                  <Checkbox
-                    class="mt-0.5"
-                    disabled
-                    :model-value="form.permissions.includes(permission.name)"
-                  />
-                  <span>
-                    <code class="text-xs">{{ permission.name }}</code>
-                    <span class="text-muted-foreground block text-xs">{{
-                      permission.description
-                    }}</span>
-                  </span>
-                </label>
-              </TooltipTrigger>
-              <TooltipContent>{{ t('roles.cannotGrant') }}</TooltipContent>
-            </Tooltip>
-            <label v-else class="flex items-start gap-2.5 py-1">
-              <Checkbox
-                class="mt-0.5"
-                :model-value="form.permissions.includes(permission.name)"
-                @update:model-value="(on) => toggle(permission.name, on === true)"
-              />
-              <span>
-                <code class="text-xs">{{ permission.name }}</code>
-                <span class="text-muted-foreground block text-xs">{{
-                  permission.description
-                }}</span>
-              </span>
-            </label>
-          </template>
         </div>
-      </div>
-    </fieldset>
+      </fieldset>
+    </template>
   </FormDialog>
 </template>

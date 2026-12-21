@@ -378,6 +378,14 @@ func Restore(ctx context.Context, pool *pgxpool.Pool, r io.Reader) (Manifest, er
 	if err := restoreSequences(ctx, tx, m.Sequences); err != nil {
 		return m, err
 	}
+	// A snapshot captures the run writing it before the upload finishes.
+	if slices.Contains(tables, "backup_runs") {
+		if _, err := tx.Exec(ctx, `UPDATE backup_runs SET
+			status = CASE WHEN name = '' THEN 'failed' ELSE 'done' END,
+			finished_at = now() WHERE status = 'running'`); err != nil {
+			return m, fmt.Errorf("finishing restored backup runs: %w", err)
+		}
+	}
 	// Rotate the persistent restore fence atomically inside the restore
 	// transaction so every agent that observed pre-restore state enters
 	// maintenance on reconnect even within the same 1-minute epoch window.

@@ -910,6 +910,7 @@ type VolumeUsage struct {
 
 // FileEntry is one entry returned by a workspace sidecar directory listing.
 type FileEntry struct {
+	Error    string    `json:"error,omitempty"`
 	Name     string    `json:"name"`
 	Path     string    `json:"path"`
 	Dir      bool      `json:"dir"`

@@ -7,6 +7,10 @@
           "dir": {
             "type": "boolean"
           },
+          "error": {
+            "description": "Why this mount could not be inspected. Its modification time is unknown.",
+            "type": "string"
+          },
           "modified": {
             "format": "date-time",
             "type": "string"

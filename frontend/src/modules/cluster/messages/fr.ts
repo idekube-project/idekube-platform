@@ -67,7 +67,7 @@ export default {
       body: 'Votre grappe {name} a été arrêtée car aucun de ses nœuds n’a servi depuis un moment. Redémarrez-la quand vous en avez besoin.',
     },
   },
-  phase: { unschedulable: 'Non planifiable' },
+  phase: { unschedulable: 'Non planifiable', degraded: 'Dégradée' },
   settings: {
     sections: { cluster: 'Grappes' },
     fields: { cluster: { max_size: 'Nœuds au plus', start_timeout_s: 'Délai de démarrage' } },

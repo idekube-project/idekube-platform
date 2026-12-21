@@ -480,6 +480,10 @@ export default {
       'Its template’s people require revision {revision}: it takes it when it next starts, whatever this says.',
     newerRevision: 'revision {revision} is out',
     worker: 'Worker',
+    startupDiagnostic: 'Last startup diagnostic',
+    mountsFailed: 'Could not load workspace mounts',
+    incompleteMounts:
+      'Showing {visible} of {total} mount paths. Check volume permissions or reload if the mounts changed.',
     workerOffline: 'Its worker is offline: changes apply once it reconnects.',
     creator: 'Created by',
     teamAndCreator: 'Team / creator',
@@ -581,7 +585,7 @@ export default {
     id: 'ID',
     bandwidth: 'Bandwidth',
     uptime: 'Uptime',
-    lastStarted: 'Last started',
+    lastStarted: 'Last start request',
     cappedByTeam: 'team limit',
     strictIdleBadge: 'strict interactive',
     disconnectTimeout: 'Stop after disconnect',
@@ -596,8 +600,7 @@ export default {
       idle: 'Stopped automatically after being idle.',
       credit: 'Stopped because the team ran out of credit.',
       volume_lost: 'Stopped because a mounted volume was lost.',
-      unschedulable:
-        'Stopped because the cluster did not have enough capacity to start it in time.',
+      unschedulable: 'Stopped because the workspace did not start in time.',
       disconnected: 'Stopped after all active connections closed.',
       max_runtime: 'Stopped because it reached the maximum runtime limit.',
       worker_drain: 'Stopped because its worker was drained.',
@@ -628,6 +631,8 @@ export default {
         'What it holds moves to the archive, which costs less, and it frees its storage. Workspaces that mount it do not start until it is restored, which takes a while.',
       archived: '{name} is being archived.',
       restored: '{name} is being restored.',
+      rollback: 'Return to archive',
+      returning: '{name} is returning to the archive. The incomplete restore will be removed.',
       kept: '{name} stays as it was.',
       holds: 'Archive: {size}',
     },
@@ -708,6 +713,7 @@ export default {
     class: 'Class',
     managed: 'This volume is the home of a node of {name}: it grows with the cluster.',
     fixedSize: 'Volumes of this class keep their size.',
+    resizeUnavailable: 'The current volume state prevents resizing.',
     lastUsed: 'Last used',
     shared: 'Shared',
     external: 'External',
@@ -1520,6 +1526,7 @@ export default {
           display_name: 'Shown as',
           client_id: 'Client ID',
           client_secret: 'Client secret',
+          allow_private_networks: 'Allow private networks',
           issuer: 'Issuer',
           auto_create: 'Create accounts on first sign-in',
           default_roles: 'Roles of new accounts',
@@ -1623,6 +1630,8 @@ export default {
       worker: {
         cpu_overcommit: 'CPU overcommit',
         memory_overcommit: 'Memory overcommit',
+        capacity: 'Logical capacity limits',
+        stop_timeout_s: 'Force-stop unscheduled pod after',
         accelerators: 'Accelerator classes',
         volume_classes: 'Volume classes',
         image_pull_policy: 'Image pull policy',
@@ -1669,6 +1678,12 @@ export default {
           auto_upgrade: 'Upgrade by themselves',
           image: 'Image',
         },
+        CapacityConfig: {
+          cpu_m: 'CPU cap',
+          memory_mb: 'Memory cap',
+          storage_mb: 'Storage cap',
+          accelerators: 'Accelerator caps',
+        },
         SidecarConfig: {
           image: 'Image',
           run_as_user: 'Runs as user',
@@ -1710,6 +1725,8 @@ export default {
         password_login: 'Those who may change settings can always sign in with a password.',
         refresh_token_ttl_s: 'Without activity, in a browser.',
         Provider: {
+          allow_private_networks:
+            'Allow discovery, token exchange and user information requests to private network addresses for this provider.',
           issuer: 'Its discovery document supplies the endpoints left empty.',
           auto_create: 'Otherwise only accounts that exist or are linked may sign in.',
           userinfo_path: 'JSONPath into the userinfo response.',
@@ -1779,6 +1796,10 @@ export default {
           'How many times the cluster’s CPU the workspaces’ limits may add up to; each requests its limit divided by this.',
         memory_overcommit:
           'The same for memory. Above 1, a workspace may be stopped for memory another one uses.',
+        capacity:
+          'Cap the resources this worker may allocate regardless of what its cluster reports — useful when several workers share one physical Kubernetes cluster.',
+        stop_timeout_s:
+          'Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable.',
         accelerators: 'Device classes templates may request.',
         volume_classes: 'The first is the default.',
         registry_mirrors: 'Registry host → mirror prefix, for air-gapped clusters.',
@@ -1812,6 +1833,15 @@ export default {
         AgentConfig: {
           auto_upgrade: 'To the control plane’s release, where their chart allows it.',
           image: 'Empty takes the control plane’s release.',
+        },
+        CapacityConfig: {
+          cpu_m:
+            'Maximum CPU pod requests on this worker (workspace limits may reach this × CPU overcommit); 0 uses reported cluster capacity.',
+          memory_mb:
+            'Maximum memory pod requests on this worker (workspace limits may reach this × memory overcommit); 0 uses reported cluster capacity.',
+          storage_mb: 'Maximum total volume storage placed on this worker; 0 imposes no limit.',
+          accelerators:
+            'Maximum devices per accelerator class on this worker; omitted classes use reported capacity, 0 disallows the class.',
         },
         SidecarConfig: {
           image:
@@ -2114,6 +2144,8 @@ export default {
     runningOf: '{running} running of {total}',
     volumes: 'Volumes',
     capacity: 'Capacity',
+    capped: 'Capped',
+    clusterReported: 'Cluster reported: {cpu} · {memory}',
     cores: '{n} cores',
     allocated: 'Allocated (limits / capacity × overcommit)',
     allocatedOf: '{used} / {of}',
@@ -2491,7 +2523,7 @@ export default {
     download: 'Download',
     downloadFolder: 'Download as zip',
     empty: 'This folder is empty.',
-    unavailable: 'The files cannot be reached right now. Try again in a moment.',
+    unavailable: 'Could not read workspace files',
     uploaded: '{name} uploaded',
     folderCreated: '{name} created',
     deleted: '{name} deleted',
@@ -2575,6 +2607,8 @@ export default {
     personal_team: 'A personal team cannot have other members.',
     builtin_role: 'Built-in roles cannot be changed.',
     role_exists: 'A role with this name exists.',
+    workspace_network:
+      'The browser could not reach the workspace at {message}. Check the gateway, TLS certificate and browser policies (CORS and CSP).',
     network: 'Cannot reach the server. Check your connection and try again.',
     unauthorized: 'Your session has expired. Sign in again.',
     forbidden: 'You do not have permission to do this.',
@@ -2638,7 +2672,7 @@ export default {
     volume_class_incompatible:
       'The target location offers this volume class with a different sharing mode.',
     volume_clone_busy:
-      'This volume is mounted by a running workspace and cannot be cloned right now. Stop that workspace first.',
+      'This volume is in use. Stop any workspace using it before cloning, or wait for the current copy to finish.',
     volume_empty: 'The volume holds nothing yet to clone.',
     volume_external:
       'This operation is not supported for an adopted external volume; manage its PVC directly in Kubernetes.',
@@ -2649,8 +2683,8 @@ export default {
     volume_archived: 'This action cannot use an archived volume. Restore or detach it first.',
     volume_in_use: 'Stop the workspaces that mount the volume first.',
     volume_not_archived: 'Only an archived volume can be restored.',
-    volume_not_archiving: 'The volume is not being archived.',
-    volume_not_ready: 'Only a ready volume can be archived.',
+    volume_not_archiving: 'There is no upload or failed restore to cancel.',
+    volume_not_ready: 'The volume is not ready for this operation.',
     volume_not_lost: 'Only a lost volume can be recreated.',
     volume_fixed_size: 'Volumes of this class cannot grow.',
     too_many_requests: 'Too many requests. Wait a moment and try again.',

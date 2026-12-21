@@ -2,7 +2,7 @@
 SELECT * FROM users WHERE id = $1;
 
 -- name: LockUser :one
-SELECT * FROM users WHERE id = $1 FOR UPDATE;
+SELECT * FROM users WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: GetUserByUsername :one
 SELECT * FROM users WHERE lower(username) = lower(@username::text);
@@ -48,7 +48,13 @@ RETURNING *;
 -- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
-WHERE id = $1
+WHERE id = $1 AND status <> 'deleting'
+RETURNING *;
+
+-- name: MarkUserDeleting :one
+UPDATE users
+SET status = 'deleting'
+WHERE id = $1 AND status <> 'deleting'
 RETURNING *;
 
 -- name: SignOut :one
@@ -113,6 +119,10 @@ SELECT id, personal_user_id::uuid AS user_id FROM teams WHERE personal_user_id =
 INSERT INTO api_tokens (user_id, name, token_hash, prefix, scopes, expires_at, delegated_subject, client_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
+
+-- name: LiveAPIToken :one
+SELECT prefix, scopes FROM api_tokens
+WHERE id = $1 AND user_id = $2 AND (expires_at IS NULL OR expires_at > now());
 
 -- name: APITokenOwner :many
 -- The account a token is of with the roles it holds, one row per role, or

@@ -497,11 +497,11 @@ func TestMeterIdleCadenceWakePlanCacheAndNoDeadlock(t *testing.T) {
 	if idleBillableCalls.Load() != beforeIdleCalls {
 		t.Fatalf("idle team was metered on 1m tick: billable calls went %d -> %d", beforeIdleCalls, idleBillableCalls.Load())
 	}
-	// 60s > planCacheTTL (30s) so one refresh is expected, NOT one per team.
+	// One primary read per metering chunk, independent of the team count.
 	if loads := planLoads.Load(); loads != 2 {
 		t.Fatalf("planCache loads after 2nd meterBatch = %d, want 2", loads)
 	}
-	// Another tick within 30s TTL hits planCache with zero extra DB loads.
+	// Even inside the display cache TTL, billing reads a fresh plan.
 	advance(10 * time.Second)
 	if _, err := pool.Exec(ctx, `UPDATE teams SET metered_at = $1 WHERE id = $2`, getTime().Add(-time.Minute), tActive.ID); err != nil {
 		t.Fatal(err)
@@ -509,8 +509,8 @@ func TestMeterIdleCadenceWakePlanCacheAndNoDeadlock(t *testing.T) {
 	if _, _, err := teams.meterBatch(ctx, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if loads := planLoads.Load(); loads != 2 {
-		t.Fatalf("planCache bypassed within TTL: loads=%d, want 2", loads)
+	if loads := planLoads.Load(); loads != 3 {
+		t.Fatalf("plan reads after 3 batches = %d, want 3", loads)
 	}
 
 	// Admit on the idle team wakes it immediately so the next 1m tick meters it.

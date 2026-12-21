@@ -12,6 +12,22 @@ RETURNING owner;
 -- name: ReleaseLease :exec
 DELETE FROM observability_leases WHERE name = @name AND owner = @owner;
 
+-- name: LockUsage :exec
+-- Cap and replace samples from concurrent agent replicas together.
+SELECT pg_advisory_xact_lock(hashtextextended('observability:usage:' || @worker_id::text, 0));
+
+-- name: TrimNodes :exec
+DELETE FROM observability_nodes t WHERE t.worker_id = @worker_id::uuid AND t.name IN (
+    SELECT s.name FROM observability_nodes s WHERE s.worker_id = @worker_id
+    ORDER BY s.at DESC, s.name OFFSET @keep_rows
+);
+
+-- name: TrimStorageClasses :exec
+DELETE FROM observability_storage_classes t WHERE t.worker_id = @worker_id::uuid AND t.storage_class IN (
+    SELECT s.storage_class FROM observability_storage_classes s WHERE s.worker_id = @worker_id
+    ORDER BY s.at DESC, s.storage_class OFFSET @keep_rows
+);
+
 -- name: RecordWorkspaces :exec
 -- What a worker's agent said its running workspaces use; a workspace of
 -- another worker, or gone, is left out.
@@ -23,7 +39,7 @@ JOIN workspaces w ON w.id = u.id AND w.worker_id = @worker_id
 ON CONFLICT (workspace_id) DO UPDATE SET worker_id = excluded.worker_id, at = excluded.at, cpu_m = excluded.cpu_m,
     memory_mb = excluded.memory_mb, rx_bps = excluded.rx_bps, tx_bps = excluded.tx_bps,
     gpu_busy_percent = excluded.gpu_busy_percent, gpu_memory_mb = excluded.gpu_memory_mb
-WHERE observability_workspaces.at <= excluded.at;
+WHERE observability_workspaces.at <= excluded.at OR observability_workspaces.at > now() + interval '1 minute';
 
 -- name: RecordVolumes :exec
 -- Change-filtered upsert: skips writes when used_mb changed < 1% within 4m
@@ -42,7 +58,8 @@ ON CONFLICT (volume_id) DO UPDATE SET
     capacity_mb = excluded.capacity_mb,
     storage_class = excluded.storage_class,
     shared = excluded.shared
-WHERE observability_volumes.at <= excluded.at
+WHERE observability_volumes.at > now() + interval '1 minute'
+   OR (observability_volumes.at <= excluded.at
   AND (
       observability_volumes.at < excluded.at - interval '4 minutes'
       OR observability_volumes.capacity_mb <> excluded.capacity_mb
@@ -51,18 +68,17 @@ WHERE observability_volumes.at <= excluded.at
       OR (
           observability_volumes.used_mb <> excluded.used_mb
           AND (
-              (observability_volumes.used_mb - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
-              OR (excluded.used_mb - observability_volumes.used_mb) * 100 >= observability_volumes.capacity_mb
+              abs(observability_volumes.used_mb::numeric - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
           )
       )
       OR (
           @alert_percent::bigint > 0
           AND (
-              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 >= excluded.capacity_mb * @alert_percent::bigint)
-              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 < excluded.capacity_mb * @alert_clear_percent::bigint)
+              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb::numeric * 100 >= excluded.capacity_mb::numeric * @alert_percent::bigint)
+              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb::numeric * 100 < excluded.capacity_mb::numeric * @alert_clear_percent::bigint)
           )
       )
-  );
+  ));
 
 -- name: RecordStorageClasses :exec
 INSERT INTO observability_storage_classes (worker_id, storage_class, shared, at, physical_used_mb, physical_capacity_mb)
@@ -75,7 +91,7 @@ ON CONFLICT (worker_id, storage_class) DO UPDATE SET
     at = excluded.at,
     physical_used_mb = excluded.physical_used_mb,
     physical_capacity_mb = excluded.physical_capacity_mb
-WHERE observability_storage_classes.at <= excluded.at;
+WHERE observability_storage_classes.at <= excluded.at OR observability_storage_classes.at > now() + interval '1 minute';
 
 -- name: RecordNodes :exec
 INSERT INTO observability_nodes (worker_id, name, at, cpu_m, memory_mb, allocatable_cpu_m, allocatable_memory_mb,
@@ -91,7 +107,7 @@ ON CONFLICT (worker_id, name) DO UPDATE SET at = excluded.at, cpu_m = excluded.c
     fs_used_mb = excluded.fs_used_mb, fs_capacity_mb = excluded.fs_capacity_mb,
     gpu_count = excluded.gpu_count, gpu_used = excluded.gpu_used, gpu_busy_percent = excluded.gpu_busy_percent,
     gpu_memory_used_mb = excluded.gpu_memory_used_mb, gpu_memory_total_mb = excluded.gpu_memory_total_mb
-WHERE observability_nodes.at <= excluded.at;
+WHERE observability_nodes.at <= excluded.at OR observability_nodes.at > now() + interval '1 minute';
 
 -- name: ForgetWorkspaces :exec
 -- Once a sample is told whole, the workspaces it left out no longer run.
@@ -109,7 +125,7 @@ SELECT o.volume_id, o.used_mb, o.capacity_mb, v.name, v.team_id, v.created_by
 FROM observability_volumes o
 JOIN volumes v ON v.id = o.volume_id
 WHERE o.worker_id = @worker_id AND NOT o.alerted AND o.capacity_mb > 0
-  AND o.used_mb * 100 >= o.capacity_mb * @percent::bigint;
+  AND o.used_mb::numeric * 100 >= o.capacity_mb::numeric * @percent::bigint;
 
 -- name: SetAlerted :exec
 UPDATE observability_volumes SET alerted = true WHERE volume_id = $1;
@@ -117,13 +133,14 @@ UPDATE observability_volumes SET alerted = true WHERE volume_id = $1;
 -- name: ClearAlerted :exec
 -- A volume that was emptied enough may be told of again.
 UPDATE observability_volumes SET alerted = false
-WHERE worker_id = @worker_id AND alerted AND used_mb * 100 < capacity_mb * @below_percent::bigint;
+WHERE worker_id = @worker_id AND alerted AND used_mb::numeric * 100 < capacity_mb::numeric * @below_percent::bigint;
 
 -- name: Nodes :many
 SELECT n.*, w.name AS worker_name, w.title AS worker_title
 FROM observability_nodes n JOIN workers w ON w.id = n.worker_id
 WHERE n.at > now() - make_interval(secs => @fresh_s::double precision)
-ORDER BY w.name, n.name;
+ORDER BY w.name, n.name
+LIMIT 10000;
 
 -- name: TopWorkspaces :many
 SELECT o.*, w.name, w.team_id, t.name AS team_name, k.name AS worker_name,
@@ -143,7 +160,7 @@ FROM observability_volumes o
 JOIN volumes v ON v.id = o.volume_id
 JOIN teams t ON t.id = v.team_id
 JOIN workers k ON k.id = o.worker_id
-WHERE o.capacity_mb > 0 AND o.used_mb * 100 >= o.capacity_mb * @percent::bigint
+WHERE o.capacity_mb > 0 AND o.used_mb::numeric * 100 >= o.capacity_mb::numeric * @percent::bigint
 ORDER BY o.used_mb::double precision / o.capacity_mb DESC
 LIMIT @lim;
 
@@ -159,11 +176,11 @@ SELECT * FROM observability_volumes WHERE volume_id = ANY(@ids::text[]);
 -- Worker-level workspace resource totals computed in PostgreSQL.
 SELECT k.name AS worker,
     count(*)::bigint AS workspaces,
-    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
-    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
-    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
-    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
-    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+    least(coalesce(sum(o.cpu_m), 0), 9223372036854775807)::bigint AS cpu_m,
+    least(coalesce(sum(o.memory_mb), 0), 9223372036854775807)::bigint AS memory_mb,
+    least(coalesce(sum(o.rx_bps), 0), 9223372036854775807)::bigint AS rx_bps,
+    least(coalesce(sum(o.tx_bps), 0), 9223372036854775807)::bigint AS tx_bps,
+    least(coalesce(sum(o.gpu_memory_mb), 0), 9223372036854775807)::bigint AS gpu_memory_mb
 FROM observability_workspaces o
 JOIN workspaces w ON w.id = o.workspace_id
 JOIN workers k ON k.id = o.worker_id
@@ -177,11 +194,11 @@ SELECT k.name AS worker,
     (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
     (t.personal_user_id IS NOT NULL)::boolean AS personal,
     count(*)::bigint AS workspaces,
-    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
-    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
-    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
-    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
-    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+    least(coalesce(sum(o.cpu_m), 0), 9223372036854775807)::bigint AS cpu_m,
+    least(coalesce(sum(o.memory_mb), 0), 9223372036854775807)::bigint AS memory_mb,
+    least(coalesce(sum(o.rx_bps), 0), 9223372036854775807)::bigint AS rx_bps,
+    least(coalesce(sum(o.tx_bps), 0), 9223372036854775807)::bigint AS tx_bps,
+    least(coalesce(sum(o.gpu_memory_mb), 0), 9223372036854775807)::bigint AS gpu_memory_mb
 FROM observability_workspaces o
 JOIN workspaces w ON w.id = o.workspace_id
 JOIN teams t ON t.id = w.team_id
@@ -202,8 +219,8 @@ WITH per_class AS (
         (t.personal_user_id IS NOT NULL)::boolean AS personal,
         coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
         (o.shared OR v.shared) AS is_shared,
-        CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS used_mb,
-        CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS capacity_mb
+        least(CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END, 9223372036854775807)::bigint AS used_mb,
+        least(CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END, 9223372036854775807)::bigint AS capacity_mb
     FROM observability_volumes o
     JOIN volumes v ON v.id = o.volume_id
     JOIN teams t ON t.id = v.team_id
@@ -217,8 +234,8 @@ WITH per_class AS (
         (o.shared OR v.shared)
 )
 SELECT worker, team_key::text AS team_key, team_name::text AS team_name, personal,
-    coalesce(sum(used_mb), 0)::bigint AS used_mb,
-    coalesce(sum(capacity_mb), 0)::bigint AS capacity_mb
+    least(coalesce(sum(used_mb), 0), 9223372036854775807)::bigint AS used_mb,
+    least(coalesce(sum(capacity_mb), 0), 9223372036854775807)::bigint AS capacity_mb
 FROM per_class
 GROUP BY worker, team_key, team_name, personal;
 
@@ -251,8 +268,8 @@ fallback AS (
     SELECT k.name AS worker,
         coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
         bool_or(o.shared OR v.shared)::boolean AS shared,
-        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS physical_used_mb,
-        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS physical_capacity_mb
+        least(CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END, 9223372036854775807)::bigint AS physical_used_mb,
+        least(CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END, 9223372036854775807)::bigint AS physical_capacity_mb
     FROM observability_volumes o
     JOIN volumes v ON v.id = o.volume_id
     JOIN workers k ON k.id = o.worker_id
@@ -275,7 +292,7 @@ WITH classified AS (
             WHEN w.last_active_at > now() - interval '5 minutes'
                 AND (w.disconnected_at IS NULL OR w.disconnected_at < w.last_active_at)
                 THEN 'interactive_active'
-            WHEN coalesce(o.rx_bps, 0) + coalesce(o.tx_bps, 0) >= 1024
+            WHEN coalesce(o.rx_bps, 0)::numeric + coalesce(o.tx_bps, 0) >= 1024
                 THEN 'agent_outbound_active'
             WHEN coalesce(o.cpu_m, 0) >= 50 OR coalesce(o.gpu_busy_percent, 0) >= 5
                 THEN 'compute_active'
@@ -293,7 +310,7 @@ WITH classified AS (
 )
 SELECT worker, tier::text AS tier,
     count(*)::bigint AS workspaces,
-    coalesce(sum(mem_mb), 0)::bigint AS memory_mb
+    least(coalesce(sum(mem_mb), 0), 9223372036854775807)::bigint AS memory_mb
 FROM classified
 GROUP BY worker, tier;
 
@@ -353,11 +370,13 @@ FROM workers k;
 
 -- name: FreshNodesCapped :many
 SELECT n.*, k.name AS worker_name
-FROM observability_nodes n
-JOIN workers k ON k.id = n.worker_id
-WHERE n.at > now() - make_interval(secs => @fresh_s::double precision)
-ORDER BY k.name, n.name
-LIMIT @lim;
+FROM workers k
+JOIN LATERAL (
+    SELECT * FROM observability_nodes
+    WHERE worker_id = k.id AND at > now() - make_interval(secs => @fresh_s::double precision)
+    ORDER BY name LIMIT @lim
+) n ON true
+ORDER BY k.name, n.name;
 
 -- name: CountFreshNodes :one
 SELECT count(*)::bigint

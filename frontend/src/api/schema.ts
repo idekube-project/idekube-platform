@@ -2677,7 +2677,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Give up archiving a volume, e.g. once it failed: it stays on its worker as it was. */
+        /** @description Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive. */
         post: operations["cancel_volume_archive"];
         delete?: never;
         options?: never;
@@ -3261,6 +3261,8 @@ export interface components {
             /** @description scheme://host, what git uses the account for. */
             host: string;
             id: string;
+            /** @description Most recent token refresh error, if any. */
+            last_error?: string;
             login: string;
             /** @description The provider it was connected through; empty for a token. */
             provider: string;
@@ -3269,6 +3271,11 @@ export interface components {
              * @enum {string}
              */
             scope: "rw" | "ro";
+            /**
+             * @description Lifecycle status of this credential.
+             * @enum {string}
+             */
+            status: "active" | "reauth_required" | "revoking";
         };
         ActivityIn: {
             /** Format: int32 */
@@ -3297,6 +3304,11 @@ export interface components {
             /** @enum {string} */
             state: "pending" | "ready" | "failed";
             status_message: string;
+            /**
+             * @description State of the most recent file-sync attempt.
+             * @enum {string}
+             */
+            sync_state: "pending" | "syncing" | "ready" | "failed";
             /** Format: date-time */
             synced_at: string | null;
             /** @description Whether the caller teaches the course and may change it. */
@@ -3386,6 +3398,8 @@ export interface components {
             cpu_m: number;
             /** Format: int64 */
             memory_mb: number;
+            /** Format: int64 */
+            storage_mb: number;
         };
         AnnouncementIn: {
             audience: components["schemas"]["Audience"];
@@ -3407,6 +3421,11 @@ export interface components {
              * @description How many people it reached.
              */
             recipients: number;
+            /**
+             * @description Inbox delivery progress. The recipient count is final when sent.
+             * @enum {string}
+             */
+            status: "pending" | "delivering" | "sent";
             title: string;
         };
         ApproveDecision: {
@@ -3584,10 +3603,10 @@ export interface components {
             /** @description Whether it belongs to its creator's personal team. */
             personal: boolean;
             /**
-             * @description From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time.
+             * @description From its nodes': running once all of them run; degraded when a node stopped while desired running; unschedulable when it was stopped for not getting room for all of them in time.
              * @enum {string}
              */
-            phase: "starting" | "running" | "stopping" | "stopped" | "failed" | "unschedulable";
+            phase: "starting" | "running" | "degraded" | "unreachable" | "stopping" | "stopped" | "failed" | "unschedulable" | "deleting";
             /**
              * Format: int32
              * @description What each node runs with.
@@ -3851,6 +3870,19 @@ export interface components {
             volumes_remaining: number;
             /** Format: int64 */
             workspaces_remaining: number;
+        };
+        EffectiveCapacity: {
+            accelerators: {
+                [key: string]: number;
+            };
+            /** @description Whether any logical capacity limit is configured on this worker. */
+            capped: boolean;
+            /** Format: int64 */
+            cpu_m: number;
+            /** Format: int64 */
+            memory_mb: number;
+            /** Format: int64 */
+            storage_mb: number;
         };
         Endpoint: {
             name: string;
@@ -5747,6 +5779,8 @@ export interface components {
             last_used_at: string;
             /** @description What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own. */
             managed: components["schemas"]["Manager"];
+            /** @description Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately. */
+            mountable: boolean;
             /** @description The workspaces that mount it, in the order they did. */
             mounts: components["schemas"]["MountOut"][];
             name: string;
@@ -5757,6 +5791,8 @@ export interface components {
              * @enum {string}
              */
             phase: "unbound" | "pending" | "ready" | "failed" | "lost" | "deleting" | "archiving" | "archived" | "restoring";
+            /** @description Whether the volume lifecycle allows a size increase. Access, quota and storage class restrictions apply separately. */
+            resizable: boolean;
             /** @description Whether several workspaces may mount it at once. */
             shared: boolean;
             /** @description The teams it is shared with, whose members may mount it. */
@@ -5891,12 +5927,14 @@ export interface components {
             agent_version: string;
             /** @description The worker's agents, one per instance: those connected and those of the last hour. */
             agents: components["schemas"]["AgentOut"][];
-            /** @description What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit. */
+            /** @description What those limits may add up to: effective capacity times the worker's overcommit, plus any configured storage limit. */
             allocatable: components["schemas"]["Amounts"];
-            /** @description The limits of the workspaces meant to run, added up. */
+            /** @description The limits of the workspaces meant to run and storage placed on this worker, added up. */
             allocated: components["schemas"]["Amounts"];
             /** @description Its token is set by the deployment, which is where it is rotated. */
             bootstrapped: boolean;
+            /** @description Effective logical capacity of the worker after applying configured capacity limits to its cluster's reported inventory. */
+            capacity: components["schemas"]["EffectiveCapacity"];
             /** Format: date-time */
             created_at: string;
             /** @description Workspaces are served on <id>.<domain>, as its agents report. */
@@ -6127,6 +6165,11 @@ export interface components {
              * @description When the workspace will be stopped for inactivity or disconnect if no activity occurs; null when stopped or not subject to idle reclamation.
              */
             idle_stop_at: string | null;
+            /**
+             * @description Which deadline determines idle_stop_at. Absent without a deadline.
+             * @enum {string}
+             */
+            idle_stop_reason?: "idle" | "disconnected";
             /** Format: int64 */
             idle_timeout_s: number;
             image: string;
@@ -6146,6 +6189,11 @@ export interface components {
             max_runtime_stop_at: string | null;
             /** Format: int64 */
             memory_mb: number;
+            /**
+             * Format: int64
+             * @description Number of configured mount paths on GET by ID, including mounts outside the caller's volume visibility.
+             */
+            mount_count?: number;
             name: string;
             /** @description Whether the workspace belongs to a personal team. */
             personal: boolean;
@@ -6164,6 +6212,8 @@ export interface components {
             ssh_keys: string[];
             /** Format: date-time */
             started_at: string | null;
+            /** @description Last worker startup diagnostic, only on GET by ID for workspace:maintain or workspace:manage. Cleared on a new start or successful startup. */
+            startup_diagnostic?: string;
             /** @description Why the last attempt to converge it failed, an error code; empty while it converges. */
             status_code: string;
             status_message: string;
@@ -16639,15 +16689,18 @@ export const pathsV1UsageWorkspacesGetParametersQueryByValues: ReadonlyArray<Fla
 export const pathsV1VolumesGetParametersQueryArchivedValues: ReadonlyArray<FlattenedDeepRequired<paths>["/v1/volumes"]["get"]["parameters"]["query"]["archived"]> = ["exclude", "only", "all", ""];
 export const accountDeletedOutUpstream_noteValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountDeletedOut"]["upstream_note"]> = ["gitea_no_revoke", "personal_token", "provider_removed", "forced_local"];
 export const accountOutScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountOut"]["scope"]> = ["rw", "ro"];
+export const accountOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AccountOut"]["status"]> = ["active", "reauth_required", "revoking"];
 export const activityOutStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["state"]> = ["pending", "ready", "failed"];
+export const activityOutSync_stateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ActivityOut"]["sync_state"]> = ["pending", "syncing", "ready", "failed"];
 export const allowInProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowIn"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowOutProtocolValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AllowOut"]["protocol"]> = ["any", "tcp", "udp"];
 export const allowancePeriodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Allowance"]["period"]> = ["day", "week", "month"];
+export const announcementOutStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AnnouncementOut"]["status"]> = ["pending", "delivering", "sent"];
 export const audienceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Audience"]["kind"]> = ["all", "teams", "roles", "tags", "users"];
 export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["analysis.export", "audit.export", "auth.confirm", "auth.device_authorize", "auth.impersonate", "auth.login", "auth.login_failed", "auth.mfa_failed", "backup.download", "backup.take", "branding.image_delete", "branding.image_set", "canvas.connect", "canvas.course", "canvas.disconnect", "canvas.place", "canvas.register", "canvas.unregister", "canvas.update", "cluster.create", "cluster.delete", "cluster.start", "cluster.stop", "cluster.update", "git.connect", "git.disconnect", "git.repositories_update", "job.cancel", "job.create", "job.retry", "job.run", "job.schedule", "network.update", "network.worker", "notification.announce", "notification.webhook_delete", "notification.webhook_set", "plugin.disable", "plugin.enable", "role.create", "role.delete", "role.update", "settings.update", "team.create", "team.credit", "team.delete", "team.invitation_accept", "team.invitation_decline", "team.invitation_withdraw", "team.invite", "team.member_add", "team.member_quota", "team.member_remove", "team.member_update", "team.plan_assign", "team.plan_create", "team.plan_delete", "team.plan_override_revoke", "team.plan_override_set", "team.plan_update", "team.quota_override_revoke", "team.quota_override_set", "team.request", "team.request_approve", "team.request_reject", "team.request_withdraw", "team.update", "template.approve", "template.create", "template.delete", "template.move", "template.reject", "template.submit", "template.update", "template.withdraw", "user.create", "user.delete", "user.identity_link", "user.identity_unlink", "user.mfa_add", "user.mfa_recovery_renew", "user.mfa_remove", "user.mfa_reset", "user.password_change", "user.password_reset", "user.sessions_revoke", "user.ssh_key_add", "user.ssh_key_delete", "user.token_create", "user.token_delete", "user.unblock", "user.update", "user.variable_delete", "user.variable_set", "volume.archive", "volume.archive_cancel", "volume.clone", "volume.create", "volume.delete", "volume.forget", "volume.recreate", "volume.restore", "volume.share", "volume.unshare", "volume.update", "worker.create", "worker.delete", "worker.drain", "worker.resume", "worker.rotate_ca", "worker.rotate_token", "worker.update", "workspace.attach", "workspace.create", "workspace.delete", "workspace.detach", "workspace.forget", "workspace.require_revision", "workspace.restart", "workspace.set_idle_limits", "workspace.start", "workspace.stop", "workspace.update", "workspace.variable_delete", "workspace.variable_set"];
 export const cloneModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Clone"]["mode"]> = ["rw", "ro", "clone_only"];
 export const clusterOutDesiredValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["desired"]> = ["running", "stopped"];
-export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "stopping", "stopped", "failed", "unschedulable"];
+export const clusterOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ClusterOut"]["phase"]> = ["starting", "running", "degraded", "unreachable", "stopping", "stopped", "failed", "unschedulable", "deleting"];
 export const confirmationMethodValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Confirmation"]["method"]> = ["password", "totp", "recovery", "webauthn"];
 export const creditStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Credit"]["state"]> = ["ok", "low", "exhausted", "frozen"];
 export const drainStatusPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["DrainStatus"]["phase"]> = ["", "evicting", "archiving", "done", "failed"];
@@ -16710,4 +16763,5 @@ export const workerUpdateStateValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const workspaceBatchActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceBatch"]["action"]> = ["start", "stop", "restart", "delete"];
 export const workspaceExtensionsGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensions"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
 export const workspaceExtensionsAskedGitRepositoriesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceExtensionsAsked"]["git"]["repositories"]["mode"]> = ["rw", "ro", "clone_only"];
+export const workspaceOutIdle_stop_reasonValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["idle_stop_reason"]> = ["idle", "disconnected"];
 export const workspaceOutPhaseValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["WorkspaceOut"]["phase"]> = ["pending", "starting", "running", "stopping", "stopped", "failed", "deleting", "unreachable"];

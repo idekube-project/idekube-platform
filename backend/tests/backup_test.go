@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/idekube-project/idekube-platform/backend/modules/backup"
 )
@@ -38,6 +39,7 @@ func TestOps_BackupRestoresAnotherInstallation(t *testing.T) {
 	from.workspace(alice, from.template(), nil)
 	from.reconcile()
 	from.POST("/v1/teams", alice, map[string]any{"name": "lab"})
+	from.exec("INSERT INTO backup_runs(name) VALUES ('backups/test.zst')")
 	var taken bytes.Buffer
 	m, err := backup.Take(from.ctx, from.app.Deps.Pool, &taken)
 	if err != nil {
@@ -57,6 +59,9 @@ func restoreInto(t *testing.T, taken []byte, want map[string]int64) {
 	if _, err := backup.Restore(to.ctx, to.app.Deps.Pool, bytes.NewReader(taken)); err != nil {
 		t.Fatal(err)
 	}
+	var restoredRuns int
+	to.scan(&restoredRuns, "SELECT count(*) FROM backup_runs WHERE status = 'done' AND finished_at IS NOT NULL")
+	expect(t, restoredRuns, 1)
 	got := counts(to)
 	for table, n := range want {
 		if got[table] != n {
@@ -82,8 +87,9 @@ func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	e.run("backup.take")
 	expect(t, num(e.GET("/v1/backups", admin).get("total")), 0)
 	e.bucket()
-	// On schedule, a due slot runs once and does not double-fire.
-	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{"schedule_preset": "custom", "schedule": "minutely"}).status, http.StatusOK)
+	// Both invocations must target the same slot even across a minute boundary.
+	slot := time.Now().UTC().Format("15:04")
+	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{"schedule_preset": "custom", "schedule": slot, "timezone": "UTC"}).status, http.StatusOK)
 	e.run("backup.take")
 	expect(t, num(e.GET("/v1/backups", admin).get("total")), 1)
 	e.run("backup.take")
@@ -91,7 +97,7 @@ func TestOps_BackupsTakenKeptAndHandedOut(t *testing.T) {
 	preview := e.GET("/v1/backups/schedule/preview?count=3", admin)
 	expect(t, preview.status, http.StatusOK, preview.body)
 	expect(t, preview.get("enabled"), any(true))
-	expect(t, preview.get("schedule"), any("minutely"))
+	expect(t, preview.get("schedule"), any(slot))
 	e.exec("DELETE FROM backup_runs")
 	expect(t, e.PATCH("/v1/settings/backup", admin, map[string]any{
 		"schedule_preset": "daily",

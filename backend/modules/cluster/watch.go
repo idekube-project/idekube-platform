@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
 	"github.com/idekube-project/idekube-platform/backend/core/events"
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
@@ -84,11 +85,7 @@ func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 			errs = append(errs, db.In(ctx, c.d.Pool, func(tx *db.Tx) error { return c.stopFor(ctx, tx, w, idle, reason) }))
 		}
 	}
-	gone, err := q.Orphans(ctx)
-	for _, id := range gone {
-		errs = append(errs, q.DeleteCluster(ctx, id))
-	}
-	return errors.Join(append(errs, err)...)
+	return errors.Join(append(errs, q.DeleteOrphans(ctx))...)
 }
 
 func (c *Clusters) watchedParams(id *string) store.WatchedParams {
@@ -124,8 +121,53 @@ func (c *Clusters) stopFor(ctx context.Context, tx *db.Tx, seen store.WatchedRow
 	if cluster.CreatedBy != nil {
 		detail["creator"] = *cluster.CreatedBy
 	}
+	var started int64
+	if cluster.StartedAt != nil {
+		started = cluster.StartedAt.UnixMicro()
+	}
 	return c.d.Events.Publish(ctx, tx, events.Event{
-		ID:   fmt.Sprintf("cluster.unschedulable:%s:%d", cluster.ID, cluster.StartedAt.UnixMicro()),
+		ID:   fmt.Sprintf("cluster.unschedulable:%s:%d", cluster.ID, started),
 		Type: "cluster.unschedulable", Target: cluster.ID, Detail: detail,
+	})
+}
+
+// onWorkspaceStop stops a running cluster immediately when one of its nodes
+// was stopped outside the cluster's own stop flow (e.g. volume lost, credit,
+// or worker drain), rather than waiting for the periodic watch sweep.
+func (c *Clusters) onWorkspaceStop(ctx context.Context, e events.Event) error {
+	if reason, _ := e.Detail["reason"].(string); reason == Name {
+		return nil
+	}
+	return db.In(ctx, c.d.Pool, func(tx *db.Tx) error {
+		q := store.New(tx)
+		ref, err := q.ClusterOfWorkspace(ctx, e.Target)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := c.teams.Lock(ctx, tx, ref.TeamID); err != nil {
+			if apierr.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		cl, err := q.LockCluster(ctx, ref.ClusterID)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if cl.DeletedAt != nil || Desired(cl.Desired) != DesiredRunning {
+			return nil
+		}
+		stopped, err := q.StoppedMember(ctx, store.StoppedMemberParams{ClusterID: cl.ID, WorkspaceID: e.Target})
+		if err != nil || !stopped {
+			return err
+		}
+		_, err = c.stop(ctx, tx, nil, cl, reasonNode)
+		return err
 	})
 }

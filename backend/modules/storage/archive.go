@@ -2,11 +2,14 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/modules/team"
 	workers "github.com/idekube-project/idekube-platform/backend/modules/worker"
 	"github.com/idekube-project/idekube-platform/backend/worker"
+	"github.com/idekube-project/idekube-platform/backend/worker/sidecar"
 )
 
 // An archived volume's contents are in the object store, under the
@@ -125,19 +129,89 @@ func transferOf(volume store.Volume) *workerv1.Transfer {
 	return &workerv1.Transfer{Id: volume.TransferID.String(), Direction: direction}
 }
 
+var errIncompleteArchive = errors.New("archive verification failed: invalid manifest or incomplete parts")
+
+func (v *Volumes) archiveBytes(ctx context.Context, key string) (int64, error) {
+	const maxManifest = 64 << 10
+	var manifestBytes, total int64
+	seen := map[int]bool{}
+	err := v.d.Objects.WalkPrefix(ctx, key, func(obj objectstore.Object) error {
+		name := strings.TrimPrefix(obj.Name, key)
+		if !object.MatchString(name) || obj.Size <= 0 {
+			return errIncompleteArchive
+		}
+		if name == "manifest" {
+			if manifestBytes != 0 || obj.Size > maxManifest {
+				return errIncompleteArchive
+			}
+			manifestBytes = obj.Size
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(name, "part-"))
+		if err != nil || seen[n] || obj.Size > sidecar.PartSize {
+			return errIncompleteArchive
+		}
+		seen[n] = true
+		total += obj.Size
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if manifestBytes == 0 || total == 0 {
+		return 0, errIncompleteArchive
+	}
+	r, err := v.d.Objects.Open(ctx, key+"manifest")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = r.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(r, manifestBytes+1))
+	if err != nil {
+		return 0, err
+	}
+	var manifest sidecar.Manifest
+	if int64(len(raw)) != manifestBytes || json.Unmarshal(raw, &manifest) != nil ||
+		manifest.Parts != len(seen) || manifest.Bytes != total {
+		return 0, errIncompleteArchive
+	}
+	for i := range manifest.Parts {
+		if !seen[i] {
+			return 0, errIncompleteArchive
+		}
+	}
+	return total, nil
+}
+
 // transferred records what a volume's transfer did once its worker says it
 // is done: archived, its claim is to go; restored, it is a plain volume.
 func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconcile.Outcome, error) {
 	switch *volume.Archive {
 	case archiveOut:
-		held, err := v.d.Objects.Size(ctx, prefix(volume.ID, *volume.TransferID))
+		held, err := v.archiveBytes(ctx, prefix(volume.ID, *volume.TransferID))
+		if errors.Is(err, errIncompleteArchive) {
+			return reconcile.Outcome{Phase: "failed", Message: errIncompleteArchive.Error()}, nil
+		}
 		if err != nil {
 			return reconcile.Outcome{}, err
 		}
+		sizeMB := (held + (1 << 20) - 1) >> 20
 		err = db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
-			if err := store.New(tx).Archived(ctx, store.ArchivedParams{
-				ID: volume.ID, TransferID: volume.TransferID, ArchivedMb: new(max(held>>20, 1)),
-			}); err != nil {
+			if sizeMB > volume.SizeMB {
+				locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+				if err != nil {
+					return err
+				}
+				if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{
+					Dimension: "archive_mb", Held: volume.SizeMB, N: sizeMB - volume.SizeMB,
+				}); err != nil {
+					return err
+				}
+			}
+			n, err := store.New(tx).Archived(ctx, store.ArchivedParams{
+				ID: volume.ID, TransferID: volume.TransferID, ArchivedMb: &sizeMB, Generation: volume.Generation, Claims: volume.Claims,
+			})
+			if err != nil || n == 0 {
 				return err
 			}
 			v.requested(tx)
@@ -146,7 +220,8 @@ func (v *Volumes) transferred(ctx context.Context, volume store.Volume) (reconci
 		return reconcile.Outcome{Phase: archiving, Message: "releasing active storage", Requeue: reconcile.Retry}, err
 	default:
 		err := db.In(ctx, v.d.Pool, func(tx *db.Tx) error {
-			if err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID}); err != nil {
+			n, err := store.New(tx).Restored(ctx, store.RestoredParams{ID: volume.ID, TransferID: volume.TransferID, Generation: volume.Generation, Claims: volume.Claims})
+			if err != nil || n == 0 {
 				return err
 			}
 			return v.drop(ctx, tx, volume.ID, *volume.TransferID)
@@ -354,7 +429,8 @@ func (v *Volumes) gcArchivesPage(ctx context.Context, job *jobs.Job, now time.Ti
 // archive asks for a volume to be archived: no workspace that runs may
 // mount it meanwhile.
 func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (store.Volume, error) {
-	if volume.ExternalClaim != "" {
+	kind, state := Classify(volume)
+	if kind == KindExternal {
 		return volume, apierr.Conflict("volume_external", "an adopted external volume cannot be archived")
 	}
 	if !v.d.Objects.Configured() {
@@ -363,6 +439,9 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	if !v.d.Objects.Available() {
 		return volume, objectstore.ErrUnavailable()
 	}
+	if !CanArchive(kind, state) {
+		return volume, apierr.Conflict("volume_not_ready", "only a ready volume is archived")
+	}
 	q := store.New(tx)
 	used, err := q.InUse(ctx, volume.ID)
 	if err != nil {
@@ -370,6 +449,16 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	}
 	if used {
 		return volume, apierr.Conflict("volume_in_use", "stop the workspaces that mount the volume first")
+	}
+	if err := checkCopying(ctx, q, []string{volume.ID}); err != nil {
+		return volume, err
+	}
+	locked, err := v.teams.Lock(ctx, tx, volume.TeamID)
+	if err != nil {
+		return volume, err
+	}
+	if err := v.teams.Admit(ctx, tx, locked, volume.CreatedBy, false, team.Delta{Dimension: "archive_mb", N: volume.SizeMB}); err != nil {
+		return volume, err
 	}
 	archiving, err := q.Archive(ctx, store.ArchiveParams{ID: volume.ID, TransferID: new(uuid.New())})
 	if db.IsNotFound(err) {
@@ -405,7 +494,8 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if !v.d.Objects.Available() {
 		return volume, objectstore.ErrUnavailable()
 	}
-	if volume.Archive == nil || *volume.Archive != archiveArchived || volume.DeletedAt != nil {
+	kind, state := Classify(volume)
+	if !CanRestore(kind, state) {
 		return volume, apierr.Conflict("volume_not_archived", "only an archived volume is restored")
 	}
 	var (
@@ -421,7 +511,12 @@ func (v *Volumes) restore(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	default:
 		return volume, apierr.Invalid("select a location to restore this archived volume")
 	}
-	needs := workers.Need{VolumeClass: volume.Class, Volume: true, Features: []worker.Feature{worker.VolumeTransfers}}
+	needs := workers.Need{
+		VolumeClass: volume.Class,
+		Volume:      true,
+		StorageMB:   volume.SizeMB,
+		Features:    []worker.Feature{worker.VolumeTransfers},
+	}
 	var (
 		cfg worker.Config
 		err error
@@ -513,7 +608,7 @@ func (v *Volumes) archiveIdle(ctx context.Context, job *jobs.Job) error {
 		})
 		// One that cannot be archived now, e.g. its worker is outdated, is
 		// tried again at the next run.
-		if conflict, ok := errors.AsType[*apierr.Error](err); err != nil && (!ok || conflict.Status != http.StatusConflict) {
+		if conflict, ok := errors.AsType[*apierr.Error](err); err != nil && (!ok || (conflict.Status != http.StatusConflict && conflict.Code != "quota_exceeded.archive_mb")) {
 			return err
 		}
 	}
@@ -567,12 +662,16 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 		})
 
 	cancel := op(http.MethodPost, "/v1/volumes/{volume_id}/archive/cancel", "cancel_volume_archive")
-	cancel.Description = "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was."
+	cancel.Description = "Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive."
 	api.Register(a, cancel, maintainScope,
 		func(ctx context.Context, r *api.Request, in *VolumePath) (*api.Body[VolumeOut], error) {
 			volume, err := v.maintain(ctx, r.Tx, r.Actor, in.VolumeID)
 			if err != nil {
 				return nil, err
+			}
+			kind, state := Classify(volume)
+			if !CanCancelArchive(kind, state) {
+				return nil, apierr.Conflict("volume_not_archiving", "there is no upload or failed restore to cancel")
 			}
 			kept, err := store.New(r.Tx).CancelArchive(ctx, volume.ID)
 			if db.IsNotFound(err) {
@@ -581,11 +680,13 @@ func (v *Volumes) archiveRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if err := v.drop(ctx, r.Tx, volume.ID, *volume.TransferID); err != nil {
-				return nil, err
+			if state == StateArchivingUpload {
+				if err := v.drop(ctx, r.Tx, volume.ID, *volume.TransferID); err != nil {
+					return nil, err
+				}
 			}
 			v.requested(r.Tx)
-			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name}); err != nil {
+			if err := v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), r.Tx, r.Actor, "volume.archive_cancel", volume.ID, audit.Detail{"name": volume.Name, "direction": *volume.Archive}); err != nil {
 				return nil, err
 			}
 			return v.reply(ctx, r.Tx, r.Actor, kept, nil)

@@ -720,6 +720,9 @@ func (s *Templates) update(ctx context.Context, tx *db.Tx, actor *authz.Principa
 	}
 	row := store.UpdateTemplateParams{ID: t.ID, Visibility: t.Visibility, Enabled: t.Enabled}
 	if in.Visibility != nil {
+		if err := ValidateVisibility(t.TeamID, *in.Visibility); err != nil {
+			return id, err
+		}
 		if *in.Visibility == "public" && !actor.Can(Review) && !actor.Can(Manage) {
 			return id, apierr.Forbidden("forbidden", "sharing a template with everyone needs %s", Review)
 		}

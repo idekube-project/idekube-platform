@@ -373,3 +373,123 @@ func TestInventoryRoundtripAndOpaqueLocationAccelerator(t *testing.T) {
 		}
 	}
 }
+
+func TestLogicalCapacityLimitsOverrideReportedInventory(t *testing.T) {
+	cfg := worker.DefaultConfig()
+	cfg.CPUOvercommit = 1
+	cfg.MemoryOvercommit = 1
+	cfg.Accelerators = []worker.AcceleratorClass{
+		{Name: "nvidia", Resource: "nvidia.com/gpu"},
+		{Name: "h100", Resource: "nvidia.com/h100"},
+	}
+	cfg.Capacity = worker.CapacityConfig{
+		CPUm:      4000,
+		MemoryMB:  8192,
+		StorageMB: 20480,
+		Accelerators: map[string]int64{
+			"nvidia": 2,
+			"h100":   0,
+		},
+	}
+
+	// Physical cluster reports far more than the logical cap (shared cluster).
+	bigInv := Inventory{
+		CPUm:            64000,
+		MemoryMB:        262144,
+		LargestCPUm:     32000,
+		LargestMemoryMB: 131072,
+		Accelerators:    map[string]int64{"nvidia": 8, "h100": 4},
+		ReportedAt:      time.Now(),
+	}
+
+	// Single workspace larger than logical CPU/mem cap is rejected even with Count=0.
+	if lacks := (Need{CPUm: 5000, MemoryMB: 1024}).room(cfg, bigInv, Load{}); lacks == "" {
+		t.Fatal("expected CPU above logical cap to be rejected")
+	}
+	if lacks := (Need{CPUm: 1000, MemoryMB: 9000}).room(cfg, bigInv, Load{}); lacks == "" {
+		t.Fatal("expected memory above logical cap to be rejected")
+	}
+
+	// Running load fills logical CPU/mem cap even though physical cluster is mostly free.
+	busy := Load{CPUm: 3000, MemoryMB: 6144, StorageMB: 16384, Devices: map[string]int64{"nvidia": 2}}
+	if lacks := (Need{CPUm: 2000, MemoryMB: 1024, Count: 1}).room(cfg, bigInv, busy); lacks == "" {
+		t.Fatal("expected CPU exceeding remaining logical cap to be rejected")
+	}
+	if lacks := (Need{CPUm: 1000, MemoryMB: 3072, Count: 1}).room(cfg, bigInv, busy); lacks == "" {
+		t.Fatal("expected memory exceeding remaining logical cap to be rejected")
+	}
+	if lacks := (Need{CPUm: 1000, MemoryMB: 2048, Count: 1}).room(cfg, bigInv, busy); lacks != "" {
+		t.Fatalf("expected exact logical fit to succeed, got %q", lacks)
+	}
+
+	// Storage cap applies to both volumes and workspaces creating/binding volumes.
+	if lacks := (Need{Volume: true, StorageMB: 4097}).room(cfg, bigInv, busy); lacks == "" {
+		t.Fatal("expected volume exceeding logical storage cap to be rejected")
+	}
+	if lacks := (Need{Volume: true, StorageMB: 4096}).room(cfg, bigInv, busy); lacks != "" {
+		t.Fatalf("expected volume within logical storage cap to fit, got %q", lacks)
+	}
+	// Resize accounts for Held.StorageMB.
+	if lacks := (Need{Volume: true, StorageMB: 10240, Held: Load{StorageMB: 6144}}).room(cfg, bigInv, busy); lacks != "" {
+		t.Fatalf("expected volume resize within logical storage cap to fit, got %q", lacks)
+	}
+	if lacks := (Need{Volume: true, StorageMB: 10241, Held: Load{StorageMB: 6144}}).room(cfg, bigInv, busy); lacks == "" {
+		t.Fatal("expected volume resize exceeding logical storage cap to be rejected")
+	}
+
+	// Accelerator caps: nvidia capped at 2 (currently 2 used), h100 disallowed (0).
+	if avail := availableForClass(cfg, bigInv, busy, "nvidia"); avail != 0 {
+		t.Fatalf("availableForClass(nvidia) = %d, want 0", avail)
+	}
+	if avail := availableForClass(cfg, bigInv, Load{}, "nvidia"); avail != 2 {
+		t.Fatalf("availableForClass(nvidia, empty) = %d, want 2", avail)
+	}
+	if avail := availableForClass(cfg, bigInv, Load{}, "h100"); avail != 0 {
+		t.Fatalf("availableForClass(h100) = %d, want 0", avail)
+	}
+	if lacks := (Need{CPUm: 1000, MemoryMB: 1024, Accelerator: "h100", Devices: 1, Count: 1}).room(cfg, bigInv, Load{}); lacks == "" {
+		t.Fatal("expected accelerator capped at 0 to be rejected")
+	}
+	if lacks := (Need{CPUm: 1000, MemoryMB: 1024, Accelerator: "nvidia", Devices: 1, Count: 1}).room(cfg, bigInv, busy); lacks == "" {
+		t.Fatal("expected nvidia beyond logical cap 2 to be rejected")
+	}
+
+	// Logical caps remain enforced even when inventory was never reported or is stale.
+	for name, inv := range map[string]Inventory{
+		"unreported": {},
+		"stale":      {CPUm: 64000, MemoryMB: 262144, LargestCPUm: 32000, LargestMemoryMB: 131072, Accelerators: map[string]int64{"nvidia": 8}, ReportedAt: time.Now().Add(-2 * time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if lacks := (Need{CPUm: 5000, MemoryMB: 1024, Count: 1}).room(cfg, inv, Load{}); lacks == "" {
+				t.Fatalf("%s: expected CPU cap to hold", name)
+			}
+			if lacks := (Need{Volume: true, StorageMB: 20481}).room(cfg, inv, Load{}); lacks == "" {
+				t.Fatalf("%s: expected storage cap to hold", name)
+			}
+			if lacks := (Need{CPUm: 1000, MemoryMB: 1024, Accelerator: "nvidia", Devices: 3, Count: 1}).room(cfg, inv, Load{}); lacks == "" {
+				t.Fatalf("%s: expected accelerator cap to hold", name)
+			}
+		})
+	}
+
+	// When physical cluster shrinks below logical cap, the tighter physical bound wins.
+	smallInv := Inventory{
+		CPUm: 2000, MemoryMB: 4096, LargestCPUm: 2000, LargestMemoryMB: 4096,
+		Accelerators: map[string]int64{"nvidia": 1}, ReportedAt: time.Now(),
+	}
+	if lacks := (Need{CPUm: 3000, MemoryMB: 1024, Count: 1}).room(cfg, smallInv, Load{}); lacks == "" {
+		t.Fatal("expected smaller physical CPU to win over larger logical cap")
+	}
+	if avail := availableForClass(cfg, smallInv, Load{}, "nvidia"); avail != 1 {
+		t.Fatalf("availableForClass(nvidia on smaller cluster) = %d, want 1", avail)
+	}
+
+	// Shortfall reports CPU, memory, storage, and accelerator over-subscription against logical caps.
+	over := Load{CPUm: 5000, MemoryMB: 9000, StorageMB: 24576, Devices: map[string]int64{"nvidia": 3}}
+	lacks := shortfall(cfg, bigInv, over)
+	for _, want := range []string{"5000 mCPU requested of 4000", "9000 MiB requested of 8192", "24576 MiB storage allocated of 20480", `3 accelerators of class "nvidia" of 2`} {
+		if !strings.Contains(lacks, want) {
+			t.Errorf("shortfall = %q, missing %q", lacks, want)
+		}
+	}
+}

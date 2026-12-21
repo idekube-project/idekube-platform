@@ -120,6 +120,8 @@ idkctl cp thesis:/home/idekube/results ./
 
 这些命令与[文件面板](workspaces.md#files-and-tasks)一样，访问运行中工作空间的存储卷：路径必须是绝对路径，`idkctl ls thesis` 会列出存储卷。文件夹会下载为 zip 压缩包；上传则一次只能上传一个文件。只有指定 `--overwrite` 才会替换已有文件。`idkctl mkdir` 和 `idkctl rm-file` 用于创建和删除文件夹及文件。`idkctl tasks thesis` 列出工作空间的[任务](templates.md#tasks)及其状态，`idkctl tasks thesis <task>` 输出某个任务的内容。
 
+如果无法检查某个挂载点，`idkctl ls thesis` 会将对应路径标为 `error`，并继续列出其他挂载点。JSON 输出中该条目包含 `error` 消息。
+
 ## 模板 {#templates}
 
 ```shell

@@ -124,6 +124,32 @@ func TestAnalysisStreamMaxLenDefaultAndOverride(t *testing.T) {
 	}
 }
 
+func TestAnalysisFlushAfterUserDeletion(t *testing.T) {
+	pool, b := setupAnalysisInfra(t)
+	st := settings.NewStore(nil, "")
+	if err := st.Register(Section); err != nil {
+		t.Fatal(err)
+	}
+	a := &Analysis{d: &module.Deps{Pool: pool, Bus: b, Settings: st}}
+	gone := uuid.New()
+	event := events.Event{ID: "queued", Type: "auth.login", At: time.Now(), Actor: &gone}
+	if err := a.heard("login")(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.flush(t.Context(), &jobs.Job{}); err != nil {
+		t.Fatal(err)
+	}
+	direct := Analysis{d: &module.Deps{Pool: pool, Settings: st}}
+	event.ID = "direct"
+	if err := direct.heard("login")(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM analysis_events WHERE user_id IS NULL").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("events without active user = %d, %v", count, err)
+	}
+}
+
 func TestAnalysisStreamBatchingFallbackQueriesAndPrune(t *testing.T) {
 	pool, b := setupAnalysisInfra(t)
 	st := settings.NewStore(nil, "")

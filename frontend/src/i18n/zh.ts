@@ -458,6 +458,10 @@ export default {
     revisionRequired: '模板维护者要求使用版本 {revision}：无论这里如何设置，下次启动时都会采用它。',
     newerRevision: '已有版本 {revision}',
     worker: '工作节点',
+    startupDiagnostic: '最近一次启动诊断',
+    mountsFailed: '无法加载工作空间挂载点',
+    incompleteMounts:
+      '当前显示 {visible} 个挂载点，共 {total} 个。请检查存储卷查看权限。如果挂载已变更，请重新加载。',
     workerOffline: '所在工作节点已离线：改动将在其重新连接后生效。',
     creator: '创建者',
     teamAndCreator: '团队 / 创建者',
@@ -551,7 +555,7 @@ export default {
     id: '编号',
     bandwidth: '带宽',
     uptime: '已运行',
-    lastStarted: '上次启动',
+    lastStarted: '上次请求启动',
     cappedByTeam: '受团队上限限制',
     strictIdleBadge: '严格交互检测',
     disconnectTimeout: '断开连接后停止',
@@ -566,7 +570,7 @@ export default {
       idle: '因长时间空闲已自动停止。',
       credit: '因团队额度用尽已停止。',
       volume_lost: '因挂载的存储卷丢失已停止。',
-      unschedulable: '因集群资源不足未能及时启动已停止。',
+      unschedulable: '工作空间启动超时，已停止。',
       disconnected: '因所有活跃连接断开超时已停止。',
       max_runtime: '因达到最长连续运行时间已停止。',
       worker_drain: '因所在工作节点维护排空已停止。',
@@ -594,6 +598,8 @@ export default {
         '其中的数据会移入归档（费用更低），并释放所占的存储。挂载它的工作空间在恢复之前无法启动，恢复需要一些时间。',
       archived: '{name} 正在归档。',
       restored: '{name} 正在恢复。',
+      rollback: '退回归档',
+      returning: '{name} 正在退回归档，未完成的恢复数据将被清理。',
       kept: '{name} 保持原样。',
       holds: '归档：{size}',
     },
@@ -667,6 +673,7 @@ export default {
     class: '类别',
     managed: '该存储卷是 {name} 中一个节点的主目录，随集群一起扩容。',
     fixedSize: '该类别的存储卷不能扩容。',
+    resizeUnavailable: '存储卷当前的状态不允许扩容。',
     lastUsed: '最近使用',
     shared: '共享',
     external: '外部',
@@ -1433,6 +1440,7 @@ export default {
           display_name: '显示名称',
           client_id: '客户端 ID',
           client_secret: '客户端密钥',
+          allow_private_networks: '允许访问内网',
           issuer: '签发者（Issuer）',
           auto_create: '首次登录时创建账号',
           default_roles: '新账号的角色',
@@ -1536,6 +1544,8 @@ export default {
       worker: {
         cpu_overcommit: 'CPU 超售比例',
         memory_overcommit: '内存超售比例',
+        capacity: '逻辑容量上限',
+        stop_timeout_s: '未调度 Pod 强制停止超时',
         accelerators: '加速器类别',
         volume_classes: '存储卷类别',
         image_pull_policy: '镜像拉取策略',
@@ -1582,6 +1592,12 @@ export default {
           auto_upgrade: '自动升级',
           image: '镜像',
         },
+        CapacityConfig: {
+          cpu_m: 'CPU 上限',
+          memory_mb: '内存上限',
+          storage_mb: '存储上限',
+          accelerators: '加速器上限',
+        },
         SidecarConfig: {
           image: '镜像',
           run_as_user: '运行用户 ID',
@@ -1621,6 +1637,7 @@ export default {
         password_login: '可修改设置的账号始终可以用密码登录。',
         refresh_token_ttl_s: '浏览器中无操作时保持登录的时长。',
         Provider: {
+          allow_private_networks: '允许此提供方的发现、令牌交换和用户信息请求访问内网地址。',
           issuer: '留空的地址会从它的发现文档中获取。',
           auto_create: '否则只有已存在或已关联的账号可以登录。',
           userinfo_path: '用户信息响应中的 JSONPath。',
@@ -1688,6 +1705,10 @@ export default {
           '工作空间的 CPU 上限合计最多可达集群 CPU 的几倍；每个工作空间向调度器申请 上限 ÷ 此值。',
         memory_overcommit:
           '内存同理。大于 1 时，一个工作空间可能因为别的工作空间占用内存而被终止。',
+        capacity:
+          '限制该工作节点可分配的逻辑资源上限，不信任其上报的物理集群容量（适用于多个工作节点共享同一物理 Kubernetes 集群）。',
+        stop_timeout_s:
+          '仅当终止中的 Pod 从未分配到节点时，Agent 才会在超时后强制删除它。设为 0 可禁用。',
         accelerators: '模板可以申请的设备类别。',
         volume_classes: '第一个为默认类别。',
         registry_mirrors: '仓库地址 → 镜像前缀，用于离线集群。',
@@ -1718,6 +1739,15 @@ export default {
         AgentConfig: {
           auto_upgrade: '在 chart 允许时升级到控制平面的版本。',
           image: '留空则使用控制平面版本对应的镜像。',
+        },
+        CapacityConfig: {
+          cpu_m:
+            '该工作节点 Pod CPU 请求上限（工作空间上限合计可达此值 × CPU 超售比例）；0 表示使用集群上报容量。',
+          memory_mb:
+            '该工作节点 Pod 内存请求上限（工作空间上限合计可达此值 × 内存超售比例）；0 表示使用集群上报容量。',
+          storage_mb: '该工作节点上所有存储卷的总容量上限；0 表示不限制。',
+          accelerators:
+            '各类加速器的设备数量上限；未填写的类别使用集群上报容量，填 0 表示禁止该类别。',
         },
         SidecarConfig: {
           image:
@@ -2003,6 +2033,8 @@ export default {
     runningOf: '{running} 个运行中，共 {total} 个',
     volumes: '存储卷',
     capacity: '容量',
+    capped: '已限额',
+    clusterReported: '集群上报：{cpu} · {memory}',
     cores: '{n} 核',
     allocated: '已分配（上限合计 / 容量 × 超售比例）',
     allocatedOf: '{used} / {of}',
@@ -2353,7 +2385,7 @@ export default {
     download: '下载',
     downloadFolder: '打包下载',
     empty: '这个文件夹是空的。',
-    unavailable: '暂时无法访问文件，请稍后重试。',
+    unavailable: '无法读取工作空间文件',
     uploaded: '已上传 {name}',
     folderCreated: '已创建 {name}',
     deleted: '已删除 {name}',
@@ -2436,6 +2468,8 @@ export default {
     personal_team: '个人团队不能有其他成员。',
     builtin_role: '内置角色不能修改。',
     role_exists: '同名角色已存在。',
+    workspace_network:
+      '浏览器无法连接工作空间 {message}。请检查网关、TLS 证书和浏览器策略（CORS 与 CSP）。',
     network: '无法连接服务器。请检查网络后重试。',
     unauthorized: '登录已过期，请重新登录。',
     forbidden: '你没有权限执行此操作。',
@@ -2495,7 +2529,7 @@ export default {
       '只有支持多工作空间同时挂载的存储卷才能以只读或读写方式共享，该存储卷请使用“克隆挂载”。',
     volume_shared_read_only: '这个存储卷以只读方式共享给本团队。',
     volume_class_incompatible: '目标位置上的该存储卷类别具有不同的共享模式，无法兼容。',
-    volume_clone_busy: '该存储卷正被运行中的工作空间挂载，暂时无法克隆。请先停止该工作空间。',
+    volume_clone_busy: '该存储卷正在使用。克隆前请先停止挂载它的工作空间，或等待当前复制完成。',
     volume_empty: '这个存储卷还没有任何内容可以克隆。',
     volume_external: '外部纳管存储卷不支持该操作，请直接在 Kubernetes 中管理底层 PVC。',
     volume_external_claim_taken: '该工作节点上已纳管同名的外部 PVC。',
@@ -2504,8 +2538,8 @@ export default {
     volume_archived: '该操作无法使用已归档的存储卷，请先恢复或卸载。',
     volume_in_use: '请先停止挂载该存储卷的工作空间。',
     volume_not_archived: '只有已归档的存储卷才能恢复。',
-    volume_not_archiving: '该存储卷没有在归档。',
-    volume_not_ready: '只有就绪的存储卷才能归档。',
+    volume_not_archiving: '该存储卷没有可取消的上传或失败的恢复。',
+    volume_not_ready: '该存储卷当前无法执行此操作。',
     volume_not_lost: '只有已丢失的存储卷才能重建。',
     volume_fixed_size: '该类别的存储卷不能扩容。',
     too_many_requests: '请求过于频繁，请稍后再试。',

@@ -26,6 +26,8 @@ title: 网络
 
 两者都是有序规则列表，在**网络**页面维护：先是**平台**，然后每个工作节点一个条目。拥有 `settings:write` 权限的管理员设置平台规则，它们同时也是 `network` 设置部分；拥有 `worker:manage` 权限的管理员设置工作节点规则。工作节点规则适合处理其集群特有的需求，例如在默认的私网拒绝规则之前允许某个特定的内部服务 CIDR。
 
+设置 `rules` 会替换整个列表，包括默认规则。删除默认拒绝规则会放行相应的流量。请把允许的例外放在拒绝规则之前。
+
 ```yaml
 settings:
   network:
@@ -33,8 +35,14 @@ settings:
       # Allow workspaces to reach a shared internal package mirror.
       - {direction: egress, action: allow, protocol: tcp, ports: "443", peer: 10.42.8.10/32}
       # Default private, link-local and cloud-metadata denies follow.
-      - {direction: egress, action: deny, protocol: any, peer: 169.254.0.0/16}
-      - {direction: egress, action: deny, protocol: any, peer: 10.0.0.0/8}
+      - {direction: egress, action: deny, protocol: any, peer: "169.254.0.0/16"}
+      - {direction: egress, action: deny, protocol: any, peer: "fd00:ec2::254/128"}
+      - {direction: egress, action: deny, protocol: any, peer: "10.0.0.0/8"}
+      - {direction: egress, action: deny, protocol: any, peer: "172.16.0.0/12"}
+      - {direction: egress, action: deny, protocol: any, peer: "192.168.0.0/16"}
+      - {direction: egress, action: deny, protocol: any, peer: "100.64.0.0/10"}
+      - {direction: egress, action: deny, protocol: any, peer: "fc00::/7"}
+      - {direction: egress, action: deny, protocol: any, peer: "fe80::/10"}
       # No SSH between workspaces, whatever else they allow.
       - {direction: ingress, action: deny, protocol: tcp, ports: "22", peer: workspaces}
       # Workspaces of a team reach each other.

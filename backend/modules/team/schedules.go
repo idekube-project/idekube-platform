@@ -618,6 +618,20 @@ func (t *Teams) grantScheduledChunk(ctx context.Context, ids []uuid.UUID, plan s
 				return err
 			}
 			added += n
+			billing := BillingSection.Of(t.d.Settings)
+			if n > 0 && billing.Enforce && CreditState(locked.CreditState) != CreditOK {
+				book, err := t.plans(ctx, tx)
+				if err != nil {
+					return err
+				}
+				credit, err := t.creditWith(ctx, tx, book, locked)
+				if err != nil {
+					return err
+				}
+				if _, err := t.reconcileCreditState(ctx, tx, locked, credit, nil, billing, now); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})

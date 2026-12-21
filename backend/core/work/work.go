@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -110,6 +111,16 @@ func signal(c chan struct{}) {
 	}
 }
 
+// itemState is the explicit lifecycle state of a leased item in flight.
+type itemState int32
+
+const (
+	itemRunning   itemState = iota // Do is running under an active lease
+	itemFinishing                  // Do completed cleanly; recording outcome
+	itemDraining                   // cancelled by shutdown drain; will be released
+	itemLost                       // lease lost; work will be discarded
+)
+
 // inFlight is an item in flight.
 type inFlight[T any] struct {
 	item   T
@@ -117,6 +128,39 @@ type inFlight[T any] struct {
 	// Cancels the item shortly before its lease may run out, unless a
 	// renewal pushes it back first.
 	deadline *time.Timer
+	state    atomic.Int32
+}
+
+// markLost transitions Running or Draining -> Lost and cancels the item.
+// Once Finishing is entered, DB fencing (claims/attempts) arbitrates Record.
+func (r *inFlight[T]) markLost() {
+	for {
+		cur := itemState(r.state.Load())
+		if cur == itemLost || cur == itemFinishing {
+			return
+		}
+		if r.state.CompareAndSwap(int32(cur), int32(itemLost)) {
+			r.cancel(ErrLost)
+			return
+		}
+	}
+}
+
+// markDraining transitions Running -> Draining and cancels the item for release.
+// An item that already finished Do (itemFinishing) or lost its lease (itemLost) is untouched.
+func (r *inFlight[T]) markDraining() {
+	if r.state.CompareAndSwap(int32(itemRunning), int32(itemDraining)) {
+		r.cancel(ErrShutdown)
+	}
+}
+
+// settle transitions Running -> Finishing when Do returns and reports the
+// terminal disposition (Finishing, Draining, or Lost).
+func (r *inFlight[T]) settle() itemState {
+	if r.state.CompareAndSwap(int32(itemRunning), int32(itemFinishing)) {
+		return itemFinishing
+	}
+	return itemState(r.state.Load())
 }
 
 // flight is what a loop runs at a time.
@@ -165,14 +209,14 @@ func (l *Loop[T]) left(sent time.Time) time.Duration {
 func (f *flight[T]) start(item T, sent time.Time) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	key := f.l.Queue.Key(item)
-	deadline := time.AfterFunc(f.l.left(sent), func() { cancel(ErrLost) })
-	entry := &inFlight[T]{item: item, cancel: cancel, deadline: deadline}
+	entry := &inFlight[T]{item: item, cancel: cancel}
+	entry.deadline = time.AfterFunc(f.l.left(sent), entry.markLost)
 	f.mu.Lock()
 	f.items[key] = entry
 	f.mu.Unlock()
 	f.wg.Go(func() {
 		defer func() {
-			deadline.Stop()
+			entry.deadline.Stop()
 			f.mu.Lock()
 			if f.items[key] == entry {
 				delete(f.items, key)
@@ -181,12 +225,13 @@ func (f *flight[T]) start(item T, sent time.Time) {
 			cancel(nil)
 			signal(f.done)
 		}()
-		f.l.process(ctx, item)
+		f.l.process(ctx, entry)
 	})
 }
 
 // process does an item, then records it, releases it or lets it go.
-func (l *Loop[T]) process(ctx context.Context, item T) {
+func (l *Loop[T]) process(ctx context.Context, entry *inFlight[T]) {
+	item := entry.item
 	gauge := running.WithLabelValues(l.Name)
 	gauge.Inc()
 	defer gauge.Dec()
@@ -198,16 +243,16 @@ func (l *Loop[T]) process(ctx context.Context, item T) {
 	// Recording outlives the replica's shutdown, briefly.
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	switch cause := context.Cause(ctx); {
-	case errors.Is(cause, ErrLost):
+	switch entry.settle() {
+	case itemLost:
 		finished.WithLabelValues(l.Name, "lost").Inc()
 		l.log.Warn("work let go: its lease was lost", "item", l.Queue.Key(item))
-	case errors.Is(cause, ErrShutdown):
+	case itemDraining:
 		finished.WithLabelValues(l.Name, "released").Inc()
 		if err := l.Queue.Release(record, []T{item}); err != nil {
 			l.log.Error("handing work back failed", "item", l.Queue.Key(item), "error", err)
 		}
-	default:
+	case itemFinishing:
 		outcome := "done"
 		if err != nil {
 			outcome = "failed"
@@ -256,7 +301,7 @@ func (f *flight[T]) renew(ctx context.Context) {
 		switch {
 		case f.items[key] != r:
 		case !kept[key]:
-			r.cancel(ErrLost)
+			r.markLost()
 		case r.deadline.Stop():
 			r.deadline.Reset(f.l.left(sent))
 		}
@@ -293,7 +338,7 @@ func (f *flight[T]) drain() {
 	}
 	f.mu.Lock()
 	for _, r := range f.items {
-		r.cancel(ErrShutdown)
+		r.markDraining()
 	}
 	f.mu.Unlock()
 	<-finished

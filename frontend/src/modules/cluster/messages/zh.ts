@@ -57,7 +57,7 @@ export default {
       body: '你的集群 {name} 因所有节点一段时间无人使用而被停止，需要时可以随时重新启动。',
     },
   },
-  phase: { unschedulable: '无法调度' },
+  phase: { unschedulable: '无法调度', degraded: '已降级' },
   settings: {
     sections: { cluster: '集群' },
     fields: { cluster: { max_size: '最多节点数', start_timeout_s: '启动时限' } },

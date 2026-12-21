@@ -28,9 +28,29 @@ func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
 	return err
 }
 
+const clusterOfWorkspace = `-- name: ClusterOfWorkspace :one
+SELECT m.cluster_id, c.team_id
+FROM cluster_members m
+JOIN cluster_clusters c ON c.id = m.cluster_id
+WHERE m.workspace_id = $1 AND c.desired = 'running' AND c.deleted_at IS NULL
+`
+
+type ClusterOfWorkspaceRow struct {
+	ClusterID string
+	TeamID    uuid.UUID
+}
+
+func (q *Queries) ClusterOfWorkspace(ctx context.Context, workspaceID string) (ClusterOfWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, clusterOfWorkspace, workspaceID)
+	var i ClusterOfWorkspaceRow
+	err := row.Scan(&i.ClusterID, &i.TeamID)
+	return i, err
+}
+
 const countClusters = `-- name: CountClusters :one
 SELECT count(*) FROM cluster_clusters
-WHERE ($1::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
   AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
@@ -54,7 +74,7 @@ const createCluster = `-- name: CreateCluster :one
 INSERT INTO cluster_clusters (id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, started_at, ssh_key,
                               ssh_public, shared_volume_id, shared_path, shared_read_only, description, extensions)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-RETURNING id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions
+RETURNING id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at
 `
 
 type CreateClusterParams struct {
@@ -115,17 +135,9 @@ func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (C
 		&i.CreatedAt,
 		&i.Description,
 		&i.Extensions,
+		&i.DeletedAt,
 	)
 	return i, err
-}
-
-const deleteCluster = `-- name: DeleteCluster :exec
-DELETE FROM cluster_clusters WHERE id = $1
-`
-
-func (q *Queries) DeleteCluster(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, deleteCluster, id)
-	return err
 }
 
 const deleteMember = `-- name: DeleteMember :exec
@@ -142,8 +154,20 @@ func (q *Queries) DeleteMember(ctx context.Context, arg DeleteMemberParams) erro
 	return err
 }
 
+const deleteOrphans = `-- name: DeleteOrphans :exec
+DELETE FROM cluster_clusters c
+WHERE NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = c.id)
+`
+
+func (q *Queries) DeleteOrphans(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteOrphans)
+	return err
+}
+
 const getCluster = `-- name: GetCluster :one
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters WHERE id = $1
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters
+WHERE id = $1
+  AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
 `
 
 func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, error) {
@@ -168,6 +192,7 @@ func (q *Queries) GetCluster(ctx context.Context, id string) (ClusterCluster, er
 		&i.CreatedAt,
 		&i.Description,
 		&i.Extensions,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -184,8 +209,9 @@ func (q *Queries) GetClusterSSHKey(ctx context.Context, id string) ([]byte, erro
 }
 
 const listClusters = `-- name: ListClusters :many
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters
-WHERE ($1::uuid IS NULL
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND ($1::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = $1))
   AND ($2::uuid IS NULL OR team_id = $2)
   AND ($3::text = '' OR name ILIKE '%' || $3 || '%' OR id ILIKE '%' || $3 || '%'
@@ -236,6 +262,7 @@ func (q *Queries) ListClusters(ctx context.Context, arg ListClustersParams) ([]C
 			&i.CreatedAt,
 			&i.Description,
 			&i.Extensions,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -277,7 +304,7 @@ func (q *Queries) ListClustersForReseal(ctx context.Context) ([]ListClustersForR
 }
 
 const lockCluster = `-- name: LockCluster :one
-SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions FROM cluster_clusters WHERE id = $1 FOR UPDATE
+SELECT id, team_id, created_by, name, size, worker_id, desired, idle_timeout_s, stop_reason, started_at, ssh_key, ssh_public, shared_volume_id, shared_path, shared_read_only, created_at, description, extensions, deleted_at FROM cluster_clusters WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockCluster(ctx context.Context, id string) (ClusterCluster, error) {
@@ -302,8 +329,24 @@ func (q *Queries) LockCluster(ctx context.Context, id string) (ClusterCluster, e
 		&i.CreatedAt,
 		&i.Description,
 		&i.Extensions,
+		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const markClusterDeleting = `-- name: MarkClusterDeleting :exec
+UPDATE cluster_clusters SET deleted_at = $1, desired = 'stopped'
+WHERE id = $2 AND deleted_at IS NULL
+`
+
+type MarkClusterDeletingParams struct {
+	DeletedAt *time.Time
+	ID        string
+}
+
+func (q *Queries) MarkClusterDeleting(ctx context.Context, arg MarkClusterDeletingParams) error {
+	_, err := q.db.Exec(ctx, markClusterDeleting, arg.DeletedAt, arg.ID)
+	return err
 }
 
 const membershipOf = `-- name: MembershipOf :many
@@ -462,33 +505,6 @@ func (q *Queries) Nodes(ctx context.Context, clusterIds []string) ([]NodesRow, e
 	return items, nil
 }
 
-const orphans = `-- name: Orphans :many
-SELECT c.id FROM cluster_clusters c
-WHERE NOT EXISTS (SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
-                  WHERE m.cluster_id = c.id AND w.deleted_at IS NULL)
-`
-
-// Clusters that lost every node, e.g. when their team went.
-func (q *Queries) Orphans(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, orphans)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setCluster = `-- name: SetCluster :exec
 UPDATE cluster_clusters SET name = $2, description = $3, idle_timeout_s = $4 WHERE id = $1
 `
@@ -545,6 +561,26 @@ func (q *Queries) SetSize(ctx context.Context, arg SetSizeParams) error {
 	return err
 }
 
+const stoppedMember = `-- name: StoppedMember :one
+SELECT EXISTS (
+    SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.cluster_id = $1 AND w.id = $2
+      AND w.desired = 'stopped' AND w.deleted_at IS NULL
+)
+`
+
+type StoppedMemberParams struct {
+	ClusterID   string
+	WorkspaceID string
+}
+
+func (q *Queries) StoppedMember(ctx context.Context, arg StoppedMemberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, stoppedMember, arg.ClusterID, arg.WorkspaceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const updateClusterSSHKey = `-- name: UpdateClusterSSHKey :execrows
 UPDATE cluster_clusters SET ssh_key = $1 WHERE id = $2 AND ssh_key IS NOT DISTINCT FROM $3
 `
@@ -567,12 +603,12 @@ const watched = `-- name: Watched :many
 SELECT c.id, c.team_id, c.idle_timeout_s, c.started_at,
        count(*) FILTER (WHERE w.desired = 'stopped' OR w.deleted_at IS NOT NULL)::bigint AS stopped,
        coalesce(bool_or(w.phase <> 'running' AND w.desired = 'running' AND w.deleted_at IS NULL
-                        AND w.started_at < now() - make_interval(secs => $1::double precision)), false)::boolean AS overdue,
+                        AND w.starting_at < now() - make_interval(secs => $1::double precision)), false)::boolean AS overdue,
        max(w.last_active_at)::timestamptz AS last_active_at
 FROM cluster_clusters c
 JOIN cluster_members m ON m.cluster_id = c.id
 JOIN workspaces w ON w.id = m.workspace_id
-WHERE c.desired = 'running' AND ($2::text IS NULL OR c.id = $2::text)
+WHERE c.desired = 'running' AND c.deleted_at IS NULL AND ($2::text IS NULL OR c.id = $2::text)
 GROUP BY c.id
 `
 

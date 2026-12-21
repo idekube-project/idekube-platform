@@ -599,27 +599,27 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	firstSeq := g.versionSeq
+	firstSeq := g.Version()
 	firstRoute := g.routes.GetResources()[RouteConfig]
 	// Identical routes in another order skip rebuilding and updating caches.
 	if err := g.Serve(ctx, "ws.example.org", "https", "https://idekube.example.org", []Route{other, running}); err != nil {
 		t.Fatal(err)
 	}
-	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
+	if g.Version() != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt snapshot for identical routes")
 	}
 	// Changing only domain updates Authorizer without rebuilding Envoy snapshot.
 	if err := g.Serve(ctx, "new.example.org", "https", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
+	if g.Version() != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt Envoy snapshot when only domain changed")
 	}
 	// Changing only scheme updates Authorizer without rebuilding Envoy snapshot.
 	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, other}); err != nil {
 		t.Fatal(err)
 	}
-	if g.versionSeq != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
+	if g.Version() != firstSeq || g.routes.GetResources()[RouteConfig] != firstRoute {
 		t.Fatal("Serve rebuilt Envoy snapshot when only scheme changed")
 	}
 	if gotScheme := g.Authorizer.state.Load().scheme; gotScheme != "http" {
@@ -631,7 +631,7 @@ func TestServeSkipsUnchangedSnapshots(t *testing.T) {
 	if err := g.Serve(ctx, "new.example.org", "http", "https://idekube.example.org", []Route{running, changedIP}); err != nil {
 		t.Fatal(err)
 	}
-	if g.versionSeq == firstSeq {
+	if g.Version() == firstSeq {
 		t.Fatal("Serve did not advance versionSeq after pod address changed")
 	}
 	if g.routes.GetResources()[RouteConfig] != firstRoute {

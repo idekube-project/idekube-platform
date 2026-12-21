@@ -2,8 +2,8 @@ import { queryOptions } from '@tanstack/vue-query'
 import createClient from 'openapi-fetch'
 import { type MaybeRefOrGetter, toValue } from 'vue'
 import { onSessionReset } from './auth'
-import { api, ApiError, unwrap } from './client'
-import type { paths } from './sidecar.d'
+import { api, ApiError, HTTP_STATUS_CODES, unwrap } from './client'
+import type { components, paths } from './sidecar.d'
 
 interface Credentials {
   token: string
@@ -60,30 +60,25 @@ async function credentials(
   return { creds, entry }
 }
 
-const statusCodes: Record<number, string> = {
-  401: 'unauthorized',
-  403: 'forbidden',
-  404: 'not_found',
-  408: 'timeout',
-  409: 'conflict',
-  413: 'request_entity_too_large',
-  429: 'too_many_requests',
-  502: 'unavailable',
-  503: 'unavailable',
-  504: 'timeout',
-}
-
-async function toError(response: Response): Promise<ApiError> {
-  const body = (await response.json().catch(() => ({}))) as { detail?: string; title?: string }
-  const detail = body.detail?.trim() || ''
-  const code =
-    statusCodes[response.status] ??
-    (response.status >= 500 || !detail ? 'internal_error' : String(response.status))
+function toError(response: Response, body: unknown): ApiError {
+  const problem = body as Partial<components['schemas']['ErrorModel']> | null
+  const detail = typeof problem?.detail === 'string' ? problem.detail.trim() : ''
+  const title = typeof problem?.title === 'string' ? problem.title.trim() : ''
   return new ApiError(
-    code,
-    detail || body.title || response.statusText || `HTTP ${response.status}`,
+    HTTP_STATUS_CODES[response.status] ?? (response.status >= 500 ? 'internal_error' : 'unknown'),
+    detail || title || response.statusText || `HTTP ${response.status}`,
     response.status,
   )
+}
+
+async function workspaceFetch(request: Request) {
+  try {
+    return await fetch(request, { signal: request.signal })
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    // A failed fetch has no HTTP status. Never include the query or token.
+    throw new ApiError('workspace_network', new URL(request.url).origin, 0)
+  }
 }
 
 // The sidecar of a workspace, reached on the workspace's own host through its gateway.
@@ -98,9 +93,9 @@ export async function sidecar(workspace: string) {
       if (url.origin !== base.origin) {
         url.protocol = base.protocol
         url.host = base.host
-        return fetch(new Request(url.toString(), cloned), { signal: request.signal })
+        return workspaceFetch(new Request(url.toString(), cloned))
       }
-      return fetch(cloned, { signal: request.signal })
+      return workspaceFetch(cloned)
     }
     const response = await attempt(current.creds)
     if (response.status !== 401) return response
@@ -115,25 +110,27 @@ export async function sidecar(workspace: string) {
     async upload(path: string, file: File, overwrite: boolean) {
       const query = new URLSearchParams({ path, overwrite: String(overwrite) })
       const put = (creds: Credentials) =>
-        fetch(`${creds.url}/.idekube/api/files/content?${query}`, {
-          method: 'PUT',
-          headers: { 'X-Idekube-Token': creds.token },
-          body: file,
-        })
+        workspaceFetch(
+          new Request(`${creds.url}/.idekube/api/files/content?${query}`, {
+            method: 'PUT',
+            headers: { 'X-Idekube-Token': creds.token },
+            body: file,
+          }),
+        )
       let response = await put(current.creds)
       if (response.status === 401) {
         evict(workspace, current.entry)
         current = await credentials(workspace)
         response = await put(current.creds)
       }
-      if (!response.ok) throw await toError(response)
+      if (!response.ok) throw toError(response, await response.json().catch(() => null))
     },
   }
 }
 
 export async function call<T>(result: Promise<{ data?: T; error?: unknown; response: Response }>) {
-  const { data, response } = await result
-  if (!response.ok) throw await toError(response)
+  const { data, error, response } = await result
+  if (!response.ok) throw toError(response, error)
   return data as T
 }
 
@@ -154,8 +151,9 @@ export const filesQuery = (workspace: MaybeRefOrGetter<string>, path: MaybeRefOr
   queryOptions({
     queryKey: ['sidecar', 'files', workspace, path] as const,
     queryFn: async () => {
+      const folder = toValue(path)
       const { client } = await sidecar(toValue(workspace))
-      return call(client.GET('/.idekube/api/files', { params: { query: { path: toValue(path) } } }))
+      return call(client.GET('/.idekube/api/files', { params: { query: { path: folder } } }))
     },
   })
 

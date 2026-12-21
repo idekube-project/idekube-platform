@@ -85,6 +85,7 @@ type CreditSchedule struct {
 	CreatedName      string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Status           string
 }
 
 type Event struct {
@@ -94,21 +95,25 @@ type Event struct {
 }
 
 type GitAccount struct {
-	ID             uuid.UUID
-	UserID         uuid.UUID
-	Host           string
-	Provider       string
-	Login          string
-	Username       string
-	AccessToken    []byte
-	RefreshToken   []byte
-	ExpiresAt      *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	AuthorName     string
-	AuthorEmail    string
-	Scope          string
-	RefreshRetryAt *time.Time
+	ID                uuid.UUID
+	UserID            uuid.UUID
+	Host              string
+	Provider          string
+	Login             string
+	Username          string
+	AccessToken       []byte
+	RefreshToken      []byte
+	ExpiresAt         *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	AuthorName        string
+	AuthorEmail       string
+	Scope             string
+	RefreshRetryAt    *time.Time
+	AuthKind          string
+	Status            string
+	RefreshLeaseUntil *time.Time
+	LastRefreshError  string
 }
 
 type GitRepository struct {
@@ -398,6 +403,7 @@ type Volume struct {
 	ArchivedMb         *int64
 	ArchivedAt         *time.Time
 	ExternalClaim      string
+	ClonePending       bool
 }
 
 type VolumeMount struct {
@@ -411,9 +417,10 @@ type VolumeMount struct {
 }
 
 type VolumeRelease struct {
-	VolumeID    string
-	WorkspaceID string
-	CreatedAt   time.Time
+	VolumeID        string
+	WorkspaceID     string
+	CreatedAt       time.Time
+	AwaitingUnshare bool
 }
 
 type VolumeShare struct {
@@ -547,6 +554,9 @@ type Workspace struct {
 	EndUserSubject     string
 	GroupSlug          string
 	StopReason         string
+	StartupDiagnostic  string
+	StartingAt         *time.Time
+	SealedTokens       []byte
 }
 
 type WorkspaceIdleLimit struct {

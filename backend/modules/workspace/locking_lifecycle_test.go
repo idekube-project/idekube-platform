@@ -24,6 +24,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/ownership"
 	"github.com/idekube-project/idekube-platform/backend/core/plugin"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	coremigrations "github.com/idekube-project/idekube-platform/backend/migrations"
 	"github.com/idekube-project/idekube-platform/backend/modules/storage"
@@ -77,6 +78,7 @@ func setupWorkspaceLockDB(t *testing.T) (*pgxpool.Pool, *Workspaces, *team.Teams
 	own := &ownership.Registry{}
 	deps := &module.Deps{
 		Pool:      pool,
+		Signer:    security.NewSigner("test-secret"),
 		Settings:  st,
 		Events:    ev,
 		Audit:     aud,
@@ -173,6 +175,63 @@ func TestValidateNameControlCharacters(t *testing.T) {
 			t.Fatalf("control-char name error = %v, want 422 invalid", err)
 		}
 	}
+}
+
+func TestWorkspaceCredentialsUpgradeAndRotation(t *testing.T) {
+	pool, s, _ := setupWorkspaceLockDB(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO teams (id, name) VALUES (gen_random_uuid(), 'team');
+		INSERT INTO workers (id, name) VALUES (gen_random_uuid(), 'worker');
+		INSERT INTO workspaces (id, team_id, name, worker_id, spec, cpu_m, memory_mb, desired, phase, access_token, sidecar_token)
+		SELECT 'legacy', t.id, 'test', w.id, '{}', 500, 1024, 'running', 'running', 'old-a', 'old-b'
+		FROM teams t, workers w WHERE t.name = 'team' AND w.name = 'worker'`); err != nil {
+		t.Fatal(err)
+	}
+	read := func(want workspaceTokens) store.Workspace {
+		t.Helper()
+		row, err := store.New(pool).GetWorkspace(ctx, "legacy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.tokens(row.Workspace); err != nil || got != want {
+			t.Fatalf("bad credentials after migration: %v", err)
+		}
+		return row.Workspace
+	}
+	rotate := func(want int) {
+		t.Helper()
+		if err := db.In(ctx, pool, func(tx *db.Tx) error {
+			n, err := s.resealTokens(ctx, tx)
+			if n != want {
+				t.Errorf("resealed %d rows, want %d", n, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pair := workspaceTokens{Access: "old-a", Sidecar: "old-b"}
+	read(pair)
+	rotate(1)
+	old := read(pair)
+	if old.AccessToken != "" || old.SidecarToken != "" || len(old.SealedTokens) == 0 {
+		t.Fatal("legacy credentials were retained")
+	}
+	s.d.Signer = security.NewSigner("new-secret", "test-secret")
+	rotate(1)
+	rotate(0)
+	s.d.Signer = security.NewSigner("new-secret")
+	read(pair)
+	if _, err := pool.Exec(ctx, "UPDATE workspaces SET access_token='new-a',sidecar_token='new-b' WHERE id='legacy'"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.New(pool).ResealWorkspaceTokens(ctx, store.ResealWorkspaceTokensParams{ID: "legacy", Previous: old.SealedTokens, SealedTokens: old.SealedTokens})
+	if err != nil || n != 0 {
+		t.Fatalf("stale reseal wrote %d rows: %v", n, err)
+	}
+	rotate(1)
+	read(workspaceTokens{Access: "new-a", Sidecar: "new-b"})
 }
 
 func TestWorkspaceRestartPreservesStartedAtAndChecksAdmit(t *testing.T) {

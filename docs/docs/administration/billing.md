@@ -136,7 +136,7 @@ As a team's credit runs out, its owners are told, once each time, and its page s
 
 | State | When | What changes |
 |---|---|---|
-| Low | Its credit lasts less than `billing.warn_hours` (24 by default) at what it spends now. | Nothing yet. |
+| Low | Its credit lasts less than `billing.warn_hours` (24 by default) at what it spends now. | A manual adjustment, allowance or scheduled grant leaves this warning in place until metering measures the new rate or credit runs out. |
 | Exhausted | Its balance is zero or below, or it spent one of its limits. | Its compute is stopped and none starts. |
 | Frozen | Its balance has been zero or below for `billing.storage_grace_days` (14 by default; 0 never). | No volume of it is created or grown (`storage_frozen`); they are kept and charged. |
 

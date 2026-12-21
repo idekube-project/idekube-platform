@@ -142,13 +142,7 @@ func TestResolveActivityBatchConnectedBeatsDisconnected(t *testing.T) {
 
 func TestAccessMetaEncodingAndSessionCookiePreservesBinding(t *testing.T) {
 	t.Parallel()
-	// Legacy empty session claim remains accepted for rolling upgrades.
-	legacy, ok := decodeAccessMeta("")
-	if !ok || legacy.hasVersion || legacy.sessionID != "" || legacy.ticketID != "" {
-		t.Fatalf("legacy decode = (%+v, %v)", legacy, ok)
-	}
-	// Malformed session claims are rejected.
-	for _, bad := range []string{"invalid", "vnotnum|sid", "v1", "v1|sid|jti|extra"} {
+	for _, bad := range []string{"", "v1|", "v1||jti", "v1|api:invalid", "v1|api:00000000-0000-0000-0000-000000000000", "invalid", "vnotnum|sid", "v1", "v1|sid|jti|extra"} {
 		if _, ok := decodeAccessMeta(bad); ok {
 			t.Errorf("decodeAccessMeta(%q) unexpectedly succeeded", bad)
 		}
@@ -167,13 +161,13 @@ func TestAccessMetaEncodingAndSessionCookiePreservesBinding(t *testing.T) {
 	}, ticketTTL)
 
 	h, ok := a.holder("ws-1", ticket)
-	if !ok || h.account != account || !h.meta.hasVersion || h.meta.credVersion != 7 || h.meta.sessionID != "sess-abc" || h.meta.ticketID != "jti-xyz" {
+	if !ok || h.account != account || h.meta.credVersion != 7 || h.meta.sessionID != "sess-abc" || h.meta.ticketID != "jti-xyz" {
 		t.Fatalf("holder(ticket) = (%+v, %v)", h, ok)
 	}
 
 	cookie := a.session(workspace.Workspace{Workspace: wsstore.Workspace{ID: "ws-1"}}, account, h.meta)
 	sessionHeld, ok := a.holder("ws-1", cookie.Value)
-	if !ok || !sessionHeld.meta.hasVersion || sessionHeld.meta.credVersion != 7 || sessionHeld.meta.sessionID != "sess-abc" || sessionHeld.meta.ticketID != "" {
+	if !ok || sessionHeld.meta.credVersion != 7 || sessionHeld.meta.sessionID != "sess-abc" || sessionHeld.meta.ticketID != "" {
 		t.Fatalf("holder(cookie) = (%+v, %v), want credVersion=7 sid=sess-abc jti=''", sessionHeld, ok)
 	}
 }
@@ -451,8 +445,7 @@ func TestAdmitsUsesPrimaryPoolAndOpenURLReadsTxDirectly(t *testing.T) {
 	apiInst.SetReadPool(replicaPool)
 
 	a := &Access{
-		d:          &module.Deps{Pool: primaryPool, Signer: signer, Settings: st},
-		principals: user.NewPrincipalCache(nil),
+		d: &module.Deps{Pool: primaryPool, Signer: signer, Settings: st},
 	}
 	a.api.Store(apiInst)
 
@@ -461,33 +454,19 @@ func TestAdmitsUsesPrimaryPoolAndOpenURLReadsTxDirectly(t *testing.T) {
 		Worker:    wsstore.Worker{Scheme: "https", Domain: "ws.example.org"},
 	}
 
-	// 1. admits MUST read primaryPool (NOT replicaPool) for PrincipalCache:
-	// stale v1 token is denied, fresh v2 token is admitted, and PrincipalCache is NOT poisoned with v1.
-	okV1, err := a.admits(ctx, ws, held{account: aliceID, meta: accessMeta{credVersion: 1, hasVersion: true}})
+	// A stale version or removed team membership on the primary overrides the replica.
+	okV1, err := a.admits(ctx, ws, held{account: aliceID, meta: accessMeta{credVersion: 1, sessionID: "sid-1"}})
 	if err != nil || okV1 {
 		t.Fatalf("admits(v1) = (%v, %v), want (false, nil)", okV1, err)
 	}
-	okV2, err := a.admits(ctx, ws, held{account: aliceID, meta: accessMeta{credVersion: 2, hasVersion: true}})
+	okV2, err := a.admits(ctx, ws, held{account: aliceID, meta: accessMeta{credVersion: 2, sessionID: "sid-1"}})
 	if err != nil || !okV2 {
 		t.Fatalf("admits(v2) = (%v, %v), want (true, nil)", okV2, err)
 	}
-	if _, ver, err := a.principals.GetVersion(ctx, primaryPool, aliceID); err != nil || ver != 2 {
-		t.Fatalf("PrincipalCache version = (%d, %v), want (2, nil)", ver, err)
-	}
-
-	// 2. admits MUST read primaryPool (NOT replicaPool) for team.LevelIn:
-	// user removed from team on primary (still admin on lagging replica) is denied.
-	okRevoked, err := a.admits(ctx, ws, held{account: revokedID, meta: accessMeta{credVersion: 1, hasVersion: true}})
+	okRevoked, err := a.admits(ctx, ws, held{account: revokedID, meta: accessMeta{credVersion: 1, sessionID: "sid-1"}})
 	if err != nil || okRevoked {
 		t.Fatalf("admits(removed member) = (%v, %v), want (false, nil)", okRevoked, err)
 	}
-
-	// 3. Even if PrincipalCache holds stale v1, openURL reads credentials_version directly from tx (v2).
-	staleCache := user.NewPrincipalCache(nil)
-	if _, ver, err := staleCache.GetVersion(ctx, replicaPool, aliceID); err != nil || ver != 1 {
-		t.Fatalf("seed stale cache = (%d, %v), want (1, nil)", ver, err)
-	}
-	a.principals = staleCache
 
 	var opened string
 	if err := db.In(ctx, primaryPool, func(tx *db.Tx) error {
@@ -503,7 +482,7 @@ func TestAdmitsUsesPrimaryPoolAndOpenURLReadsTxDirectly(t *testing.T) {
 	}
 	ticket := parsedURL.Query().Get(worker.TicketParam)
 	h, ok := a.holder(ws.Workspace.ID, ticket)
-	if !ok || !h.meta.hasVersion || h.meta.credVersion != 2 {
+	if !ok || h.meta.credVersion != 2 {
 		t.Fatalf("openURL minted ticket with meta %+v (ok=%v), want credVersion=2 from primary tx", h.meta, ok)
 	}
 
@@ -688,7 +667,6 @@ func TestDecideReadsPrimaryPoolAndImpersonationLifecycle(t *testing.T) {
 	a := &Access{
 		d:          &module.Deps{Pool: primaryPool, Bus: b, Signer: signer, Settings: st},
 		workspaces: &workspace.Workspaces{},
-		principals: user.NewPrincipalCache(b),
 		sessions:   sessions,
 	}
 	a.api.Store(apiInst)
@@ -909,7 +887,7 @@ func TestLookupWorkspaceTwoTablePrimaryQuery(t *testing.T) {
 
 	ticket := signer.EncodeClaims(Audience("ws-fast"), security.Claims{
 		Subject: aliceID.String(),
-		Session: encodeAccessMeta(1, "", "jti-1"),
+		Session: encodeAccessMeta(1, "sid-1", "jti-1"),
 	}, ticketTTL)
 	res, err := a.decide(ctx, workerID, &workerv1.Authorize{Workspace: "ws-fast", Ticket: ticket})
 	if err != nil || !res.Allowed || !strings.Contains(res.SetCookie, "Secure") {

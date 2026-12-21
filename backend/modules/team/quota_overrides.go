@@ -103,6 +103,9 @@ func (t *Teams) setQuotaOverride(ctx context.Context, tx *db.Tx, actor *authz.Pr
 		actorID = &actor.ID
 		actorName = actor.Username
 	}
+	if _, err := t.settleExpiredQuotaOverrides(ctx, tx, team, now); err != nil {
+		return store.TeamQuotaOverride{}, err
+	}
 	q := store.New(tx)
 	if _, err := q.RevokeActiveQuotaOverride(ctx, store.RevokeActiveQuotaOverrideParams{
 		TeamID:    team.ID,
@@ -168,11 +171,15 @@ func (t *Teams) quotaOverrideRoutes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
+			now := t.now().UTC()
+			if _, err := t.settleExpiredQuotaOverrides(ctx, r.Tx, team, now); err != nil {
+				return nil, err
+			}
 			revoked, err := store.New(r.Tx).RevokeActiveQuotaOverride(ctx, store.RevokeActiveQuotaOverrideParams{
 				TeamID:    team.ID,
 				EndedBy:   &r.Actor.ID,
 				EndedName: r.Actor.Username,
-				At:        t.now().UTC(),
+				At:        now,
 			})
 			if err != nil {
 				return nil, err
@@ -228,6 +235,29 @@ func (t *Teams) ExpireQuotaOverrides(ctx context.Context, job *jobs.Job) error {
 	return nil
 }
 
+func (t *Teams) settleExpiredQuotaOverrides(ctx context.Context, tx *db.Tx, team store.Team, now time.Time) (int, error) {
+	rows, err := store.New(tx).ExpireDueQuotaOverrides(ctx, store.ExpireDueQuotaOverridesParams{
+		At:     now,
+		TeamID: team.ID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range rows {
+		if t.d.Events != nil {
+			if err := t.d.Events.Publish(ctx, tx, events.Event{
+				ID:     quotaOverrideExpiredEvent + ":" + row.ID.String(),
+				Type:   quotaOverrideExpiredEvent,
+				Target: team.ID.String(),
+				Detail: map[string]any{"name": team.Name, "override_id": row.ID.String()},
+			}); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return len(rows), nil
+}
+
 func (t *Teams) expireTeamQuotaOverrides(ctx context.Context, teamID uuid.UUID, now time.Time) (int, error) {
 	count := 0
 	err := db.In(ctx, t.d.Pool, func(tx *db.Tx) error {
@@ -238,27 +268,8 @@ func (t *Teams) expireTeamQuotaOverrides(ctx context.Context, teamID uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		rows, err := store.New(tx).ExpireDueQuotaOverrides(ctx, store.ExpireDueQuotaOverridesParams{
-			At:     now,
-			TeamID: team.ID,
-		})
-		if err != nil {
-			return err
-		}
-		count = len(rows)
-		for _, row := range rows {
-			if t.d.Events != nil {
-				if err := t.d.Events.Publish(ctx, tx, events.Event{
-					ID:     quotaOverrideExpiredEvent + ":" + row.ID.String(),
-					Type:   quotaOverrideExpiredEvent,
-					Target: team.ID.String(),
-					Detail: map[string]any{"name": team.Name, "override_id": row.ID.String()},
-				}); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		count, err = t.settleExpiredQuotaOverrides(ctx, tx, team, now)
+		return err
 	})
 	return count, err
 }

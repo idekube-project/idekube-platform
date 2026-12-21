@@ -986,6 +986,28 @@ func (q *Queries) ListWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 	return items, nil
 }
 
+const liveAPIToken = `-- name: LiveAPIToken :one
+SELECT prefix, scopes FROM api_tokens
+WHERE id = $1 AND user_id = $2 AND (expires_at IS NULL OR expires_at > now())
+`
+
+type LiveAPITokenParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+type LiveAPITokenRow struct {
+	Prefix string
+	Scopes []string
+}
+
+func (q *Queries) LiveAPIToken(ctx context.Context, arg LiveAPITokenParams) (LiveAPITokenRow, error) {
+	row := q.db.QueryRow(ctx, liveAPIToken, arg.ID, arg.UserID)
+	var i LiveAPITokenRow
+	err := row.Scan(&i.Prefix, &i.Scopes)
+	return i, err
+}
+
 const localByEmail = `-- name: LocalByEmail :many
 SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source FROM users WHERE lower(email) = lower($1::text) AND source = 'local' AND status = 'active'
 `
@@ -1062,7 +1084,7 @@ func (q *Queries) LockRole(ctx context.Context, name string) (Role, error) {
 }
 
 const lockUser = `-- name: LockUser :one
-SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source FROM users WHERE id = $1 FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (User, error) {
@@ -1118,6 +1140,37 @@ func (q *Queries) LockWebAuthn(ctx context.Context, userID uuid.UUID) ([]Webauth
 		return nil, err
 	}
 	return items, nil
+}
+
+const markUserDeleting = `-- name: MarkUserDeleting :one
+UPDATE users
+SET status = 'deleting'
+WHERE id = $1 AND status <> 'deleting'
+RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source
+`
+
+func (q *Queries) MarkUserDeleting(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, markUserDeleting, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.Status,
+		&i.LastLoginAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TotpSecret,
+		&i.AvatarVersion,
+		&i.Locale,
+		&i.Tags,
+		&i.Note,
+		&i.CredentialsVersion,
+		&i.Source,
+	)
+	return i, err
 }
 
 const personalTeamsOf = `-- name: PersonalTeamsOf :many
@@ -1379,7 +1432,7 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET email = $2, display_name = $3, password_hash = $4, status = $5, locale = $6, tags = $7, note = $8
-WHERE id = $1
+WHERE id = $1 AND status <> 'deleting'
 RETURNING id, username, email, display_name, password_hash, status, last_login_at, created_at, updated_at, totp_secret, avatar_version, locale, tags, note, credentials_version, source
 `
 

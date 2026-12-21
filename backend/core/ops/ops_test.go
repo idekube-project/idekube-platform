@@ -291,4 +291,17 @@ func TestStartAndGracefulShutdown(t *testing.T) {
 	if s.Ready() {
 		t.Fatal("expected server to be marked unready after Shutdown")
 	}
+	if s.State() != StateStopped {
+		t.Fatalf("state after Shutdown = %v, want StateStopped", s.State())
+	}
+	// Ready cannot be set before MarkStarted or after Shutdown.
+	fresh := New(Options{})
+	fresh.SetReady(true)
+	if fresh.Ready() || fresh.State() != StateStarting {
+		t.Fatalf("SetReady(true) before MarkStarted mutated state to %v", fresh.State())
+	}
+	s.SetReady(true)
+	if s.Ready() || s.State() != StateStopped {
+		t.Fatalf("SetReady(true) after Shutdown mutated state to %v", s.State())
+	}
 }

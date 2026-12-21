@@ -299,10 +299,13 @@ func (u *Users) accountRoutes(a *api.API) {
 				return nil, apierr.Forbidden("reauth_required", "sign in to end sessions; an API token cannot")
 			}
 			found, err := u.Sessions().Revoke(ctx, r.Actor.ID, in.SessionID)
-			if err == nil && !found {
-				err = apierr.NotFound("not_found", "session not found")
+			if err != nil {
+				return nil, err
 			}
-			return nil, err
+			if !found {
+				return nil, apierr.NotFound("not_found", "session not found")
+			}
+			return nil, u.d.Audit.Record(ctx, r.Tx, r.Actor, "user.sessions_revoke", r.Actor.ID.String(), audit.Detail{"single": true})
 		})
 
 	others := op(http.MethodDelete, "/v1/users/me/sessions", "revoke_my_other_sessions")
@@ -322,13 +325,17 @@ func (u *Users) accountRoutes(a *api.API) {
 	revokeAll.Description = "Sign an account out everywhere."
 	api.Register(a, revokeAll, api.Require(Write),
 		func(ctx context.Context, r *api.Request, in *UserPath) (*struct{}, error) {
-			user, err := Get(ctx, r.Tx, in.UserID, false)
+			user, err := Get(ctx, r.Tx, in.UserID, true)
 			if err != nil {
 				return nil, err
 			}
 			if err := MustManage(ctx, r.Tx, r.Actor, user); err != nil {
 				return nil, err
 			}
+			if _, err := store.New(r.Tx).SignOut(ctx, user.ID); err != nil {
+				return nil, err
+			}
+			u.notifyAuthz(r.Tx, user.ID)
 			if err := u.Sessions().RevokeAll(ctx, user.ID, ""); err != nil {
 				return nil, err
 			}

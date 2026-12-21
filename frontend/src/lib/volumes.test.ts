@@ -26,6 +26,8 @@ const baseVolume = (overrides: Partial<Volume> = {}): Volume => ({
   archived_mb: null,
   managed: null as unknown as Volume['managed'],
   phase: 'ready',
+  mountable: true,
+  resizable: true,
   status_code: '',
   status_message: '',
   worker_id: 'worker-1',
@@ -37,12 +39,10 @@ const baseVolume = (overrides: Partial<Volume> = {}): Volume => ({
 })
 
 describe('mountable', () => {
-  test('excludes deleting, archived, archiving, and restoring volumes', () => {
-    expect(mountable(baseVolume({ phase: 'deleting' }))).toBe(false)
-    expect(mountable(baseVolume({ phase: 'archived', archive: 'archived' }))).toBe(false)
-    expect(mountable(baseVolume({ phase: 'archiving', archive: 'out' }))).toBe(false)
-    expect(mountable(baseVolume({ phase: 'restoring', archive: 'in' }))).toBe(false)
-    expect(mountable(baseVolume({ phase: 'ready', archive: 'out' }))).toBe(false)
+  test('respects the lifecycle decision returned by storage', () => {
+    expect(mountable(baseVolume({ phase: 'lost', mountable: false }))).toBe(false)
+    expect(mountable(baseVolume({ phase: 'ready', archive: 'out', mountable: false }))).toBe(false)
+    expect(mountable(baseVolume({ phase: 'failed', mountable: true }))).toBe(true)
   })
 
   test('enforces RWO exclusivity except for same workspace or clone-shared ready volumes', () => {
@@ -68,8 +68,9 @@ describe('mountable', () => {
       ],
       shares: [{ team_id: 'team-a', team_name: 'Lab', access: 'clone' }],
     })
-    expect(mountable(cloneShared, 'ws-2', 'worker-1')).toBe(true)
-    expect(mountable({ ...cloneShared, phase: 'pending' }, 'ws-2', 'worker-1')).toBe(false)
+    expect(mountable(cloneShared, 'ws-2', 'worker-1')).toBe(false)
+    expect(mountable(cloneShared, 'ws-2', 'worker-1', 'clone')).toBe(true)
+    expect(mountable({ ...cloneShared, phase: 'pending' }, 'ws-2', 'worker-1', 'clone')).toBe(false)
   })
 
   test('checks worker affinity when both volume and workspace are bound', () => {

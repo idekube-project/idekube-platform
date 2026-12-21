@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -124,8 +125,9 @@ type Cluster interface {
 
 type Options struct {
 	// Base URL of the control plane, e.g. https://idekube.example.org.
-	URL   string
-	Token string
+	URL      string
+	Insecure bool
+	Token    string
 	// Where the token is read from at every dial, when it is not given:
 	// a mounted Secret, which follows a rotation without a restart.
 	TokenFile string
@@ -196,14 +198,10 @@ type Agent struct {
 	synced time.Time
 	// Whether it started remembering no control plane; under mu.
 	fresh bool
-	// What it last told the control plane of itself; under mu.
-	told reported
-	// Registered external-volume sync state for the active link; under mu.
-	extVersion     string
-	extWantVersion string
-	extHasSynced   bool
-	extNoticed     bool
-	extUnsupported bool
+	// Per-link reporting, snapshot negotiation, and external-volume sync state; under mu.
+	told    reportState
+	snap    snapshotState
+	extSync extSync
 	// The worker's settings and the control plane's release, as last said;
 	// under mu.
 	settings   worker.Config
@@ -214,9 +212,10 @@ type Agent struct {
 	// sidecar TLS renewals and runs self-upgrades. Sidecar configuration pushes
 	// are sharded across active agents via Rendezvous hashing.
 	leading atomic.Bool
-	// Whether the worker is being drained: commands run while maintenance
-	// holds for safety remain active, and background pruning/upgrades pause.
-	draining atomic.Bool
+	// Explicit operational mode (Normal, Draining, ManualHold, SafetyHold),
+	// updated atomically alongside memory so concurrent loops never observe a
+	// split state during ManualHold <-> Draining transitions.
+	opMode atomic.Int32
 	// A sample of what workspaces use is being taken.
 	sampling atomic.Bool
 	// The last check of network policies, reported with the inventory, at
@@ -305,7 +304,7 @@ func (a *Agent) Leading() bool {
 
 // Connected reports whether the link to the control plane is up.
 func (a *Agent) Connected() bool {
-	return a.link() != nil
+	return a.link() != nil && a.standing.connected()
 }
 
 func (a *Agent) link() *link.Conn {
@@ -314,16 +313,75 @@ func (a *Agent) link() *link.Conn {
 	return a.conn
 }
 
-// reported is what an agent last told over a link of how it fares and,
+// agentMode is the explicit operational mode of an agent.
+type agentMode int32
+
+const (
+	modeNormal agentMode = iota
+	modeDraining
+	modeManualHold
+	modeSafetyHold
+)
+
+func (m agentMode) allowsCommands() bool    { return m == modeNormal || m == modeDraining }
+func (m agentMode) allowsBackground() bool  { return m == modeNormal }
+func (m agentMode) allowsSidecarPush() bool { return m == modeNormal }
+
+func computeAgentMode(m worker.Memory, draining bool) agentMode {
+	switch m.EffectiveHoldKind() {
+	case worker.HoldSafetyFence:
+		return modeSafetyHold
+	case worker.HoldManual:
+		return modeManualHold
+	default:
+		if draining {
+			return modeDraining
+		}
+		return modeNormal
+	}
+}
+
+func (a *Agent) mode() agentMode { return agentMode(a.opMode.Load()) }
+
+type extSyncState uint8
+
+const (
+	extPending extSyncState = iota
+	extSynced
+	extStale
+	extUnsupported
+)
+
+type extSync struct {
+	conn        *link.Conn
+	state       extSyncState
+	version     string
+	wantVersion string
+}
+
+type digestMode uint8
+
+const (
+	digestUnknown digestMode = iota
+	digestSupported
+	digestUnsupported
+)
+
+// reportState is what an agent last told over a link of how it fares and,
 // leading, of its cluster's nodes.
-type reported struct {
+type reportState struct {
 	conn        *link.Conn
 	health      *workerv1.Health
 	inventory   *workerv1.Inventory
 	inventoryAt time.Time
-	// Whether a whole snapshot went over it, and whether the control plane
-	// at its end does not know brief ones.
-	snapshotted, undigested bool
+}
+
+// snapshotState tracks per-link snapshot completion and brief-digest support,
+// separated from reportState so report() never clobbers snapshot state.
+type snapshotState struct {
+	conn        *link.Conn
+	snapshotted bool
+	digest      digestMode
 }
 
 // Run keeps a link to the control plane until ctx ends; it then leaves,
@@ -554,11 +612,39 @@ func (a *Agent) attach(conn *link.Conn) {
 	a.signalSidecars()
 }
 
+// ControlPlaneURL accepts HTTP and WebSocket origins with an optional base
+// path. Plaintext requires an explicit development opt-in.
+func ControlPlaneURL(raw string, insecure bool) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("expected a control plane URL without credentials, query or fragment")
+	}
+	switch u.Scheme {
+	case "https", "wss":
+	case "http", "ws":
+		if !insecure {
+			return "", errors.New("the worker link requires https or wss unless IDEKUBE_INSECURE is set for development")
+		}
+	default:
+		return "", errors.New("unsupported control plane URL scheme")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func (a *Agent) session(ctx context.Context) error {
+	base, err := ControlPlaneURL(a.URL, a.Insecure)
+	if err != nil {
+		return err
+	}
+	var client http.Client
+	if a.HTTP != nil {
+		client = *a.HTTP
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	// A replica that accepted the connection while it shut down may never answer.
 	handshake, cancel := context.WithTimeout(ctx, helloTimeout)
-	ws, response, err := websocket.Dial(handshake, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
-		HTTPClient:      a.HTTP,
+	ws, response, err := websocket.Dial(handshake, base+"/v1/workers/connect", &websocket.DialOptions{
+		HTTPClient:      &client,
 		HTTPHeader:      http.Header{"Authorization": {"Bearer " + a.token()}},
 		CompressionMode: link.Compression,
 	})
@@ -598,22 +684,26 @@ func (a *Agent) session(ctx context.Context) error {
 	if err := a.apply(ctx, configure); err != nil {
 		return err
 	}
+	// Reset per-session link states BEFORE close(ready) so notices arriving
+	// immediately after handshake cannot race with session initialization.
+	a.mu.Lock()
+	a.told = reportState{conn: conn}
+	a.snap = snapshotState{conn: conn}
+	a.extSync = extSync{conn: conn, state: extPending}
+	held, heldRestoreID, heldEpoch := a.memory.Maintenance, a.memory.RestoreID, a.memory.Epoch
+	a.mu.Unlock()
 	close(ready)
 	a.Log.Info("connected to the control plane", "worker", configure.Worker)
 	a.attach(conn)
 	defer a.attach(nil)
-	a.mu.Lock()
-	held, heldRestoreID := a.memory.Maintenance, a.memory.RestoreID
-	a.mu.Unlock()
-	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: held, RestoreId: heldRestoreID}}}); err != nil {
+	if err := conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{
+		Reason: held, RestoreId: heldRestoreID, Epoch: heldEpoch,
+	}}}); err != nil {
 		return err
 	}
 
 	// Sync registered external PVCs before the initial snapshot so read-only
 	// external statuses are accurate from the very first Diff.
-	a.mu.Lock()
-	a.extHasSynced, a.extNoticed, a.extUnsupported = false, false, false
-	a.mu.Unlock()
 	if slices.Contains(a.Cluster.Features(), worker.ExternalVolumeWatch) {
 		if err := a.syncExternalVolumes(ctx, conn); err != nil {
 			return fmt.Errorf("external volumes: %w", err)
@@ -887,7 +977,7 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	a.mu.Lock()
 	told := a.told
 	if told.conn != conn {
-		told = reported{conn: conn}
+		told = reportState{conn: conn}
 	}
 	a.mu.Unlock()
 	// What the control plane keeps of either until it changes: each is sent
@@ -901,7 +991,9 @@ func (a *Agent) report(ctx context.Context, conn *link.Conn) {
 	}
 	defer func() {
 		a.mu.Lock()
-		a.told = told
+		if a.told.conn == nil || a.told.conn == conn {
+			a.told = told
+		}
 		a.mu.Unlock()
 	}()
 	if !a.leading.Load() {
@@ -936,7 +1028,7 @@ func (a *Agent) checkNetwork(ctx context.Context) {
 	for {
 		// In maintenance or draining the cluster's background checks pause;
 		// and one agent checks for all.
-		for a.Held() != "" || a.draining.Load() || !a.leading.Load() {
+		for !a.mode().allowsBackground() || !a.leading.Load() {
 			select {
 			case <-ctx.Done():
 				return
@@ -983,7 +1075,10 @@ const maxExternalVolumePages = 1024
 // plane that does not serve ListExternalVolumes is ignored gracefully.
 func (a *Agent) syncExternalVolumes(ctx context.Context, conn *link.Conn) error {
 	a.mu.Lock()
-	if a.extUnsupported || (a.extHasSynced && a.extWantVersion == a.extVersion) {
+	if a.extSync.conn != conn {
+		a.extSync = extSync{conn: conn, state: extPending}
+	}
+	if a.extSync.state == extUnsupported || a.extSync.state == extSynced {
 		a.mu.Unlock()
 		return nil
 	}
@@ -1005,7 +1100,9 @@ func (a *Agent) syncExternalVolumes(ctx context.Context, conn *link.Conn) error 
 			cancel()
 			if remote, ok := errors.AsType[link.RemoteError](err); ok && remote.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED {
 				a.mu.Lock()
-				a.extUnsupported = true
+				if a.extSync.conn == conn {
+					a.extSync.state = extUnsupported
+				}
 				a.mu.Unlock()
 				return nil
 			}
@@ -1040,18 +1137,19 @@ func (a *Agent) syncExternalVolumes(ctx context.Context, conn *link.Conn) error 
 		if !done {
 			return errors.New("external volume list exceeded page limit")
 		}
-		a.Cluster.WatchExternalVolumes(all)
 		a.mu.Lock()
-		a.extVersion = version
-		if !a.extNoticed {
-			a.extWantVersion = version
-		}
-		a.extHasSynced = true
-		stale := a.extWantVersion != a.extVersion
-		a.mu.Unlock()
-		if !stale {
+		if a.extSync.conn != conn {
+			a.mu.Unlock()
 			return nil
 		}
+		if a.extSync.state == extPending || a.extSync.wantVersion == version {
+			a.extSync.version = version
+			a.extSync.state = extSynced
+			a.mu.Unlock()
+			a.Cluster.WatchExternalVolumes(all)
+			return nil
+		}
+		a.mu.Unlock()
 	}
 	select {
 	case a.syncExt <- struct{}{}:
@@ -1085,7 +1183,7 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn, brief bool) error
 		return err
 	}
 	a.mu.Lock()
-	brief = brief && a.told.conn == conn && a.told.snapshotted && !a.told.undigested
+	brief = brief && a.snap.conn == conn && a.snap.snapshotted && a.snap.digest != digestUnsupported
 	a.mu.Unlock()
 	if brief {
 		call, cancel := context.WithTimeout(ctx, link.CommandTimeout)
@@ -1097,15 +1195,26 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn, brief bool) error
 		switch {
 		case answered && remote.Code == workerv1.ErrorCode_ERROR_CODE_UNSUPPORTED:
 			a.mu.Lock()
-			a.told.undigested = true
+			if a.snap.conn == conn {
+				a.snap.digest = digestUnsupported
+			}
 			a.mu.Unlock()
 		case err != nil:
 			return err
 		case reply.GetDigested().GetUnchanged():
 			a.mu.Lock()
+			if a.snap.conn == conn {
+				a.snap.digest = digestSupported
+			}
 			a.synced = time.Now()
 			a.mu.Unlock()
 			return a.prune(ctx, reply.GetDigested().GetOrphans())
+		default:
+			a.mu.Lock()
+			if a.snap.conn == conn {
+				a.snap.digest = digestSupported
+			}
+			a.mu.Unlock()
 		}
 	}
 	var orphans []*workerv1.Object
@@ -1130,10 +1239,10 @@ func (a *Agent) snapshot(ctx context.Context, conn *link.Conn, brief bool) error
 		orphans = reply.GetOrphans().GetObjects()
 	}
 	a.mu.Lock()
-	if a.told.conn != conn {
-		a.told = reported{conn: conn}
+	if a.snap.conn != conn {
+		a.snap = snapshotState{conn: conn}
 	}
-	a.told.snapshotted = true
+	a.snap.snapshotted = true
 	a.synced = time.Now()
 	a.mu.Unlock()
 	return a.prune(ctx, orphans)
@@ -1159,7 +1268,7 @@ func (a *Agent) sendLogs(conn *link.Conn) {
 // before volumes so pods terminate and PVC protection finalizers release.
 // Never runs while held in maintenance or draining, and only on the leader.
 func (a *Agent) prune(ctx context.Context, orphans []*workerv1.Object) error {
-	if a.Held() != "" || a.draining.Load() || !a.leading.Load() {
+	if !a.mode().allowsBackground() || !a.leading.Load() {
 		return nil
 	}
 	now := time.Now()
@@ -1247,6 +1356,7 @@ func (a *Agent) refreshMemory(ctx context.Context) (worker.Memory, error) {
 	stored.Version = ""
 	a.mu.Lock()
 	a.memory = stored
+	a.opMode.Store(int32(computeAgentMode(stored, a.mode() == modeDraining)))
 	a.mu.Unlock()
 	return m, nil
 }
@@ -1255,6 +1365,10 @@ func (a *Agent) refreshMemory(ctx context.Context) (worker.Memory, error) {
 // mutate, and writes it with optimistic resourceVersion CAS, retrying on
 // concurrent updates from peer agents.
 func (a *Agent) updateMemory(ctx context.Context, mutate func(worker.Memory) worker.Memory) error {
+	return a.updateMemoryMode(ctx, mutate, nil)
+}
+
+func (a *Agent) updateMemoryMode(ctx context.Context, mutate func(worker.Memory) worker.Memory, drainingOverride *bool) error {
 	for range memoryCASRetries {
 		before, err := a.Cluster.Recall(ctx)
 		if err != nil {
@@ -1267,9 +1381,17 @@ func (a *Agent) updateMemory(ctx context.Context, mutate func(worker.Memory) wor
 			stored.Version = ""
 			a.mu.Lock()
 			prevMaint := a.memory.Maintenance
+			prevMode := a.mode()
+			draining := prevMode == modeDraining
+			if drainingOverride != nil {
+				draining = *drainingOverride
+			}
+			nextMode := computeAgentMode(stored, draining)
 			a.memory = stored
+			a.opMode.Store(int32(nextMode))
 			conn := a.conn
 			a.mu.Unlock()
+			a.notifyModeChange(prevMode, nextMode)
 			return a.notifyMaintenanceChange(conn, prevMaint, stored)
 		}
 		err = a.Cluster.Remember(ctx, next)
@@ -1283,12 +1405,30 @@ func (a *Agent) updateMemory(ctx context.Context, mutate func(worker.Memory) wor
 		stored.Version = ""
 		a.mu.Lock()
 		prevMaint := a.memory.Maintenance
+		prevMode := a.mode()
+		draining := prevMode == modeDraining
+		if drainingOverride != nil {
+			draining = *drainingOverride
+		}
+		nextMode := computeAgentMode(stored, draining)
 		a.memory = stored
+		a.opMode.Store(int32(nextMode))
 		conn := a.conn
 		a.mu.Unlock()
+		a.notifyModeChange(prevMode, nextMode)
 		return a.notifyMaintenanceChange(conn, prevMaint, stored)
 	}
 	return fmt.Errorf("keeping what the agent saw: %w", worker.ErrMemoryConflict)
+}
+
+func (a *Agent) notifyModeChange(prevMode, nextMode agentMode) {
+	if prevMode == nextMode {
+		return
+	}
+	a.signalSidecars()
+	if nextMode.allowsBackground() {
+		a.signalNetworkCheck()
+	}
 }
 
 func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next worker.Memory) error {
@@ -1305,7 +1445,9 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 	if conn == nil {
 		return nil
 	}
-	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{Reason: next.Maintenance, RestoreId: next.RestoreID}}})
+	return conn.Notify(&workerv1.Frame{Body: &workerv1.Frame_Maintenance{Maintenance: &workerv1.Maintenance{
+		Reason: next.Maintenance, RestoreId: next.RestoreID, Epoch: next.Epoch,
+	}}})
 }
 
 // assess compares what the control plane says of its state with what the
@@ -1317,9 +1459,10 @@ func (a *Agent) notifyMaintenanceChange(conn *link.Conn, prevMaint string, next 
 // maintenance, stop and archive commands are allowed while safety holds stay
 // intact.
 func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error {
-	var draining bool
-	err := a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
+	draining := configure.Draining
+	return a.updateMemoryMode(ctx, func(before worker.Memory) worker.Memory {
 		next := before
+		holdKind := before.EffectiveHoldKind()
 		switch {
 		case before.Installation != configure.Installation || before.Worker != configure.WorkerId:
 			next = worker.Memory{
@@ -1328,58 +1471,57 @@ func (a *Agent) assess(ctx context.Context, configure *workerv1.Configure) error
 				Epoch:        configure.Epoch,
 				RestoreID:    configure.RestoreId,
 			}
+			holdKind = worker.HoldNone
 		case before.RestoreID != "" && configure.RestoreId != "" && configure.RestoreId != before.RestoreID:
-			if next.Maintenance == "" || next.Maintenance == worker.ManualMaintenance {
+			if holdKind != worker.HoldSafetyFence {
 				next.Maintenance = fmt.Sprintf("the control plane's database was restored (restore fence changed from %s to %s): "+
 					"holding the cluster as it is", before.RestoreID, configure.RestoreId)
+				next.HoldKind = worker.HoldSafetyFence
+				holdKind = worker.HoldSafetyFence
 			}
 		case configure.Epoch < before.Epoch:
-			if next.Maintenance == "" || next.Maintenance == worker.ManualMaintenance {
+			if holdKind != worker.HoldSafetyFence {
 				next.Maintenance = fmt.Sprintf("the control plane's state, of epoch %d, is older than this worker saw, of epoch %d: "+
 					"its database may have been restored", configure.Epoch, before.Epoch)
+				next.HoldKind = worker.HoldSafetyFence
+				holdKind = worker.HoldSafetyFence
 			}
-		case configure.Draining && !configure.Maintenance && (before.Maintenance == "" || before.Maintenance == worker.ManualMaintenance):
+		case configure.Draining && !configure.Maintenance && holdKind != worker.HoldSafetyFence:
 			next.Maintenance = ""
+			next.HoldKind = worker.HoldNone
+			holdKind = worker.HoldNone
 			next.Epoch = configure.Epoch
 			if configure.RestoreId != "" {
 				next.RestoreID = configure.RestoreId
 			}
-		case before.Maintenance != "":
+		case holdKind != worker.HoldNone:
+			next.HoldKind = holdKind
 		default:
 			next.Epoch = configure.Epoch
 			if configure.RestoreId != "" {
 				next.RestoreID = configure.RestoreId
 			}
 		}
-		if configure.Maintenance && next.Maintenance == "" {
+		if configure.Maintenance && holdKind == worker.HoldNone {
 			next.Maintenance = worker.ManualMaintenance
+			next.HoldKind = worker.HoldManual
 		}
-		draining = configure.Draining && next.Maintenance == ""
 		return next
-	})
-	if err != nil {
-		return err
-	}
-	if a.draining.Swap(draining) != draining {
-		a.signalSidecars()
-		if !draining {
-			a.signalNetworkCheck()
-		}
-	}
-	return nil
+	}, &draining)
 }
 
 // resume leaves maintenance, as an administrator asked, and takes epoch and
 // restoreID as the control plane's state from now on.
 func (a *Agent) resume(ctx context.Context, epoch uint64, restoreID string) error {
-	return a.updateMemory(ctx, func(before worker.Memory) worker.Memory {
+	notDraining := false
+	return a.updateMemoryMode(ctx, func(before worker.Memory) worker.Memory {
 		next := before
-		next.Maintenance, next.Epoch = "", epoch
+		next.Maintenance, next.HoldKind, next.Epoch = "", worker.HoldNone, epoch
 		if restoreID != "" {
 			next.RestoreID = restoreID
 		}
 		return next
-	})
+	}, &notDraining)
 }
 
 // handle answers what the control plane asks over a link, its commands
@@ -1410,9 +1552,14 @@ func (a *Agent) answer(ctx context.Context, ready <-chan struct{}, in *workerv1.
 		return nil, nil
 	case *workerv1.Frame_ExternalVolumesNotice:
 		a.mu.Lock()
-		a.extNoticed = true
-		a.extWantVersion = body.ExternalVolumesNotice.GetVersion()
-		need := !a.extHasSynced || a.extWantVersion != a.extVersion
+		a.extSync.wantVersion = body.ExternalVolumesNotice.GetVersion()
+		need := false
+		if a.extSync.state != extUnsupported {
+			if a.extSync.state == extPending || a.extSync.state == extSynced && a.extSync.wantVersion != a.extSync.version {
+				a.extSync.state = extStale
+			}
+			need = a.extSync.state == extStale
+		}
 		a.mu.Unlock()
 		if need {
 			select {

@@ -113,6 +113,47 @@
           "image"
         ]
       },
+      "CapacityConfig": {
+        "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Logical device ceiling per accelerator class; omitted classes trust the cluster's reported capacity, 0 disallows the class on this worker.",
+            "title": "Accelerators",
+            "type": "object"
+          },
+          "cpu_m": {
+            "description": "Logical CPU ceiling (in millicores) for this worker's pod requests; workspace limits may reach this times cpu_overcommit. 0 trusts the cluster's reported CPU.",
+            "minimum": 0,
+            "title": "Cpu M",
+            "type": "integer",
+            "x-unit": "millicores"
+          },
+          "memory_mb": {
+            "description": "Logical memory ceiling (in MiB) for this worker's pod requests; workspace limits may reach this times memory_overcommit. 0 trusts the cluster's reported memory.",
+            "minimum": 0,
+            "title": "Memory Mb",
+            "type": "integer",
+            "x-unit": "mebibytes"
+          },
+          "storage_mb": {
+            "description": "Logical total volume storage ceiling (in MiB) placed on this worker. 0 imposes no limit.",
+            "minimum": 0,
+            "title": "Storage Mb",
+            "type": "integer",
+            "x-unit": "mebibytes"
+          }
+        },
+        "title": "CapacityConfig",
+        "type": "object",
+        "x-order": [
+          "cpu_m",
+          "memory_mb",
+          "storage_mb",
+          "accelerators"
+        ]
+      },
       "DNSConfig": {
         "properties": {
           "cidrs": {
@@ -260,6 +301,10 @@
         "$ref": "#/$defs/AgentConfig",
         "x-advanced": true
       },
+      "capacity": {
+        "$ref": "#/$defs/CapacityConfig",
+        "description": "Logical resource limits for this worker, independent of the cluster's reported capacity (for workers sharing one physical cluster)."
+      },
       "cpu_overcommit": {
         "description": "How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler.",
         "format": "double",
@@ -343,6 +388,14 @@
         "$ref": "#/$defs/SidecarConfig",
         "x-advanced": true
       },
+      "stop_timeout_s": {
+        "description": "Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable.",
+        "maximum": 86400,
+        "minimum": 0,
+        "title": "Stop Timeout S",
+        "type": "integer",
+        "x-unit": "seconds"
+      },
       "volume_classes": {
         "description": "Kinds of storage volumes may be created in; the first is the default.",
         "items": {
@@ -361,6 +414,8 @@
       "registry_mirrors",
       "cpu_overcommit",
       "memory_overcommit",
+      "capacity",
+      "stop_timeout_s",
       "node_selector",
       "accelerators",
       "runtimes",
@@ -388,6 +443,12 @@
       "auto_upgrade": false,
       "image": ""
     },
+    "capacity": {
+      "accelerators": {},
+      "cpu_m": 0,
+      "memory_mb": 0,
+      "storage_mb": 0
+    },
     "cpu_overcommit": 10,
     "dns": {
       "cidrs": [],
@@ -408,6 +469,7 @@
       "image": "",
       "run_as_user": 1000
     },
+    "stop_timeout_s": 60,
     "volume_classes": [
       {
         "expandable": true,

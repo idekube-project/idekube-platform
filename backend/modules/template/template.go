@@ -284,6 +284,9 @@ func PublishedAt(ctx context.Context, tx db.DBTX, id uuid.UUID, number int32) (P
 	if err != nil {
 		return Published{}, false, err
 	}
+	if RevisionStatus(r.Status) != RevApproved {
+		return Published{}, false, nil
+	}
 	spec, err := Decode(r.Spec)
 	return Published{Template: id, Number: r.Number, Document: r.Spec, Spec: spec}, true, err
 }

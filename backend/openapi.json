@@ -251,6 +251,10 @@
           "id": {
             "type": "string"
           },
+          "last_error": {
+            "description": "Most recent token refresh error, if any.",
+            "type": "string"
+          },
           "login": {
             "type": "string"
           },
@@ -265,6 +269,15 @@
               "ro"
             ],
             "type": "string"
+          },
+          "status": {
+            "description": "Lifecycle status of this credential.",
+            "enum": [
+              "active",
+              "reauth_required",
+              "revoking"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -273,6 +286,7 @@
           "provider",
           "login",
           "scope",
+          "status",
           "expires_at",
           "created_at"
         ],
@@ -374,6 +388,16 @@
           "status_message": {
             "type": "string"
           },
+          "sync_state": {
+            "description": "State of the most recent file-sync attempt.",
+            "enum": [
+              "pending",
+              "syncing",
+              "ready",
+              "failed"
+            ],
+            "type": "string"
+          },
           "synced_at": {
             "format": "date-time",
             "type": [
@@ -419,6 +443,7 @@
           "memory_mb",
           "files",
           "state",
+          "sync_state",
           "status_message",
           "synced_at",
           "teaches",
@@ -674,11 +699,16 @@
           "memory_mb": {
             "format": "int64",
             "type": "integer"
+          },
+          "storage_mb": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "cpu_m",
-          "memory_mb"
+          "memory_mb",
+          "storage_mb"
         ],
         "type": "object"
       },
@@ -738,6 +768,15 @@
             "format": "int32",
             "type": "integer"
           },
+          "status": {
+            "description": "Inbox delivery progress. The recipient count is final when sent.",
+            "enum": [
+              "pending",
+              "delivering",
+              "sent"
+            ],
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -749,6 +788,7 @@
           "body",
           "audience",
           "email",
+          "status",
           "recipients",
           "created_at"
         ],
@@ -1408,14 +1448,17 @@
             "type": "boolean"
           },
           "phase": {
-            "description": "From its nodes': running once all of them run; unschedulable when it was stopped for not getting room for all of them in time.",
+            "description": "From its nodes': running once all of them run; degraded when a node stopped while desired running; unschedulable when it was stopped for not getting room for all of them in time.",
             "enum": [
               "starting",
               "running",
+              "degraded",
+              "unreachable",
               "stopping",
               "stopped",
               "failed",
-              "unschedulable"
+              "unschedulable",
+              "deleting"
             ],
             "type": "string"
           },
@@ -2220,6 +2263,42 @@
         "required": [
           "workspaces_remaining",
           "volumes_remaining"
+        ],
+        "type": "object"
+      },
+      "EffectiveCapacity": {
+        "additionalProperties": false,
+        "properties": {
+          "accelerators": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "capped": {
+            "description": "Whether any logical capacity limit is configured on this worker.",
+            "type": "boolean"
+          },
+          "cpu_m": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "storage_mb": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu_m",
+          "memory_mb",
+          "storage_mb",
+          "accelerators",
+          "capped"
         ],
         "type": "object"
       },
@@ -8201,6 +8280,10 @@
             "$ref": "#/components/schemas/Manager",
             "description": "What it changes only with, e.g. the cluster whose node it is the home of; null when it is changed on its own."
           },
+          "mountable": {
+            "description": "Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately.",
+            "type": "boolean"
+          },
           "mounts": {
             "description": "The workspaces that mount it, in the order they did.",
             "items": {
@@ -8229,6 +8312,10 @@
               "restoring"
             ],
             "type": "string"
+          },
+          "resizable": {
+            "description": "Whether the volume lifecycle allows a size increase. Access, quota and storage class restrictions apply separately.",
+            "type": "boolean"
           },
           "shared": {
             "description": "Whether several workspaces may mount it at once.",
@@ -8267,6 +8354,8 @@
           }
         },
         "required": [
+          "resizable",
+          "mountable",
           "id",
           "team_id",
           "created_by",
@@ -8683,15 +8772,19 @@
           },
           "allocatable": {
             "$ref": "#/components/schemas/Amounts",
-            "description": "What those limits may add up to: the cluster's capacity, as last reported, times the worker's overcommit."
+            "description": "What those limits may add up to: effective capacity times the worker's overcommit, plus any configured storage limit."
           },
           "allocated": {
             "$ref": "#/components/schemas/Amounts",
-            "description": "The limits of the workspaces meant to run, added up."
+            "description": "The limits of the workspaces meant to run and storage placed on this worker, added up."
           },
           "bootstrapped": {
             "description": "Its token is set by the deployment, which is where it is rotated.",
             "type": "boolean"
+          },
+          "capacity": {
+            "$ref": "#/components/schemas/EffectiveCapacity",
+            "description": "Effective logical capacity of the worker after applying configured capacity limits to its cluster's reported inventory."
           },
           "created_at": {
             "format": "date-time",
@@ -8798,6 +8891,7 @@
           "scheme",
           "agent_version",
           "inventory",
+          "capacity",
           "seen_at",
           "online",
           "workspaces",
@@ -9366,6 +9460,14 @@
               "null"
             ]
           },
+          "idle_stop_reason": {
+            "description": "Which deadline determines idle_stop_at. Absent without a deadline.",
+            "enum": [
+              "idle",
+              "disconnected"
+            ],
+            "type": "string"
+          },
           "idle_timeout_s": {
             "format": "int64",
             "type": "integer"
@@ -9398,6 +9500,11 @@
             ]
           },
           "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mount_count": {
+            "description": "Number of configured mount paths on GET by ID, including mounts outside the caller's volume visibility.",
             "format": "int64",
             "type": "integer"
           },
@@ -9450,6 +9557,10 @@
               "string",
               "null"
             ]
+          },
+          "startup_diagnostic": {
+            "description": "Last worker startup diagnostic, only on GET by ID for workspace:maintain or workspace:manage. Cleared on a new start or successful startup.",
+            "type": "string"
           },
           "status_code": {
             "description": "Why the last attempt to converge it failed, an error code; empty while it converges.",
@@ -21449,7 +21560,7 @@
     },
     "/v1/volumes/{volume_id}/archive/cancel": {
       "post": {
-        "description": "Give up archiving a volume, e.g. once it failed: it stays on its worker as it was.",
+        "description": "Cancel an archive upload and keep the original volume, or roll back a failed restore and keep its archive.",
         "operationId": "cancel_volume_archive",
         "parameters": [
           {

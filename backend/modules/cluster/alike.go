@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 
@@ -152,9 +151,12 @@ func (c *Clusters) held(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 	if err != nil {
 		return store.ClusterCluster{}, nil, err
 	}
+	if cluster.DeletedAt != nil {
+		return cluster, nil, apierr.NotFound("not_found", "cluster not found")
+	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
 	if err == nil && len(nodes) == 0 {
-		err = fmt.Errorf("cluster %s has no nodes", cluster.ID)
+		err = apierr.Conflict("conflict", "cluster has no remaining nodes")
 	}
 	return cluster, nodes, err
 }

@@ -143,7 +143,22 @@ function told(event: MessageEvent) {
 window.addEventListener('message', told)
 onBeforeUnmount(() => window.removeEventListener('message', told))
 
-const placing = ref(false)
+type PlaceState = { phase: 'idle' } | { phase: 'submitting' } | { phase: 'redirecting' }
+const placeState = ref<PlaceState>({ phase: 'idle' })
+let redirectFallbackTimer: ReturnType<typeof setTimeout> | undefined
+function clearRedirectFallback() {
+  if (redirectFallbackTimer !== undefined) {
+    clearTimeout(redirectFallbackTimer)
+    redirectFallbackTimer = undefined
+  }
+}
+const onPageHide = () => clearRedirectFallback()
+window.addEventListener('pagehide', onPageHide)
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide)
+  clearRedirectFallback()
+})
+
 const place = useAction(
   () =>
     unwrap(
@@ -163,15 +178,21 @@ const place = useAction(
 )
 // The LMS takes the activity as a form posted back to it, in this frame.
 function submit() {
+  if (placeState.value.phase !== 'idle') return
+  placeState.value = { phase: 'submitting' }
   place.mutate(undefined, {
+    onError: () => {
+      placeState.value = { phase: 'idle' }
+    },
     onSuccess: (placed) => {
       const { return_url, jwt } = placed
       const baseUrl = (placed as { base_url?: string }).base_url ?? sessionBaseUrl.value
       if (!isSafeLmsUrl(return_url, baseUrl)) {
+        placeState.value = { phase: 'idle' }
         toast.error(t('modules.canvas.errors.lti_token'))
         return
       }
-      placing.value = true
+      placeState.value = { phase: 'redirecting' }
       const form = document.createElement('form')
       form.method = 'POST'
       form.action = return_url
@@ -182,6 +203,16 @@ function submit() {
       form.append(field)
       document.body.append(form)
       form.submit()
+      form.remove()
+      // If the browser blocks or cancels the form POST, recover from the spinner.
+      clearRedirectFallback()
+      redirectFallbackTimer = setTimeout(() => {
+        redirectFallbackTimer = undefined
+        if (placeState.value.phase === 'redirecting') {
+          placeState.value = { phase: 'idle' }
+          toast.error(t('modules.canvas.placeFailed'))
+        }
+      }, 8_000)
     },
   })
 }
@@ -199,7 +230,7 @@ function submit() {
       <Button variant="outline" @click="session.refetch()">{{ t('common.retry') }}</Button>
     </State>
     <div
-      v-else-if="!session.data.value || placing"
+      v-else-if="!session.data.value || placeState.phase === 'redirecting'"
       class="text-muted-foreground flex items-center gap-2"
       role="status"
     >
@@ -220,7 +251,7 @@ function submit() {
       >
         <span class="min-w-0 flex-1">{{ t('modules.canvas.popupBlocked') }}</span>
         <Button variant="outline" size="sm" as-child>
-          <a :href="connectHref" target="_blank" rel="noopener noreferrer">
+          <a :href="connectHref" target="_blank">
             <ExternalLink />{{ t('modules.canvas.openWindow') }}
           </a>
         </Button>
@@ -355,7 +386,11 @@ function submit() {
         </div>
       </section>
       <footer class="flex justify-end">
-        <Button type="submit" :loading="place.isPending.value" :disabled="!draft.template">
+        <Button
+          type="submit"
+          :loading="placeState.phase === 'submitting'"
+          :disabled="!draft.template || placeState.phase !== 'idle'"
+        >
           {{ t('modules.canvas.place') }}
         </Button>
       </footer>

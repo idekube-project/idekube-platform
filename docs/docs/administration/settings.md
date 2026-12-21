@@ -151,6 +151,8 @@ The settings of every [worker](workers.md). A worker's own overrides, set on its
 | `registry_mirrors` | `{}` | Registry host to mirror prefix. See [Air-gapped installs](air-gapped.md). |
 | `cpu_overcommit` | `10` | How many times the cluster's CPU the limits of running workspaces may add up to. Each workspace requests its limit divided by this from the scheduler. |
 | `memory_overcommit` | `4` | The same for memory. Above 1, a workspace may be killed for memory another one uses. |
+| `capacity` | all `0` / `{}` | Logical resource caps (`cpu_m`, `memory_mb`, `storage_mb`, `accelerators`) enforced independently of reported cluster capacity, for workers sharing one physical Kubernetes cluster. `0` (or an omitted accelerator class) leaves that dimension uncapped; `0` for a listed accelerator class disallows it on the worker. |
+| `stop_timeout_s` | `60` | After this delay the agent can force-delete a terminating pod only if it has never been assigned to a node. `0` disables forced deletion. For an assigned pod, replacement and cleanup wait for Kubernetes to finish termination. Fence an unreachable node before any manual removal. |
 | `node_selector` | `{}` | Node selector of workspace pods. |
 | `accelerators` | one class, `nvidia` | Device classes templates may request: name, title, extended resource, RuntimeClass, node selector and tolerations. See [Templates](templates.md#device-classes-and-runtimes). |
 | `runtimes` | `[]` | RuntimeClasses templates may name. |
@@ -241,7 +243,8 @@ These environment variables are read once at start. The chart and the Docker Com
 | `IDEKUBE_VALKEY_URL` | `valkey://127.0.0.1:6379/0` | Valkey connection. |
 | `IDEKUBE_SECRET_KEY` | an insecure development key (rejected in release builds) | Signs access tokens and workspace sessions, and seals sensitive database columns (worker mTLS CA keys, TOTP seeds, variables, cluster SSH keys, user webhooks, Git tokens, Canvas keys/tokens). Must be at least 32 bytes in release builds; back it up externally and see [Rotating the secret key](security.md#rotating-the-secret-key). |
 | `IDEKUBE_PREVIOUS_SECRET_KEYS` | unset | Keys the secret key replaced, newest first, comma-separated: what they signed or sealed is still accepted until `idekube reseal` completes and old tokens expire. |
-| `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | Listen address. |
+| `IDEKUBE_HOST`, `IDEKUBE_PORT` | `0.0.0.0`, `8080` | HTTP listen address. |
+| `IDEKUBE_TLS_CERT_FILE`, `IDEKUBE_TLS_KEY_FILE`, `IDEKUBE_TLS_PORT` | unset, unset, `8443` | Set both PEM paths to enable an additional HTTPS listener. The Helm chart mounts the [internal certificate](../getting-started/install.md#generated-secrets) by default. |
 | `IDEKUBE_LOG_LEVEL`, `IDEKUBE_LOG_JSON` | `INFO`, `false` | Logging. |
 | `IDEKUBE_SETTINGS_FILE` | unset | Path of the deployment settings file. |
 | `IDEKUBE_BOOTSTRAP_ADMIN_USERNAME`, `IDEKUBE_BOOTSTRAP_ADMIN_PASSWORD` | `admin`, unset | First administrator, created by `idekube migrate`. Without a password one is generated and logged once. |

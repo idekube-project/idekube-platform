@@ -20,7 +20,7 @@ SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS 
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1
-FOR UPDATE OF w;
+FOR NO KEY UPDATE OF w;
 
 -- name: GetWorkspacesByIDs :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
@@ -85,9 +85,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, accelerators, shm_mb, desired, phase, idle_timeout_s, started_at,
-                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys,
+                        worker_id, sealed_tokens, sidecar_image, auto_upgrade, bandwidth_mbps, ssh_keys,
                         end_user_subject, group_slug)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
@@ -104,8 +104,23 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1,
+    startup_diagnostic = $29, sealed_tokens = $30
 WHERE id = $1;
+
+-- name: ListWorkspaceTokens :many
+SELECT id, access_token, sidecar_token, sealed_tokens FROM workspaces
+WHERE id > @after_id AND (sealed_tokens IS NOT NULL OR access_token <> '' OR sidecar_token <> '')
+ORDER BY id LIMIT 500;
+
+-- name: ResealWorkspaceTokens :execrows
+UPDATE workspaces SET access_token = '', sidecar_token = '', sealed_tokens = @sealed_tokens
+WHERE id = @id AND access_token = @access_token AND sidecar_token = @sidecar_token
+  AND sealed_tokens IS NOT DISTINCT FROM @previous;
+
+-- name: RecordStartupDiagnostic :exec
+UPDATE workspaces SET startup_diagnostic = $2
+WHERE id = $1 AND desired = 'running' AND startup_diagnostic <> $2;
 
 -- name: DeleteWorkspace :exec
 DELETE FROM workspaces WHERE id = $1;
@@ -282,14 +297,12 @@ WHERE worker_id = @worker_id ORDER BY deleted_at NULLS LAST, name, id;
 SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) AND worker_id = @worker_id;
 
 -- name: WorkerLoads :many
--- What the workspaces of each worker hold, those meant to run apart.
-SELECT worker_id, count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+-- Group equal pod limits so the current worker config can round each request.
+SELECT worker_id, cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE deleted_at IS NULL
-GROUP BY worker_id;
+GROUP BY worker_id, cpu_m, memory_mb;
 
 -- name: WorkerDevices :many
 SELECT w.worker_id, d.class::text AS accelerator, sum(d.count)::bigint AS devices
@@ -305,13 +318,12 @@ FROM workspaces w,
 WHERE w.deleted_at IS NULL AND w.desired = 'running' AND d.count > 0
 GROUP BY w.worker_id, d.class;
 
--- name: WorkerLoad :one
-SELECT count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+-- name: WorkerLoad :many
+SELECT cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
-WHERE worker_id = @worker_id AND deleted_at IS NULL;
+WHERE worker_id = @worker_id AND deleted_at IS NULL
+GROUP BY cpu_m, memory_mb;
 
 -- name: WorkerDevicesOn :many
 SELECT d.class::text AS accelerator, sum(d.count)::bigint AS devices
@@ -345,10 +357,16 @@ FROM workspaces WHERE worker_id = @worker_id AND desired = 'running' AND deleted
 
 -- name: StartingTooLong :many
 -- Workspaces that were started before since and still do not run, e.g. for
--- want of room on their worker; locked, as each is stopped.
+-- want of room on their worker; locked, as each is stopped. Includes rows
+-- marked unreachable before ever reaching running in this start cycle.
 SELECT id FROM workspaces
-WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < @since::timestamptz
-ORDER BY started_at
+WHERE desired = 'running' AND deleted_at IS NULL AND starting_at < @since::timestamptz
+  AND (phase = 'starting'
+       OR (phase = 'unreachable' AND NOT EXISTS (
+           SELECT 1 FROM workspace_usage_sessions u
+           WHERE u.workspace_id = workspaces.id AND u.started_at >= workspaces.starting_at
+       )))
+ORDER BY starting_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
@@ -376,8 +394,12 @@ SELECT CASE
        END::text
 FROM workspaces WHERE worker_id = @worker_id;
 
--- name: ByTeam :many
-SELECT id FROM workspaces WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
+-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM workspaces WHERE id = ANY(@ids::text[]);
+
+-- name: BatchOrder :many
+SELECT id FROM workspaces WHERE id = ANY(@ids::text[])
+ORDER BY CASE WHEN @capacity::boolean THEN worker_id END, team_id, id;
 
 -- name: DrainableOnWorker :many
 SELECT id FROM workspaces
@@ -402,7 +424,9 @@ WHERE worker_id = @worker_id AND deleted_at IS NULL AND (desired = 'running' OR 
 
 -- name: FailedOnWorker :one
 SELECT count(*)::bigint FROM workspaces
-WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed';
+WHERE worker_id = @worker_id AND deleted_at IS NULL AND desired = 'stopped'
+  AND (phase = 'failed'
+       OR (phase = 'stopping' AND status_code <> '' AND reconcile_at IS NULL AND lease_until IS NULL));
 
 -- name: StartQueueDepthByWorker :many
 SELECT k.name AS worker_name, count(w.id)::bigint AS queued
@@ -487,8 +511,8 @@ FROM jsonb_to_recordset(@rows::jsonb)
     AS u(id text, rx_bytes bigint, tx_bytes bigint)
 JOIN workspaces w ON w.id = u.id AND w.worker_id = @worker_id
 ON CONFLICT (workspace_id, pod_uid) DO UPDATE SET
-    rx_bytes_total = workspace_traffic_meters.rx_bytes_total + excluded.rx_bytes_total,
-    tx_bytes_total = workspace_traffic_meters.tx_bytes_total + excluded.tx_bytes_total,
+    rx_bytes_total = least(workspace_traffic_meters.rx_bytes_total::numeric + excluded.rx_bytes_total, 9223372036854775807)::bigint,
+    tx_bytes_total = least(workspace_traffic_meters.tx_bytes_total::numeric + excluded.tx_bytes_total, 9223372036854775807)::bigint,
     last_sequence = excluded.last_sequence
 WHERE workspace_traffic_meters.last_sequence < excluded.last_sequence;
 
@@ -510,7 +534,7 @@ advanced AS (
     RETURNING greatest(u.rx_bytes_total - u.settled_rx_bytes, 0)::bigint AS delta_rx,
               greatest(u.tx_bytes_total - u.settled_tx_bytes, 0)::bigint AS delta_tx
 )
-SELECT coalesce(sum(delta_rx + delta_tx), 0)::bigint AS delta_bytes
+SELECT coalesce(sum(delta_rx::numeric + delta_tx), 0)::double precision AS delta_bytes
 FROM advanced;
 
 -- name: ListWorkspaceUsageSessions :many

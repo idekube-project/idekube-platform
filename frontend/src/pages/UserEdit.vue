@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { Check, Copy, Eye, EyeOff } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, ref, useId } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -16,16 +16,15 @@ import TagsEditor from '@/components/common/TagsEditor.vue'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import CheckedInput from '@/components/common/CheckedInput.vue'
-import { copyText } from '@/lib/clipboard'
 import { rules } from '@/lib/rules'
 import { Switch } from '@/components/ui/switch'
 import UsageMeters from '@/components/UsageMeters.vue'
 import { useAction } from '@/composables/action'
+import { useClipboardFeedback } from '@/composables/clipboard'
 import { confirm } from '@/composables/confirm'
 import { useDraft } from '@/composables/draft'
 import { useMe } from '@/composables/me'
 import { useTeamDetail } from '@/composables/team'
-import { toast } from '@/composables/toast'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -122,28 +121,13 @@ async function confirmSignOut() {
 
 const passwordId = useId()
 const passwordShown = ref(false)
-const passwordCopied = ref(false)
-let copyTimer: ReturnType<typeof setTimeout> | undefined
+const { copied: passwordCopied, copy } = useClipboardFeedback()
 
-async function copyPassword() {
+function copyPassword() {
   const value = draft.value?.password
   if (!value) return
-  const ok = await copyText(value)
-  if (copyTimer) clearTimeout(copyTimer)
-  if (ok) {
-    passwordCopied.value = true
-    copyTimer = setTimeout(() => {
-      passwordCopied.value = false
-    }, 2000)
-  } else {
-    passwordCopied.value = false
-    toast.error(t('common.copyFailed'))
-  }
+  void copy(value)
 }
-
-onBeforeUnmount(() => {
-  if (copyTimer) clearTimeout(copyTimer)
-})
 
 const back = { name: 'users' }
 const save = useAction(

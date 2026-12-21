@@ -18,6 +18,7 @@ export class ApiError extends Error {
     readonly retryAfter?: number,
     /** Per-field validation details, when the server returned them. */
     readonly details?: ErrorDetail[],
+    readonly requestId?: string,
   ) {
     super(message)
   }
@@ -28,7 +29,7 @@ export class ApiError extends Error {
   }
 }
 
-const statusCodes: Record<number, string> = {
+export const HTTP_STATUS_CODES: Record<number, string> = {
   400: 'bad_request',
   401: 'unauthorized',
   403: 'forbidden',
@@ -83,7 +84,7 @@ function toApiError(body: unknown, response: Response): ApiError {
   const after = Number(response.headers.get('Retry-After'))
   const code =
     error.code ||
-    statusCodes[response.status] ||
+    HTTP_STATUS_CODES[response.status] ||
     (response.status >= 500 ? 'internal_error' : 'unknown')
   const message = error.message || response.statusText || `HTTP ${response.status}`
   const details = Array.isArray(error.details)
@@ -97,6 +98,7 @@ function toApiError(body: unknown, response: Response): ApiError {
     response.status,
     after > 0 ? after : undefined,
     details?.length ? details : undefined,
+    response.headers.get('X-Request-ID') ?? undefined,
   )
 }
 

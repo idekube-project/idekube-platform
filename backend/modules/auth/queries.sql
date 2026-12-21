@@ -14,12 +14,12 @@ SELECT * FROM device_authorizations
 WHERE user_code = @user_code AND status = 'pending' AND expires_at > now()
 FOR UPDATE;
 
--- name: ApproveDeviceAuthorization :exec
+-- name: ApproveDeviceAuthorization :execrows
 UPDATE device_authorizations
 SET status = 'approved',
     sealed_outcome = @sealed_outcome,
     expires_at = least(expires_at, now() + make_interval(secs => @outcome_ttl_s::int))
-WHERE digest = @digest AND status = 'pending';
+WHERE digest = @digest AND status = 'pending' AND expires_at > now();
 
 -- name: DenyDeviceAuthorization :one
 UPDATE device_authorizations
@@ -34,11 +34,11 @@ SELECT * FROM device_authorizations
 WHERE digest = @digest
 FOR UPDATE;
 
--- name: ConsumeDeviceAuthorization :exec
+-- name: ConsumeDeviceAuthorization :execrows
 UPDATE device_authorizations
 SET status = 'consumed',
     sealed_outcome = NULL
-WHERE digest = @digest AND status = 'approved';
+WHERE digest = @digest AND status = 'approved' AND expires_at > now();
 
 -- name: PruneDeviceAuthorizations :execrows
 DELETE FROM device_authorizations

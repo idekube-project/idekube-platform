@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,6 +54,56 @@ func countFamilySeries(families []*dto.MetricFamily, name string) int {
 		}
 	}
 	return 0
+}
+
+func TestCollectorHandlesCollidingLabels(t *testing.T) {
+	prefix := strings.Repeat("node-", 12)
+	n1, n2 := prefix+"1", prefix+"2"
+	for _, name := range []string{n1, n2} {
+		label := SanitizeLabel(name, "n")
+		if len(label) > 48 || SanitizeLabel(label, "n") != label {
+			t.Fatalf("unstable node label: %q", label)
+		}
+	}
+	if SanitizeLabel(n1, "n") == SanitizeLabel(n2, "n") {
+		t.Fatal("node suffix lost to truncation")
+	}
+	c := NewCollector("test", func() bool { return true })
+	c.SetLeaderSnapshot(Snapshot{
+		At:         time.Now(),
+		Workspaces: []DetailedWorkspaceMetrics{{Workspace: "ws"}, {Workspace: "ws"}},
+		Volumes:    []DetailedVolumeMetrics{{Volume: "vol"}, {Volume: "vol"}},
+		Nodes: []NodeMetrics{
+			{Worker: "alpha", Node: n1}, {Worker: "alpha", Node: n2},
+			{Worker: "alpha", Node: SanitizeLabel(n2, "n")},
+		},
+		ActivityTiers: []ActivityTierMetrics{
+			{Worker: "alpha", Tier: TierIdleConnected, Workspaces: 1, MemoryMB: 4},
+			{Worker: " alpha ", Tier: TierIdleConnected, Workspaces: 2, MemoryMB: 8},
+		},
+		Drift: []DriftMetric{
+			{Worker: "alpha", Kind: DriftOrphanUnmountedPVC, Count: 2},
+			{Worker: " alpha ", Kind: DriftOrphanUnmountedPVC, Count: 5},
+		},
+	})
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c)
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countFamilySeries(families, "idekube_node_cpu_cores"); got != 2 {
+		t.Fatalf("got %d node series, want 2", got)
+	}
+	if got, _ := findMetric(t, families, "idekube_workspaces_by_activity_tier", map[string]string{"worker": "alpha", "tier": TierIdleConnected}); got != 3 {
+		t.Fatalf("got %.0f idle workspaces", got)
+	}
+	if got, _ := findMetric(t, families, "idekube_workspace_idle_memory_bytes", map[string]string{"worker": "alpha"}); got != 12<<20 {
+		t.Fatalf("got %.0f bytes of idle memory", got)
+	}
+	if got, _ := findMetric(t, families, "idekube_state_drift_objects", map[string]string{"worker": "alpha", "kind": DriftOrphanUnmountedPVC}); got != 7 {
+		t.Fatalf("got %.0f orphaned PVCs", got)
+	}
 }
 
 func TestCollectorLeaderVsFollowerEmission(t *testing.T) {
@@ -521,5 +575,56 @@ func TestTelemetrySummaryAndDuplicateRegistrationSafety(t *testing.T) {
 	}
 	if !summary.Leader || summary.WorkspacesByPhase["running"] != 5 || summary.Drift[DriftOrphanUnmountedPVC] != 4 || summary.IdleMemoryBytes != 2048*(1<<20) {
 		t.Fatalf("unexpected summary payload: %s", string(raw))
+	}
+}
+
+func TestSnapshotRefreshCoalescesUsage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var runs atomic.Int32
+		go runSnapshots(ctx, wake, func() { runs.Add(1) })
+		synctest.Wait()
+		for range 100 {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			synctest.Wait()
+		}
+		if runs := runs.Load(); runs != 1 {
+			t.Fatalf("usage notifications triggered %d initial snapshots", runs)
+		}
+		time.Sleep(minRefreshInterval)
+		synctest.Wait()
+		if runs := runs.Load(); runs != 2 {
+			t.Fatalf("got %d snapshots after coalescing, want 2", runs)
+		}
+		time.Sleep(snapshotInterval)
+		synctest.Wait()
+		if runs := runs.Load(); runs != 3 {
+			t.Fatalf("got %d snapshots including periodic refresh, want 3", runs)
+		}
+	})
+}
+
+func TestUsageConversionSaturates(t *testing.T) {
+	snap := Snapshot{
+		Workers: []WorkerMetrics{{Worker: "w", MemoryMB: math.MaxInt64}},
+		Storage: []StorageClassMetrics{{Worker: "w", PhysicalUsedMB: math.MaxInt64}},
+		ActivityTiers: []ActivityTierMetrics{
+			{Worker: "w", Tier: TierIdleConnected, MemoryMB: math.MaxInt64},
+			{Worker: "w", Tier: TierIdleZombie, MemoryMB: math.MaxInt64},
+		},
+	}
+	summary := buildTelemetrySummary(snap, "r", true, false)
+	if summary.Workers[0].MemoryBytes != math.MaxInt64 || summary.Storage[0].PhysicalUsedBytes != math.MaxInt64 ||
+		summary.IdleMemoryBytes != math.MaxInt64 || summary.Workers[0].IdleMemoryBytes != math.MaxInt64 {
+		t.Fatalf("telemetry overflow: %+v", summary)
+	}
+	now := time.Now()
+	if !ShouldUpdateVolume(now, now, 0, math.MaxInt64, math.MaxInt64, math.MaxInt64, "", "", false, false, false, 90) {
+		t.Fatal("full volume was filtered out")
 	}
 }

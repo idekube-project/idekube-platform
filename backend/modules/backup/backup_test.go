@@ -31,8 +31,10 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/objectstore"
+	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
 	"github.com/idekube-project/idekube-platform/backend/modules/backup/store"
+	"github.com/idekube-project/idekube-platform/backend/modules/user"
 )
 
 type fakeRunStore struct {
@@ -282,8 +284,8 @@ func TestFinishRunSucceedsAfterCancelledContext(t *testing.T) {
 	if runs.finishCtxErr != nil || !runs.finishHasDeadline {
 		t.Fatalf("FinishRun received invalid cleanup ctx: err=%v hasDeadline=%v", runs.finishCtxErr, runs.finishHasDeadline)
 	}
-	if runs.runs[0].Status != "failed" || runs.runs[0].Name != "" {
-		t.Fatalf("run left in bad state: %+v", runs.runs[0])
+	if runs.runs[0].Status != "failed" || runs.runs[0].Name == "" {
+		t.Fatalf("run left in bad state (expected failed with object name retained for orphan sweep): %+v", runs.runs[0])
 	}
 	if deleteCalls.Load() != 1 {
 		t.Fatalf("expected 1 cleanup delete when OSS is still available, got %d", deleteCalls.Load())
@@ -879,6 +881,13 @@ func TestBackupPersistsNameBeforeUploadAndPruneSweepsOrphans(t *testing.T) {
 	if len(remaining) != 1 || remaining[0].Name != runs.runs[0].Name {
 		t.Fatalf("remaining objects = %+v, want only %s", remaining, runs.runs[0].Name)
 	}
+	runs.mu.Lock()
+	runs.runs = nil
+	runs.mu.Unlock()
+	b.now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+	if n, err := b.sweepOrphans(t.Context()); err != nil || n != 0 {
+		t.Fatalf("sweep after restore removed %d unknown backups: %v", n, err)
+	}
 }
 
 func TestStartRunPartialUniqueIndexPreventsConcurrentRunningBackups(t *testing.T) {
@@ -939,15 +948,19 @@ func TestStartRunPartialUniqueIndexPreventsConcurrentRunningBackups(t *testing.T
 		t.Fatalf("direct duplicate running INSERT err = %v, want unique violation", err)
 	}
 	// Once finished, another run starts cleanly and multiple done runs coexist.
-	if err := st.FinishRun(t.Context(), store.FinishRunParams{ID: first.ID, Status: "done", Name: "backups/1.zst"}); err != nil {
-		t.Fatal(err)
+	if n, err := st.FinishRun(t.Context(), store.FinishRunParams{ID: first.ID, Status: "done", Name: "backups/1.zst"}); err != nil || n != 1 {
+		t.Fatalf("FinishRun first = (%d, %v)", n, err)
+	}
+	// Finishing an already-finished run is rejected by the status='running' guard.
+	if n, err := st.FinishRun(t.Context(), store.FinishRunParams{ID: first.ID, Status: "failed", Name: "backups/1.zst"}); err != nil || n != 0 {
+		t.Fatalf("second FinishRun on done run = (%d, %v), want (0, nil)", n, err)
 	}
 	second, err := st.StartRun(t.Context(), "system")
 	if err != nil {
 		t.Fatalf("StartRun after done: %v", err)
 	}
-	if err := st.FinishRun(t.Context(), store.FinishRunParams{ID: second.ID, Status: "done", Name: "backups/2.zst"}); err != nil {
-		t.Fatal(err)
+	if n, err := st.FinishRun(t.Context(), store.FinishRunParams{ID: second.ID, Status: "done", Name: "backups/2.zst"}); err != nil || n != 1 {
+		t.Fatalf("FinishRun second = (%d, %v)", n, err)
 	}
 }
 
@@ -964,10 +977,7 @@ func TestDownloadConfirmedCheckEnforcesPersonalAndStepUpAuth(t *testing.T) {
 	t.Cleanup(bBus.Close)
 
 	now := time.Now().UTC()
-	b := &Backups{
-		d:   &module.Deps{Bus: bBus},
-		now: func() time.Time { return now },
-	}
+	b := user.New(&module.Deps{Bus: bBus, Signer: security.NewSigner("backup-test")})
 	assertCode := func(t *testing.T, err error, want string) {
 		t.Helper()
 		var apiErr *apierr.Error
@@ -980,29 +990,36 @@ func TestDownloadConfirmedCheckEnforcesPersonalAndStepUpAuth(t *testing.T) {
 	imp := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
 	imp.Session = "sess-imp"
 	imp.Impersonator = &authz.Impersonator{ID: uuid.New(), Username: "other-admin"}
-	assertCode(t, b.confirmed(t.Context(), imp), "impersonating")
+	assertCode(t, b.Confirmed(t.Context(), imp), "impersonating")
 
 	// API token (empty Session) rejected.
 	apiTok := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
-	assertCode(t, b.confirmed(t.Context(), apiTok), "reauth_required")
+	assertCode(t, b.Confirmed(t.Context(), apiTok), "reauth_required")
 
 	// Unconfirmed session rejected.
 	sess := authz.NewPrincipal(uuid.New(), "admin", []string{authz.SuperAdmin}, nil)
 	sess.Session = "sess-1"
-	assertCode(t, b.confirmed(t.Context(), sess), "reauth_required")
+	if _, _, err := b.Sessions().Issue(t.Context(), sess.ID, 1, sess.Session, "password", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(t, b.Confirmed(t.Context(), sess), "reauth_required")
 
 	// Expired confirmation timestamp rejected.
 	key := bBus.Key("sessions", "confirmed", sess.Session)
 	if err := bBus.Client.Do(t.Context(), bBus.Client.B().Set().Key(key).Value(strconv.FormatInt(now.Add(-time.Second).Unix(), 10)).Ex(time.Minute).Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
-	assertCode(t, b.confirmed(t.Context(), sess), "reauth_required")
+	assertCode(t, b.Confirmed(t.Context(), sess), "reauth_required")
 
 	// Valid future confirmation accepted.
 	if err := bBus.Client.Do(t.Context(), bBus.Client.B().Set().Key(key).Value(strconv.FormatInt(now.Add(5*time.Minute).Unix(), 10)).Ex(time.Minute).Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.confirmed(t.Context(), sess); err != nil {
+	if err := b.Confirmed(t.Context(), sess); err != nil {
 		t.Fatalf("confirmed valid session failed: %v", err)
 	}
+	if _, err := b.Sessions().Revoke(t.Context(), sess.ID, sess.Session); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(t, b.Confirmed(t.Context(), sess), "invalid_token")
 }

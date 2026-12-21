@@ -31,6 +31,7 @@ export default {
   noChoices: 'No matching options available.',
   chosen: 'None chosen | {n} chosen | {n} chosen',
   alsoEmail: 'Also send by email',
+  delivering: 'Sending…',
   recipients: 'Recipients',
   byEmail: 'Email',
   announce: 'New announcement',

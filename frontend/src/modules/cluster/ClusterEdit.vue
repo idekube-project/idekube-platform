@@ -43,7 +43,7 @@ import {
 } from '@/composables/team'
 import { useUsableTemplates, type UsableTemplate } from '@/composables/templates'
 import { fieldErrors } from '@/i18n/errors'
-import { boundWorker, hasIncompleteMounts, mountable, normalizeMounts } from '@/lib/volumes'
+import { boundWorker, hasIncompleteMounts, normalizeMounts } from '@/lib/volumes'
 
 // The form of a workspace, of each node alike, and what a cluster adds: how
 // many nodes, and the volumes they all mount.
@@ -211,7 +211,8 @@ function ask(plugin: string, asked: unknown) {
   else extensions[plugin] = asked
 }
 
-const pendingTeamCreditSync = ref('')
+type TeamSyncState = { status: 'idle' } | { status: 'awaiting_team'; teamId: string }
+const teamSync = ref<TeamSyncState>({ status: 'idle' })
 watch(
   () => draft.value?.team_id,
   (next, previous) => {
@@ -222,16 +223,29 @@ watch(
       draft.value.worker_id = ''
       draft.value.extensions = {}
       knownVolumes.clear()
-      pendingTeamCreditSync.value = next
+      teamSync.value = { status: 'awaiting_team', teamId: next }
     }
+  },
+)
+watch(
+  () => draft.value?.start,
+  () => {
+    if (teamSync.value.status === 'awaiting_team') teamSync.value = { status: 'idle' }
   },
 )
 watch(
   () => team.value,
   (detail) => {
-    if (id || !draft.value || !detail || pendingTeamCreditSync.value !== detail.id) return
+    if (
+      id ||
+      !draft.value ||
+      !detail ||
+      teamSync.value.status !== 'awaiting_team' ||
+      teamSync.value.teamId !== detail.id
+    )
+      return
+    teamSync.value = { status: 'idle' }
     draft.value.start = detail.credit.state !== 'exhausted' && detail.credit.state !== 'frozen'
-    pendingTeamCreditSync.value = ''
   },
 )
 
@@ -294,9 +308,6 @@ const volumeWorker = computed(
     ),
 )
 const where = computed(() => volumeWorker.value ?? draft.value?.worker_id)
-const mountableVolumes = computed(() =>
-  teamVolumes.value.filter((volume) => mountable(volume, undefined, where.value)),
-)
 const {
   data: locations,
   isFetched: locationsFetched,
@@ -551,6 +562,7 @@ async function submit() {
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error="loadError"
+    :error-title="cluster?.phase === 'deleting' ? t('phase.deleting') : undefined"
     :retry="retryLoad"
     @submit="submit"
   >
@@ -712,7 +724,7 @@ async function submit() {
       >
         <MountsEditor
           v-model="draft.mounts"
-          :volumes="mountableVolumes"
+          :volumes="teamVolumes"
           :team="teamId"
           :worker="where"
           :show-errors="mountValidationError"

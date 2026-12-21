@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +54,12 @@ const (
 	clusterMetricsLeaseTTL  = 45 * time.Second
 	collectorStaleTTL       = 2 * time.Minute
 	collectorTimeout        = 5 * time.Second
+	minRefreshInterval      = 5 * time.Second
+	maxReportedNodes        = 5000
+	maxReportedClasses      = 256
+	// A single reading is in MiB, millicores or bytes/s. Leave room to
+	// aggregate and convert units before exposing data to consumers.
+	maxReading = 1 << 40
 )
 
 //go:embed migrations/*.sql
@@ -352,20 +360,31 @@ func (o *Observability) Start(ctx context.Context) {
 				slog.Warn("cluster metrics snapshot refresh failed", "replica", o.replica, "error", err)
 			}
 		}
-		runOnce()
-		ticker := time.NewTicker(snapshotInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				runOnce()
-			case <-o.wakeCh:
-				runOnce()
-			}
-		}
+		runSnapshots(loopCtx, o.wakeCh, runOnce)
 	}()
+}
+
+func runSnapshots(ctx context.Context, wake <-chan struct{}, run func()) {
+	last := time.Now()
+	ticker := time.NewTicker(minRefreshInterval)
+	defer ticker.Stop()
+	run()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			select {
+			case <-wake:
+			default:
+				if now.Sub(last) < snapshotInterval {
+					continue
+				}
+			}
+			last = now
+			run()
+		}
+	}
 }
 
 // Stop terminates the background snapshot loop and releases the leader lease so
@@ -622,7 +641,7 @@ func (o *Observability) querySnapshot(ctx context.Context, detailed bool) (Snaps
 		return cmp.Compare(a.Kind, b.Kind)
 	})
 
-	nodeLimit := int32(caps.MaxNodesPerWorker * max(len(workersOverview), 1))
+	nodeLimit := int32(caps.MaxNodesPerWorker)
 	nodeRows, err := q.FreshNodesCapped(ctx, store.FreshNodesCappedParams{FreshS: freshSec, Lim: nodeLimit})
 	if err != nil {
 		return Snapshot{}, err
@@ -740,8 +759,14 @@ func (o *Observability) Summary(ctx context.Context) (TelemetrySummary, error) {
 	return buildTelemetrySummary(*snap, o.replica, o.collector.IsLeader(), o.stale.Load()), nil
 }
 
+func usageBytes(mib int64) int64 {
+	if mib > math.MaxInt64>>20 {
+		return math.MaxInt64
+	}
+	return mib << 20
+}
+
 func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) TelemetrySummary {
-	const mb = 1 << 20
 	out := TelemetrySummary{
 		GeneratedAt:              snap.At,
 		Replica:                  replica,
@@ -757,8 +782,8 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 	for _, a := range snap.ActivityTiers {
 		out.WorkspacesByActivityTier[a.Tier] += a.Workspaces
 		if a.Tier == TierIdleConnected || a.Tier == TierIdleZombie {
-			idleByWorker[a.Worker] += a.MemoryMB * mb
-			out.IdleMemoryBytes += a.MemoryMB * mb
+			idleByWorker[a.Worker] = usageSum(idleByWorker[a.Worker], usageBytes(a.MemoryMB))
+			out.IdleMemoryBytes = usageSum(out.IdleMemoryBytes, usageBytes(a.MemoryMB))
 		}
 	}
 
@@ -777,7 +802,7 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 			Online:          info.Online,
 			Workspaces:      ws.Workspaces,
 			CPUCores:        float64(ws.CPUm) / 1000,
-			MemoryBytes:     ws.MemoryMB * mb,
+			MemoryBytes:     usageBytes(ws.MemoryMB),
 			RxBps:           ws.RxBps,
 			TxBps:           ws.TxBps,
 			IdleMemoryBytes: idleByWorker[wk],
@@ -793,7 +818,7 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 			Online:          true,
 			Workspaces:      ws.Workspaces,
 			CPUCores:        float64(ws.CPUm) / 1000,
-			MemoryBytes:     ws.MemoryMB * mb,
+			MemoryBytes:     usageBytes(ws.MemoryMB),
 			RxBps:           ws.RxBps,
 			TxBps:           ws.TxBps,
 			IdleMemoryBytes: idleByWorker[ws.Worker],
@@ -809,11 +834,11 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 			Worker:                s.Worker,
 			StorageClass:          s.StorageClass,
 			Shared:                s.Shared,
-			NominalBytes:          s.NominalMB * mb,
-			MountedBytes:          s.MountedMB * mb,
-			UnmountedBytes:        s.UnmountedMB * mb,
-			PhysicalUsedBytes:     s.PhysicalUsedMB * mb,
-			PhysicalCapacityBytes: s.PhysicalCapacityMB * mb,
+			NominalBytes:          usageBytes(s.NominalMB),
+			MountedBytes:          usageBytes(s.MountedMB),
+			UnmountedBytes:        usageBytes(s.UnmountedMB),
+			PhysicalUsedBytes:     usageBytes(s.PhysicalUsedMB),
+			PhysicalCapacityBytes: usageBytes(s.PhysicalCapacityMB),
 		}
 	}
 
@@ -824,11 +849,42 @@ func buildTelemetrySummary(snap Snapshot, replica string, leader, stale bool) Te
 	return out
 }
 
+// One row per key avoids conflicting upserts within a page. Database
+// limits additionally cover multiple pages and overlapping agent sessions.
+func usagePage[T any](items []*T, key func(*T) string, maxLen, limit int) []*T {
+	out := make([]*T, 0, min(len(items), limit))
+	seen := make(map[string]bool, cap(out))
+	for _, item := range items {
+		k := key(item)
+		if k == "" || len(k) > maxLen || strings.ContainsRune(k, 0) || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, item)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
+}
+
 // usage keeps what an agent says its worker uses. A sample comes in pages;
 // the last one says what no longer runs.
 func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *workerv1.Usage) (proto.Message, error) {
-	at := time.Unix(u.At, 0)
-	window := max(float64(u.WindowS), 1)
+	now := time.Now()
+	if u.At < now.Add(-fresh).Unix() {
+		return nil, nil
+	}
+	clockAhead := u.At > now.Add(time.Minute).Unix()
+	at := time.Unix(min(u.At, now.Add(time.Minute).Unix()), 0)
+	window := max(uint64(u.WindowS), 1)
+	u = &workerv1.Usage{
+		At: at.Unix(), WindowS: u.WindowS, Last: u.Last,
+		Workspaces:     usagePage(u.Workspaces, (*workerv1.WorkspaceUsage).GetId, 16, len(u.Workspaces)),
+		Volumes:        usagePage(u.Volumes, (*workerv1.VolumeUsage).GetId, 16, len(u.Volumes)),
+		Nodes:          usagePage(u.Nodes, (*workerv1.NodeUsage).GetName, 253, maxReportedNodes),
+		StorageClasses: usagePage(u.StorageClasses, (*workerv1.StorageClassUsage).GetStorageClass, 128, maxReportedClasses),
+	}
 	type ws struct {
 		ID             string `json:"id"`
 		CPUm           uint64 `json:"cpu_m"`
@@ -869,32 +925,37 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 	for i, w := range u.Workspaces {
 		var busySum, memSum uint64
 		for _, a := range w.Accelerators {
-			busySum += uint64(a.BusyPercent)
-			memSum += a.MemoryMb
+			busySum += uint64(min(a.GetBusyPercent(), 100))
+			memSum = min(maxReading, memSum+min(a.GetMemoryMb(), maxReading))
 		}
 		var busyPct uint32
 		if len(w.Accelerators) > 0 {
 			busyPct = uint32(busySum / uint64(len(w.Accelerators)))
 		}
 		workspaces[i] = ws{
-			w.Id, w.CpuM, w.MemoryMb,
-			uint64(float64(w.NetworkRxBytes) / window), uint64(float64(w.NetworkTxBytes) / window),
+			w.Id, min(w.CpuM, maxReading), min(w.MemoryMb, maxReading),
+			min(w.NetworkRxBytes/window, maxReading), min(w.NetworkTxBytes/window, maxReading),
 			busyPct, memSum,
 		}
 	}
 	volumes := make([]vol, len(u.Volumes))
 	for i, v := range u.Volumes {
-		volumes[i] = vol{v.Id, v.UsedMb, v.CapacityMb, v.StorageClass, v.Shared}
+		class := v.StorageClass
+		if len(class) > 128 || strings.ContainsRune(class, 0) {
+			class = ""
+		}
+		volumes[i] = vol{v.Id, min(v.UsedMb, maxReading), min(v.CapacityMb, maxReading), class, v.Shared}
 	}
 	storageClasses := make([]storageClass, len(u.StorageClasses))
 	for i, sc := range u.StorageClasses {
-		storageClasses[i] = storageClass{sc.StorageClass, sc.Shared, sc.PhysicalUsedMb, sc.PhysicalCapacityMb}
+		storageClasses[i] = storageClass{sc.StorageClass, sc.Shared, min(sc.PhysicalUsedMb, maxReading), min(sc.PhysicalCapacityMb, maxReading)}
 	}
 	nodes := make([]node, len(u.Nodes))
 	for i, n := range u.Nodes {
 		nodes[i] = node{
-			n.Name, n.CpuM, n.MemoryMb, n.AllocatableCpuM, n.AllocatableMemoryMb,
-			n.FsUsedMb, n.FsCapacityMb, n.GpuCount, n.GpuUsed, n.GpuBusyPercent, n.GpuMemoryUsedMb, n.GpuMemoryTotalMb,
+			n.Name, min(n.CpuM, maxReading), min(n.MemoryMb, maxReading), min(n.AllocatableCpuM, maxReading), min(n.AllocatableMemoryMb, maxReading),
+			min(n.FsUsedMb, maxReading), min(n.FsCapacityMb, maxReading), min(n.GpuCount, math.MaxInt32), min(n.GpuUsed, math.MaxInt32),
+			min(n.GpuBusyPercent, 100), min(n.GpuMemoryUsedMb, maxReading), min(n.GpuMemoryTotalMb, maxReading),
 		}
 	}
 	rows := func(v any) json.RawMessage {
@@ -907,6 +968,9 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 	}
 	err := db.In(ctx, o.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
+		if err := q.LockUsage(ctx, workerID.String()); err != nil {
+			return err
+		}
 		if err := q.RecordWorkspaces(ctx, store.RecordWorkspacesParams{WorkerID: workerID, At: at, Rows: rows(workspaces)}); err != nil {
 			return err
 		}
@@ -923,9 +987,17 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 			if err := q.RecordStorageClasses(ctx, store.RecordStorageClassesParams{WorkerID: workerID, At: at, Rows: rows(storageClasses)}); err != nil {
 				return err
 			}
+			if err := q.TrimStorageClasses(ctx, store.TrimStorageClassesParams{WorkerID: workerID, KeepRows: maxReportedClasses}); err != nil {
+				return err
+			}
 		}
-		if err := q.RecordNodes(ctx, store.RecordNodesParams{WorkerID: workerID, At: at, Rows: rows(nodes)}); err != nil {
-			return err
+		if len(nodes) > 0 {
+			if err := q.RecordNodes(ctx, store.RecordNodesParams{WorkerID: workerID, At: at, Rows: rows(nodes)}); err != nil {
+				return err
+			}
+			if err := q.TrimNodes(ctx, store.TrimNodesParams{WorkerID: workerID, KeepRows: maxReportedNodes}); err != nil {
+				return err
+			}
 		}
 		if !u.Last {
 			return nil
@@ -936,10 +1008,8 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		if err := q.ForgetNodes(ctx, store.ForgetNodesParams{WorkerID: workerID, At: at}); err != nil {
 			return err
 		}
-		if len(storageClasses) > 0 {
-			if err := q.ForgetStorageClasses(ctx, store.ForgetStorageClassesParams{WorkerID: workerID, At: at}); err != nil {
-				return err
-			}
+		if err := q.ForgetStorageClasses(ctx, store.ForgetStorageClassesParams{WorkerID: workerID, At: at}); err != nil {
+			return err
 		}
 		return o.alert(ctx, tx, workerID, at)
 	})
@@ -947,12 +1017,16 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		return nil, err
 	}
 
-	o.hooksMu.RLock()
-	hooks := slices.Clone(o.usageHooks)
-	o.hooksMu.RUnlock()
-	for _, hook := range hooks {
-		if err := hook(ctx, workerID, u); err != nil {
-			return nil, err
+	// Billing uses the original timestamp for deduplication. Replaying a
+	// clamped timestamp would charge the same sample at different times.
+	if !clockAhead {
+		o.hooksMu.RLock()
+		hooks := slices.Clone(o.usageHooks)
+		o.hooksMu.RUnlock()
+		for _, hook := range hooks {
+			if err := hook(ctx, workerID, u); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -965,7 +1039,9 @@ func (o *Observability) usage(ctx context.Context, workerID uuid.UUID, u *worker
 		} else {
 			rctx, cancel := context.WithTimeout(ctx, collectorTimeout)
 			defer cancel()
-			_ = o.Refresh(rctx)
+			if err := o.Refresh(rctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return nil, nil
@@ -988,7 +1064,7 @@ func (o *Observability) alert(ctx context.Context, tx *db.Tx, workerID uuid.UUID
 	}
 	for _, v := range filling {
 		detail := map[string]any{
-			"name": v.Name, "percent": fmt.Sprint(v.UsedMb * 100 / v.CapacityMb), "team": v.TeamID.String(),
+			"name": v.Name, "percent": fmt.Sprint(int64(100 * float64(min(v.UsedMb, maxReading)) / float64(v.CapacityMb))), "team": v.TeamID.String(),
 			"used": fmt.Sprintf("%.1f GiB", float64(v.UsedMb)/1024), "size": fmt.Sprintf("%.1f GiB", float64(v.CapacityMb)/1024),
 		}
 		if v.CreatedBy != nil {

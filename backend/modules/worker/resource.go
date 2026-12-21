@@ -31,6 +31,9 @@ type Resource struct {
 	Version func(ctx context.Context, q db.DBTX, worker uuid.UUID, features []worker.Feature) (string, error)
 	// Rows lists the rows of a worker.
 	Rows func(ctx context.Context, q db.DBTX, worker uuid.UUID) ([]Held, error)
+	// Detach preserves resources that outlive their worker before any
+	// dependent resources are forgotten.
+	Detach func(ctx context.Context, tx *db.Tx, worker uuid.UUID) error
 	// Forget removes a row of a worker without its cluster removing what it
 	// holds, as audited by actor, e.g. one being deleted on a worker that is
 	// gone. It is not found when it is of another worker.
@@ -112,13 +115,36 @@ type Row struct {
 	Kept bool
 }
 
+type podLimits struct {
+	cpu, memory int64
+}
+
 // Load is what a worker holds of a kind of resource.
 type Load struct {
 	// Rows, and those of them meant to run.
 	Count, Running int64
 	// What those meant to run use.
 	CPUm, MemoryMB int64
-	Devices        map[string]int64
+	// Overcommit is applied and rounded per pod, using the current worker config.
+	pods map[podLimits]int64
+	// Total volume storage placed on the worker, in MiB.
+	StorageMB int64
+	Devices   map[string]int64
+}
+
+// AddPods records a group of running pods with equal limits.
+func (l *Load) AddPods(cpu, memory, count int64) {
+	if count == 0 {
+		return
+	}
+	if l.pods == nil {
+		l.pods = make(map[podLimits]int64)
+	}
+	limits := podLimits{cpu: cpu, memory: memory}
+	l.pods[limits] += count
+	l.Running += count
+	l.CPUm += cpu * count
+	l.MemoryMB += memory * count
 }
 
 // Resource adds a kind of resource; called at assembly only. Workers are

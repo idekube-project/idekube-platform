@@ -504,7 +504,14 @@ func (t *Teams) routes(a *api.API) {
 			if err != nil {
 				return nil, err
 			}
-			if found == nil || found.Status == "deleting" {
+			if found == nil {
+				return nil, apierr.NotFound("not_found", "no account named '%s'", in.Body.Username)
+			}
+			lockedUser, err := user.Get(ctx, r.Tx, found.ID, true)
+			if err != nil {
+				return nil, err
+			}
+			if lockedUser.Username != found.Username {
 				return nil, apierr.NotFound("not_found", "no account named '%s'", in.Body.Username)
 			}
 			var extraLock uuid.UUID
@@ -545,6 +552,9 @@ func (t *Teams) routes(a *api.API) {
 		) (*struct{}, error) {
 			var extraLock uuid.UUID
 			if in.Body.Role == "owner" {
+				if _, err := user.Get(ctx, r.Tx, in.UserID, true); err != nil {
+					return nil, err
+				}
 				if pID, ok, err := personalTeamID(ctx, r.Tx, in.UserID); err != nil {
 					return nil, err
 				} else if ok {

@@ -127,21 +127,35 @@ const { draft, dirty, settle } = useDraft<Draft>(() => {
   )
 })
 
-const pendingTeamRefit = ref('')
+type TeamSyncState = { status: 'idle' } | { status: 'awaiting_team'; teamId: string }
+const teamSync = ref<TeamSyncState>({ status: 'idle' })
 watch(
   () => draft.value?.team_id,
   (next, previous) => {
     if (id || !next) return
     chosenTeam.value = next
-    if (previous && next !== previous) pendingTeamRefit.value = next
+    if (previous && next !== previous) teamSync.value = { status: 'awaiting_team', teamId: next }
+  },
+)
+watch(
+  () => draft.value?.storage_mb,
+  () => {
+    if (teamSync.value.status === 'awaiting_team') teamSync.value = { status: 'idle' }
   },
 )
 watch(
   () => team.value,
   (detail) => {
-    if (id || !draft.value || !detail || pendingTeamRefit.value !== detail.id) return
+    if (
+      id ||
+      !draft.value ||
+      !detail ||
+      teamSync.value.status !== 'awaiting_team' ||
+      teamSync.value.teamId !== detail.id
+    )
+      return
+    teamSync.value = { status: 'idle' }
     draft.value.storage_mb = defaultStorageMb(detail.usage)
-    pendingTeamRefit.value = ''
   },
 )
 
@@ -218,13 +232,13 @@ const storageQuotaLow = computed(
   () => !id && !isExternal.value && freeStorage.value != null && freeStorage.value < FLOOR_MB,
 )
 
-// Volumes of a class whose storage cannot grow keep their size.
-const fixed = computed(
-  () =>
-    !!id &&
-    !!volume.value &&
-    !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
-)
+const fixed = computed(() => {
+  const current = volume.value
+  if (!id || !current) return undefined
+  if (!meta.value?.worker.volume_classes.find(({ name }) => name === current.class)?.expandable)
+    return t('volume.fixedSize')
+  return current.resizable === false ? t('volume.resizeUnavailable') : undefined
+})
 const submitDisabled = computed(
   () =>
     !canManage.value ||
@@ -473,7 +487,7 @@ const saveErrors = computed(() => fieldErrors(save.error.value))
         :hint="
           volume?.managed
             ? t('volume.managed', { name: volume.managed.name })
-            : t(fixed ? 'volume.fixedSize' : 'volume.growOnly')
+            : (fixed ?? t('volume.growOnly'))
         "
       >
         <ResourceFields

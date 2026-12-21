@@ -107,6 +107,10 @@ func TestVolumeLoadsBypassCacheInActiveTx(t *testing.T) {
 		CREATE TABLE volumes (
 			id varchar(16) PRIMARY KEY,
 			worker_id uuid,
+			size_mb bigint NOT NULL DEFAULT 0,
+			archive varchar(16),
+			phase varchar(16) NOT NULL DEFAULT 'ready',
+			external_claim text NOT NULL DEFAULT '',
 			deleted_at timestamptz
 		)`); err != nil {
 		t.Fatal(err)

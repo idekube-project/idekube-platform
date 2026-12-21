@@ -24,8 +24,8 @@ FROM jsonb_to_recordset($2::jsonb)
     AS u(id text, rx_bytes bigint, tx_bytes bigint)
 JOIN workspaces w ON w.id = u.id AND w.worker_id = $3
 ON CONFLICT (workspace_id, pod_uid) DO UPDATE SET
-    rx_bytes_total = workspace_traffic_meters.rx_bytes_total + excluded.rx_bytes_total,
-    tx_bytes_total = workspace_traffic_meters.tx_bytes_total + excluded.tx_bytes_total,
+    rx_bytes_total = least(workspace_traffic_meters.rx_bytes_total::numeric + excluded.rx_bytes_total, 9223372036854775807)::bigint,
+    tx_bytes_total = least(workspace_traffic_meters.tx_bytes_total::numeric + excluded.tx_bytes_total, 9223372036854775807)::bigint,
     last_sequence = excluded.last_sequence
 WHERE workspace_traffic_meters.last_sequence < excluded.last_sequence
 `
@@ -51,6 +51,60 @@ func (q *Queries) ActiveOnWorker(ctx context.Context, workerID uuid.UUID) (int64
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const batchOrder = `-- name: BatchOrder :many
+SELECT id FROM workspaces WHERE id = ANY($1::text[])
+ORDER BY CASE WHEN $2::boolean THEN worker_id END, team_id, id
+`
+
+type BatchOrderParams struct {
+	Ids      []string
+	Capacity bool
+}
+
+func (q *Queries) BatchOrder(ctx context.Context, arg BatchOrderParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, batchOrder, arg.Ids, arg.Capacity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const batchTeams = `-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM workspaces WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) BatchTeams(ctx context.Context, ids []string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, batchTeams, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var team_id uuid.UUID
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const billableDevices = `-- name: BillableDevices :many
@@ -113,30 +167,6 @@ func (q *Queries) BillableUsage(ctx context.Context, teamID uuid.UUID) (Billable
 	var i BillableUsageRow
 	err := row.Scan(&i.CPUm, &i.MemoryMB, &i.GPU)
 	return i, err
-}
-
-const byTeam = `-- name: ByTeam :many
-SELECT id FROM workspaces WHERE id = ANY($1::text[]) ORDER BY team_id, id
-`
-
-func (q *Queries) ByTeam(ctx context.Context, ids []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, byTeam, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const clearDisconnected = `-- name: ClearDisconnected :exec
@@ -203,39 +233,42 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     gpu = $9, accelerator = $10, accelerators = $11, shm_mb = $12, desired = $13, idle_timeout_s = $14,
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
-    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1
+    disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1,
+    startup_diagnostic = $29, sealed_tokens = $30
 WHERE id = $1
 `
 
 type ConvergeWorkspaceParams struct {
-	ID               string
-	Name             string
-	Description      string
-	TemplateID       *uuid.UUID
-	TemplateRevision *int32
-	Spec             json.RawMessage
-	CPUm             int32
-	MemoryMB         int32
-	GPU              int32
-	Accelerator      string
-	Accelerators     json.RawMessage
-	ShmMB            int32
-	Desired          string
-	IdleTimeoutS     int32
-	StartedAt        *time.Time
-	LastActiveAt     time.Time
-	DeletedAt        *time.Time
-	Phase            string
-	StatusMessage    string
-	AccessToken      string
-	SidecarImage     string
-	SidecarToken     string
-	AutoUpgrade      bool
-	RequiredRevision *int32
-	BandwidthMbps    int32
-	DisconnectedAt   *time.Time
-	SshKeys          json.RawMessage
-	StopReason       string
+	ID                string
+	Name              string
+	Description       string
+	TemplateID        *uuid.UUID
+	TemplateRevision  *int32
+	Spec              json.RawMessage
+	CPUm              int32
+	MemoryMB          int32
+	GPU               int32
+	Accelerator       string
+	Accelerators      json.RawMessage
+	ShmMB             int32
+	Desired           string
+	IdleTimeoutS      int32
+	StartedAt         *time.Time
+	LastActiveAt      time.Time
+	DeletedAt         *time.Time
+	Phase             string
+	StatusMessage     string
+	AccessToken       string
+	SidecarImage      string
+	SidecarToken      string
+	AutoUpgrade       bool
+	RequiredRevision  *int32
+	BandwidthMbps     int32
+	DisconnectedAt    *time.Time
+	SshKeys           json.RawMessage
+	StopReason        string
+	StartupDiagnostic string
+	SealedTokens      []byte
 }
 
 func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspaceParams) error {
@@ -268,6 +301,8 @@ func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspacePa
 		arg.DisconnectedAt,
 		arg.SshKeys,
 		arg.StopReason,
+		arg.StartupDiagnostic,
+		arg.SealedTokens,
 	)
 	return err
 }
@@ -324,9 +359,9 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 const createWorkspace = `-- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, accelerators, shm_mb, desired, phase, idle_timeout_s, started_at,
-                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys,
+                        worker_id, sealed_tokens, sidecar_image, auto_upgrade, bandwidth_mbps, ssh_keys,
                         end_user_subject, group_slug)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 `
 
 type CreateWorkspaceParams struct {
@@ -349,9 +384,8 @@ type CreateWorkspaceParams struct {
 	IdleTimeoutS     int32
 	StartedAt        *time.Time
 	WorkerID         uuid.UUID
-	AccessToken      string
+	SealedTokens     []byte
 	SidecarImage     string
-	SidecarToken     string
 	AutoUpgrade      bool
 	BandwidthMbps    int32
 	SshKeys          json.RawMessage
@@ -380,9 +414,8 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.IdleTimeoutS,
 		arg.StartedAt,
 		arg.WorkerID,
-		arg.AccessToken,
+		arg.SealedTokens,
 		arg.SidecarImage,
-		arg.SidecarToken,
 		arg.AutoUpgrade,
 		arg.BandwidthMbps,
 		arg.SshKeys,
@@ -482,7 +515,9 @@ func (q *Queries) DrainableOnWorker(ctx context.Context, arg DrainableOnWorkerPa
 
 const failedOnWorker = `-- name: FailedOnWorker :one
 SELECT count(*)::bigint FROM workspaces
-WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'stopped' AND phase = 'failed'
+WHERE worker_id = $1 AND deleted_at IS NULL AND desired = 'stopped'
+  AND (phase = 'failed'
+       OR (phase = 'stopping' AND status_code <> '' AND reconcile_at IS NULL AND lease_until IS NULL))
 `
 
 func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64, error) {
@@ -493,7 +528,7 @@ func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        -- Only there is it the creator's alone: anyone else who may open it
        -- could read what is handed to it for the creator. A disabled
@@ -565,6 +600,9 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.EndUserSubject,
 		&i.Workspace.GroupSlug,
 		&i.Workspace.StopReason,
+		&i.Workspace.StartupDiagnostic,
+		&i.Workspace.StartingAt,
+		&i.Workspace.SealedTokens,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -606,7 +644,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 }
 
 const getWorkspacesByIDs = `-- name: GetWorkspacesByIDs :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -682,6 +720,9 @@ func (q *Queries) GetWorkspacesByIDs(ctx context.Context, ids []string) ([]GetWo
 			&i.Workspace.EndUserSubject,
 			&i.Workspace.GroupSlug,
 			&i.Workspace.StopReason,
+			&i.Workspace.StartupDiagnostic,
+			&i.Workspace.StartingAt,
+			&i.Workspace.SealedTokens,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -881,6 +922,44 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 	return items, nil
 }
 
+const listWorkspaceTokens = `-- name: ListWorkspaceTokens :many
+SELECT id, access_token, sidecar_token, sealed_tokens FROM workspaces
+WHERE id > $1 AND (sealed_tokens IS NOT NULL OR access_token <> '' OR sidecar_token <> '')
+ORDER BY id LIMIT 500
+`
+
+type ListWorkspaceTokensRow struct {
+	ID           string
+	AccessToken  string
+	SidecarToken string
+	SealedTokens []byte
+}
+
+func (q *Queries) ListWorkspaceTokens(ctx context.Context, afterID string) ([]ListWorkspaceTokensRow, error) {
+	rows, err := q.db.Query(ctx, listWorkspaceTokens, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkspaceTokensRow
+	for rows.Next() {
+		var i ListWorkspaceTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccessToken,
+			&i.SidecarToken,
+			&i.SealedTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceUsageSessions = `-- name: ListWorkspaceUsageSessions :many
 SELECT id, workspace_id, team_id, started_at, checkpoint_at, stopped_at, close_reason, cpu_m, memory_mb, gpu_count, accelerators, end_user_subject, idempotency_key, created_at, updated_at FROM workspace_usage_sessions
 WHERE workspace_id = $1
@@ -924,7 +1003,7 @@ func (q *Queries) ListWorkspaceUsageSessions(ctx context.Context, workspaceID st
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -1041,6 +1120,9 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.EndUserSubject,
 			&i.Workspace.GroupSlug,
 			&i.Workspace.StopReason,
+			&i.Workspace.StartupDiagnostic,
+			&i.Workspace.StartingAt,
+			&i.Workspace.SealedTokens,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -1201,7 +1283,7 @@ func (q *Queries) LockMaxRuntime(ctx context.Context, lim int32) ([]string, erro
 }
 
 const lockWorkspace = `-- name: LockWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -1209,7 +1291,7 @@ SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb,
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1
-FOR UPDATE OF w
+FOR NO KEY UPDATE OF w
 `
 
 type LockWorkspaceRow struct {
@@ -1271,6 +1353,9 @@ func (q *Queries) LockWorkspace(ctx context.Context, id string) (LockWorkspaceRo
 		&i.Workspace.EndUserSubject,
 		&i.Workspace.GroupSlug,
 		&i.Workspace.StopReason,
+		&i.Workspace.StartupDiagnostic,
+		&i.Workspace.StartingAt,
+		&i.Workspace.SealedTokens,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -1512,6 +1597,21 @@ func (q *Queries) RecordActivities(ctx context.Context, arg RecordActivitiesPara
 	return err
 }
 
+const recordStartupDiagnostic = `-- name: RecordStartupDiagnostic :exec
+UPDATE workspaces SET startup_diagnostic = $2
+WHERE id = $1 AND desired = 'running' AND startup_diagnostic <> $2
+`
+
+type RecordStartupDiagnosticParams struct {
+	ID                string
+	StartupDiagnostic string
+}
+
+func (q *Queries) RecordStartupDiagnostic(ctx context.Context, arg RecordStartupDiagnosticParams) error {
+	_, err := q.db.Exec(ctx, recordStartupDiagnostic, arg.ID, arg.StartupDiagnostic)
+	return err
+}
+
 const recordTotalActivities = `-- name: RecordTotalActivities :exec
 UPDATE workspaces w
 SET last_active_at = greatest(w.last_active_at, to_timestamp(a.seen))
@@ -1579,6 +1679,34 @@ func (q *Queries) RequireRevision(ctx context.Context, arg RequireRevisionParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const resealWorkspaceTokens = `-- name: ResealWorkspaceTokens :execrows
+UPDATE workspaces SET access_token = '', sidecar_token = '', sealed_tokens = $1
+WHERE id = $2 AND access_token = $3 AND sidecar_token = $4
+  AND sealed_tokens IS NOT DISTINCT FROM $5
+`
+
+type ResealWorkspaceTokensParams struct {
+	SealedTokens []byte
+	ID           string
+	AccessToken  string
+	SidecarToken string
+	Previous     []byte
+}
+
+func (q *Queries) ResealWorkspaceTokens(ctx context.Context, arg ResealWorkspaceTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resealWorkspaceTokens,
+		arg.SealedTokens,
+		arg.ID,
+		arg.AccessToken,
+		arg.SidecarToken,
+		arg.Previous,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revisions = `-- name: Revisions :many
@@ -1735,13 +1863,13 @@ advanced AS (
     RETURNING greatest(u.rx_bytes_total - u.settled_rx_bytes, 0)::bigint AS delta_rx,
               greatest(u.tx_bytes_total - u.settled_tx_bytes, 0)::bigint AS delta_tx
 )
-SELECT coalesce(sum(delta_rx + delta_tx), 0)::bigint AS delta_bytes
+SELECT coalesce(sum(delta_rx::numeric + delta_tx), 0)::double precision AS delta_bytes
 FROM advanced
 `
 
-func (q *Queries) SettleTrafficMeters(ctx context.Context, teamID uuid.UUID) (int64, error) {
+func (q *Queries) SettleTrafficMeters(ctx context.Context, teamID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, settleTrafficMeters, teamID)
-	var delta_bytes int64
+	var delta_bytes float64
 	err := row.Scan(&delta_bytes)
 	return delta_bytes, err
 }
@@ -1846,8 +1974,13 @@ func (q *Queries) StartQueueDepthByWorker(ctx context.Context) ([]StartQueueDept
 
 const startingTooLong = `-- name: StartingTooLong :many
 SELECT id FROM workspaces
-WHERE desired = 'running' AND phase = 'starting' AND deleted_at IS NULL AND started_at < $1::timestamptz
-ORDER BY started_at
+WHERE desired = 'running' AND deleted_at IS NULL AND starting_at < $1::timestamptz
+  AND (phase = 'starting'
+       OR (phase = 'unreachable' AND NOT EXISTS (
+           SELECT 1 FROM workspace_usage_sessions u
+           WHERE u.workspace_id = workspaces.id AND u.started_at >= workspaces.starting_at
+       )))
+ORDER BY starting_at
 LIMIT $2
 FOR UPDATE SKIP LOCKED
 `
@@ -1858,7 +1991,8 @@ type StartingTooLongParams struct {
 }
 
 // Workspaces that were started before since and still do not run, e.g. for
-// want of room on their worker; locked, as each is stopped.
+// want of room on their worker; locked, as each is stopped. Includes rows
+// marked unreachable before ever reaching running in this start cycle.
 func (q *Queries) StartingTooLong(ctx context.Context, arg StartingTooLongParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, startingTooLong, arg.Since, arg.Lim)
 	if err != nil {
@@ -2125,53 +2259,63 @@ func (q *Queries) WorkerDevicesOn(ctx context.Context, workerID uuid.UUID) ([]Wo
 	return items, nil
 }
 
-const workerLoad = `-- name: WorkerLoad :one
-SELECT count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+const workerLoad = `-- name: WorkerLoad :many
+SELECT cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE worker_id = $1 AND deleted_at IS NULL
+GROUP BY cpu_m, memory_mb
 `
 
 type WorkerLoadRow struct {
+	CPUm       int32
+	MemoryMB   int32
 	Workspaces int64
 	Running    int64
-	CPUm       int64
-	MemoryMB   int64
 }
 
-func (q *Queries) WorkerLoad(ctx context.Context, workerID uuid.UUID) (WorkerLoadRow, error) {
-	row := q.db.QueryRow(ctx, workerLoad, workerID)
-	var i WorkerLoadRow
-	err := row.Scan(
-		&i.Workspaces,
-		&i.Running,
-		&i.CPUm,
-		&i.MemoryMB,
-	)
-	return i, err
+func (q *Queries) WorkerLoad(ctx context.Context, workerID uuid.UUID) ([]WorkerLoadRow, error) {
+	rows, err := q.db.Query(ctx, workerLoad, workerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkerLoadRow
+	for rows.Next() {
+		var i WorkerLoadRow
+		if err := rows.Scan(
+			&i.CPUm,
+			&i.MemoryMB,
+			&i.Workspaces,
+			&i.Running,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const workerLoads = `-- name: WorkerLoads :many
-SELECT worker_id, count(*)::bigint AS workspaces,
-    count(*) FILTER (WHERE desired = 'running')::bigint AS running,
-    coalesce(sum(cpu_m) FILTER (WHERE desired = 'running'), 0)::bigint AS cpu_m,
-    coalesce(sum(memory_mb) FILTER (WHERE desired = 'running'), 0)::bigint AS memory_mb
+SELECT worker_id, cpu_m, memory_mb, count(*)::bigint AS workspaces,
+    count(*) FILTER (WHERE desired = 'running')::bigint AS running
 FROM workspaces
 WHERE deleted_at IS NULL
-GROUP BY worker_id
+GROUP BY worker_id, cpu_m, memory_mb
 `
 
 type WorkerLoadsRow struct {
 	WorkerID   uuid.UUID
+	CPUm       int32
+	MemoryMB   int32
 	Workspaces int64
 	Running    int64
-	CPUm       int64
-	MemoryMB   int64
 }
 
-// What the workspaces of each worker hold, those meant to run apart.
+// Group equal pod limits so the current worker config can round each request.
 func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 	rows, err := q.db.Query(ctx, workerLoads)
 	if err != nil {
@@ -2183,10 +2327,10 @@ func (q *Queries) WorkerLoads(ctx context.Context) ([]WorkerLoadsRow, error) {
 		var i WorkerLoadsRow
 		if err := rows.Scan(
 			&i.WorkerID,
-			&i.Workspaces,
-			&i.Running,
 			&i.CPUm,
 			&i.MemoryMB,
+			&i.Workspaces,
+			&i.Running,
 		); err != nil {
 			return nil, err
 		}

@@ -5,13 +5,13 @@ SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM backup_runs WHERE status = 'running')
 ON CONFLICT DO NOTHING
 RETURNING *;
 
--- name: SetRunName :exec
+-- name: SetRunName :execrows
 -- Persists the target object key before S3 upload begins so crashes cannot orphan objects.
-UPDATE backup_runs SET name = $2 WHERE id = $1;
+UPDATE backup_runs SET name = $2 WHERE id = $1 AND status = 'running';
 
--- name: FinishRun :exec
+-- name: FinishRun :execrows
 UPDATE backup_runs SET status = @status, name = @name, bytes = @bytes, tables = @tables, error = @error, finished_at = now()
-WHERE id = @id;
+WHERE id = @id AND status = 'running';
 
 -- name: ListRuns :many
 SELECT * FROM backup_runs ORDER BY started_at DESC LIMIT @lim OFFSET @off;
@@ -41,7 +41,7 @@ SELECT name FROM backup_runs WHERE status IN ('running', 'done') AND name <> '';
 SELECT name FROM backup_runs WHERE status IN ('failed', 'pruned') AND name <> '';
 
 -- name: Pruned :exec
-UPDATE backup_runs SET status = 'pruned' WHERE id = $1;
+UPDATE backup_runs SET status = 'pruned' WHERE id = $1 AND status = 'done';
 
 -- name: PruneOldRuns :execrows
 -- Removes old pruned/failed run history rows so backup_runs stays bounded.

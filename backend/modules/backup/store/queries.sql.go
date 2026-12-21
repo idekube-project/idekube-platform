@@ -32,9 +32,9 @@ func (q *Queries) CountRuns(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const finishRun = `-- name: FinishRun :exec
+const finishRun = `-- name: FinishRun :execrows
 UPDATE backup_runs SET status = $1, name = $2, bytes = $3, tables = $4, error = $5, finished_at = now()
-WHERE id = $6
+WHERE id = $6 AND status = 'running'
 `
 
 type FinishRunParams struct {
@@ -46,8 +46,8 @@ type FinishRunParams struct {
 	ID     int64
 }
 
-func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) error {
-	_, err := q.db.Exec(ctx, finishRun,
+func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishRun,
 		arg.Status,
 		arg.Name,
 		arg.Bytes,
@@ -55,7 +55,10 @@ func (q *Queries) FinishRun(ctx context.Context, arg FinishRunParams) error {
 		arg.Error,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getRun = `-- name: GetRun :one
@@ -232,7 +235,7 @@ func (q *Queries) PruneOldRuns(ctx context.Context, days int32) (int64, error) {
 }
 
 const pruned = `-- name: Pruned :exec
-UPDATE backup_runs SET status = 'pruned' WHERE id = $1
+UPDATE backup_runs SET status = 'pruned' WHERE id = $1 AND status = 'done'
 `
 
 func (q *Queries) Pruned(ctx context.Context, id int64) error {
@@ -240,8 +243,8 @@ func (q *Queries) Pruned(ctx context.Context, id int64) error {
 	return err
 }
 
-const setRunName = `-- name: SetRunName :exec
-UPDATE backup_runs SET name = $2 WHERE id = $1
+const setRunName = `-- name: SetRunName :execrows
+UPDATE backup_runs SET name = $2 WHERE id = $1 AND status = 'running'
 `
 
 type SetRunNameParams struct {
@@ -250,9 +253,12 @@ type SetRunNameParams struct {
 }
 
 // Persists the target object key before S3 upload begins so crashes cannot orphan objects.
-func (q *Queries) SetRunName(ctx context.Context, arg SetRunNameParams) error {
-	_, err := q.db.Exec(ctx, setRunName, arg.ID, arg.Name)
-	return err
+func (q *Queries) SetRunName(ctx context.Context, arg SetRunNameParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setRunName, arg.ID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startRun = `-- name: StartRun :one

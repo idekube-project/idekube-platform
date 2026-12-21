@@ -133,6 +133,14 @@ func (s *Workspaces) volumeUnshared(ctx context.Context, e events.Event) error {
 			if err != nil {
 				return err
 			}
+			if err := storage.AcknowledgeUnshare(ctx, tx, e.Target, ws.Workspace.ID); err != nil {
+				return err
+			}
+			if ws.Workspace.Phase == "stopped" {
+				if err := s.volumes.Settled(ctx, tx, ws.Workspace.ID); err != nil {
+					return err
+				}
+			}
 			if ws.Workspace.Desired != "running" || ws.Workspace.DeletedAt != nil {
 				continue
 			}

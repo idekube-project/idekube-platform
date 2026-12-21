@@ -39,69 +39,99 @@ func (a *Agent) upgrade(ctx context.Context) error {
 	a.mu.Lock()
 	cfg, release := a.settings, a.release
 	a.mu.Unlock()
-	if !a.leading.Load() || a.draining.Load() || !cfg.Agent.AutoUpgrade || release == "" {
+	if !a.leading.Load() || !a.mode().allowsBackground() || !cfg.Agent.AutoUpgrade || release == "" {
 		return nil
 	}
 	memory, err := a.refreshMemory(ctx)
 	if err != nil {
 		return err
 	}
-	if memory.Maintenance != "" {
+	if memory.EffectiveHoldKind() != worker.HoldNone {
 		return nil
 	}
 	rollout, err := a.Cluster.Rollout(ctx)
 	if err != nil {
 		return err
 	}
-	if memory.UpgradeFrom != "" {
-		switch {
-		case rollout.Failed:
-			// Persist FailedImage BEFORE calling RollOut so a crash between
-			// RollOut and clearing UpgradeFrom never lets the next leader
-			// mistake the completed rollback for a successful upgrade and
-			// retry the broken image in an infinite loop.
+	switch memory.EffectiveUpgradePhase() {
+	case worker.UpgradeRollingOut:
+		switch rollout.Status {
+		case worker.RolloutFailed:
 			if rollout.Image == memory.UpgradeFrom {
-				// Rollback RollOut already reached the Deployment spec before a
-				// previous crash; wait for it to finish instead of overwriting
-				// FailedImage with the rollback target.
-				return nil
-			}
-			if rollout.Image != "" {
-				if err := a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
-					cur.FailedImage = rollout.Image
+				// Rollback already reached the Deployment spec; move to RollingBack and wait.
+				return a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+					cur.UpgradePhase = worker.UpgradeRollingBack
 					return cur
-				}); err != nil {
-					return err
+				})
+			}
+			// Persist FailedImage and UpgradeRollingBack BEFORE calling RollOut
+			// so a crash never lets the next leader retry the broken image.
+			if err := a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+				if rollout.Image != "" {
+					cur.FailedImage = rollout.Image
 				}
+				cur.UpgradePhase = worker.UpgradeRollingBack
+				return cur
+			}); err != nil {
+				return err
 			}
 			a.Log.Error("the agents did not roll out to a new release: back to the one before",
 				"image", rollout.Image, "back_to", memory.UpgradeFrom)
 			if err := a.Cluster.RollOut(ctx, memory.UpgradeFrom); err != nil {
 				return err
 			}
-		case rollout.Done:
+			return nil
+		case worker.RolloutComplete:
 			if rollout.Image == memory.UpgradeFrom {
+				// Pre-rollout crash before RollOut(target) reached the Deployment, or
+				// a rollback completed before a previous leader recorded UpgradeRollingBack.
+				if memory.UpgradeTarget != "" && memory.UpgradeTarget != memory.FailedImage {
+					a.Log.Info("resuming interrupted agent rollout", "image", memory.UpgradeTarget, "from", memory.UpgradeFrom)
+					return a.Cluster.RollOut(ctx, memory.UpgradeTarget)
+				}
 				a.Log.Warn("the agents completed rolling back to the previous release", "image", rollout.Image)
 			} else {
 				a.Log.Info("the agents rolled out to a new release", "image", rollout.Image)
 			}
-		default:
+			return a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
+				cur.UpgradeFrom = ""
+				cur.UpgradeTarget = ""
+				cur.UpgradePhase = worker.UpgradeIdle
+				return cur
+			})
+		case worker.RolloutProgressing:
 			return nil
 		}
+	case worker.UpgradeRollingBack:
+		if rollout.Image != memory.UpgradeFrom {
+			// RollOut(UpgradeFrom) failed transiently on the prior attempt; retry rollback.
+			a.Log.Warn("retrying agent rollback to previous release", "image", rollout.Image, "back_to", memory.UpgradeFrom)
+			return a.Cluster.RollOut(ctx, memory.UpgradeFrom)
+		}
+		if rollout.Status != worker.RolloutComplete {
+			return nil
+		}
+		a.Log.Warn("the agents completed rolling back to the previous release", "image", rollout.Image)
 		return a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
 			cur.UpgradeFrom = ""
+			cur.UpgradeTarget = ""
+			cur.UpgradePhase = worker.UpgradeIdle
 			return cur
 		})
+	case worker.UpgradeIdle:
 	}
+
 	desired := cfg.Agent.Image
 	if desired == "" {
 		desired = retag(rollout.Image, release)
 	}
-	if desired == "" || desired == rollout.Image || desired == memory.FailedImage || !rollout.Done {
+	if desired == "" || desired == rollout.Image || desired == memory.FailedImage || rollout.Status != worker.RolloutComplete {
 		return nil
 	}
 	if err := a.updateMemory(ctx, func(cur worker.Memory) worker.Memory {
 		cur.UpgradeFrom = rollout.Image
+		cur.UpgradeTarget = desired
+		cur.UpgradePhase = worker.UpgradeRollingOut
 		return cur
 	}); err != nil {
 		return err

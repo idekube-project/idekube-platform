@@ -87,6 +87,14 @@ func (outdated) Public() (code, message string) {
 	return "worker_outdated", "this compute environment needs an update to support this feature; contact an administrator"
 }
 
+type agentState uint8
+
+const (
+	agentActive agentState = iota
+	agentLeaving
+	agentHeld
+)
+
 type attached struct {
 	worker   uuid.UUID
 	instance string
@@ -97,6 +105,17 @@ type attached struct {
 	held bool
 	// The agent is stopping: it is sent nothing another agent can take.
 	leaving bool
+}
+
+func (a *attached) state() agentState {
+	switch {
+	case a.held:
+		return agentHeld
+	case a.leaving:
+		return agentLeaving
+	default:
+		return agentActive
+	}
 }
 
 // ErrMaintenance is returned for a worker whose agents here all hold their
@@ -128,37 +147,49 @@ func NewRegistry() *Registry {
 // replaces an earlier driver of the same instance, whose link has not yet
 // been noticed dead.
 func (r *Registry) Attach(worker uuid.UUID, instance string, driver Driver, kinds []string, features []Feature) (detach func()) {
-	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds, features: features}
+	detach, hold := r.AttachHeld(worker, instance, driver, kinds, features)
+	hold(false)
+	return detach
+}
+
+// AttachHeld registers an agent before its initial snapshot. The returned
+// hold function controls only this link, even if the instance reconnects.
+func (r *Registry) AttachHeld(worker uuid.UUID, instance string, driver Driver, kinds []string, features []Feature) (detach func(), hold func(bool)) {
+	entry := &attached{worker: worker, instance: instance, driver: driver, kinds: kinds, features: features, held: true}
 	r.mu.Lock()
 	r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a.worker == worker && a.instance == instance })
 	r.drivers = append(r.drivers, entry)
-	callbacks := slices.Clone(r.onAttach)
 	r.mu.Unlock()
-	for _, callback := range callbacks {
-		callback()
-	}
 	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a == entry })
-	}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.drivers = slices.DeleteFunc(r.drivers, func(a *attached) bool { return a == entry })
+		}, func(held bool) {
+			r.hold(worker, instance, entry, held)
+		}
 }
 
 // Hold records whether the agent instance of worker holds its cluster as it
 // is: while it does, its worker's rows are not claimed here.
 func (r *Registry) Hold(worker uuid.UUID, instance string, held bool) {
+	r.hold(worker, instance, nil, held)
+}
+
+func (r *Registry) hold(worker uuid.UUID, instance string, link *attached, held bool) {
 	r.mu.Lock()
+	var callbacks []func()
 	for _, a := range r.drivers {
-		if a.worker == worker && a.instance == instance {
+		if a.worker == worker && a.instance == instance && (link == nil || link == a) {
+			if a.held && !held {
+				callbacks = slices.Clone(r.onAttach)
+			}
 			a.held = held
+			break
 		}
 	}
-	callbacks := slices.Clone(r.onAttach)
 	r.mu.Unlock()
-	if !held {
-		for _, callback := range callbacks {
-			callback()
-		}
+	for _, callback := range callbacks {
+		callback()
 	}
 }
 
@@ -241,16 +272,26 @@ func (r *Registry) pick(worker uuid.UUID, kind string, needs []Feature) (Driver,
 			continue
 		}
 		reached = true
-		missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) })
-		switch {
-		case a.held:
+		switch a.state() {
+		case agentHeld:
 			held = true
-		case !slices.Contains(a.kinds, kind):
-		case missing >= 0:
-			lacks = needs[missing].String()
-		case a.leaving:
+		case agentLeaving:
+			if !slices.Contains(a.kinds, kind) {
+				continue
+			}
+			if missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) }); missing >= 0 {
+				lacks = needs[missing].String()
+				continue
+			}
 			leaving = append(leaving, a.driver)
-		default:
+		case agentActive:
+			if !slices.Contains(a.kinds, kind) {
+				continue
+			}
+			if missing := slices.IndexFunc(needs, func(f Feature) bool { return !slices.Contains(a.features, f) }); missing >= 0 {
+				lacks = needs[missing].String()
+				continue
+			}
 			drivers = append(drivers, a.driver)
 		}
 	}
@@ -277,7 +318,7 @@ func (r *Registry) Held(kind string) []uuid.UUID {
 	defer r.mu.Unlock()
 	held := []uuid.UUID{}
 	for _, a := range r.drivers {
-		if !a.held && slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
+		if a.state() != agentHeld && slices.Contains(a.kinds, kind) && !slices.Contains(held, a.worker) {
 			held = append(held, a.worker)
 		}
 	}
@@ -290,7 +331,7 @@ func (r *Registry) HasFeature(worker uuid.UUID, kind string, feature Feature) bo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, a := range r.drivers {
-		if a.worker == worker && !a.held && slices.Contains(a.kinds, kind) && slices.Contains(a.features, feature) {
+		if a.worker == worker && a.state() != agentHeld && slices.Contains(a.kinds, kind) && slices.Contains(a.features, feature) {
 			return true
 		}
 	}
@@ -326,13 +367,39 @@ type SidecarLookup interface {
 // upgrade itself.
 var ErrNoSelfUpgrade = errors.New("the worker's chart does not let its agents upgrade themselves")
 
+// RolloutStatus is the mutually exclusive state of the agents' own Deployment rollout.
+type RolloutStatus uint8
+
+const (
+	RolloutProgressing RolloutStatus = iota
+	RolloutComplete
+	RolloutFailed
+)
+
 // Rollout is how the agents' own Deployment fares.
 type Rollout struct {
 	// The image the Deployment runs the agent of.
-	Image string
-	// Whether every agent runs it, and whether the rollout to it gave up.
-	Done, Failed bool
+	Image  string
+	Status RolloutStatus
 }
+
+// HoldKind classifies why an agent holds its cluster as it is.
+type HoldKind string
+
+const (
+	HoldNone        HoldKind = ""
+	HoldManual      HoldKind = "manual"
+	HoldSafetyFence HoldKind = "safety"
+)
+
+// UpgradePhase is the explicit lifecycle phase of an agent self-upgrade.
+type UpgradePhase string
+
+const (
+	UpgradeIdle        UpgradePhase = ""
+	UpgradeRollingOut  UpgradePhase = "rolling_out"
+	UpgradeRollingBack UpgradePhase = "rolling_back"
+)
 
 // ErrMemoryConflict is returned by Remember when another agent updated the
 // shared memory ConfigMap since Recall.
@@ -351,15 +418,45 @@ type Memory struct {
 	Epoch        uint64 `json:"epoch"`
 	// Durable fence rotated on every database restore so an agent detects a
 	// rollback even within the same periodic epoch window.
-	RestoreID   string `json:"restore_id,omitempty"`
-	Maintenance string `json:"maintenance,omitempty"`
+	RestoreID   string   `json:"restore_id,omitempty"`
+	Maintenance string   `json:"maintenance,omitempty"`
+	HoldKind    HoldKind `json:"hold_kind,omitempty"`
 	// An image the agents failed to roll out to, which they do not try again.
 	FailedImage string `json:"failed_image,omitempty"`
 	// What they ran before the rollout under way, to roll back to.
-	UpgradeFrom string `json:"upgrade_from,omitempty"`
+	UpgradeFrom   string       `json:"upgrade_from,omitempty"`
+	UpgradeTarget string       `json:"upgrade_target,omitempty"`
+	UpgradePhase  UpgradePhase `json:"upgrade_phase,omitempty"`
 	// Cluster optimistic-concurrency token (e.g. ConfigMap resourceVersion),
 	// excluded from the stored JSON payload.
 	Version string `json:"-"`
+}
+
+// EffectiveHoldKind returns HoldKind, falling back to classifying legacy
+// ConfigMaps written before hold_kind existed.
+func (m Memory) EffectiveHoldKind() HoldKind {
+	if m.Maintenance == "" {
+		return HoldNone
+	}
+	if m.HoldKind != HoldNone {
+		return m.HoldKind
+	}
+	if m.Maintenance == ManualMaintenance {
+		return HoldManual
+	}
+	return HoldSafetyFence
+}
+
+// EffectiveUpgradePhase returns UpgradePhase, falling back to inferring
+// UpgradeRollingOut for legacy ConfigMaps written with UpgradeFrom only.
+func (m Memory) EffectiveUpgradePhase() UpgradePhase {
+	if m.UpgradePhase != UpgradeIdle {
+		return m.UpgradePhase
+	}
+	if m.UpgradeFrom != "" {
+		return UpgradeRollingOut
+	}
+	return UpgradeIdle
 }
 
 // ExternalVolume is an adopted external PVC an agent observes read-only for

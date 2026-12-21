@@ -15,17 +15,16 @@ WHERE (sqlc.narg('member')::uuid IS NULL
                  WHERE m.user_id = sqlc.narg('member'))
        OR (@workspace_id::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = sqlc.narg('member')
            WHERE m.workspace_id = @workspace_id
-             AND (w.created_by = sqlc.narg('member')
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = sqlc.narg('member') AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (sqlc.narg('shared_with')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@archived::text = 'all'
-       OR (@archived::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
-       OR (@archived::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+       OR (@archived::text = 'only' AND archive = 'archived' AND phase = 'archived')
+       OR (@archived::text = 'exclude' AND (archive IS DISTINCT FROM 'archived' OR phase <> 'archived')))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%')
 ORDER BY created_at DESC, id
 LIMIT @lim OFFSET @off;
@@ -41,33 +40,35 @@ WHERE (sqlc.narg('member')::uuid IS NULL
                  WHERE m.user_id = sqlc.narg('member'))
        OR (@workspace_id::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = sqlc.narg('member')
            WHERE m.workspace_id = @workspace_id
-             AND (w.created_by = sqlc.narg('member')
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = sqlc.narg('member') AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (sqlc.narg('shared_with')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
   AND (@workspace_id::text = '' OR id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = @workspace_id))
   AND (@archived::text = 'all'
-       OR (@archived::text = 'only' AND ((archive = 'archived' AND phase <> 'archiving') OR archive = 'in'))
-       OR (@archived::text = 'exclude' AND (archive IS NULL OR archive IN ('out', 'in') OR phase = 'archiving')))
+       OR (@archived::text = 'only' AND archive = 'archived' AND phase = 'archived')
+       OR (@archived::text = 'exclude' AND (archive IS DISTINCT FROM 'archived' OR phase <> 'archived')))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%');
 
 -- name: CreateVolume :one
-INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, external_claim)
+INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, shared, auto_delete, worker_id, phase, clone_of, clone_pending, external_claim)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, sqlc.narg('worker_id'),
-        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END, sqlc.narg('clone_of'), $9)
+        CASE WHEN sqlc.narg('worker_id')::uuid IS NULL THEN 'unbound' ELSE 'pending' END,
+        sqlc.narg('clone_of')::varchar(16), sqlc.narg('clone_of')::varchar(16) IS NOT NULL, $9)
 RETURNING *;
 
 -- name: BindVolume :one
 -- A volume goes to the worker of the first workspace that mounts it.
-UPDATE volumes SET worker_id = $2, phase = 'pending' WHERE id = $1 AND worker_id IS NULL
+UPDATE volumes SET worker_id = $2, phase = 'pending'
+WHERE id = $1 AND phase = 'unbound' AND worker_id IS NULL AND archive IS NULL AND deleted_at IS NULL
 RETURNING *;
 
 -- name: DeleteUnbound :many
--- A volume on no worker, or an adopted external volume, has no cluster PVC to delete.
-DELETE FROM volumes WHERE id = $1 AND (worker_id IS NULL OR external_claim <> '')
+-- Fully archived volumes no longer have a PVC to remove.
+DELETE FROM volumes WHERE id = $1
+  AND (worker_id IS NULL OR external_claim <> '' OR (archive = 'archived' AND phase = 'archived'))
 RETURNING transfer_id, external_claim;
 
 -- name: UpdateVolume :one
@@ -84,36 +85,36 @@ DELETE FROM volumes WHERE id = $1
 RETURNING external_claim;
 
 -- name: StorageUsage :one
--- What a team's volumes hold: an archived one holds what its archive does,
--- or its size until that is known. Adopted external volumes are excluded.
-SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
-    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+-- An upload reserves the volume size. Keep counting the compressed archive
+-- through PVC release and restore until the transfer finishes.
+SELECT coalesce(sum(size_mb) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive IS NOT NULL), 0)::bigint AS archive_mb
 FROM volumes
 WHERE team_id = @team_id AND deleted_at IS NULL AND external_claim = ''
   AND (sqlc.narg(creator)::uuid IS NULL OR created_by = sqlc.narg(creator));
 
 -- name: BillableStorage :one
 -- A volume is charged for once it has a worker, which holds its storage,
--- and for no more than its claim holds while it grows; an archived one for
+-- and for no more than its claim holds while it grows; a fully archived one for
 -- what its archive holds (even if its original worker was removed).
 -- Adopted external volumes are excluded.
-SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived'), 0)::bigint AS storage_mb,
-    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived'), 0)::bigint AS archive_mb
+SELECT coalesce(sum(LEAST(size_mb, coalesce(capacity_mb, size_mb))) FILTER (WHERE archive IS DISTINCT FROM 'archived' OR phase <> 'archived'), 0)::bigint AS storage_mb,
+    coalesce(sum(coalesce(archived_mb, size_mb)) FILTER (WHERE archive = 'archived' AND phase = 'archived'), 0)::bigint AS archive_mb
 FROM volumes
-WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR archive = 'archived');
+WHERE team_id = $1 AND deleted_at IS NULL AND external_claim = '' AND (worker_id IS NOT NULL OR (archive = 'archived' AND phase = 'archived'));
 
 -- name: StorageBreakdown :one
 -- Distinguishes mounted vs unmounted requested storage for a team.
-SELECT coalesce(sum(v.size_mb) FILTER (WHERE v.archive IS DISTINCT FROM 'archived'), 0)::bigint AS nominal_mb,
+SELECT coalesce(sum(v.size_mb) FILTER (WHERE v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived'), 0)::bigint AS nominal_mb,
     coalesce(sum(v.size_mb) FILTER (
-        WHERE v.archive IS DISTINCT FROM 'archived'
+        WHERE (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
           AND EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
     ), 0)::bigint AS mounted_mb,
     coalesce(sum(v.size_mb) FILTER (
-        WHERE v.archive IS DISTINCT FROM 'archived'
+        WHERE (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
           AND NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)
     ), 0)::bigint AS unmounted_mb,
-    coalesce(sum(coalesce(v.archived_mb, v.size_mb)) FILTER (WHERE v.archive = 'archived'), 0)::bigint AS archived_mb
+    coalesce(sum(coalesce(v.archived_mb, v.size_mb)) FILTER (WHERE v.archive = 'archived' AND v.phase = 'archived'), 0)::bigint AS archived_mb
 FROM volumes v
 WHERE v.team_id = @team_id AND v.deleted_at IS NULL AND v.external_claim = '';
 
@@ -127,12 +128,18 @@ SELECT v.worker_id, v.class,
     coalesce(sum(v.size_mb) FILTER (WHERE EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS mounted_mb,
     coalesce(sum(v.size_mb) FILTER (WHERE NOT EXISTS (SELECT 1 FROM volume_mounts m WHERE m.volume_id = v.id)), 0)::bigint AS unmounted_mb
 FROM volumes v
-WHERE v.deleted_at IS NULL AND v.external_claim = '' AND v.worker_id IS NOT NULL AND v.archive IS DISTINCT FROM 'archived'
+WHERE v.deleted_at IS NULL AND v.external_claim = '' AND v.worker_id IS NOT NULL
+  AND (v.archive IS DISTINCT FROM 'archived' OR v.phase <> 'archived')
 GROUP BY v.worker_id, v.class
 ORDER BY v.worker_id, v.class;
 
 -- name: ListOwnedVolumes :many
-SELECT id FROM volumes WHERE team_id = $1 AND deleted_at IS NULL;
+SELECT * FROM volumes WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE;
+
+-- name: OtherMountTeams :many
+SELECT DISTINCT w.team_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+WHERE m.volume_id = $1 AND w.team_id <> $2
+ORDER BY w.team_id;
 
 -- name: ListMounts :many
 -- What a workspace mounts, by path; a volume being deleted is no longer.
@@ -167,7 +174,7 @@ INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, sub_path
 VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: Release :exec
--- A volume that is not shared stays the workspace's until it settles.
+-- Even a shared volume cannot be archived until its last pod settles.
 INSERT INTO volume_releases (volume_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 
 -- name: Unrelease :exec
@@ -179,10 +186,26 @@ SELECT EXISTS (SELECT 1 FROM volume_releases WHERE volume_id = $1 AND workspace_
 
 -- name: Settle :exec
 -- The workspace was seen running or stopped without what it let go of.
-DELETE FROM volume_releases WHERE workspace_id = $1;
+DELETE FROM volume_releases r USING workspaces w
+WHERE r.workspace_id = @workspace_id AND w.id = r.workspace_id
+  AND (NOT r.awaiting_unshare OR w.phase = 'stopped');
 
--- name: VolumesByTeam :many
-SELECT id FROM volumes WHERE id = ANY(@ids::text[]) ORDER BY team_id, id;
+-- name: AcknowledgeUnshare :exec
+UPDATE volume_releases SET awaiting_unshare = false
+WHERE volume_id = $1 AND workspace_id = $2 AND awaiting_unshare;
+
+-- name: BusyCloneSources :one
+SELECT EXISTS (
+    SELECT 1 FROM volumes WHERE clone_of = ANY(@ids::text[])
+      AND clone_pending AND deleted_at IS NULL
+)::boolean;
+
+-- name: BatchTeams :many
+SELECT DISTINCT team_id FROM volumes WHERE id = ANY(@ids::text[]);
+
+-- name: BatchOrder :many
+SELECT id FROM volumes WHERE id = ANY(@ids::text[])
+ORDER BY CASE WHEN @capacity::boolean THEN worker_id END, team_id, id;
 
 -- name: VolumeMounted :one
 SELECT EXISTS (SELECT 1 FROM volume_mounts WHERE volume_id = $1);
@@ -193,15 +216,36 @@ UPDATE volumes SET last_used_at = now()
 WHERE id IN (SELECT m.volume_id FROM volume_mounts m WHERE m.workspace_id = ANY(@workspace_ids::text[]))
   AND deleted_at IS NULL AND last_used_at < now() - interval '5 minutes';
 
+-- name: DetachArchives :exec
+-- Preserve the source archive even during a restore or pending PVC release.
+WITH kept AS (
+    UPDATE volumes SET worker_id = NULL, phase = 'archived', archive = 'archived',
+        auto_delete = false, status_code = '', status_message = '', claims = claims + 1,
+        lease_until = NULL, reconcile_at = NULL
+    WHERE worker_id = @worker_id::uuid AND archive IN ('archived', 'in') AND deleted_at IS NULL
+    RETURNING id
+), unmounted AS (
+    DELETE FROM volume_mounts WHERE volume_id IN (SELECT id FROM kept)
+)
+DELETE FROM volume_releases WHERE volume_id IN (SELECT id FROM kept);
+
 -- name: RowsOn :many
 SELECT id, name, (deleted_at IS NOT NULL)::boolean AS deleting FROM volumes
 WHERE worker_id = @worker_id::uuid ORDER BY deleted_at NULLS LAST, name, id;
 
 -- name: WorkerLoads :many
-SELECT worker_id, count(*)::bigint AS volumes
+SELECT worker_id,
+    count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE external_claim = ''), 0)::bigint AS storage_mb
 FROM volumes
-WHERE deleted_at IS NULL AND worker_id IS NOT NULL
+WHERE deleted_at IS NULL AND worker_id IS NOT NULL AND phase <> 'archived'
 GROUP BY worker_id;
+
+-- name: WorkerLoad :one
+SELECT count(*)::bigint AS volumes,
+    coalesce(sum(size_mb) FILTER (WHERE external_claim = ''), 0)::bigint AS storage_mb
+FROM volumes
+WHERE deleted_at IS NULL AND worker_id = $1 AND phase <> 'archived';
 
 -- name: HeldBy :many
 -- The rows of a worker, as a snapshot of its cluster is compared with them.
@@ -214,13 +258,13 @@ FROM volumes
 WHERE worker_id = @worker_id::uuid AND (@include_external::boolean OR external_claim = '');
 
 -- name: MarkBound :exec
--- The first time a volume is ready, it may hold data from then on.
-UPDATE volumes SET bound_at = now() WHERE id = $1 AND bound_at IS NULL;
+-- The first time a volume is ready, it may hold data from then on and any initial clone is finished.
+UPDATE volumes SET bound_at = now(), clone_pending = false WHERE id = $1 AND (bound_at IS NULL OR clone_pending);
 
 -- name: Recreate :one
--- A lost volume is claimed again, holding nothing, as someone asked.
-UPDATE volumes SET bound_at = NULL, phase = 'pending', status_message = ''
-WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL
+-- A lost volume is claimed again, holding nothing, as someone asked (never re-triggering cloning).
+UPDATE volumes SET bound_at = NULL, clone_pending = false, phase = 'pending', status_message = ''
+WHERE id = $1 AND phase = 'lost' AND deleted_at IS NULL AND external_claim = ''
 RETURNING *;
 
 -- name: LostMounts :many
@@ -251,10 +295,10 @@ SELECT CASE
            WHEN count(*) = 0 THEN ''
            ELSE count(*)::text
                 || ':' || coalesce(bit_xor(hashtextextended(
-                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                    id || ':' || generation || ':' || phase || ':' || coalesce(archive, '') || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
                        || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 0)), 0)::text
                 || ':' || coalesce(bit_xor(hashtextextended(
-                    id || ':' || generation || ':' || phase || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
+                    id || ':' || generation || ':' || phase || ':' || coalesce(archive, '') || ':' || (deleted_at IS NOT NULL) || ':' || (bound_at IS NOT NULL)
                        || CASE WHEN external_claim <> '' THEN ':' || coalesce(capacity_mb, 0) ELSE '' END, 1)), 0)::text
        END::text
 FROM volumes
@@ -328,6 +372,12 @@ WITH affected AS (
     DELETE FROM volume_mounts m USING affected a
     WHERE m.volume_id = @volume_id AND m.workspace_id = a.workspace_id AND NOT @read_only::boolean
     RETURNING m.workspace_id
+), releasing AS (
+    INSERT INTO volume_releases (volume_id, workspace_id, awaiting_unshare)
+    SELECT @volume_id, w.id, true FROM workspaces w
+    WHERE w.id IN (SELECT workspace_id FROM gone)
+      AND (w.desired = 'running' OR w.phase <> 'stopped')
+    ON CONFLICT (volume_id, workspace_id) DO UPDATE SET awaiting_unshare = true
 ), limited AS (
     UPDATE volume_mounts m SET read_only = true FROM affected a
     WHERE m.volume_id = @volume_id AND m.workspace_id = a.workspace_id AND @read_only::boolean
@@ -347,7 +397,7 @@ DELETE FROM volume_releases WHERE volume_id = $1;
 -- The volumes a workspace mounts that are still being cloned from another.
 SELECT DISTINCT v.id, v.name, v.phase, v.status_message
 FROM volumes v JOIN volume_mounts m ON m.volume_id = v.id
-WHERE m.workspace_id = $1 AND v.clone_of IS NOT NULL AND v.bound_at IS NULL AND v.deleted_at IS NULL
+WHERE m.workspace_id = $1 AND v.clone_pending AND v.deleted_at IS NULL
 ORDER BY v.name;
 
 -- name: SharedToMember :one
@@ -357,6 +407,14 @@ SELECT EXISTS (
     WHERE s.volume_id = $1 AND m.user_id = $2
 )::bool;
 
+-- name: MayCloneShared :one
+SELECT EXISTS (
+    SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+    JOIN teams t ON t.id = m.team_id AND t.status = 'active'
+    WHERE s.volume_id = $1 AND m.user_id = $2 AND m.role IN ('member', 'admin', 'owner')
+    FOR SHARE OF m
+)::bool;
+
 -- name: Archive :one
 -- Asks for a ready volume to be archived under a new transfer.
 UPDATE volumes SET archive = 'out', transfer_id = @transfer_id, phase = 'archiving', generation = generation + 1,
@@ -364,10 +422,11 @@ UPDATE volumes SET archive = 'out', transfer_id = @transfer_id, phase = 'archivi
 WHERE id = @id AND archive IS NULL AND phase = 'ready' AND deleted_at IS NULL AND external_claim = ''
 RETURNING *;
 
--- name: Archived :exec
+-- name: Archived :execrows
 -- Its archive is made: its claim goes, and what it holds is kept.
 UPDATE volumes SET archive = 'archived', archived_mb = @archived_mb, archived_at = now(), generation = generation + 1
-WHERE id = @id AND archive = 'out' AND transfer_id = @transfer_id;
+WHERE id = @id AND archive = 'out' AND transfer_id = @transfer_id
+  AND generation = @generation AND claims = @claims AND deleted_at IS NULL;
 
 -- name: Restore :one
 UPDATE volumes
@@ -379,18 +438,24 @@ SET archive = 'in',
     generation = generation + 1,
     status_code = '',
     status_message = ''
-WHERE id = @id AND archive = 'archived' AND deleted_at IS NULL
+WHERE id = @id AND archive = 'archived' AND phase = 'archived' AND deleted_at IS NULL
 RETURNING *;
 
--- name: Restored :exec
+-- name: Restored :execrows
 -- It holds what its archive did again: a plain volume.
 UPDATE volumes SET archive = NULL, transfer_id = NULL, archived_mb = NULL, archived_at = NULL, last_used_at = now()
-WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id;
+WHERE id = @id AND archive = 'in' AND transfer_id = @transfer_id
+  AND generation = @generation AND claims = @claims AND deleted_at IS NULL;
 
 -- name: CancelArchive :one
--- An archive that failed to be made is given up on: the volume stays.
-UPDATE volumes SET archive = NULL, transfer_id = NULL, generation = generation + 1
-WHERE id = @id AND archive = 'out'
+-- A failed restore keeps its complete archive and releases its partial PVC.
+UPDATE volumes
+SET archive = CASE WHEN archive = 'in' THEN 'archived' END,
+    transfer_id = CASE WHEN archive = 'in' THEN transfer_id END,
+    phase = CASE WHEN archive = 'in' THEN 'archiving' ELSE 'pending' END,
+    status_code = '', status_message = '', generation = generation + 1
+WHERE id = @id AND (archive = 'out' OR (archive = 'in' AND phase = 'failed'))
+  AND deleted_at IS NULL
 RETURNING *;
 
 -- name: InUse :one

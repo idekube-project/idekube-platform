@@ -112,6 +112,54 @@ func TestAVolumeComesBackAsItWent(t *testing.T) {
 	}
 }
 
+func TestUnpackReplacesLinksAndRetriesReadOnlyFiles(t *testing.T) {
+	var raw bytes.Buffer
+	z, err := zstd.NewWriter(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := tar.NewWriter(z)
+	for _, h := range []*tar.Header{
+		{Name: "objects/", Typeflag: tar.TypeDir, Mode: 0o555},
+		{Name: "objects/data", Typeflag: tar.TypeReg, Size: 2, Mode: 0o444},
+		{Name: "alias", Typeflag: tar.TypeSymlink, Linkname: "original"},
+		{Name: "alias", Typeflag: tar.TypeReg, Size: 2, Mode: 0o444},
+	} {
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Size > 0 {
+			if _, err := w.Write([]byte("ok")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "objects"), 0o755) })
+	if err := os.WriteFile(filepath.Join(dir, "original"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := unpack(bytes.NewReader(raw.Bytes()), dir); err != nil {
+			t.Fatal(err)
+		}
+		for name, mode := range map[string]os.FileMode{"objects": 0o555, "objects/data": 0o444, "alias": 0o444} {
+			if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != mode {
+				t.Fatalf("%s: %v, %v", name, info, err)
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "original")); err != nil || string(data) != "keep" {
+			t.Fatalf("link was followed: %q, %v", data, err)
+		}
+	}
+}
+
 func TestAnArchiveWritesNothingOutsideItsVolume(t *testing.T) {
 	var raw bytes.Buffer
 	z, _ := zstd.NewWriter(&raw)

@@ -50,7 +50,7 @@ stateDiagram-v2
 | Phase | Meaning |
 |---|---|
 | `pending` | Just created, not yet handled. Normally passes within moments. |
-| `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. A workspace that does not run within the start timeout, 15 minutes unless an administrator set otherwise, is stopped, frees its quota, and you are told why. |
+| `starting` | The container is being scheduled, pulled or started. The status message says what it is waiting for. A restart or resize gets its own startup timeout while the continuous runtime limit keeps counting. A workspace that does not run within the start timeout, 15 minutes unless an administrator set otherwise, is stopped, frees its quota, and you are told why. |
 | `running` | The workspace is ready and reachable. |
 | `stopping` | The container is being shut down. |
 | `stopped` | Nothing runs and only the volumes remain. CPU, memory and GPU are released from your team's quota. |
@@ -58,6 +58,8 @@ stateDiagram-v2
 | `deleting` | The workspace is being removed. |
 
 A failed workspace is retried automatically and returns to `running` once the cause is gone. A workspace can be deleted from any phase.
+
+Open the workspace details to check the worker and the status message. With `workspace:maintain` or `workspace:manage`, you can also see **Last startup diagnostic** when the worker reports one. For example, `Unschedulable` can indicate either a resource shortage or a node selection constraint. A startup timeout alone does not identify the cause. `CrashLoopBackOff` can include the container, exit code, restart count and `OOMKilled`. The diagnostic remains available after a startup timeout. A new start or successful startup clears it.
 
 ## Open
 
@@ -85,6 +87,10 @@ Then `ssh idekube-abc123`, or open the host from VS Code's Remote-SSH. `idkctl` 
 
 A running workspace's panel lists its volumes and lets you browse them, **upload** files (several at once; an existing file is replaced only once you confirm), make folders, **download** a file, or a folder as a zip archive, and delete. Files you upload belong to the workspace's user. Transfers go straight between your browser and the workspace, not through the platform's servers, so their size is only limited by the volume.
 
+**Volumes** shows the configured paths and the status of each visible volume. If the number of visible paths differs from the configured count, check your storage permissions and reload. The editor waits for a complete list because saving mount changes replaces the whole list.
+
+**Files** reads the running workspace through its gateway. If the sidecar cannot inspect one mount, its path carries the error and the other mounts remain available. Use **Try again** to refresh the list. For an HTTP error, the panel shows the status, code and available detail. If the browser cannot reach the workspace, check the displayed origin, gateway, TLS certificate and browser policies. Include the `X-Request-ID` when reporting a platform error, if shown.
+
 When the template has [tasks](templates.md#tasks), the panel also shows each one: pending, running, done, or failed with its exit status, and the end of its output.
 
 ## Variables
@@ -102,6 +108,8 @@ A workspace is **stopped automatically** when it has seen too little traffic thr
 Shared teams can also enable **strict interactive idle detection** (ignoring background system traffic and tracking active browser or SSH connections), set a **disconnect timeout** that reclaims a workspace after all active connections close, and set a **maximum continuous runtime** cap from when a workspace starts. When a workspace is stopped for inactivity, disconnect, or reaching its maximum runtime, its creator is notified.
 
 The workspace detail drawer shows the workspace's ID, description, effective idle and runtime limits, last activity, uptime, and a live countdown to automatic reclamation while the workspace is running.
+
+While a workspace is starting or has failed to start, the drawer shows the start request time. When both inactivity and disconnect limits apply, the countdown names the earlier deadline.
 
 ## Change resources and live settings
 

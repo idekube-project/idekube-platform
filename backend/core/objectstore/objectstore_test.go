@@ -626,3 +626,44 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 		t.Fatalf("objectstore followed redirect to target %d times, want 0", hits)
 	}
 }
+
+func TestCircuitBreakerReleasesHalfOpenProbeOnPanic(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `<Error><Code>InternalError</Code><Message>down</Message></Error>`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>idekube</Name><IsTruncated>false</IsTruncated><Contents><Key>pfx/a</Key><Size>1</Size></Contents></ListBucketResult>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	o, _, now := newTestStore(t, settingsFor(srv.URL))
+	fail.Store(true)
+	for range breakerThreshold {
+		_, _ = o.Size(t.Context(), "")
+	}
+	if o.Available() {
+		t.Fatal("expected breaker open")
+	}
+
+	// Advance past cooldown and panic inside WalkPrefix callback while holding the half-open probe.
+	*now = now.Add(breakerCooldown + time.Second)
+	fail.Store(false)
+	func() {
+		defer func() { _ = recover() }()
+		_ = o.WalkPrefix(t.Context(), "", func(Object) error {
+			panic("callback boom")
+		})
+	}()
+
+	// Probe slot must be released so the breaker is not permanently wedged.
+	if !o.Available() {
+		t.Fatal("breaker remained wedged after half-open probe panicked")
+	}
+	if objs, err := o.ListPrefix(t.Context(), ""); err != nil || len(objs) != 1 {
+		t.Fatalf("recovery after panic failed: objs=%v err=%v", objs, err)
+	}
+}

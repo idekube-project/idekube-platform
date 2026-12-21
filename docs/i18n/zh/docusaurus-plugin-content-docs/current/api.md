@@ -132,6 +132,10 @@ curl -sS "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
 
 创建、启动、停止或删除工作空间或存储卷时，请求一经记录就会返回。集群随后跟进。轮询资源并读取 `phase` 可查看结果；参见[工作空间](using/workspaces.md#phases)。平台暂时无法到达集群时，`status_code` 使用上述错误码之一说明原因，`status_message` 则以文字说明；平台会持续重试，间隔越来越长，直到能够访问集群。成功后，`status_code` 为空，`status_message` 保存工作节点对该资源的说明（如果有）。
 
+`GET /v1/workspaces/{workspace_id}` 的可选字段 `startup_diagnostic` 需要 `workspace:maintain` 或 `workspace:manage` 权限。它包含工作节点归类后的观测结果，不包含集群原始消息或容器日志。`mount_count` 统计已配置的路径，同一卷上的多个路径分别计数。可将其与 `GET /v1/volumes?workspace_id=…&all=true` 返回的匹配路径数对照。该接口受存储卷权限限制。卷的 `mountable` 字段表示其生命周期状态是否允许新挂载。挂载时还会检查访问权限、工作节点和独占使用情况。
+
+存在 `idle_stop_at` 时，`idle_stop_reason` 指出该期限由空闲（`idle`）还是断开连接（`disconnected`）决定。
+
 ## 客户端 {#clients}
 
 [`idkctl` 命令行](using/cli.md)和面向 AI Agent 的 [MCP 服务器](using/mcp.md)都通过此 API 工作。两者都构建在 Go 包 [`github.com/idekube-project/idekube-platform/backend/client`](https://github.com/idekube-project/idekube-platform/tree/main/backend/client) 之上，其他 Go 程序也可以导入该包。

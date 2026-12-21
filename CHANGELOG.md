@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+### Added
+
+- Workspace maintainers can inspect startup failures, volume visibility and mount errors. The console includes request IDs for failed API calls.
+- Workers support logical capacity limits, an enrollment checklist and per-worker deployment settings.
+- Docker Compose can host the control plane. Worker agents support sharded sidecar configuration and a separate operations listener exposes health and telemetry.
+
+### Fixed
+
+- Workspace replacement waits for assigned pods to terminate. Storage operations preserve archived data and pending clones across worker removal and rolling upgrades.
+- Admission accounts for requests per pod and locks capacity in order. Billing follows usage sessions and monotonic traffic counters. Delayed cluster events recheck current node state.
+- Session restoration, account linking, Git credential rotation, backup recovery and workspace isolation now enforce the current identity and resource state.
+- Updated Go, frontend and documentation dependencies.
+
+### Upgrade notes
+
+- Back up the database and retain your installation key. Check that previous keys meet the 32-byte minimum and resolve duplicate identities for the same account and provider before migration.
+- Pause workspace starts and restarts during the control plane rollout. Upgrade every API replica, run `idekube reseal`, then upgrade the worker agents and sidecar images. Restart existing workspaces when convenient to pick up the new sidecar.
+- Use Helm's `--reset-then-reuse-values` when upgrading existing installations. Bundled agents use verified TLS by default. Review the [installation guide](https://docs.idekube.io/getting-started/install) for ingress and CA configuration.
+- For trusted private OIDC providers, explicitly enable `allow_private_networks`. Configure the Canvas developer key with the three read scopes in the [Canvas guide](https://docs.idekube.io/plugins/canvas).
+
 ## [0.1.0] - 2026-12-01
 
 Initial public release of IDEKube Platform under the Apache-2.0 license.
@@ -24,5 +46,6 @@ Initial public release of IDEKube Platform under the Apache-2.0 license.
 - **Web console**: Vue 3 + TypeScript SPA with a visual template task editor, searchable paginated pickers for large tenants, English, Chinese, and French localization, and light/dark themes.
 - **Helm charts (`idekube-platform` & `idekube-worker`)**: Production-ready Kubernetes deployment charts with Pod Security Standards hardening, least-privilege RBAC, NetworkPolicies, optional HPA/PDB, GitOps secret pinning, and air-gapped registry support.
 
-[Unreleased]: https://github.com/idekube-project/idekube-platform/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/idekube-project/idekube-platform/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/idekube-project/idekube-platform/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/idekube-project/idekube-platform/releases/tag/v0.1.0

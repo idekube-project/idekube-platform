@@ -48,7 +48,7 @@ type Config struct {
 	// those are trusted when it is given.
 	CAFile string `env:"CA_FILE"`
 	// Allows a control plane URL in plain http, which sends the token in the
-	// clear: only for one reached inside the cluster.
+	// clear: for development only.
 	Insecure bool `env:"INSECURE"`
 	// Namespace workspaces run in; empty is the agent's own.
 	Namespace string `env:"NAMESPACE"`
@@ -128,9 +128,9 @@ func run() error {
 	if cfg.Token == "" && cfg.TokenFile == "" {
 		return errors.New("IDEKUBE_WORKER_TOKEN or IDEKUBE_WORKER_TOKEN_FILE is required")
 	}
-	if strings.HasPrefix(cfg.ControlPlaneURL, "http://") && !cfg.Insecure {
-		return errors.New("IDEKUBE_CONTROL_PLANE_URL is plain http, which would send the token in the clear; " +
-			"use https, or set IDEKUBE_INSECURE for a control plane reached inside the cluster")
+	cfg.ControlPlaneURL, err = agent.ControlPlaneURL(cfg.ControlPlaneURL, cfg.Insecure)
+	if err != nil {
+		return fmt.Errorf("IDEKUBE_CONTROL_PLANE_URL: %w", err)
 	}
 	client, err := httpClient(cfg.CAFile)
 	if err != nil {
@@ -154,7 +154,7 @@ func run() error {
 	journal := agent.NewJournal(slog.Default().Handler())
 	slog.SetDefault(slog.New(journal))
 	a := agent.New(agent.Options{
-		URL: cfg.ControlPlaneURL, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()), Peers: cfg.Peers, Drain: cfg.Drain,
+		URL: cfg.ControlPlaneURL, Insecure: cfg.Insecure, Token: cfg.Token, TokenFile: cfg.TokenFile, Domain: cfg.Domain, Scheme: cfg.Scheme, Instance: cmp.Or(cfg.Instance, hostname()), Peers: cfg.Peers, Drain: cfg.Drain,
 		Version: config.Version, HTTP: client, Cluster: cluster, Observe: link.Instrument(registry), Log: logging.For("agent"),
 		Journal: journal, PprofEnabled: cfg.PprofEnabled, SidecarPushers: cfg.SidecarPushers, Metrics: registry,
 	})

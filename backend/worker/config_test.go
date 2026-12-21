@@ -301,3 +301,45 @@ func TestValidateSubPath(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigValidateCapacity(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Capacity.HasLimits() {
+		t.Fatal("default config should have no logical capacity limits")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default config invalid: %v", err)
+	}
+
+	cfg.Capacity = CapacityConfig{
+		CPUm:         8000,
+		MemoryMB:     16384,
+		StorageMB:    102400,
+		Accelerators: map[string]int64{"nvidia": 2, "h100": 0},
+	}
+	if !cfg.Capacity.HasLimits() {
+		t.Fatal("configured capacity should report HasLimits() == true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid capacity rejected: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		cap  CapacityConfig
+	}{
+		{"negative cpu", CapacityConfig{CPUm: -1}},
+		{"negative memory", CapacityConfig{MemoryMB: -1}},
+		{"negative storage", CapacityConfig{StorageMB: -1}},
+		{"empty accelerator class", CapacityConfig{Accelerators: map[string]int64{" ": 1}}},
+		{"negative accelerator limit", CapacityConfig{Accelerators: map[string]int64{"nvidia": -1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := DefaultConfig()
+			bad.Capacity = tc.cap
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}

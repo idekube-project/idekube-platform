@@ -32,6 +32,9 @@ message Observation {
   // Of a volume: what its claim holds now, in MiB, which lags what was
   // asked while it grows; 0 while it holds nothing yet.
   uint64 capacity_mb = 3;
+  // Workspace startup evidence for operators. Only classified reasons and
+  // counters, never raw cluster messages, logs or workload configuration.
+  string startup_diagnostic = 4;
 }
 
 // The link between an agent and the control plane carries one Frame per
@@ -221,6 +224,8 @@ message Maintenance {
   string reason = 1;
   // The restore_id the agent remembers while holding the cluster.
   string restore_id = 2;
+  // The highest epoch the agent remembers while holding the cluster; 0 if unset.
+  uint64 epoch = 3;
 }
 
 // What an agent logged, for the control plane to show its administrators.

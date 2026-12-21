@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -39,6 +40,7 @@ const (
 	// Short lease held while an external OAuth refresh HTTP call is in flight
 	// (strictly longer than the 15s HTTP client timeout).
 	refreshLease      = 30 * time.Second
+	revokeLease       = 45 * time.Second
 	maxResealAttempts = 5
 	stateTTL          = 10 * time.Minute
 )
@@ -227,7 +229,6 @@ func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, li
 	}
 
 	_, inTx := q.(*db.Tx)
-	refreshedHosts := map[string]bool{}
 	for _, c := range listed {
 		proto, host, repoPath, cerr := repoCoord(c.URL, allowHTTP)
 		if cerr != nil {
@@ -235,20 +236,26 @@ func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, li
 		}
 		hostKey := proto + "://" + host
 		a, ok := byHost[hostKey]
-		if !ok {
+		if !ok || !AccountStatus(a.Status).CanProvideCredentials() {
 			continue
 		}
-		if !inTx && !refreshedHosts[hostKey] && a.RefreshToken != nil && a.ExpiresAt != nil && time.Until(*a.ExpiresAt) <= 0 && g.d != nil && g.d.Pool != nil {
-			refreshedHosts[hostKey] = true
+		if a.ExpiresAt != nil && !a.ExpiresAt.After(time.Now()) {
+			delete(byHost, hostKey)
+			if inTx || authKindOf(a) != AuthOAuth || a.RefreshToken == nil {
+				continue
+			}
 			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			refreshed, did, rerr := g.refreshAccount(rctx, a.ID, 0)
 			cancel()
 			if rerr != nil {
 				logging.For("git").WarnContext(ctx, "on-demand token refresh failed", "account", a.ID, "error", rerr)
-			} else if did {
-				a = refreshed
-				byHost[hostKey] = a
+				continue
 			}
+			if !did {
+				continue
+			}
+			a = refreshed
+			byHost[hostKey] = a
 		}
 		token, err := g.d.Signer.Open(a.AccessToken)
 		if err != nil {
@@ -267,16 +274,32 @@ func (g *Git) repoCredentials(ctx context.Context, q db.DBTX, user uuid.UUID, li
 	return creds, name, email, nil
 }
 
-func isPermanentRefreshError(err error) bool {
-	if rErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-		if strings.EqualFold(rErr.ErrorCode, "invalid_grant") {
-			return true
+var (
+	errRefreshRejected = errors.New("OAuth refresh token rejected (invalid_grant)")
+	errRefreshFailed   = errors.New("OAuth token refresh failed")
+	errUnknownProvider = errors.New("git provider is no longer configured")
+	errDecryptRefresh  = errors.New("failed to decrypt refresh token")
+)
+
+func refreshFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	if response, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+		code := response.ErrorCode
+		if code == "" {
+			var body struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(response.Body, &body) == nil {
+				code = body.Error
+			}
 		}
-		if strings.Contains(strings.ToLower(string(rErr.Body)), `"invalid_grant"`) {
-			return true
+		if strings.EqualFold(code, "invalid_grant") {
+			return errRefreshRejected
 		}
 	}
-	return false
+	return errRefreshFailed
 }
 
 // refreshAccount renews a single account's OAuth token using a short DB lease
@@ -295,35 +318,30 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 	if err != nil {
 		return updated, false, err
 	}
-	p, ok := g.provider(a.Provider)
-	if !ok || a.RefreshToken == nil {
-		return updated, false, nil
-	}
-	refresh, err := g.d.Signer.Open(a.RefreshToken)
-	if err != nil {
-		return updated, false, err
-	}
-
-	// Without an access token, the source spends the refresh token strictly
-	// outside any DB transaction or connection.
-	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
-	token, refreshErr := oauthForScope(p, g.callback(), a.Scope).TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
-
+	token, refreshErr := g.renew(ctx, a)
 	var did bool
 	txErr := db.In(ctx, g.d.Pool, func(tx *db.Tx) error {
 		q := store.New(tx)
 		if refreshErr != nil {
-			// Commit the terminal clear or transient backoff so a failing
+			// Commit the terminal reauth transition or transient backoff so a failing
 			// account cannot block healthy accounts in subsequent batches.
-			if isPermanentRefreshError(refreshErr) {
-				return q.ClearRefreshToken(ctx, store.ClearRefreshTokenParams{
+			if errors.Is(refreshErr, errRefreshRejected) || errors.Is(refreshErr, errUnknownProvider) {
+				n, merr := q.MarkReauthRequired(ctx, store.MarkReauthRequiredParams{
 					ID:              a.ID,
+					LastError:       refreshErr.Error(),
+					LeaseUntil:      a.RefreshLeaseUntil,
 					OldRefreshToken: a.RefreshToken,
 				})
+				if merr != nil || n == 0 || g.workspaces == nil {
+					return merr
+				}
+				return g.workspaces.Revise(ctx, tx, a.UserID)
 			}
 			return q.DeferRefresh(ctx, store.DeferRefreshParams{
 				ID:              a.ID,
 				DelayS:          refreshBackoff.Seconds(),
+				LastError:       refreshErr.Error(),
+				LeaseUntil:      a.RefreshLeaseUntil,
 				OldRefreshToken: a.RefreshToken,
 			})
 		}
@@ -334,13 +352,14 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			RefreshToken:    renewal,
 			ExpiresAt:       expires,
 			OldAccessToken:  a.AccessToken,
+			LeaseUntil:      a.RefreshLeaseUntil,
 			OldRefreshToken: a.RefreshToken,
 		})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
-			// Account was deleted or concurrently reconnected during HTTP.
+			// Account was deleted, revoking, or concurrently reconnected during HTTP.
 			return nil
 		}
 		a.AccessToken = access
@@ -348,7 +367,10 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 			a.RefreshToken = renewal
 		}
 		a.ExpiresAt = expires
+		a.Status = string(StatusActive)
+		a.RefreshLeaseUntil = nil
 		a.RefreshRetryAt = nil
+		a.LastRefreshError = ""
 		updated, did = a, true
 		if g.workspaces != nil {
 			return g.workspaces.Revise(ctx, tx, a.UserID)
@@ -356,13 +378,29 @@ func (g *Git) refreshAccount(ctx context.Context, id uuid.UUID, within time.Dura
 		return nil
 	})
 	if txErr != nil {
-		return updated, did, txErr
+		return store.GitAccount{}, false, txErr
 	}
 	return updated, did, refreshErr
 }
 
-// refresh renews the tokens about to run out. Each account is refreshed in a
-// transaction that holds its row, since a refresh token is spent once.
+// Provider responses can echo credentials. Only fixed failure categories may
+// reach the database, logs or account API.
+func (g *Git) renew(ctx context.Context, a store.GitAccount) (*oauth2.Token, error) {
+	p, ok := g.provider(a.Provider)
+	if !ok {
+		return nil, errUnknownProvider
+	}
+	refresh, err := g.d.Signer.Open(a.RefreshToken)
+	if err != nil {
+		return nil, errDecryptRefresh
+	}
+	ctx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
+	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, client)
+	token, err := oauthForScope(p, g.callback(), a.Scope).TokenSource(httpCtx, &oauth2.Token{RefreshToken: string(refresh)}).Token()
+	return token, refreshFailure(err)
+}
+
 func (g *Git) refresh(ctx context.Context, job *jobs.Job) error {
 	expiring, err := store.New(g.d.Pool).Expiring(ctx, refreshAhead.Seconds())
 	if err != nil {

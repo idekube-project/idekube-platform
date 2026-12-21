@@ -87,6 +87,8 @@ When the [Git plugin](../plugins/git.md) is enabled, workspace credentials follo
 
 With workspace isolation enabled (the default), workspace `NetworkPolicy` rules block ingress from other workspaces and block default egress to private/internal networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), CGNAT and internal cluster ranges (`100.64.0.0/10`, which also covers Alibaba Cloud metadata at `100.100.100.200/32`), link-local ranges (`169.254.0.0/16`, including IPv4 cloud metadata at `169.254.169.254/32`, and `fe80::/10`), and AWS IPv6 instance metadata (`fd00:ec2::254/128`), while always allowing essential platform connectivity (the worker's agent on its control/transfer port and configured cluster DNS on port 53) and any explicit administrator `allow` rules. See [Network](network.md) for rule precedence and CNI enforcement checks.
 
+The platform seals workspace access and sidecar tokens with the installation key. When upgrading from plaintext storage, pause workspace creation and restarts until all API replicas have upgraded. Run `idekube reseal` to convert existing tokens before resuming. Earlier replicas cannot read newly sealed credentials.
+
 ## Rotating the secret key
 
 `IDEKUBE_SECRET_KEY` signs tokens (access tokens, workspace tickets and workspace session cookies) and seals sensitive database columns at rest:
@@ -99,7 +101,7 @@ With workspace isolation enabled (the default), workspace `NetworkPolicy` rules 
 - Git plugin OAuth and personal access tokens (`git_accounts`);
 - Canvas plugin LTI private keys, API client secrets and OAuth tokens (`canvas_keys`, `canvas_platforms`, `canvas_tokens`).
 
-Release builds refuse to start with the development fallback key or a key shorter than 32 bytes. Generate a strong key with `openssl rand -base64 36` and back it up outside the cluster on day one: without it, sealed data in database [backups](backups.md) cannot be opened.
+Release builds check both the current key and all previous keys. Each must contain at least 32 bytes and differ from the development fallback. The list of previous keys ignores blank entries and trims surrounding whitespace. Generate a strong key with `openssl rand -base64 36` and back it up outside the cluster on day one: without it, sealed data in database [backups](backups.md) cannot be opened.
 
 To replace the key without downtime or data loss:
 

@@ -251,13 +251,20 @@ type bucketKey struct {
 	msg   string
 }
 
+type bucketMode uint8
+
+const (
+	modeCalm bucketMode = iota
+	modeStorming
+)
+
 type rateBucket struct {
+	mode       bucketMode
 	tokens     float64
 	lastRefill time.Time
 	lastSample time.Time
 	lastSeen   time.Time
 	dropped    int64
-	storming   bool
 }
 
 type rateLimiter struct {
@@ -329,21 +336,19 @@ func (l *rateLimiter) allow(level slog.Level, msg string) (emit bool, dropped in
 	idle := now.Sub(b.lastSeen)
 	b.lastSeen = now
 
-	// Calm recovery: once quiet for a full window, exit storm mode and refill.
-	if b.storming && idle >= l.window {
-		b.storming = false
-		b.tokens = float64(l.burst)
-		b.lastRefill = now
-		if b.dropped > 0 {
+	switch b.mode {
+	case modeStorming:
+		if idle >= l.window {
+			// Calm recovery: once quiet for a full window, exit storm mode and flush dropped count.
+			b.mode = modeCalm
+			b.tokens = float64(l.burst)
+			b.lastRefill = now
 			d := b.dropped
 			b.dropped = 0
 			b.tokens--
 			b.lastSample = now
 			return true, d
 		}
-	}
-
-	if b.storming {
 		if now.Sub(b.lastSample) >= l.window {
 			d := b.dropped
 			b.dropped = 0
@@ -352,24 +357,23 @@ func (l *rateLimiter) allow(level slog.Level, msg string) (emit bool, dropped in
 		}
 		b.dropped++
 		return false, 0
+	default:
+		// Token-bucket refill in calm state; dropped is always 0 in modeCalm.
+		if elapsed := now.Sub(b.lastRefill); elapsed > 0 {
+			ratePerSec := float64(l.burst) / l.window.Seconds()
+			b.tokens = min(float64(l.burst), b.tokens+elapsed.Seconds()*ratePerSec)
+			b.lastRefill = now
+		}
+		if b.tokens >= 1 {
+			b.tokens--
+			b.lastSample = now
+			return true, 0
+		}
+		// Transition into storm mode: suppress duplicates and sample once per window.
+		b.mode = modeStorming
+		b.dropped++
+		return false, 0
 	}
-
-	// Token-bucket refill in calm state.
-	if elapsed := now.Sub(b.lastRefill); elapsed > 0 {
-		ratePerSec := float64(l.burst) / l.window.Seconds()
-		b.tokens = min(float64(l.burst), b.tokens+elapsed.Seconds()*ratePerSec)
-		b.lastRefill = now
-	}
-	if b.tokens >= 1 {
-		b.tokens--
-		b.lastSample = now
-		return true, 0
-	}
-
-	// Transition into storm mode: suppress duplicates and sample once per window.
-	b.storming = true
-	b.dropped++
-	return false, 0
 }
 
 func (l *rateLimiter) evictLocked(now time.Time) {

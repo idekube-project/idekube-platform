@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
 	"github.com/idekube-project/idekube-platform/backend/worker"
@@ -128,4 +129,81 @@ func TestAuth_CORSAllowedOrigins(t *testing.T) {
 	status, hdr = rawReq(http.MethodGet, "/v1/meta", "https://evil.example.com")
 	expect(t, status, http.StatusOK)
 	expect(t, hdr.Get("Access-Control-Allow-Origin"), "")
+}
+
+func TestAuth_WorkspaceCredentialsFollowParentAPIToken(t *testing.T) {
+	e := setup(t)
+	alice, root := e.alice(), e.admin()
+	remote := e.enroll("remote", "ws.example.org")
+	id := e.workspace(alice, e.template(), nil)["id"].(string)
+	e.reconcile()
+	account := e.GET("/v1/users/me", alice).get("id")
+	path := "/v1/workspaces/" + id
+	e.confirm(alice, "alice-password")
+	created := e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "workspace-client", "scopes": []string{"workspaces:write"}})
+	expect(t, created.status, http.StatusCreated, created.body)
+	tokenID := created.get("id").(string)
+	client := headers{"Authorization": "Bearer " + created.get("token").(string)}
+	ticket := func() string {
+		t.Helper()
+		r := e.POST(path+"/session", client, map[string]any{})
+		expect(t, r.status, http.StatusOK, r.body)
+		_, tok, found := strings.Cut(r.get("url").(string), worker.TicketParam+"=")
+		expect(t, found, true)
+		return tok
+	}
+	authorize := func(in *workerv1.Authorize, want bool) *workerv1.Authorized {
+		t.Helper()
+		in.Workspace = id
+		got, err := remote.agent.Authorize(e.ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, got.Allowed, want)
+		if want && got.ExpiresAt > time.Now().UnixMilli() {
+			t.Fatal("API-token authorization can be reused by the gateway")
+		}
+		return got
+	}
+	tok := ticket()
+	authorize(&workerv1.Authorize{Token: tok}, false)
+	grant := authorize(&workerv1.Authorize{Ticket: tok}, true)
+	cookie, err := http.ParseSetCookie(grant.SetCookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCookie := &workerv1.Authorize{Session: cookie.Value}
+	byToken := &workerv1.Authorize{Token: e.POST(path+"/token", client, nil).get("token").(string)}
+	authorize(byCookie, true)
+	authorize(byToken, true)
+	e.exec("UPDATE api_tokens SET scopes = ARRAY['workspaces:read'] WHERE id = $1", tokenID)
+	authorize(byCookie, false)
+	authorize(byToken, false)
+	e.exec("UPDATE api_tokens SET scopes = ARRAY['workspaces:write'] WHERE id = $1", tokenID)
+	blocked := &workerv1.Authorize{Ticket: ticket()}
+	// No replica invalidation. A warm account must not outlive a primary state change.
+	e.exec("UPDATE users SET status = 'disabled' WHERE id = $1", account)
+	authorize(blocked, false)
+	authorize(byCookie, false)
+	e.exec("UPDATE users SET status = 'active' WHERE id = $1", account)
+	unused := &workerv1.Authorize{Ticket: ticket()}
+	e.exec("UPDATE api_tokens SET expires_at = now() - interval '1 minute' WHERE id = $1", tokenID)
+	authorize(byCookie, false)
+	authorize(byToken, false)
+	authorize(unused, false)
+	e.exec("UPDATE api_tokens SET expires_at = NULL WHERE id = $1", tokenID)
+	authorize(byCookie, true)
+	expect(t, e.DELETE("/v1/users/me/tokens/"+tokenID, alice).status, http.StatusNoContent)
+	authorize(byCookie, false)
+	authorize(byToken, false)
+	authorize(unused, false)
+
+	e.confirm(alice, "alice-password")
+	second := e.POST("/v1/users/me/tokens", alice, map[string]any{"name": "second"})
+	expect(t, second.status, http.StatusCreated)
+	client["Authorization"] = "Bearer " + second.get("token").(string)
+	before := &workerv1.Authorize{Ticket: ticket()}
+	expect(t, e.DELETE("/v1/users/"+account.(string)+"/sessions", root).status, http.StatusNoContent)
+	authorize(before, false)
+	authorize(&workerv1.Authorize{Ticket: ticket()}, true)
 }

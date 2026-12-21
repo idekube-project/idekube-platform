@@ -102,12 +102,7 @@ func copyFileInRoots(srcRoot, dstRoot *os.Root, rel string, perm fs.FileMode) (e
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	// Remove any existing target (e.g. a read-only file or stale symlink from
-	// an earlier attempt) so creation is atomic and never follows a symlink.
-	if err := dstRoot.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	out, err := dstRoot.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm|0o200)
+	out, err := replaceFile(dstRoot, rel, perm)
 	if err != nil {
 		return err
 	}
@@ -118,4 +113,13 @@ func copyFileInRoots(srcRoot, dstRoot *os.Root, rel string, perm fs.FileMode) (e
 	}()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// A retry can encounter a read-only file or a link. Unlink it and require
+// exclusive creation so a concurrent replacement can never be followed.
+func replaceFile(root *os.Root, name string, perm fs.FileMode) (*os.File, error) {
+	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm|0o200)
 }

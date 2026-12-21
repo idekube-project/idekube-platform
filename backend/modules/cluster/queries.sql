@@ -11,14 +11,17 @@ UPDATE cluster_clusters SET name = $2, description = $3, idle_timeout_s = $4 WHE
 INSERT INTO cluster_members (cluster_id, workspace_id, rank) VALUES ($1, $2, $3);
 
 -- name: GetCluster :one
-SELECT * FROM cluster_clusters WHERE id = $1;
+SELECT * FROM cluster_clusters
+WHERE id = $1
+  AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id));
 
 -- name: LockCluster :one
 SELECT * FROM cluster_clusters WHERE id = $1 FOR UPDATE;
 
 -- name: ListClusters :many
 SELECT * FROM cluster_clusters
-WHERE (sqlc.narg('member')::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'
@@ -28,7 +31,8 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountClusters :one
 SELECT count(*) FROM cluster_clusters
-WHERE (sqlc.narg('member')::uuid IS NULL
+WHERE (deleted_at IS NULL OR EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = cluster_clusters.id))
+  AND (sqlc.narg('member')::uuid IS NULL
        OR team_id IN (SELECT m.team_id FROM team_members m WHERE m.user_id = sqlc.narg('member')))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (@q::text = '' OR name ILIKE '%' || @q || '%' OR id ILIKE '%' || @q || '%'
@@ -37,8 +41,26 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 -- name: SetDesired :exec
 UPDATE cluster_clusters SET desired = $2, stop_reason = $3, started_at = $4 WHERE id = $1;
 
--- name: DeleteCluster :exec
-DELETE FROM cluster_clusters WHERE id = $1;
+-- name: MarkClusterDeleting :exec
+UPDATE cluster_clusters SET deleted_at = @deleted_at, desired = 'stopped'
+WHERE id = @id AND deleted_at IS NULL;
+
+-- name: DeleteOrphans :exec
+DELETE FROM cluster_clusters c
+WHERE NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = c.id);
+
+-- name: StoppedMember :one
+SELECT EXISTS (
+    SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.cluster_id = @cluster_id AND w.id = @workspace_id
+      AND w.desired = 'stopped' AND w.deleted_at IS NULL
+);
+
+-- name: ClusterOfWorkspace :one
+SELECT m.cluster_id, c.team_id
+FROM cluster_members m
+JOIN cluster_clusters c ON c.id = m.cluster_id
+WHERE m.workspace_id = @workspace_id AND c.desired = 'running' AND c.deleted_at IS NULL;
 
 -- name: Nodes :many
 -- The nodes of clusters, by rank, as their workspaces are.
@@ -63,19 +85,13 @@ WHERE m.workspace_id = ANY(@workspace_ids::text[]);
 SELECT c.id, c.team_id, c.idle_timeout_s, c.started_at,
        count(*) FILTER (WHERE w.desired = 'stopped' OR w.deleted_at IS NOT NULL)::bigint AS stopped,
        coalesce(bool_or(w.phase <> 'running' AND w.desired = 'running' AND w.deleted_at IS NULL
-                        AND w.started_at < now() - make_interval(secs => @timeout_s::double precision)), false)::boolean AS overdue,
+                        AND w.starting_at < now() - make_interval(secs => @timeout_s::double precision)), false)::boolean AS overdue,
        max(w.last_active_at)::timestamptz AS last_active_at
 FROM cluster_clusters c
 JOIN cluster_members m ON m.cluster_id = c.id
 JOIN workspaces w ON w.id = m.workspace_id
-WHERE c.desired = 'running' AND (sqlc.narg(id)::text IS NULL OR c.id = sqlc.narg(id)::text)
+WHERE c.desired = 'running' AND c.deleted_at IS NULL AND (sqlc.narg(id)::text IS NULL OR c.id = sqlc.narg(id)::text)
 GROUP BY c.id;
-
--- name: Orphans :many
--- Clusters that lost every node, e.g. when their team went.
-SELECT c.id FROM cluster_clusters c
-WHERE NOT EXISTS (SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
-                  WHERE m.cluster_id = c.id AND w.deleted_at IS NULL);
 
 -- name: DeleteMember :exec
 DELETE FROM cluster_members WHERE cluster_id = $1 AND rank = $2;

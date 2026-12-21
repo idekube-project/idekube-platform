@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/jobs"
 	"github.com/idekube-project/idekube-platform/backend/core/module"
 	"github.com/idekube-project/idekube-platform/backend/core/notice"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/settings"
@@ -177,6 +179,14 @@ func TestOIDCDiscoveryChecksIssuerAndBoundsBody(t *testing.T) {
 		t.Fatal("expected error when discovered authorization_endpoint is non-http(s)")
 	}
 
+	body = `{"issuer":"` + srv.URL + `","authorization_endpoint":"` + srv.URL + `/a","token_endpoint":"https://other.example/t","userinfo_endpoint":"` + srv.URL + `/u"}`
+	if _, _, _, err := a.endpoints(t.Context(), Provider{Name: "p", Issuer: srv.URL}); err == nil {
+		t.Fatal("discovery cannot repoint the client secret")
+	}
+	if _, _, _, err := a.endpoints(t.Context(), Provider{Name: "p", Issuer: srv.URL, TokenURL: "https://other.example/t"}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Matching issuer (even with trailing slash) succeeds.
 	body = `{"issuer":"` + srv.URL + `/","authorization_endpoint":"` + srv.URL + `/a","token_endpoint":"` + srv.URL + `/t","userinfo_endpoint":"` + srv.URL + `/u"}`
 	authURL, tokURL, uiURL, err := a.endpoints(t.Context(), Provider{Name: "p", Issuer: srv.URL})
@@ -187,7 +197,7 @@ func TestOIDCDiscoveryChecksIssuerAndBoundsBody(t *testing.T) {
 	// Oversized JSON (> 1 MiB) is truncated and rejected.
 	body = `{"issuer":"` + srv.URL + `","pad":"` + strings.Repeat("a", oidcMaxJSONBody+1024) + `"}`
 	var out map[string]any
-	if err := a.getJSON(t.Context(), srv.URL, "", &out); err == nil {
+	if err := getJSON(t.Context(), a.HTTP, srv.URL, "", &out); err == nil {
 		t.Fatal("expected error decoding >1 MiB JSON response")
 	}
 }
@@ -528,14 +538,59 @@ func TestMFATicketLuaPreventsResurrectionAndEnforcesBudget(t *testing.T) {
 		t.Fatal("6th attempt should fail and delete key")
 	}
 
+	key := a.enrollKey("webauthn", uuid.New())
+	tx := db.Begin(nil)
+	a.consumeEnrollment(tx, key, "consumed")
+	if err := b.Client.Do(t.Context(), b.Client.B().Set().Key(key).Value("newer").Ex(time.Minute).Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Client.Do(t.Context(), b.Client.B().Get().Key(key).Build()).ToString(); err != nil || got != "newer" {
+		t.Fatalf("old commit removed newer enrollment: %q, %v", got, err)
+	}
+	tx = db.Begin(nil)
+	a.consumeEnrollment(tx, key, "newer")
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := b.Client.Do(t.Context(), b.Client.B().Exists().Key(key).Build()).AsInt64(); err != nil || n != 0 {
+		t.Fatalf("consumed challenge still present: %d, %v", n, err)
+	}
+
 	// Verify OIDC state rejects provider mismatch even before hitting upstream.
 	state := security.Token(16)
 	raw, _ := json.Marshal(pending{Provider: "provider-a", Verifier: "v", Browser: "b"})
 	if err := b.Client.Do(t.Context(), b.Client.B().Set().Key(b.Key("oidc", "state", state)).Value(string(raw)).Ex(time.Minute).Build()).Error(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.authenticate(t.Context(), nil, Provider{Name: "provider-b"}, "code", state, "b"); err == nil || !strings.Contains(err.Error(), "another provider") {
+	if _, err := a.takeFlow(t.Context(), Provider{Name: "provider-b"}, state, "b"); err == nil || !strings.Contains(err.Error(), "another provider") {
 		t.Fatalf("expected provider mismatch error, got %v", err)
+	}
+}
+
+func TestOIDCPrivateNetworksRequireProviderOptIn(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sub":"alice"}`))
+	}))
+	defer srv.Close()
+	a := New(&module.Deps{}, nil)
+	if _, _, _, err := a.endpoints(t.Context(), Provider{Issuer: srv.URL}); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("private discovery endpoint: %v", err)
+	}
+	var info map[string]any
+	if err := getJSON(t.Context(), a.providerClient(Provider{AllowPrivateNetworks: true}), srv.URL, "", &info); err != nil {
+		t.Fatal(err)
+	}
+	if err := getJSON(t.Context(), a.providerClient(Provider{}), srv.URL, "dummy", &info); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("private connection reused across provider policies: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("%d requests reached a private service", calls.Load())
 	}
 }
 
@@ -556,7 +611,7 @@ func TestAuthHTTPDisablesRedirects(t *testing.T) {
 
 	a := New(&module.Deps{Passwords: security.NewPasswords(security.DefaultArgon2)}, nil)
 	var out map[string]any
-	if err := a.getJSON(t.Context(), redirector.URL, "secret-bearer", &out); err == nil {
+	if err := getJSON(t.Context(), a.providerClient(Provider{AllowPrivateNetworks: true}), redirector.URL, "secret-bearer", &out); err == nil {
 		t.Fatal("expected Auth.HTTP to reject 302 redirect instead of following it")
 	}
 	if reachedTarget.Load() {

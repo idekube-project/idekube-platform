@@ -1,0 +1,52 @@
+{{- if dig "controlPlaneTLS" "enabled" true .Values.global -}}
+{{- $name := printf "%s-apiserver-tls" (include "idekube.fullname" .) -}}
+{{- $fqdn := printf "%s.%s.svc.cluster.local" $name .Release.Namespace -}}
+{{- $external := dig "controlPlaneTLS" "existingSecret" "" .Values.global -}}
+{{- $externalCA := dig "controlPlaneTLS" "existingCASecret" "" .Values.global -}}
+{{- if ne (empty $external) (empty $externalCA) -}}
+{{- fail "set both global.controlPlaneTLS.existingSecret and global.controlPlaneTLS.existingCASecret" -}}
+{{- end -}}
+# Only TLS-capable replicas are endpoints during an upgrade from an HTTP release.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "idekube.selector" (dict "root" . "component" "apiserver") | nindent 4 }}
+    idekube.io/control-plane-tls: "true"
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+{{- if not $external }}
+{{- $caName := printf "%s-ca" $name }}
+{{- $pair := (lookup "v1" "Secret" .Release.Namespace $name).data | default dict }}
+{{- $trusted := (lookup "v1" "Secret" .Release.Namespace $caName).data | default dict }}
+{{- if and (not $pair) (not $trusted) }}
+{{- $ca := genCA $caName 3650 }}
+{{- $leaf := genSignedCert $name nil (list $fqdn) 3650 $ca }}
+{{- $pair = dict "tls.crt" ($leaf.Cert | b64enc) "tls.key" ($leaf.Key | b64enc) }}
+{{- $trusted = dict "ca.crt" ($ca.Cert | b64enc) }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: {{ $name }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+data:
+  tls.crt: {{ required "missing API server TLS certificate" (get $pair "tls.crt") | quote }}
+  tls.key: {{ required "missing API server TLS private key" (get $pair "tls.key") | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $caName }}
+  labels: {{- include "idekube.labels" . | nindent 4 }}
+data:
+  ca.crt: {{ required "missing API server trust anchor" (get $trusted "ca.crt") | quote }}
+{{- end }}
+{{- end }}

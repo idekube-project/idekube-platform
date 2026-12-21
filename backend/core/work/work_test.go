@@ -149,7 +149,7 @@ func TestARenewalLeavesWhatStartedMeanwhile(t *testing.T) {
 	<-renewed
 	f.mu.Lock()
 	for _, r := range f.items {
-		r.cancel(ErrShutdown)
+		r.markDraining()
 	}
 	f.mu.Unlock()
 	f.wg.Wait()
@@ -229,9 +229,38 @@ func TestFinishingItemDoesNotDeleteReclaimedEntry(t *testing.T) {
 		t.Fatalf("f.size() = %d, want 1", size)
 	}
 
-	second.cancel(ErrShutdown)
+	second.markDraining()
 	f.wg.Wait()
 	if cause := <-q.cause; !errors.Is(cause, ErrShutdown) {
 		t.Fatalf("second entry cancelled for %v, want ErrShutdown", cause)
 	}
+}
+
+func TestItemStatePreventsDrainFromDiscardingFinishedWork(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	entry := &inFlight[string]{item: "a", cancel: cancel}
+
+	// Clean completion wins over a concurrent drain.
+	if got := entry.settle(); got != itemFinishing {
+		t.Fatalf("settle() = %v, want itemFinishing", got)
+	}
+	entry.markDraining()
+	if got := itemState(entry.state.Load()); got != itemFinishing {
+		t.Fatalf("state after markDraining on finishing item = %v, want itemFinishing", got)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("markDraining cancelled an already-finishing item: %v", context.Cause(ctx))
+	}
+
+	// Lost lease supersedes draining.
+	ctx2, cancel2 := context.WithCancelCause(context.Background())
+	defer cancel2(nil)
+	entry2 := &inFlight[string]{item: "b", cancel: cancel2}
+	entry2.markDraining()
+	entry2.markLost()
+	if got := entry2.settle(); got != itemLost {
+		t.Fatalf("settle() after drain+lost = %v, want itemLost", got)
+	}
+	_ = ctx2
 }

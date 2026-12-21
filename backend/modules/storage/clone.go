@@ -18,9 +18,9 @@ import (
 // to the team the cloner chooses, which is charged for it, and is a volume
 // like any other once filled.
 
-// cloneOf is what a volume is filled from, until it was ready once.
+// cloneOf is what a volume is actively being cloned from; empty once bound or recreated.
 func cloneOf(volume store.Volume) string {
-	if volume.CloneOf == nil || volume.BoundAt != nil {
+	if !volume.ClonePending || volume.CloneOf == nil {
 		return ""
 	}
 	return *volume.CloneOf
@@ -61,21 +61,13 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 		return store.Volume{}, err
 	}
 	if err := team.Authorize(ctx, tx, actor, source.TeamID, source.CreatedBy, true, override); err != nil {
-		shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+		shared, serr := store.New(tx).MayCloneShared(ctx, store.MayCloneSharedParams{VolumeID: id, UserID: actor.ID})
 		if serr != nil {
 			return source, serr
 		}
 		if !shared {
-			canSee := actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage)
-			if !canSee {
-				level, lerr := team.LevelOf(ctx, tx, actor, source.TeamID)
-				if lerr != nil {
-					return source, lerr
-				}
-				canSee = level >= team.Admin || (level != team.None && (source.CreatedBy == nil || *source.CreatedBy == actor.ID))
-			}
-			if !canSee {
-				return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+			if _, err := v.Get(ctx, tx, actor, id, false); err != nil {
+				return store.Volume{}, err
 			}
 			return source, apierr.Forbidden("forbidden", "you may not clone this volume")
 		}

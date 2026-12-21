@@ -109,11 +109,27 @@ const shown = {
   failed: { tone: 'danger', label: 'modules.git.cloneFailed' },
 } as const
 
-const adding = ref(false)
+type RepoMode =
+  | { kind: 'idle' }
+  | { kind: 'adding' }
+  | { kind: 'editing'; key: string }
+  | { kind: 'removing'; key: string }
+
+const repoKey = (repo: { url: string; dir?: string }) => `${repo.url}\0${repo.dir ?? ''}`
+const mode = ref<RepoMode>({ kind: 'idle' })
 const manual = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
-const editingIndex = ref<number | null>(null)
-const removingIndex = ref<number | null>(null)
 const editDraft = reactive({ url: '', ref: '', dir: '', mode: 'rw' as CloneMode, shallow: false })
+
+function toggleAdding() {
+  mode.value = mode.value.kind === 'adding' ? { kind: 'idle' } : { kind: 'adding' }
+}
+
+watch(repositories, (list) => {
+  const current = mode.value
+  if (current.kind === 'editing' && !list.some((r) => repoKey(r) === current.key)) {
+    mode.value = { kind: 'idle' }
+  }
+})
 
 const { told } = useModules()
 const gitMeta = computed(() =>
@@ -129,10 +145,10 @@ const {
   refetch: refetchAccounts,
 } = useQuery({
   ...apiQuery('/v1/git/accounts'),
-  enabled: () => adding.value || editingIndex.value !== null,
+  enabled: () => mode.value.kind === 'adding' || mode.value.kind === 'editing',
 })
-const showGithubRoNotice = (url: string, mode: CloneMode) =>
-  mode === 'ro' && isGitHubRepo(url, accounts.value, gitMeta.value?.providers)
+const showGithubRoNotice = (url: string, cloneMode: CloneMode) =>
+  cloneMode === 'ro' && isGitHubRepo(url, accounts.value, gitMeta.value?.providers)
 const listable = computed(() => (accounts.value ?? []).filter(({ provider }) => provider))
 const account = ref('')
 watch(listable, (list) => (account.value ||= list[0]?.id ?? ''), { immediate: true })
@@ -146,7 +162,7 @@ const {
   ...apiQuery('/v1/git/repositories', () => ({
     params: { query: { account: account.value, q: search.value } },
   })),
-  enabled: () => adding.value && !!account.value,
+  enabled: () => mode.value.kind === 'adding' && !!account.value,
 })
 const picked = (url: string) => repositories.value.some((c) => c.url === url)
 
@@ -169,10 +185,10 @@ const save = useAction(
             : 'modules.git.repositoryRemoved',
       ),
     done: () => {
-      removingIndex.value = null
+      if (mode.value.kind === 'removing') mode.value = { kind: 'idle' }
     },
     onError: () => {
-      removingIndex.value = null
+      if (mode.value.kind === 'removing') mode.value = { kind: 'idle' }
     },
   },
 )
@@ -208,16 +224,16 @@ function addClone(clone: {
     {
       onSuccess: () => {
         Object.assign(manual, { url: '', ref: '', dir: '', mode: 'rw', shallow: false })
-        if (next.length >= MAX_REPOSITORIES) adding.value = false
+        if (next.length >= MAX_REPOSITORIES && mode.value.kind === 'adding') {
+          mode.value = { kind: 'idle' }
+        }
       },
     },
   )
 }
 
-function startEdit(index: number) {
-  const repo = repositories.value[index]
-  if (!repo) return
-  editingIndex.value = index
+function startEdit(repo: Schemas['Clone']) {
+  mode.value = { kind: 'editing', key: repoKey(repo) }
   Object.assign(editDraft, {
     url: repo.url,
     ref: repo.ref ?? '',
@@ -227,7 +243,12 @@ function startEdit(index: number) {
   })
 }
 
-function saveEdit(index: number) {
+function saveEdit(targetKey: string) {
+  const index = repositories.value.findIndex((r) => repoKey(r) === targetKey)
+  if (index === -1) {
+    mode.value = { kind: 'idle' }
+    return
+  }
   const cleaned: Schemas['Clone'] = {
     url: editDraft.url.trim(),
     ...(editDraft.ref.trim() && { ref: editDraft.ref.trim() }),
@@ -241,15 +262,16 @@ function saveEdit(index: number) {
     { next, action: 'edit' },
     {
       onSuccess: () => {
-        editingIndex.value = null
+        if (mode.value.kind === 'editing' && mode.value.key === targetKey) {
+          mode.value = { kind: 'idle' }
+        }
       },
     },
   )
 }
 
-async function removeClone(index: number) {
-  const repo = repositories.value[index]
-  if (!repo) return
+async function removeClone(repo: Schemas['Clone']) {
+  const key = repoKey(repo)
   if (
     !(await confirm({
       title: t('modules.git.removeRepositoryTitle', { repo: repo.url }),
@@ -258,8 +280,9 @@ async function removeClone(index: number) {
     }))
   )
     return
-  if (editingIndex.value === index) editingIndex.value = null
-  removingIndex.value = index
+  const index = repositories.value.findIndex((r) => repoKey(r) === key)
+  if (index === -1) return
+  mode.value = { kind: 'removing', key }
   save.mutate({
     next: repositories.value.filter((_, i) => i !== index),
     action: 'remove',
@@ -276,23 +299,19 @@ async function removeClone(index: number) {
         type="button"
         variant="outline"
         size="sm"
-        @click="adding = !adding"
+        @click="toggleAdding"
       >
-        <X v-if="adding" /><Plus v-else />
-        {{ t(adding ? 'common.close' : 'modules.git.addRepository') }}
+        <X v-if="mode.kind === 'adding'" /><Plus v-else />
+        {{ t(mode.kind === 'adding' ? 'common.close' : 'modules.git.addRepository') }}
       </Button>
     </header>
 
     <ul v-if="repositories.length" class="space-y-1.5">
-      <li
-        v-for="(repo, index) in repositories"
-        :key="`${repo.url}:${repo.dir ?? ''}:${index}`"
-        class="space-y-2"
-      >
+      <li v-for="repo in repositories" :key="repoKey(repo)" class="space-y-2">
         <form
-          v-if="editingIndex === index && !locked"
+          v-if="mode.kind === 'editing' && mode.key === repoKey(repo) && !locked"
           class="border-border space-y-2 rounded-lg border p-2.5"
-          @submit.prevent="saveEdit(index)"
+          @submit.prevent="saveEdit(repoKey(repo))"
         >
           <div class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_8rem]">
             <Input
@@ -325,7 +344,7 @@ async function removeClone(index: number) {
             {{ t('modules.git.githubRoNotice') }}
           </p>
           <div class="flex items-center justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" @click="editingIndex = null">
+            <Button type="button" variant="ghost" size="sm" @click="mode = { kind: 'idle' }">
               <X />{{ t('common.cancel') }}
             </Button>
             <Button type="submit" size="sm" :loading="save.isPending.value">
@@ -355,16 +374,18 @@ async function removeClone(index: number) {
               v-if="!locked"
               :label="t('common.edit')"
               :disabled="save.isPending.value"
-              @click="startEdit(index)"
+              @click="startEdit(repo)"
             >
               <Pencil />
             </IconButton>
             <IconButton
               v-if="!locked"
               :label="t('common.delete')"
-              :loading="removingIndex === index && save.isPending.value"
+              :loading="
+                mode.kind === 'removing' && mode.key === repoKey(repo) && save.isPending.value
+              "
               :disabled="save.isPending.value"
-              @click="removeClone(index)"
+              @click="removeClone(repo)"
             >
               <Trash2 />
             </IconButton>
@@ -399,7 +420,10 @@ async function removeClone(index: number) {
     </ul>
     <p v-else class="text-muted-foreground text-sm">{{ t('modules.git.noRepositories') }}</p>
 
-    <div v-if="adding && !locked" class="border-border space-y-3 rounded-lg border p-3">
+    <div
+      v-if="mode.kind === 'adding' && !locked"
+      class="border-border space-y-3 rounded-lg border p-3"
+    >
       <div
         v-if="accountsError && !accounts"
         role="alert"

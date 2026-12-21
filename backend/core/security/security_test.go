@@ -235,3 +235,10 @@ func TestClaimsRoundTripCredentialsVersionAndImpersonator(t *testing.T) {
 		t.Fatalf("legacy CredentialsVersion = %v, want nil", legacy.CredentialsVersion)
 	}
 }
+
+func TestSignerIgnoresBlankRotationKeys(t *testing.T) {
+	signer := NewSigner("current", "", "  ", "previous")
+	if len(signer.keys) != 2 || string(signer.keys[1].secret) != "previous" {
+		t.Fatal("unexpected signer key ring")
+	}
+}

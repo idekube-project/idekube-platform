@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +111,8 @@ func TestAnOrphanIsNeverRemovedInMaintenanceOrDraining(t *testing.T) {
 
 	a.mu.Lock()
 	a.memory.Maintenance = worker.ManualMaintenance
+	a.memory.HoldKind = worker.HoldManual
+	a.opMode.Store(int32(modeManualHold))
 	a.mu.Unlock()
 	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
 		t.Fatalf("pruned while held in maintenance: %v, %v", cluster.removed, err)
@@ -117,8 +120,8 @@ func TestAnOrphanIsNeverRemovedInMaintenanceOrDraining(t *testing.T) {
 
 	a.mu.Lock()
 	a.memory.Maintenance = ""
+	a.opMode.Store(int32(modeDraining))
 	a.mu.Unlock()
-	a.draining.Store(true)
 	if err := a.prune(t.Context(), orphans); err != nil || len(cluster.removed) != 0 {
 		t.Fatalf("pruned while draining: %v, %v", cluster.removed, err)
 	}
@@ -171,30 +174,30 @@ func TestDrainingReleasesManualMaintenanceButPreservesSafetyHold(t *testing.T) {
 	}
 	told(10, false, false)
 	told(11, true, false)
-	if a.Held() != worker.ManualMaintenance || a.draining.Load() {
-		t.Fatalf("expected manual maintenance hold, got held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() != worker.ManualMaintenance || a.mode() != modeManualHold {
+		t.Fatalf("expected manual maintenance hold, got held=%q mode=%v", a.Held(), a.mode())
 	}
 	// Draining from manual maintenance releases the command hold.
 	told(11, false, true)
-	if a.Held() != "" || !a.draining.Load() {
-		t.Fatalf("draining did not release manual maintenance: held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() != "" || a.mode() != modeDraining {
+		t.Fatalf("draining did not release manual maintenance: held=%q mode=%v", a.Held(), a.mode())
 	}
 	// Finishing drain returns to manual maintenance.
 	told(12, true, false)
-	if a.Held() != worker.ManualMaintenance || a.draining.Load() {
-		t.Fatalf("post-drain did not return to manual maintenance: held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() != worker.ManualMaintenance || a.mode() != modeManualHold {
+		t.Fatalf("post-drain did not return to manual maintenance: held=%q mode=%v", a.Held(), a.mode())
 	}
 	// Safety hold (epoch rollback) must never be released by draining.
 	if err := a.resume(t.Context(), 12, ""); err != nil {
 		t.Fatal(err)
 	}
 	told(5, false, false)
-	if a.Held() == "" {
+	if a.Held() == "" || a.mode() != modeSafetyHold {
 		t.Fatal("epoch rollback did not trigger safety hold")
 	}
 	told(13, false, true)
-	if a.Held() == "" || a.draining.Load() {
-		t.Fatalf("draining bypassed safety hold: held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() == "" || a.mode() != modeSafetyHold {
+		t.Fatalf("draining bypassed safety hold: held=%q mode=%v", a.Held(), a.mode())
 	}
 }
 
@@ -283,8 +286,8 @@ func TestRestoreFenceHoldsWithinSameEpochAndAcrossRepeatedRestores(t *testing.T)
 
 	// Epoch advancing or attempting to drain must never clear the restore fence hold.
 	told(15, "r1", false, true)
-	if a.Held() == "" || a.draining.Load() {
-		t.Fatalf("epoch advance / drain bypassed restore fence hold: held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() == "" || a.mode() != modeSafetyHold {
+		t.Fatalf("epoch advance / drain bypassed restore fence hold: held=%q mode=%v", a.Held(), a.mode())
 	}
 
 	// Admin resumes worker: agent adopts r1 and leaves maintenance.
@@ -306,8 +309,8 @@ func TestRestoreFenceHoldsWithinSameEpochAndAcrossRepeatedRestores(t *testing.T)
 		t.Fatalf("restore during manual maintenance did not upgrade to safety hold: %q", a.Held())
 	}
 	told(17, "r2", false, true)
-	if a.Held() == "" || a.draining.Load() {
-		t.Fatalf("drain bypassed upgraded restore fence hold: held=%q draining=%v", a.Held(), a.draining.Load())
+	if a.Held() == "" || a.mode() != modeSafetyHold {
+		t.Fatalf("drain bypassed upgraded restore fence hold: held=%q mode=%v", a.Held(), a.mode())
 	}
 }
 
@@ -320,7 +323,7 @@ type rolling struct {
 func (r *rolling) Rollout(context.Context) (worker.Rollout, error) { return r.rollout, nil }
 func (r *rolling) RollOut(_ context.Context, image string) error {
 	r.rolled = append(r.rolled, image)
-	r.rollout = worker.Rollout{Image: image}
+	r.rollout = worker.Rollout{Image: image, Status: worker.RolloutProgressing}
 	return nil
 }
 
@@ -328,7 +331,7 @@ func (r *rolling) RollOut(_ context.Context, image string) error {
 // when the settings say so, keeps what it does first, and rolls back a
 // rollout that gave up, never trying its image again.
 func TestAgentsFollowTheControlPlanesRelease(t *testing.T) {
-	cluster := &rolling{rollout: worker.Rollout{Image: "ghcr.io/x/agent:v1", Done: true}}
+	cluster := &rolling{rollout: worker.Rollout{Image: "ghcr.io/x/agent:v1", Status: worker.RolloutComplete}}
 	a := New(Options{Cluster: cluster, Log: slog.Default()})
 	a.leading.Store(true)
 	a.release = "v2"
@@ -337,16 +340,20 @@ func TestAgentsFollowTheControlPlanesRelease(t *testing.T) {
 	}
 	a.settings.Agent.AutoUpgrade = true
 	if err := a.upgrade(t.Context()); err != nil || !slices.Equal(cluster.rolled, []string{"ghcr.io/x/agent:v2"}) ||
-		cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
+		cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" || cluster.kept.UpgradePhase != worker.UpgradeRollingOut {
 		t.Fatalf("rolled %v, kept %+v, %v", cluster.rolled, cluster.kept, err)
 	}
-	// The new agents never become available: back to the release before.
-	cluster.rollout.Failed = true
+	// The new agents never become available: back to the release before, staying in UpgradeRollingBack until complete.
+	cluster.rollout.Status = worker.RolloutFailed
 	if err := a.upgrade(t.Context()); err != nil || cluster.rollout.Image != "ghcr.io/x/agent:v1" ||
-		cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+		cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradePhase != worker.UpgradeRollingBack {
 		t.Fatalf("rolled %v, kept %+v, %v", cluster.rolled, cluster.kept, err)
 	}
-	cluster.rollout.Done = true
+	// Once rollback completes, UpgradeRollingBack transitions cleanly to UpgradeIdle and never retries failed v2.
+	cluster.rollout.Status = worker.RolloutComplete
+	if err := a.upgrade(t.Context()); err != nil || cluster.kept.UpgradeFrom != "" || cluster.kept.UpgradePhase != worker.UpgradeIdle || len(cluster.rolled) != 2 {
+		t.Fatalf("rollback completion: rolled=%v kept=%+v err=%v", cluster.rolled, cluster.kept, err)
+	}
 	if err := a.upgrade(t.Context()); err != nil || len(cluster.rolled) != 2 {
 		t.Fatalf("tried a failed image again: %v, %v", cluster.rolled, err)
 	}
@@ -387,6 +394,8 @@ func TestARoutineRunsOnTheLeaderOutOfMaintenance(t *testing.T) {
 	}
 	a.mu.Lock()
 	a.memory.Maintenance = "held"
+	a.memory.HoldKind = worker.HoldSafetyFence
+	a.opMode.Store(int32(modeSafetyHold))
 	a.mu.Unlock()
 	if runs() {
 		t.Fatal("it ran in maintenance")
@@ -532,7 +541,7 @@ func TestStandbyBecomingLeaderRecallsUpgradeFromAndRetriesCASConflict(t *testing
 			remembering: remembering{kept: worker.Memory{
 				Installation: "i1", Worker: "w1", Epoch: 3, UpgradeFrom: "ghcr.io/x/agent:v1", Version: "10",
 			}},
-			rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+			rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Status: worker.RolloutFailed},
 		},
 		conflictsLeft: 2,
 	}
@@ -548,11 +557,18 @@ func TestStandbyBecomingLeaderRecallsUpgradeFromAndRetriesCASConflict(t *testing
 	if !slices.Equal(shared.rolled, []string{"ghcr.io/x/agent:v1"}) {
 		t.Fatalf("standby B did not roll back to UpgradeFrom: rolled=%v", shared.rolled)
 	}
-	if shared.kept.FailedImage != "ghcr.io/x/agent:v2" || shared.kept.UpgradeFrom != "" {
+	if shared.kept.FailedImage != "ghcr.io/x/agent:v2" || shared.kept.UpgradePhase != worker.UpgradeRollingBack {
+		t.Fatalf("kept memory during rollback = %+v, want FailedImage=v2 and UpgradeRollingBack", shared.kept)
+	}
+	shared.rollout.Status = worker.RolloutComplete
+	if err := b.upgrade(t.Context()); err != nil {
+		t.Fatalf("standby B rollback finish failed: %v", err)
+	}
+	if shared.kept.FailedImage != "ghcr.io/x/agent:v2" || shared.kept.UpgradeFrom != "" || shared.kept.UpgradePhase != worker.UpgradeIdle {
 		t.Fatalf("kept memory = %+v, want FailedImage=v2 and empty UpgradeFrom", shared.kept)
 	}
 	if shared.rememberCalls != 4 {
-		t.Fatalf("Remember calls = %d, want 4 (2 CAS conflicts + 1 persist FailedImage before RollOut + 1 clear UpgradeFrom)", shared.rememberCalls)
+		t.Fatalf("Remember calls = %d, want 4 (2 CAS conflicts + 1 persist FailedImage/RollingBack before RollOut + 1 clear UpgradeFrom on completion)", shared.rememberCalls)
 	}
 }
 
@@ -583,13 +599,13 @@ func (o *orderCheckCluster) RollOut(ctx context.Context, image string) error {
 }
 
 func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *testing.T) {
-	t.Run("crash after RollOut before clearing UpgradeFrom never retries bad image", func(t *testing.T) {
+	t.Run("crash after RollOut before rollback finishes never retries bad image", func(t *testing.T) {
 		cluster := &orderCheckCluster{
 			rolling: rolling{
 				remembering: remembering{kept: worker.Memory{
 					Installation: "i1", Worker: "w1", Epoch: 5, UpgradeFrom: "ghcr.io/x/agent:v1",
 				}},
-				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Status: worker.RolloutFailed},
 			},
 			failAfterRoll: true,
 		}
@@ -598,20 +614,20 @@ func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *test
 		leader1.release = "v2"
 		leader1.settings.Agent.AutoUpgrade = true
 
-		// Leader 1 persists FailedImage, triggers RollOut(v1), then crashes before clearing UpgradeFrom.
-		if err := leader1.upgrade(t.Context()); err == nil {
-			t.Fatal("expected simulated post-RollOut crash error")
+		// Leader 1 persists FailedImage+UpgradeRollingBack, triggers RollOut(v1), and stops while rollback progresses.
+		if err := leader1.upgrade(t.Context()); err != nil {
+			t.Fatalf("unexpected rollback initiation error: %v", err)
 		}
 		if cluster.seenFailedWhen != "ghcr.io/x/agent:v2" {
 			t.Fatalf("FailedImage at RollOut time = %q, want ghcr.io/x/agent:v2 (must persist BEFORE RollOut)", cluster.seenFailedWhen)
 		}
-		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
-			t.Fatalf("after crash: kept=%+v", cluster.kept)
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" || cluster.kept.UpgradePhase != worker.UpgradeRollingBack {
+			t.Fatalf("during rollback: kept=%+v", cluster.kept)
 		}
 
 		// Deployment finishes rolling back to v1; Leader 2 takes over.
 		cluster.failAfterRoll = false
-		cluster.rollout = worker.Rollout{Image: "ghcr.io/x/agent:v1", Done: true}
+		cluster.rollout = worker.Rollout{Image: "ghcr.io/x/agent:v1", Status: worker.RolloutComplete}
 		leader2 := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
 		leader2.leading.Store(true)
 		leader2.release = "v2"
@@ -620,7 +636,7 @@ func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *test
 		if err := leader2.upgrade(t.Context()); err != nil {
 			t.Fatalf("leader 2 cleanup failed: %v", err)
 		}
-		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" || cluster.kept.UpgradePhase != worker.UpgradeIdle {
 			t.Fatalf("after leader 2 cleanup: kept=%+v", cluster.kept)
 		}
 		// Subsequent upgrade tick must NOT re-attempt broken v2.
@@ -638,7 +654,7 @@ func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *test
 				remembering: remembering{kept: worker.Memory{
 					Installation: "i1", Worker: "w1", Epoch: 5, UpgradeFrom: "ghcr.io/x/agent:v1",
 				}},
-				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Failed: true},
+				rollout: worker.Rollout{Image: "ghcr.io/x/agent:v2", Status: worker.RolloutFailed},
 			},
 			rollOutErr: errors.New("apiserver timeout"),
 		}
@@ -650,15 +666,22 @@ func TestUpgradeRollbackPersistsFailedImageBeforeRollOutAndSurvivesCrash(t *test
 		if err := a.upgrade(t.Context()); err == nil {
 			t.Fatal("expected RollOut error")
 		}
-		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" {
+		if cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "ghcr.io/x/agent:v1" || cluster.kept.UpgradePhase != worker.UpgradeRollingBack {
 			t.Fatalf("after failed RollOut: kept=%+v", cluster.kept)
 		}
 		cluster.rollOutErr = nil
 		if err := a.upgrade(t.Context()); err != nil {
 			t.Fatalf("retry rollback failed: %v", err)
 		}
-		if cluster.rollout.Image != "ghcr.io/x/agent:v1" || cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradeFrom != "" {
+		if cluster.rollout.Image != "ghcr.io/x/agent:v1" || cluster.kept.FailedImage != "ghcr.io/x/agent:v2" || cluster.kept.UpgradePhase != worker.UpgradeRollingBack {
 			t.Fatalf("after retry rollback: rollout=%+v kept=%+v", cluster.rollout, cluster.kept)
+		}
+		cluster.rollout.Status = worker.RolloutComplete
+		if err := a.upgrade(t.Context()); err != nil {
+			t.Fatalf("complete rollback failed: %v", err)
+		}
+		if cluster.kept.UpgradeFrom != "" || cluster.kept.UpgradePhase != worker.UpgradeIdle {
+			t.Fatalf("after complete rollback: kept=%+v", cluster.kept)
 		}
 	})
 }
@@ -717,6 +740,38 @@ func linkPair(t *testing.T, serve, client link.Handler) (*link.Conn, *link.Conn)
 		far.Close(websocket.StatusNormalClosure, "")
 	})
 	return far, dialed
+}
+
+func TestWorkerLinkRequiresSecureOriginAndRejectsRedirects(t *testing.T) {
+	for _, raw := range []string{"ws://local", "HTTP://local", "file://local", "//local", "https://user@host", "https://host/?token=invalid"} {
+		if _, err := ControlPlaneURL(raw, false); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	if base, err := ControlPlaneURL("WSS://host/prefix/", false); err != nil || base != "wss://host/prefix" {
+		t.Fatalf("normalized base = %q, %v", base, err)
+	}
+	var forwarded atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer target.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer secure.Close()
+	a := New(Options{Cluster: &extSyncCluster{}, URL: secure.URL, HTTP: secure.Client(), Token: "test", Log: slog.New(slog.DiscardHandler)})
+	if err := a.session(t.Context()); err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("redirect = %v", err)
+	}
+	a.URL = target.URL
+	if err := a.session(t.Context()); err == nil {
+		t.Fatal("accepted plaintext")
+	}
+	if forwarded.Load() != 0 {
+		t.Fatal("the plaintext host received a worker request")
+	}
 }
 
 func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
@@ -816,6 +871,35 @@ func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
 		}
 		if got := cluster.latest(); len(got) != 0 {
 			t.Fatalf("watched after clear = %+v, want empty", got)
+		}
+	})
+
+	t.Run("notice during initial fetch supersedes its last page, even for an empty list", func(t *testing.T) {
+		cluster := &extSyncCluster{}
+		a := New(Options{Cluster: cluster, Log: slog.New(slog.DiscardHandler)})
+		ready := make(chan struct{})
+		close(ready)
+		var calls atomic.Int32
+		_, conn := linkPair(t, func(ctx context.Context, _ *workerv1.Frame) (*workerv1.Frame, error) {
+			page := &workerv1.ExternalVolumesPage{}
+			if calls.Add(1) == 1 {
+				page.Version = "v1"
+				page.Volumes = []*workerv1.ExternalVolume{{Id: "removed", Claim: "old-pvc"}}
+				if _, err := a.answer(ctx, ready, &workerv1.Frame{Body: &workerv1.Frame_ExternalVolumesNotice{
+					ExternalVolumesNotice: &workerv1.ExternalVolumesNotice{Version: ""},
+				}}); err != nil {
+					return nil, err
+				}
+			}
+			return &workerv1.Frame{Body: &workerv1.Frame_ExternalVolumesPage{ExternalVolumesPage: page}}, nil
+		}, a.handle(ready))
+		for range 2 {
+			if err := a.syncExternalVolumes(t.Context(), conn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls.Load() != 2 || len(cluster.watched) != 1 || len(cluster.latest()) != 0 {
+			t.Fatalf("requests = %d, installed watches = %v", calls.Load(), cluster.watched)
 		}
 	})
 

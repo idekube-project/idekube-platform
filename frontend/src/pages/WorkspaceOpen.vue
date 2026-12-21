@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { CircleAlert, CircleStop, LoaderCircle, Play, RotateCw } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, unwrap } from '@/api/client'
@@ -12,7 +12,7 @@ import State from '@/components/common/State.vue'
 import { Button } from '@/components/ui/button'
 import { useWorkspaceAccess } from '@/composables/team'
 import { requestedPath, stopReasonText, useWorkspaceActions } from '@/composables/workspaceActions'
-import { errorText } from '@/i18n/errors'
+import { diagnosticText } from '@/i18n/errors'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -22,9 +22,21 @@ const targetPath = computed(() => requestedPath(route.query.rd))
 const { canMaintain } = useWorkspaceAccess()
 const { start, restart, isPending, managedNote } = useWorkspaceActions()
 
-const sessionState = ref<'idle' | 'opening' | 'error'>('idle')
-const sessionError = ref<unknown>()
-const awaitingStart = ref(false)
+type OpenSessionState =
+  | { status: 'idle' }
+  | { status: 'awaiting_start' }
+  | { status: 'opening' }
+  | { status: 'error'; error: unknown }
+
+const openState = ref<OpenSessionState>({ status: 'idle' })
+let openAbort: AbortController | null = null
+
+function abortOpen() {
+  openAbort?.abort()
+  openAbort = null
+}
+
+onBeforeUnmount(abortOpen)
 
 const {
   data: workspace,
@@ -40,7 +52,7 @@ const {
     const phase = state.data?.phase
     if (!phase) return false
     if (phase === 'starting' || phase === 'pending' || phase === 'stopping') return 2_000
-    if (awaitingStart.value && phase !== 'running') return 2_000
+    if (openState.value.status === 'awaiting_start' && phase !== 'running') return 2_000
     return false
   },
 })
@@ -52,34 +64,54 @@ const mayMaintain = computed(() => !!workspace.value && canMaintain(workspace.va
 const detailRoute = computed(() => ({ name: 'workspaces', query: { ws: id.value } }))
 
 async function openSession() {
-  if (!id.value || sessionState.value === 'opening') return
-  sessionState.value = 'opening'
-  sessionError.value = undefined
+  const targetId = id.value
+  if (!targetId || openState.value.status === 'opening') return
+  abortOpen()
+  const controller = new AbortController()
+  openAbort = controller
+  openState.value = { status: 'opening' }
   try {
     const { url } = await unwrap(
       api.POST('/v1/workspaces/{workspace_id}/session', {
-        params: { path: { workspace_id: id.value } },
+        params: { path: { workspace_id: targetId } },
         body: { path: targetPath.value },
+        signal: controller.signal,
       }),
     )
+    if (controller.signal.aborted || id.value !== targetId) return
     location.replace(url)
   } catch (reason) {
-    sessionError.value = reason
-    sessionState.value = 'error'
+    if (controller.signal.aborted || id.value !== targetId) return
+    openState.value = { status: 'error', error: reason }
+  } finally {
+    if (openAbort === controller) openAbort = null
   }
 }
+
+watch(id, () => {
+  abortOpen()
+  openState.value = { status: 'idle' }
+})
 
 watch(
   [() => workspace.value?.phase, () => workspace.value?.url],
   ([nextPhase, url]) => {
     if (nextPhase === 'running') {
-      awaitingStart.value = false
-      if (url && sessionState.value === 'idle') void openSession()
-    } else if (nextPhase === 'failed' || nextPhase === 'unreachable') {
-      awaitingStart.value = false
-      sessionState.value = 'idle'
-    } else if (nextPhase) {
-      sessionState.value = 'idle'
+      if (
+        url &&
+        (openState.value.status === 'idle' || openState.value.status === 'awaiting_start')
+      ) {
+        void openSession()
+      } else if (!url) {
+        abortOpen()
+        openState.value = { status: 'idle' }
+      }
+    } else if (nextPhase === 'failed' || nextPhase === 'unreachable' || nextPhase === 'deleting') {
+      abortOpen()
+      openState.value = { status: 'idle' }
+    } else if (nextPhase && openState.value.status !== 'awaiting_start') {
+      abortOpen()
+      openState.value = { status: 'idle' }
     }
   },
   { immediate: true },
@@ -87,27 +119,27 @@ watch(
 
 async function startAndOpen() {
   if (!workspace.value) return
-  sessionError.value = undefined
-  sessionState.value = 'idle'
+  abortOpen()
+  openState.value = { status: 'idle' }
   try {
     await start.mutateAsync(workspace.value)
-    awaitingStart.value = true
+    openState.value = { status: 'awaiting_start' }
     await refetch()
   } catch {
-    awaitingStart.value = false
+    openState.value = { status: 'idle' }
   }
 }
 
 async function restartAndOpen() {
   if (!workspace.value) return
-  sessionError.value = undefined
-  sessionState.value = 'idle'
+  abortOpen()
+  openState.value = { status: 'idle' }
   try {
     await restart.mutateAsync(workspace.value)
-    awaitingStart.value = true
+    openState.value = { status: 'awaiting_start' }
     await refetch()
   } catch {
-    awaitingStart.value = false
+    openState.value = { status: 'idle' }
   }
 }
 </script>
@@ -119,7 +151,7 @@ async function restartAndOpen() {
       :icon="CircleAlert"
       tone="danger"
       :title="t('workspace.openFailed')"
-      :body="errorText(wsError)"
+      :body="diagnosticText(wsError)"
     >
       <div class="flex flex-wrap justify-center gap-2">
         <Button variant="outline" @click="refetch()">{{ t('common.retry') }}</Button>
@@ -133,11 +165,11 @@ async function restartAndOpen() {
     </State>
 
     <State
-      v-else-if="sessionState === 'error'"
+      v-else-if="openState.status === 'error'"
       :icon="CircleAlert"
       tone="danger"
       :title="t('workspace.openFailed')"
-      :body="errorText(sessionError)"
+      :body="diagnosticText(openState.error)"
     >
       <div class="flex flex-wrap justify-center gap-2">
         <Button @click="openSession()">{{ t('common.retry') }}</Button>
@@ -208,9 +240,10 @@ async function restartAndOpen() {
         <h1 class="text-lg font-semibold">{{ workspace.name }}</h1>
         <PhaseBadge :phase="workspace.phase" />
       </div>
-      <p class="text-muted-foreground text-sm">
-        {{ stopReason || t('workspace.openStoppedBody') }}
+      <p v-if="!stopReason" class="text-muted-foreground text-sm">
+        {{ t('workspace.openStoppedBody') }}
       </p>
+      <StatusNote :resource="workspace" block class="text-left text-sm" />
       <p v-if="managed" class="bg-muted/50 rounded-lg p-3 text-left text-sm">{{ managed }}</p>
       <div class="flex flex-wrap justify-center gap-2 pt-1">
         <Button

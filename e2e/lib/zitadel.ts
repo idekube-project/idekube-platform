@@ -105,6 +105,7 @@ export function providerConfig(seed: ZitadelSeed, overrides: Record<string, unkn
     name: 'zitadel',
     display_name: 'Zitadel',
     issuer: seed.issuer,
+    allow_private_networks: true,
     client_id: seed.client_id,
     client_secret: seed.client_secret,
     scopes: ['openid', 'profile', 'email'],

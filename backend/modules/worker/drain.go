@@ -56,15 +56,8 @@ func (w *Workers) startDrain(ctx context.Context, tx *db.Tx, actor *authz.Princi
 	if err != nil {
 		return WorkerOut{}, err
 	}
-	switch {
-	case row.State == "draining":
-		return WorkerOut{}, apierr.Conflict("worker_draining", "the worker is already draining")
-	case row.State != "maintenance":
-		return WorkerOut{}, apierr.Conflict("worker_not_in_maintenance",
-			"put the worker in maintenance before draining it")
-	case row.MaintenanceReason != "":
-		return WorkerOut{}, apierr.Conflict("worker_held_for_safety",
-			"the worker is held for safety; resolve the issue and resume it before draining")
+	if err := ClassifyWorker(row.State, row.MaintenanceReason).CheckStartDrain(); err != nil {
+		return WorkerOut{}, err
 	}
 	found, err := w.find(ctx, tx, id)
 	if err != nil {

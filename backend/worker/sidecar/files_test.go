@@ -1013,3 +1013,25 @@ func TestSubPathRootIsolationBlocksSiblingEscape(t *testing.T) {
 		t.Fatalf("sibling file was damaged through symlink escape: %v", err)
 	}
 }
+
+func TestListingReportsBrokenMountsWithoutHidingHealthyOnes(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "private")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	files := Files{VolumeMounts: []Mount{
+		{Path: "/missing", Disk: filepath.Join(dir, "secret")},
+		{Path: "/file", Disk: file},
+		{Path: "/working", Disk: dir},
+	}}
+	listing, err := files.list("")
+	if err != nil || len(listing.Entries) != 3 {
+		t.Fatal(listing, err)
+	}
+	for i, want := range []string{"no such file or folder", "target is not a folder", ""} {
+		if got := listing.Entries[i]; got.Error != want || got.Path != files.VolumeMounts[i].Path || got.Modified.IsZero() != (want != "") {
+			t.Errorf("mount %d: %+v", i, got)
+		}
+	}
+}

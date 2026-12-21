@@ -488,6 +488,10 @@ export default {
       'Les responsables de son modèle exigent la révision {revision} : il la prend à son prochain démarrage, quoi qu’il soit dit ici.',
     newerRevision: 'la révision {revision} est sortie',
     worker: 'Nœud',
+    startupDiagnostic: 'Dernier diagnostic de démarrage',
+    mountsFailed: 'Impossible de charger les montages de l’espace de travail',
+    incompleteMounts:
+      '{visible} points de montage affichés sur {total}. Vérifiez les permissions des volumes ou rechargez si les montages ont changé.',
     workerOffline: 'Son nœud est hors ligne : les changements s’appliqueront à sa reconnexion.',
     creator: 'Créé par',
     teamAndCreator: 'Équipe / auteur',
@@ -595,7 +599,7 @@ export default {
     id: 'Identifiant',
     bandwidth: 'Bande passante',
     uptime: 'Temps de fonctionnement',
-    lastStarted: 'Dernier démarrage',
+    lastStarted: 'Dernière demande de démarrage',
     cappedByTeam: 'plafond d’équipe',
     strictIdleBadge: 'détection interactive stricte',
     disconnectTimeout: 'Arrêt après déconnexion',
@@ -610,7 +614,7 @@ export default {
       idle: 'Arrêté automatiquement après inactivité.',
       credit: 'Arrêté car l’équipe n’a plus de crédit.',
       volume_lost: 'Arrêté car un volume monté a été perdu.',
-      unschedulable: 'Arrêté faute de capacité suffisante sur le cluster à temps.',
+      unschedulable: 'Arrêté car l’espace de travail n’a pas démarré à temps.',
       disconnected: 'Arrêté après fermeture de toutes les connexions actives.',
       max_runtime: 'Arrêté car la durée maximale d’exécution a été atteinte.',
       worker_drain: 'Arrêté lors de la vidange de son nœud.',
@@ -642,6 +646,8 @@ export default {
         'Son contenu part dans l’archive, qui coûte moins, et libère son stockage. Les espaces qui le montent ne démarrent pas avant sa restauration, qui prend un moment.',
       archived: '{name} est en cours d’archivage.',
       restored: '{name} est en cours de restauration.',
+      rollback: 'Remettre en archive',
+      returning: 'Retour de {name} dans les archives. La restauration incomplète sera supprimée.',
       kept: '{name} reste tel quel.',
       holds: 'Archive : {size}',
     },
@@ -722,6 +728,7 @@ export default {
     managed:
       'Ce volume est le répertoire personnel d’un nœud de {name} : il grandit avec la grappe.',
     fixedSize: 'Les volumes de cette classe gardent leur taille.',
+    resizeUnavailable: 'L’état actuel de ce volume empêche son redimensionnement.',
     lastUsed: 'Dernière utilisation',
     shared: 'Partagé',
     external: 'Externe',
@@ -1550,6 +1557,7 @@ export default {
           display_name: 'Nom affiché',
           client_id: 'ID client',
           client_secret: 'Secret client',
+          allow_private_networks: 'Autoriser les réseaux privés',
           issuer: 'Émetteur',
           auto_create: 'Créer le compte à la première connexion',
           default_roles: 'Rôles des nouveaux comptes',
@@ -1653,6 +1661,8 @@ export default {
       worker: {
         cpu_overcommit: 'Surallocation du CPU',
         memory_overcommit: 'Surallocation de la mémoire',
+        capacity: 'Plafonds de capacité logique',
+        stop_timeout_s: 'Forcer l’arrêt du pod non affecté après',
         accelerators: 'Classes d’accélérateurs',
         volume_classes: 'Classes de volumes',
         image_pull_policy: 'Politique de téléchargement des images',
@@ -1699,6 +1709,12 @@ export default {
           auto_upgrade: 'Mise à jour automatique',
           image: 'Image',
         },
+        CapacityConfig: {
+          cpu_m: 'Plafond CPU',
+          memory_mb: 'Plafond mémoire',
+          storage_mb: 'Plafond de stockage',
+          accelerators: 'Plafonds d’accélérateurs',
+        },
         SidecarConfig: {
           image: 'Image',
           run_as_user: 'S’exécute en tant que',
@@ -1741,6 +1757,8 @@ export default {
           'Qui peut modifier les réglages peut toujours se connecter par mot de passe.',
         refresh_token_ttl_s: 'Sans activité, dans un navigateur.',
         Provider: {
+          allow_private_networks:
+            'Autoriser les adresses privées pour la découverte, l’échange de jetons et les informations utilisateur de ce fournisseur.',
           issuer: 'Son document de découverte fournit les adresses laissées vides.',
           auto_create: 'Sinon, seuls les comptes existants ou liés peuvent se connecter.',
           userinfo_path: 'JSONPath dans la réponse des informations.',
@@ -1812,6 +1830,10 @@ export default {
           'Combien de fois le CPU du cluster les limites des espaces peuvent totaliser ; chacun demande sa limite divisée par ce nombre.',
         memory_overcommit:
           'De même pour la mémoire. Au-delà de 1, un espace peut être arrêté pour la mémoire qu’un autre utilise.',
+        capacity:
+          'Plafonne les ressources que ce nœud peut allouer indépendamment de la capacité signalée par son cluster — utile lorsque plusieurs nœuds partagent un même cluster Kubernetes.',
+        stop_timeout_s:
+          'Délai avant la suppression forcée d’un pod en arrêt qui n’a jamais été affecté à un nœud. 0 désactive cette option.',
         accelerators: 'Classes d’appareils que les modèles peuvent demander.',
         volume_classes: 'La première est celle par défaut.',
         registry_mirrors: 'Hôte du registre → préfixe du miroir, pour les grappes isolées.',
@@ -1845,6 +1867,16 @@ export default {
         AgentConfig: {
           auto_upgrade: 'Vers la version du plan de contrôle, si leur chart le permet.',
           image: 'Vide prend celle de la version du plan de contrôle.',
+        },
+        CapacityConfig: {
+          cpu_m:
+            'Plafond des requêtes CPU des pods sur ce nœud (les limites des espaces peuvent atteindre ce plafond × surallocation CPU) ; 0 utilise la capacité signalée.',
+          memory_mb:
+            'Plafond des requêtes mémoire des pods sur ce nœud (les limites des espaces peuvent atteindre ce plafond × surallocation mémoire) ; 0 utilise la capacité signalée.',
+          storage_mb:
+            'Stockage total maximal des volumes placés sur ce nœud ; 0 n’impose aucune limite.',
+          accelerators:
+            'Nombre maximal d’appareils par classe d’accélérateur ; les classes omises suivent la capacité signalée, 0 interdit la classe.',
         },
         SidecarConfig: {
           image:
@@ -2158,6 +2190,8 @@ export default {
     runningOf: '{running} en marche sur {total}',
     volumes: 'Volumes',
     capacity: 'Capacité',
+    capped: 'Plafonné',
+    clusterReported: 'Signalé par le cluster : {cpu} · {memory}',
     cores: '{n} cœurs',
     allocated: 'Alloué (limites / capacité × surallocation)',
     allocatedOf: '{used} / {of}',
@@ -2547,7 +2581,7 @@ export default {
     download: 'Télécharger',
     downloadFolder: 'Télécharger en zip',
     empty: 'Ce dossier est vide.',
-    unavailable: 'Les fichiers sont injoignables pour le moment. Réessayez dans un instant.',
+    unavailable: 'Impossible de lire les fichiers de l’espace de travail',
     uploaded: '{name} téléversé',
     folderCreated: '{name} créé',
     deleted: '{name} supprimé',
@@ -2635,6 +2669,8 @@ export default {
     personal_team: "Une équipe personnelle n'a pas d'autres membres.",
     builtin_role: 'Les rôles intégrés ne peuvent pas être modifiés.',
     role_exists: 'Un rôle de ce nom existe déjà.',
+    workspace_network:
+      'Le navigateur ne peut pas joindre l’espace de travail sur {message}. Vérifiez la passerelle, le certificat TLS et les politiques du navigateur (CORS et CSP).',
     network: 'Serveur injoignable. Vérifiez votre connexion et réessayez.',
     unauthorized: 'Votre session a expiré. Reconnectez-vous.',
     forbidden: 'Vous n’avez pas la permission de faire cela.',
@@ -2704,7 +2740,7 @@ export default {
     volume_class_incompatible:
       'L’emplacement cible propose cette classe de volume avec un autre mode de partage.',
     volume_clone_busy:
-      'Ce volume est monté par un espace en cours d’exécution et ne peut pas être cloné pour le moment. Arrêtez d’abord cet espace.',
+      'Ce volume est utilisé. Arrêtez les espaces qui l’utilisent avant de le cloner ou attendez la fin de la copie en cours.',
     volume_empty: 'Le volume ne contient encore rien à cloner.',
     volume_external:
       'Cette opération n’est pas prise en charge pour un volume externe adopté ; gérez son PVC directement dans Kubernetes.',
@@ -2716,8 +2752,8 @@ export default {
       'Cette action ne peut pas utiliser un volume archivé. Restaurez-le ou détachez-le d’abord.',
     volume_in_use: 'Arrêtez d’abord les espaces qui montent le volume.',
     volume_not_archived: 'Seul un volume archivé peut être restauré.',
-    volume_not_archiving: 'Le volume n’est pas en cours d’archivage.',
-    volume_not_ready: 'Seul un volume prêt peut être archivé.',
+    volume_not_archiving: 'Aucun envoi ni aucune restauration échouée à annuler.',
+    volume_not_ready: 'Le volume n’est pas prêt pour cette opération.',
     volume_not_lost: 'Seul un volume perdu peut être recréé.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
     too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',

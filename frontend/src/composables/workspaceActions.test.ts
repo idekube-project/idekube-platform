@@ -111,6 +111,8 @@ describe('workspaceActions helpers', () => {
 
       await expect(actions.restart.mutateAsync(sampleWorkspace())).rejects.toThrow('out of credit')
       expect(toastError).toHaveBeenCalledTimes(1)
+      expect(toastError.mock.calls[0]?.flat().join(' ')).toContain('out of credit')
+      expect(toastError.mock.calls[0]?.flat().join(' ')).not.toContain('HTTP')
     } finally {
       cleanup()
     }

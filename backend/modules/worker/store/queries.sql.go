@@ -95,7 +95,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
 ON CONFLICT (worker_id, instance) DO UPDATE
 SET session = EXCLUDED.session, replica = EXCLUDED.replica, version = EXCLUDED.version,
     protocol = EXCLUDED.protocol, features = EXCLUDED.features, boot = EXCLUDED.boot, connected_at = now(), seen_at = now(),
-    disconnected_at = NULL
+    disconnected_at = NULL, maintenance = '', unready = '', leads = false, leaving = false
 RETURNING connected_at
 `
 
@@ -111,6 +111,8 @@ type AttachAgentParams struct {
 }
 
 // A link of the instance is accepted: it is the current one from now on.
+// Reset per-session health/maintenance fields so a reconnected agent never
+// inherits stale state from an earlier session.
 func (q *Queries) AttachAgent(ctx context.Context, arg AttachAgentParams) (*time.Time, error) {
 	row := q.db.QueryRow(ctx, attachAgent,
 		arg.WorkerID,
@@ -293,7 +295,17 @@ func (q *Queries) DetachAgent(ctx context.Context, arg DetachAgentParams) error 
 }
 
 const enterMaintenance = `-- name: EnterMaintenance :exec
-UPDATE workers SET state = 'maintenance', maintenance_reason = $1 WHERE id = $2 AND state <> 'maintenance'
+UPDATE workers
+SET state = 'maintenance',
+    maintenance_reason = $1,
+    drain_status = CASE
+        WHEN state = 'draining' THEN jsonb_set(
+            jsonb_set(coalesce(drain_status, '{}'::jsonb), '{phase}', '"failed"', true),
+            '{error}', to_jsonb($1::text), true
+        )
+        ELSE drain_status
+    END
+WHERE id = $2 AND (state <> 'maintenance' OR maintenance_reason = '')
 `
 
 type EnterMaintenanceParams struct {
@@ -302,6 +314,8 @@ type EnterMaintenanceParams struct {
 }
 
 // The control plane found its own state behind the cluster's.
+// Also upgrades manual maintenance (maintenance_reason = ”) to a safety hold
+// and finalizes any in-flight drain.
 func (q *Queries) EnterMaintenance(ctx context.Context, arg EnterMaintenanceParams) error {
 	_, err := q.db.Exec(ctx, enterMaintenance, arg.Reason, arg.ID)
 	return err
@@ -311,6 +325,13 @@ const fenceWorkersForRestore = `-- name: FenceWorkersForRestore :exec
 UPDATE workers
 SET state = 'maintenance',
     maintenance_reason = CASE WHEN maintenance_reason = '' THEN $1 ELSE maintenance_reason END,
+    drain_status = CASE
+        WHEN state = 'draining' THEN jsonb_set(
+            jsonb_set(coalesce(drain_status, '{}'::jsonb), '{phase}', '"failed"', true),
+            '{error}', to_jsonb($1::text), true
+        )
+        ELSE drain_status
+    END,
     resumed_restore_id = NULL
 `
 
@@ -844,6 +865,15 @@ func (q *Queries) LockWorker(ctx context.Context, id uuid.UUID) (Worker, error) 
 		&i.InstallConfig,
 	)
 	return i, err
+}
+
+const lockWorkerCapacity = `-- name: LockWorkerCapacity :exec
+SELECT pg_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))
+`
+
+func (q *Queries) LockWorkerCapacity(ctx context.Context, workerID string) error {
+	_, err := q.db.Exec(ctx, lockWorkerCapacity, workerID)
+	return err
 }
 
 const markOffline = `-- name: MarkOffline :many
@@ -1419,6 +1449,17 @@ DELETE FROM worker_agent_logs WHERE at < now() - interval '7 days'
 func (q *Queries) TrimOldLogs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, trimOldLogs)
 	return err
+}
+
+const tryLockWorkerCapacity = `-- name: TryLockWorkerCapacity :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('worker:capacity:' || $1::text, 0))
+`
+
+func (q *Queries) TryLockWorkerCapacity(ctx context.Context, workerID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockWorkerCapacity, workerID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updateWorker = `-- name: UpdateWorker :one

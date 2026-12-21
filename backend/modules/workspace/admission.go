@@ -191,6 +191,9 @@ func difference(before, after map[string]int64) []team.Delta {
 // the template offers, or any its worker offers when the template names none;
 // or none without devices. Legacy gpu and accelerator columns stay synced.
 func equip(spec template.Spec, w *store.Workspace, devices []AcceleratorRequest) error {
+	if w.CPUm < 100 || w.MemoryMB < 128 {
+		return apierr.Invalid("a workspace needs at least 100 mCPU and 128 MiB")
+	}
 	if w.ShmMB > w.MemoryMB {
 		return apierr.Invalid("shared memory is part of the memory limit and cannot exceed it")
 	}

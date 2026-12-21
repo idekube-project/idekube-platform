@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { useMe } from '@/composables/me'
 import { useFilter } from '@/composables/urlState'
 import { size } from '@/lib/format'
-import { workerStatus } from '@/lib/workers'
+import { withWorkerCapacity, workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -23,6 +23,7 @@ const { can } = useMe()
 const q = useFilter('q')
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/workers', () => ({ params: { query: { q: q.value || undefined } } })),
+  select: (workers) => workers.map(withWorkerCapacity),
   placeholderData: keepPreviousData,
   refetchInterval: 15_000,
 })
@@ -100,9 +101,24 @@ const page = ref(1)
       </span>
     </template>
     <template #cell-capacity="{ row }">
-      <span v-if="row.inventory.cpu_m" class="text-muted-foreground tabular-nums">
-        {{ t('worker.cores', { n: Math.round(row.inventory.cpu_m / 1000) }) }} ·
-        {{ size(row.inventory.memory_mb, locale) }}
+      <span
+        v-if="row.capacity.cpu_m || row.capacity.memory_mb || row.capacity.storage_mb"
+        class="text-muted-foreground inline-flex flex-wrap items-center gap-1.5 tabular-nums"
+      >
+        <span>
+          {{
+            [
+              row.capacity.cpu_m
+                ? t('worker.cores', { n: Number((row.capacity.cpu_m / 1000).toFixed(1)) })
+                : '',
+              row.capacity.memory_mb ? size(row.capacity.memory_mb, locale) : '',
+              row.capacity.storage_mb ? size(row.capacity.storage_mb, locale) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          }}
+        </span>
+        <Badge v-if="row.capacity.capped" variant="secondary">{{ t('worker.capped') }}</Badge>
       </span>
       <span v-else class="text-muted-foreground">—</span>
     </template>

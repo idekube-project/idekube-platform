@@ -126,6 +126,7 @@ func (s *Workspaces) idleByTeams(ctx context.Context, q db.DBTX, teamIDs []uuid.
 type lifecycleOut struct {
 	EffectiveIdleTimeoutS int64
 	IdleStopAt            *time.Time
+	IdleStopReason        string
 	StrictIdle            bool
 	DisconnectTimeoutS    int64
 	DisconnectedAt        *time.Time
@@ -151,6 +152,7 @@ func computeLifecycle(w store.Workspace, hasDomain bool, limits IdleOut) lifecyc
 		if out.EffectiveIdleTimeoutS > 0 {
 			t := w.LastActiveAt.Add(time.Duration(out.EffectiveIdleTimeoutS) * time.Second)
 			out.IdleStopAt = &t
+			out.IdleStopReason = ReasonIdle
 		}
 		if limits.StrictIdle && w.DisconnectedAt != nil {
 			dt := *w.DisconnectedAt
@@ -159,6 +161,7 @@ func computeLifecycle(w store.Workspace, hasDomain bool, limits IdleOut) lifecyc
 				stop := dt.Add(time.Duration(out.DisconnectTimeoutS) * time.Second)
 				if out.IdleStopAt == nil || stop.Before(*out.IdleStopAt) {
 					out.IdleStopAt = &stop
+					out.IdleStopReason = ReasonDisconnected
 				}
 			}
 		}

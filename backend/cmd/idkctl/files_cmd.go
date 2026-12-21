@@ -49,6 +49,10 @@ func cmdFilesLS(ctx context.Context, env *cliEnv, args []string) error {
 	return env.render(listing, func(w *tabwriter.Writer) {
 		_, _ = fmt.Fprintln(w, "TYPE\tSIZE\tMODIFIED\tPATH")
 		for _, e := range listing.Entries {
+			if e.Error != "" {
+				_, _ = fmt.Fprintf(w, "error\t-\t-\t%s (%s)\n", e.Path, e.Error)
+				continue
+			}
 			kind := "file"
 			if e.Dir {
 				kind = "dir"

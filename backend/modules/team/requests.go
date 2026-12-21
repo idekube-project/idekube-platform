@@ -345,7 +345,7 @@ func (t *Teams) decide(ctx context.Context, tx *db.Tx, actor *authz.Principal, i
 			return nil, err
 		}
 	}
-	if request.Status != "pending" {
+	if !RequestStatus(request.Status).CanDecide() {
 		return nil, apierr.Conflict("request_decided", "the request is %s already", request.Status)
 	}
 	var planName *string

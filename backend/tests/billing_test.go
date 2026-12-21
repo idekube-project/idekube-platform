@@ -150,6 +150,28 @@ func TestTeams_WithoutCreditCannotRunCompute(t *testing.T) {
 	expect(t, e.POST("/v1/workspaces/"+id+"/start", alice, nil).status, http.StatusOK)
 }
 
+func TestTeams_AllowancesReadCurrentPlanBeforeGranting(t *testing.T) {
+	e := setup(t)
+	root, alice := e.admin(), e.alice()
+	personal := e.personal(alice)
+	plan := e.POST("/v1/plans", root, map[string]any{
+		"name": "grant", "credit_policy": map[string]any{
+			"allowances": []any{map[string]any{"period": "day", "credits": 20}}, "limits": []any{},
+		},
+	})
+	expect(t, plan.status, http.StatusCreated, plan.body)
+	id := plan.get("id")
+	expect(t, e.PUT("/v1/teams/"+personal+"/plan", root, map[string]any{"plan_id": id}).status, http.StatusOK)
+	expect(t, num(e.GET("/v1/teams/"+personal, alice).get("credit", "policy", "allowances", 0, "credits")), 20)
+	e.exec(`UPDATE team_plans SET credit_policy = '{"allowances":[{"period":"day","credits":7},{"period":"month","credits":0}],"limits":[]}' WHERE id=$1`, id)
+	e.run("team.allowances")
+	var granted int
+	e.scan(&granted, "SELECT sum(amount) FROM credit_ledger WHERE team_id=$1 AND kind='allowance'", personal)
+	expect(t, granted, 7000)
+	e.scan(&granted, "SELECT count(*) FROM credit_ledger WHERE team_id=$1 AND kind='allowance'", personal)
+	expect(t, granted, 1)
+}
+
 func TestTeams_AllowancesGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) {
 	e := setup(t)
 	policy := team.Policy{
@@ -173,6 +195,26 @@ func TestTeams_AllowancesGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) 
 	r := e.POST("/v1/workspaces/"+id+"/start", alice, nil)
 	expect(t, r.get("code").(string), "insufficient_credit")
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "4")
+}
+
+func TestTeams_LegacyWorkspaceWritersCloseUsage(t *testing.T) {
+	e := setup(t)
+	alice, tpl := e.alice(), e.template()
+	for _, change := range []string{"UPDATE workspaces SET phase='stopped' WHERE id=$1", "DELETE FROM workspaces WHERE id=$1"} {
+		id := e.workspace(alice, tpl, nil)["id"].(string)
+		e.reconcile()
+		var open int
+		count := "SELECT count(*) FROM workspace_usage_sessions WHERE workspace_id=$1 AND stopped_at IS NULL"
+		e.exec("UPDATE workspaces SET phase = 'starting' WHERE id = $1", id)
+		e.scan(&open, count, id)
+		expect(t, open, 0)
+		e.exec("UPDATE workspaces SET phase = 'running' WHERE id = $1", id)
+		e.scan(&open, count, id)
+		expect(t, open, 1)
+		e.exec(change, id)
+		e.scan(&open, count, id)
+		expect(t, open, 0)
+	}
 }
 
 func TestTeams_ComputeChargedOnlyOnceItRuns(t *testing.T) {
@@ -215,6 +257,13 @@ func TestTeams_ToldAsItsCreditRunsOut(t *testing.T) {
 	e.work()
 	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))
 	expect(t, e.kinds(alice)[0], "team.credit_low")
+	for _, delta := range []float64{-0.5, 0.5} {
+		r := e.POST("/v1/teams/"+personal+"/credits", root, map[string]any{"credits": delta, "note": "correction"})
+		expect(t, r.status, http.StatusOK, r.body)
+		var state string
+		e.scan(&state, "SELECT credit_state FROM teams WHERE id = $1", personal)
+		expect(t, state, "low")
+	}
 	e.meter()
 	e.work()
 	expect(t, len(e.kinds(alice)), 1, e.kinds(alice))

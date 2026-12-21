@@ -1,16 +1,17 @@
 -- name: Notify :execrows
 -- Delivers a notification of a kind to people, with the email they are owed.
-INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due)
+INSERT INTO notification_inbox (user_id, kind, source, params, title, body, link, email_due, email_status)
 SELECT u.id, @kind, @source, @params, @title, @body, @link,
-    @mailed::boolean AND u.email IS NOT NULL AND coalesce(p.email, @email_by_default::boolean)
+    (@mailed::boolean AND u.email IS NOT NULL AND coalesce(p.email, @email_by_default::boolean)),
+    CASE WHEN @mailed::boolean AND u.email IS NOT NULL AND coalesce(p.email, @email_by_default::boolean) THEN 'pending' ELSE 'none' END
 FROM users u
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = @kind
 WHERE u.id = ANY(@users::uuid[]) AND u.status = 'active'
 ON CONFLICT (user_id, source) DO NOTHING;
 
 -- name: CreateAnnouncement :one
-INSERT INTO notification_announcements (author_id, author_name, title, body, audience, email)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO notification_announcements (author_id, author_name, title, body, audience, email, status)
+VALUES ($1, $2, $3, $4, $5, $6, 'pending')
 RETURNING *;
 
 -- name: GetAnnouncement :one
@@ -34,9 +35,10 @@ LIMIT @lim;
 
 -- name: AnnounceUsersBatch :execrows
 -- Delivers an announcement to one bounded batch of active users.
-INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due)
+INSERT INTO notification_inbox (user_id, kind, source, title, body, link, email_due, email_status)
 SELECT u.id, 'announcement', 'announcement:' || a.id, a.title, a.body, '/notifications',
-    a.email AND u.email IS NOT NULL AND coalesce(p.email, true)
+    (a.email AND u.email IS NOT NULL AND coalesce(p.email, true)),
+    CASE WHEN a.email AND u.email IS NOT NULL AND coalesce(p.email, true) THEN 'pending' ELSE 'none' END
 FROM notification_announcements a
 JOIN users u ON u.id = ANY(@users::uuid[])
 LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.kind = 'announcement'
@@ -46,8 +48,12 @@ ON CONFLICT (user_id, source) DO NOTHING;
 -- name: CountInboxBySource :one
 SELECT count(*) FROM notification_inbox WHERE source = $1;
 
+-- name: SetAnnouncementDelivering :exec
+UPDATE notification_announcements SET status = 'delivering'
+WHERE id = $1 AND status = 'pending';
+
 -- name: SetRecipients :exec
-UPDATE notification_announcements SET recipients = $2 WHERE id = $1;
+UPDATE notification_announcements SET recipients = $2, status = 'sent' WHERE id = $1;
 
 -- name: ListAnnouncements :many
 SELECT * FROM notification_announcements ORDER BY created_at DESC LIMIT @lim OFFSET @off;
@@ -101,17 +107,23 @@ ORDER BY n.id
 LIMIT @lim;
 
 -- name: Emailed :exec
-UPDATE notification_inbox SET email_due = false, emailed_at = now(), email_error = '' WHERE id = $1;
+UPDATE notification_inbox
+SET email_due = false, email_status = 'sent', emailed_at = now(), email_error = ''
+WHERE id = $1 AND email_due;
 
 -- name: EmailFailed :exec
 -- An email that keeps failing is given up on.
 UPDATE notification_inbox
-SET email_attempts = email_attempts + 1, email_error = @error, email_due = email_attempts + 1 < @attempts::integer
-WHERE id = @id;
+SET email_attempts = email_attempts + 1,
+    email_error = @error,
+    email_due = email_attempts + 1 < @attempts::integer,
+    email_status = CASE WHEN email_attempts + 1 < @attempts::integer THEN 'pending' ELSE 'failed' END
+WHERE id = @id AND email_due;
 
 -- name: GiveUpOld :execrows
 -- An email that could not be sent for so long is no longer news.
-UPDATE notification_inbox SET email_due = false, email_error = 'no longer news when it could be sent'
+UPDATE notification_inbox
+SET email_due = false, email_status = 'failed', email_error = 'no longer news when it could be sent'
 WHERE email_due AND created_at < now() - make_interval(secs => @max_age_s::double precision);
 
 -- name: PruneInbox :execrows

@@ -4,12 +4,21 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
-import { clearTokens, signedIn } from './api/auth'
+import {
+  clearTokens,
+  invitationToken,
+  refresh,
+  resetSessionState,
+  sessionState,
+  setTokens,
+  signedIn,
+} from './api/auth'
 import { api } from './api/client'
 import { meQuery } from './api/query'
 import App from './App.vue'
 import { locale } from './i18n'
 import en from './i18n/en'
+import { router as applicationRouter, safeNext } from './router'
 
 afterEach(() => {
   clearTokens()
@@ -136,7 +145,7 @@ describe('App locale sync', () => {
     }) as never)
   }
 
-  async function mountApp() {
+  async function mountApp(protectedSetup?: () => void) {
     if (!window.matchMedia) {
       Object.defineProperty(window, 'matchMedia', {
         writable: true,
@@ -154,8 +163,13 @@ describe('App locale sync', () => {
         {
           path: '/',
           name: 'home',
-          meta: { public: true },
-          component: { template: '<main>Home</main>' },
+          meta: { public: !protectedSetup },
+          component: {
+            setup() {
+              protectedSetup?.()
+              return () => h('main', 'Home')
+            },
+          },
         },
         {
           path: '/login',
@@ -179,6 +193,48 @@ describe('App locale sync', () => {
     app.mount(host)
     return { app, host, queryClient }
   }
+
+  test('keeps protected views unmounted during a session recovery retry', async () => {
+    mockMetaAndMe('en')
+    localStorage.setItem('idekube.refresh', 'stored-refresh')
+    sessionState.value = { status: 'restore_failed', hasStoredRefresh: true }
+    let resolve!: (response: Response) => void
+    const pending = new Promise<Response>((done) => (resolve = done))
+    vi.spyOn(globalThis, 'fetch').mockReturnValue(pending)
+    const mounted = vi.fn()
+    const { app, host } = await mountApp(mounted)
+    try {
+      const retry = [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === en.common.retry,
+      )
+      retry!.click()
+      await vi.waitFor(() => expect(sessionState.value.status).toBe('restoring'))
+      await nextTick()
+      expect(mounted).not.toHaveBeenCalled()
+      resolve(Response.json({ access_token: 'active', refresh_token: 'rotated', expires_in: 3600 }))
+      await vi.waitFor(() => expect(mounted).toHaveBeenCalledTimes(1))
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  test('an automatic retry that expires redirects without mounting the protected view', async () => {
+    mockMetaAndMe('en')
+    localStorage.setItem('idekube.refresh', 'expired')
+    sessionState.value = { status: 'restore_failed', hasStoredRefresh: true }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}, { status: 401 }))
+    const mounted = vi.fn()
+    const { app, host } = await mountApp(mounted)
+    try {
+      expect(await refresh()).toBe(false)
+      await vi.waitFor(() => expect(host.textContent).toContain('Login'))
+      expect(mounted).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
 
   test('ignores navigation-aborted locale sync failures without console errors', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -251,4 +307,25 @@ describe('App locale sync', () => {
       host.remove()
     }
   })
+})
+
+test('invitation fragments stay in the current tab through login and are cleared on reset', async () => {
+  clearTokens()
+  await applicationRouter.push('/invitations?source=mail#private-token')
+  const login = applicationRouter.currentRoute.value
+  expect(login.name).toBe('login')
+  expect(login.fullPath).not.toContain('private-token')
+  expect(login.query.next).toBe('/invitations?source=mail')
+  expect(safeNext('/invitations#private-token')).toBe('/invitations')
+  expect(safeNext('/login#private-token')).toBe('/')
+  expect(invitationToken()).toBe('private-token')
+  setTokens({
+    access_token: 'access',
+    refresh_token: 'refresh',
+    token_type: 'bearer',
+    expires_in: 600,
+  })
+  expect(invitationToken()).toBe('private-token')
+  resetSessionState()
+  expect(invitationToken()).toBe('')
 })
