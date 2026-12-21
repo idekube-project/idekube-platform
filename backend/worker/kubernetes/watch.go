@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/informers"
 	appslisters "k8s.io/client-go/listers/apps/v1"
@@ -181,10 +182,20 @@ func requirement(key string, op selection.Operator) labels.Requirement {
 // stripManagedFields drops verbose server-side-apply ManagedFields from cached
 // objects across all informers to keep agent watch-cache RAM low at high density.
 func stripManagedFields(obj any) (any, error) {
-	if accessor, err := meta.Accessor(obj); err == nil {
-		accessor.SetManagedFields(nil)
+	resource, ok := obj.(interface {
+		runtime.Object
+		metav1.Object
+	})
+	if !ok || resource.GetManagedFields() == nil {
+		return obj, nil
 	}
-	return obj, nil
+	cloned := resource.DeepCopyObject()
+	metaCopy, err := meta.Accessor(cloned)
+	if err != nil {
+		return nil, err
+	}
+	metaCopy.SetManagedFields(nil)
+	return cloned, nil
 }
 
 // Watch reports the workspaces and volumes whose objects change, until ctx ends.
