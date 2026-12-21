@@ -148,6 +148,8 @@ Agent 为 Pod、StatefulSet、PVC（外部卷 Informer 使用 `app.kubernetes.io
 
 每个工作节点的领导 Agent 使用最小权限的 `nodes/stats` 和 `nodes/metrics`（`get`）RBAC，从 kubelet `/stats/summary` 采样工作空间 CPU/内存/GPU/网络、已挂载存储卷用量和节点利用率（`agent.usage: false` 会移除这两项权限和采样）。
 
+长度超过 48 个字符的 Prometheus 标签会被缩短并加上稳定的后缀，以区分相似名称。每次抓取中，相同指标和标签的组合只会出现一次。
+
 **指标**页面（`worker:read`）显示集群摘要面板、按节点划分的计量和历史图表（包括来自 `idekube_node_gpu_busy_percent` 或 `DCGM_FI_DEV_GPU_UTIL` 的 GPU 利用率）、资源占用最多的工作空间以及存储卷用量。领导 API 副本为 Prometheus 暴露低基数集群指标：
 
 | 指标 | 标签 | 含义 |

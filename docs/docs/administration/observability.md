@@ -148,6 +148,8 @@ Agents maintain local `SharedInformer` caches for Pods, StatefulSets, PVCs (with
 
 Each worker's leading agent samples workspace CPU/memory/GPU/network, mounted volume usage, and node utilization from kubelet `/stats/summary` using least-privilege `nodes/stats` and `nodes/metrics` (`get`) RBAC (`agent.usage: false` removes both permissions and sampling).
 
+Prometheus labels longer than 48 characters are shortened with a stable suffix to distinguish similar names. A scrape emits each combination of metric and labels once.
+
 The **Metrics** page (`worker:read`) shows cluster summary panels, per-node gauges and history charts (including GPU utilization from `idekube_node_gpu_busy_percent` or `DCGM_FI_DEV_GPU_UTIL`), the busiest workspaces, and volume usage. The leader API replica exposes low-cardinality cluster metrics for Prometheus:
 
 | Metric | Labels | Meaning |
