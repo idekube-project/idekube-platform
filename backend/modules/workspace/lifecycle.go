@@ -578,6 +578,9 @@ func (s *Workspaces) update(ctx context.Context, tx *db.Tx, actor *authz.Princip
 }
 
 func checkVolumesRunnable(ctx context.Context, tx *db.Tx, workspaceID string) error {
+	if err := storage.LockMounts(ctx, tx, workspaceID); err != nil {
+		return err
+	}
 	gone, err := storage.Lost(ctx, tx, workspaceID)
 	if err != nil {
 		return err

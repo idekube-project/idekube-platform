@@ -1390,6 +1390,13 @@ func (v *Volumes) changed(ctx context.Context, tx *db.Tx, id, _, to string) erro
 	return nil
 }
 
+// LockMounts serializes a workspace's admission with archive and clone requests.
+// Read the mounts again after locking since a share may have changed while waiting.
+func LockMounts(ctx context.Context, tx *db.Tx, workspace string) error {
+	_, err := store.New(tx).LockVolumes(ctx, store.LockVolumesParams{Ids: []string{}, WorkspaceID: workspace})
+	return err
+}
+
 // Lost names the volumes a workspace mounts whose data is gone: it does not
 // start until each is recreated or no longer mounted.
 func Lost(ctx context.Context, q db.DBTX, workspace string) ([]string, error) {
