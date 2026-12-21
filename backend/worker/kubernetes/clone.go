@@ -100,10 +100,10 @@ func classifyClone(spec *workerv1.VolumeSpec, claim *corev1.PersistentVolumeClai
 	if spec.CloneOf == "" || claim.Annotations[ClonedAnnotation] == "true" {
 		return cloneNotNeeded
 	}
-	if sidecarImage == "" {
-		return cloneWaitingConfig
-	}
 	if job == nil {
+		if sidecarImage == "" {
+			return cloneWaitingConfig
+		}
 		return cloneCreateJob
 	}
 	if job.Status.Succeeded > 0 {
@@ -123,22 +123,8 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	if spec.CloneOf == "" || claim.Annotations[ClonedAnnotation] == "true" {
 		return nil, nil
 	}
-	if spec.CloneOfClaim != "" {
-		if err := worker.ValidateClaimName(spec.CloneOfClaim); err != nil {
-			return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
-		}
-	}
-	sourceClaim := cmp.Or(spec.CloneOfClaim, VolumeName(spec.CloneOf))
 	client, ns := d.client, d.namespace
 	cfg := d.settings()
-	if cfg.Sidecar.Image == "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
-	}
-	if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, sourceClaim, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
-	} else if err != nil {
-		return nil, err
-	}
 	jobs := client.BatchV1().Jobs(ns)
 	var job *batchv1.Job
 	got, err := jobs.Get(ctx, cloneJobName(spec.Id), metav1.GetOptions{})
@@ -154,6 +140,17 @@ func (d *Driver) fill(ctx context.Context, spec *workerv1.VolumeSpec, claim *cor
 	case cloneWaitingConfig:
 		return worker.Seen(workerv1.Phase_PHASE_PENDING, "initializing storage"), nil
 	case cloneCreateJob:
+		if spec.CloneOfClaim != "" {
+			if err := worker.ValidateClaimName(spec.CloneOfClaim); err != nil {
+				return worker.Seen(workerv1.Phase_PHASE_FAILED, err.Error()), nil
+			}
+		}
+		sourceClaim := cmp.Or(spec.CloneOfClaim, VolumeName(spec.CloneOf))
+		if _, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, sourceClaim, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, "the volume it is cloned from is gone"), nil
+		} else if err != nil {
+			return nil, err
+		}
 		labels := map[string]string{VolumeLabel: spec.Id}
 		maps.Copy(labels, d.agent.Owned())
 		if w := d.worker.Load(); w != nil && *w != "" {

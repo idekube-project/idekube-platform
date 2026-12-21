@@ -258,15 +258,17 @@ func TestACloneIsFilledByAJobBeforeItIsReady(t *testing.T) {
 	if _, err := jobs.UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	// The copy finished before the source disappeared. Observation may lag both.
+	if _, err := driver.DeleteVolume(ctx, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Sidecar.Image = ""
+	driver.Configure(cfg)
 	if seen, _ := driver.ApplyVolume(ctx, clone, 1); seen.Phase != workerv1.Phase_PHASE_READY {
 		t.Fatalf("got %v", seen)
 	}
 	if _, err := jobs.Get(ctx, "clone-v2", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the job stayed: %v", err)
-	}
-	// Done, it is a volume like any other, whatever became of its source.
-	if _, err := driver.DeleteVolume(ctx, "v1"); err != nil {
-		t.Fatal(err)
 	}
 	if seen, _ := driver.ApplyVolume(ctx, clone, 2); seen.Phase != workerv1.Phase_PHASE_READY {
 		t.Fatalf("got %v", seen)
