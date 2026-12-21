@@ -150,6 +150,17 @@ func (b *Bus) Key(parts ...string) string {
 	return b.namespace + ":" + strings.Join(parts, ":")
 }
 
+var deleteIfEqual = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+// DeleteIfEqual clears only the value the caller consumed.
+func (b *Bus) DeleteIfEqual(ctx context.Context, key, value string) error {
+	return deleteIfEqual.Exec(ctx, b.Client, []string{key}, []string{value}).Error()
+}
+
 func (b *Bus) Close() {
 	b.outMu.Lock()
 	already := b.closed

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -488,6 +489,14 @@ func keyID(encoded string) ([]byte, error) {
 	return id, nil
 }
 
+func (a *Auth) consumeEnrollment(tx *db.Tx, key, raw string) {
+	tx.OnCommit(func(ctx context.Context) {
+		if err := a.d.Bus.DeleteIfEqual(ctx, key, raw); err != nil {
+			slog.WarnContext(ctx, "could not clear completed MFA enrollment", "logger", "auth", "error", err)
+		}
+	})
+}
+
 func (a *Auth) enrollKey(kind string, id uuid.UUID) string {
 	return a.d.Bus.Key("mfa", "enroll", kind, id.String())
 }
@@ -644,7 +653,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			if err := store.New(req.Tx).SetTOTP(ctx, store.SetTOTPParams{ID: u.ID, TotpSecret: sealed}); err != nil {
 				return nil, err
 			}
-			req.Tx.OnCommit(func(ctx context.Context) { _ = c.Do(ctx, c.B().Del().Key(a.enrollKey("totp", u.ID)).Build()).Error() })
+			a.consumeEnrollment(req.Tx, a.enrollKey("totp", u.ID), string(sealed))
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "totp"})
 		})
@@ -778,9 +787,7 @@ func (a *Auth) mfaRoutes(r *api.API) {
 			}); err != nil {
 				return nil, err
 			}
-			req.Tx.OnCommit(func(ctx context.Context) {
-				_ = c.Do(ctx, c.B().Del().Key(a.enrollKey("webauthn", u.ID)).Build()).Error()
-			})
+			a.consumeEnrollment(req.Tx, a.enrollKey("webauthn", u.ID), raw)
 			return api.Reply(RecoveryCodes{Codes: codes}), a.d.Audit.Record(ctx, req.Tx, req.Actor, "user.mfa_add", u.ID.String(),
 				audit.Detail{"method": "webauthn", "name": in.Body.Name})
 		})

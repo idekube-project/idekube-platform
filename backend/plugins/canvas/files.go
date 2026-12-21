@@ -156,12 +156,6 @@ func (c *Canvas) keep(ctx context.Context, q db.DBTX, user, p uuid.UUID, token *
 // How long a replica holds the Valkey lock while refreshing one token.
 const refreshLockTTL = 35 * time.Second
 
-var releaseRefreshLock = valkey.NewLuaScript(`
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0`)
-
 func (c *Canvas) refreshLockKey(user, platform uuid.UUID) string {
 	return c.d.Bus.Key("canvas", "refresh", user.String(), platform.String())
 }
@@ -301,7 +295,7 @@ func (c *Canvas) acquireRefreshLock(ctx context.Context, user uuid.UUID, p store
 	return func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_ = releaseRefreshLock.Exec(rctx, c.d.Bus.Client, []string{lockKey}, []string{owner}).Error()
+		_ = c.d.Bus.DeleteIfEqual(rctx, lockKey, owner)
 	}, nil
 }
 
