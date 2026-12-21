@@ -197,6 +197,22 @@ func TestTeams_AllowancesGrantedOncePerPeriodAndLimitsCapSpending(t *testing.T) 
 	expect(t, e.GET("/v1/teams/"+personal, alice).get("credit", "balance").(json.Number).String(), "4")
 }
 
+func TestTeams_LegacyWorkspaceWritersCloseUsage(t *testing.T) {
+	e := setup(t)
+	alice, tpl := e.alice(), e.template()
+	for _, change := range []string{"UPDATE workspaces SET phase='stopped' WHERE id=$1", "DELETE FROM workspaces WHERE id=$1"} {
+		id := e.workspace(alice, tpl, nil)["id"].(string)
+		e.reconcile()
+		var open int
+		count := "SELECT count(*) FROM workspace_usage_sessions WHERE workspace_id=$1 AND stopped_at IS NULL"
+		e.scan(&open, count, id)
+		expect(t, open, 1)
+		e.exec(change, id)
+		e.scan(&open, count, id)
+		expect(t, open, 0)
+	}
+}
+
 func TestTeams_ComputeChargedOnlyOnceItRuns(t *testing.T) {
 	e := setup(t)
 	e.billing(team.Billing{Prices: team.Prices{CPUCore: 4}})
