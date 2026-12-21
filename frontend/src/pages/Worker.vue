@@ -41,7 +41,7 @@ import { errorText } from '@/i18n/errors'
 import { relativeTime, size } from '@/lib/format'
 import { clone, type JsonSchema } from '@/lib/schemaForm'
 import { setWorkerTokenHandoff, summarizeInstallConfig } from '@/lib/workerInstall'
-import { classifyWorker, workerStatus } from '@/lib/workers'
+import { classifyWorker, withWorkerCapacity, workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
 const cores = (m: number) => t('worker.cores', { n: Math.round(m / 100) / 10 })
@@ -57,6 +57,7 @@ const {
   refetch,
 } = useQuery({
   ...apiQuery('/v1/workers/{worker_id}', () => ({ params: { path: { worker_id: id.value } } })),
+  select: withWorkerCapacity,
   refetchInterval: ({ state }) => (state.data?.state === 'draining' ? 3_000 : 15_000),
 })
 const { data: defaults } = useQuery({
@@ -488,7 +489,7 @@ const remove = useAction(
           <p class="text-muted-foreground">
             {{
               worker.maintenance_reason ||
-              worker.agents.find((a) => a.maintenance)?.maintenance ||
+              worker.agents.find((a) => a.connected && a.maintenance)?.maintenance ||
               t('worker.maintenanceByHand')
             }}
           </p>

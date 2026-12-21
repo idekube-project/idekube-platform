@@ -18,8 +18,15 @@ export interface WorkerClassification {
   badge: { key: string; tone: 'soft' | 'warning' | 'muted' }
 }
 
+// During a rolling upgrade older APIs report only the cluster inventory.
+export function withWorkerCapacity(worker: Schemas['WorkerOut']): Schemas['WorkerOut'] {
+  if (worker.capacity) return worker
+  const { cpu_m, memory_mb, accelerators } = worker.inventory
+  return { ...worker, capacity: { cpu_m, memory_mb, accelerators, storage_mb: 0, capped: false } }
+}
+
 export function classifyWorker(worker: WorkerDetail): WorkerClassification {
-  const agentHeld = worker.agents.some((a) => Boolean(a.maintenance))
+  const agentHeld = worker.agents.some((a) => a.connected && Boolean(a.maintenance))
   const safetyHeld =
     Boolean(worker.maintenance_reason) ||
     worker.agents.some(

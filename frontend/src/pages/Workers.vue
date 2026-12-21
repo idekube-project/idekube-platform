@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { useMe } from '@/composables/me'
 import { useFilter } from '@/composables/urlState'
 import { size } from '@/lib/format'
-import { workerStatus } from '@/lib/workers'
+import { withWorkerCapacity, workerStatus } from '@/lib/workers'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -23,6 +23,7 @@ const { can } = useMe()
 const q = useFilter('q')
 const { data, error, refetch } = useQuery({
   ...apiQuery('/v1/workers', () => ({ params: { query: { q: q.value || undefined } } })),
+  select: (workers) => workers.map(withWorkerCapacity),
   placeholderData: keepPreviousData,
   refetchInterval: 15_000,
 })
