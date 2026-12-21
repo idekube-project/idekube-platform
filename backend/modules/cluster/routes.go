@@ -497,31 +497,21 @@ func (c *Clusters) mount(ctx context.Context, tx *db.Tx, actor *authz.Principal,
 }
 
 func (c *Clusters) delete(ctx context.Context, tx *db.Tx, actor *authz.Principal, cluster store.ClusterCluster) error {
+	if cluster.DeletedAt != nil {
+		return nil
+	}
 	nodes, err := c.nodes(ctx, tx, cluster.ID)
 	if err != nil {
 		return err
 	}
-	q := store.New(tx)
-	alreadyDeleting := cluster.DeletedAt != nil
-	if len(nodes) == 0 {
-		if err := q.DeleteCluster(ctx, cluster.ID); err != nil {
+	now := time.Now()
+	if err := store.New(tx).MarkClusterDeleting(ctx, store.MarkClusterDeletingParams{ID: cluster.ID, DeletedAt: &now}); err != nil {
+		return err
+	}
+	for _, id := range nodes {
+		if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
 			return err
 		}
-	} else {
-		if !alreadyDeleting {
-			now := time.Now()
-			if err := q.MarkClusterDeleting(ctx, store.MarkClusterDeletingParams{ID: cluster.ID, DeletedAt: &now}); err != nil {
-				return err
-			}
-		}
-		for _, id := range nodes {
-			if err := c.workspaces.Delete(ctx, tx, actor, id); err != nil {
-				return err
-			}
-		}
-	}
-	if alreadyDeleting {
-		return nil
 	}
 	return c.d.Audit.Record(audit.WithTeam(ctx, cluster.TeamID), tx, actor, "cluster.delete", cluster.ID, audit.Detail{"name": cluster.Name})
 }

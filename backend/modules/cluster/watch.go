@@ -85,11 +85,7 @@ func (c *Clusters) watch(ctx context.Context, _ *jobs.Job) error {
 			errs = append(errs, db.In(ctx, c.d.Pool, func(tx *db.Tx) error { return c.stopFor(ctx, tx, w, idle, reason) }))
 		}
 	}
-	gone, err := q.Orphans(ctx)
-	for _, id := range gone {
-		errs = append(errs, q.DeleteCluster(ctx, id))
-	}
-	return errors.Join(append(errs, err)...)
+	return errors.Join(append(errs, q.DeleteOrphans(ctx))...)
 }
 
 func (c *Clusters) watchedParams(id *string) store.WatchedParams {
@@ -166,6 +162,10 @@ func (c *Clusters) onWorkspaceStop(ctx context.Context, e events.Event) error {
 		}
 		if cl.DeletedAt != nil || Desired(cl.Desired) != DesiredRunning {
 			return nil
+		}
+		stopped, err := q.StoppedMember(ctx, store.StoppedMemberParams{ClusterID: cl.ID, WorkspaceID: e.Target})
+		if err != nil || !stopped {
+			return err
 		}
 		_, err = c.stop(ctx, tx, nil, cl, reasonNode)
 		return err

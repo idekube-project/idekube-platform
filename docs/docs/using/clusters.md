@@ -13,6 +13,8 @@ A cluster is 2 to 16 nodes (the `cluster` settings' `max_size`, at most 64), eac
 - **Idle together.** A cluster stops once none of its nodes has been used for its idle timeout, the platform's default for workspaces unless set. Its nodes have none of their own. Whoever made a cluster is [told](../administration/notifications.md) when it is stopped for want of room, by email too, or for idleness, once for the cluster and not for each node.
 - **One by one, never.** Nothing that would set a node apart from the others is done to it alone: starting, stopping, changing, remounting or deleting it, its variables, its network rules, growing its home. The API refuses each with `workspace_managed` (`volume_managed` for the home), and the workspaces list and panel mark the node with its cluster and offer none of it. When the platform stops a node by itself, for instance when its team runs out of credit, the whole cluster stops.
 
+A cluster stays visible as **Deleting** until its last node is gone. You can repeat the delete request during cleanup. Starting, editing, and the variables and network rules are unavailable during this time.
+
 ## Changing one
 
 **Edit**, in a cluster's row or panel, changes everything of it a workspace's form does, of every node alike: its name, after which its nodes are named, its description, what each node runs with (device class and devices, CPU, memory, shared memory), the volumes every node mounts, its idle timeout and whether its nodes take the template's latest revision when it starts. Nodes that run restart, together, for what they run with or mount; the rest applies without a restart.

@@ -50,8 +50,11 @@ const mounts = computed(() =>
     name: volumes.value.find(({ id }) => id === mount.volume_id)?.name,
   })),
 )
-const canAccess = computed(() => !!cluster.value && mayAccess(cluster.value))
-const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value))
+const available = computed(
+  () => cluster.value?.phase !== 'deleting' && !!cluster.value?.nodes.length,
+)
+const canAccess = computed(() => available.value && !!cluster.value && mayAccess(cluster.value))
+const canMaintain = computed(() => available.value && !!cluster.value && mayMaintain(cluster.value))
 </script>
 
 <template>
@@ -99,7 +102,7 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
         {{ t(`modules.cluster.reason.${cluster.stop_reason}`) }}
       </p>
 
-      <section class="space-y-2.5">
+      <section v-if="cluster.nodes.length" class="space-y-2.5">
         <h3 class="font-semibold">{{ t('modules.cluster.nodes') }}</h3>
         <ul class="border-border divide-border divide-y rounded-lg border">
           <li
@@ -147,6 +150,7 @@ const canMaintain = computed(() => !!cluster.value && mayMaintain(cluster.value)
       />
 
       <Reachability
+        v-if="available"
         :owner="{ kind: 'cluster', id: cluster.id }"
         :team="cluster.team_id"
         :apart="cluster.nodes.map(({ workspace_id }) => workspace_id)"

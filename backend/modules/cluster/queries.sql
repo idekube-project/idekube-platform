@@ -45,8 +45,16 @@ UPDATE cluster_clusters SET desired = $2, stop_reason = $3, started_at = $4 WHER
 UPDATE cluster_clusters SET deleted_at = @deleted_at, desired = 'stopped'
 WHERE id = @id AND deleted_at IS NULL;
 
--- name: DeleteCluster :exec
-DELETE FROM cluster_clusters WHERE id = $1;
+-- name: DeleteOrphans :exec
+DELETE FROM cluster_clusters c
+WHERE NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = c.id);
+
+-- name: StoppedMember :one
+SELECT EXISTS (
+    SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
+    WHERE m.cluster_id = @cluster_id AND w.id = @workspace_id
+      AND w.desired = 'stopped' AND w.deleted_at IS NULL
+);
 
 -- name: ClusterOfWorkspace :one
 SELECT m.cluster_id, c.team_id
@@ -84,13 +92,6 @@ JOIN cluster_members m ON m.cluster_id = c.id
 JOIN workspaces w ON w.id = m.workspace_id
 WHERE c.desired = 'running' AND c.deleted_at IS NULL AND (sqlc.narg(id)::text IS NULL OR c.id = sqlc.narg(id)::text)
 GROUP BY c.id;
-
--- name: Orphans :many
--- Clusters that lost every node, or finished deleting all member workspaces.
-SELECT c.id FROM cluster_clusters c
-WHERE (c.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cluster_members m WHERE m.cluster_id = c.id))
-   OR (c.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM cluster_members m JOIN workspaces w ON w.id = m.workspace_id
-                                            WHERE m.cluster_id = c.id AND w.deleted_at IS NULL));
 
 -- name: DeleteMember :exec
 DELETE FROM cluster_members WHERE cluster_id = $1 AND rank = $2;

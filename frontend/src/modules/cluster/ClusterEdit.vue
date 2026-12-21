@@ -562,6 +562,7 @@ async function submit() {
     :loading="save.isPending.value"
     :disabled="submitDisabled"
     :error="loadError"
+    :error-title="cluster?.phase === 'deleting' ? t('phase.deleting') : undefined"
     :retry="retryLoad"
     @submit="submit"
   >
