@@ -20,7 +20,7 @@ SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS 
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1
-FOR UPDATE OF w;
+FOR NO KEY UPDATE OF w;
 
 -- name: GetWorkspacesByIDs :many
 SELECT sqlc.embed(w), coalesce(u.username, '')::text AS creator_name, t.name AS team_name,

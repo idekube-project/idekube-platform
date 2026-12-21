@@ -1247,7 +1247,7 @@ SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb,
 FROM workspaces w JOIN teams t ON t.id = w.team_id LEFT JOIN users u ON u.id = w.created_by
      JOIN workers k ON k.id = w.worker_id LEFT JOIN templates p ON p.id = w.template_id AND p.enabled
 WHERE w.id = $1
-FOR UPDATE OF w
+FOR NO KEY UPDATE OF w
 `
 
 type LockWorkspaceRow struct {
