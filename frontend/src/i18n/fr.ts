@@ -2734,7 +2734,7 @@ export default {
     volume_class_incompatible:
       'L’emplacement cible propose cette classe de volume avec un autre mode de partage.',
     volume_clone_busy:
-      'Ce volume est monté par un espace en cours d’exécution et ne peut pas être cloné pour le moment. Arrêtez d’abord cet espace.',
+      'Ce volume est utilisé. Arrêtez les espaces qui l’utilisent avant de le cloner ou attendez la fin de la copie en cours.',
     volume_empty: 'Le volume ne contient encore rien à cloner.',
     volume_external:
       'Cette opération n’est pas prise en charge pour un volume externe adopté ; gérez son PVC directement dans Kubernetes.',

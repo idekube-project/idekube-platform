@@ -385,9 +385,10 @@ type VolumeMount struct {
 }
 
 type VolumeRelease struct {
-	VolumeID    string
-	WorkspaceID string
-	CreatedAt   time.Time
+	VolumeID        string
+	WorkspaceID     string
+	CreatedAt       time.Time
+	AwaitingUnshare bool
 }
 
 type VolumeShare struct {

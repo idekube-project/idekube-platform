@@ -9,7 +9,68 @@ import (
 	"github.com/google/uuid"
 
 	workerv1 "github.com/idekube-project/idekube-platform/backend/gen/idekube/worker/v1"
+	"github.com/idekube-project/idekube-platform/backend/worker"
 )
+
+func TestWorkspaces_StartSerializesWithArchiveAndRelease(t *testing.T) {
+	e := setup(t)
+	e.bucket()
+	cfg := worker.DefaultConfig()
+	cfg.VolumeClasses = append(cfg.VolumeClasses, worker.VolumeClass{Name: "nfs", StorageClass: "nfs", Shared: true})
+	e.configure("worker", cfg)
+	alice, bob := e.alice(), e.user("bob")
+	team := e.team(alice, "lab", map[string]string{"bob": "member"})
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "shared", "size_mb": 256, "worker_id": e.local.String(), "class": "nfs",
+	}).get("id").(string)
+	expect(t, e.PUT("/v1/volumes/"+id+"/shares/"+team, alice, map[string]any{"access": "rw"}).status, http.StatusOK)
+	ws := e.workspace(bob, e.template(), map[string]any{
+		"team_id": team, "start": false, "volumes": []any{map[string]any{"volume_id": id, "mount_path": "/data"}},
+	})["id"].(string)
+	e.reconcile()
+
+	tx, err := e.app.Deps.Pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(e.ctx) }()
+	if _, err := tx.Exec(e.ctx, `UPDATE volumes SET phase='archiving', archive='out', transfer_id=$2 WHERE id=$1`, id, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	start := func() response { return e.POST("/v1/workspaces/"+ws+"/start", bob, nil) }
+	status := make(chan response, 1)
+	go func() { status <- start() }()
+	e.eventually("workspace start is waiting for the shared volume", func() bool {
+		var waiting bool
+		e.scan(&waiting, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID())
+		return waiting
+	})
+	if err := tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, (<-status).get("code"), any("volume_archived"))
+	expect(t, e.POST("/v1/volumes/"+id+"/archive/cancel", alice, nil).status, http.StatusOK)
+	e.reconcile()
+	expect(t, start().status, http.StatusOK)
+	e.reconcile()
+	expect(t, e.PUT("/v1/workspaces/"+ws+"/mounts", bob, map[string]any{"mounts": []any{}}).status, http.StatusOK)
+	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).get("code"), any("volume_in_use"))
+	e.reconcile()
+	expect(t, e.POST("/v1/volumes/"+id+"/archive", alice, nil).status, http.StatusOK)
+}
+
+func TestWorkspaces_ExclusiveSourceWaitsForClone(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	ws := e.workspace(alice, e.template(), map[string]any{"start": false})["id"].(string)
+	e.reconcile()
+	id := e.homeOf(alice, ws)
+	clone := e.POST("/v1/volumes/"+id+"/clone", alice, map[string]any{"name": "snapshot"})
+	expect(t, clone.status, http.StatusCreated, clone.body)
+	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).get("code"), any("volume_clone_busy"))
+	e.reconcile()
+	expect(t, e.POST("/v1/workspaces/"+ws+"/start", alice, nil).status, http.StatusOK)
+}
 
 func TestWorkspaces_VolumeArchivedAndRestored(t *testing.T) {
 	e := setup(t)

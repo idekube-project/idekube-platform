@@ -12,6 +12,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const acknowledgeUnshare = `-- name: AcknowledgeUnshare :exec
+UPDATE volume_releases SET awaiting_unshare = false
+WHERE volume_id = $1 AND workspace_id = $2 AND awaiting_unshare
+`
+
+type AcknowledgeUnshareParams struct {
+	VolumeID    string
+	WorkspaceID string
+}
+
+func (q *Queries) AcknowledgeUnshare(ctx context.Context, arg AcknowledgeUnshareParams) error {
+	_, err := q.db.Exec(ctx, acknowledgeUnshare, arg.VolumeID, arg.WorkspaceID)
+	return err
+}
+
 const activeArchiveTransfers = `-- name: ActiveArchiveTransfers :many
 SELECT transfer_id FROM volumes WHERE transfer_id = ANY($1::uuid[])
 `
@@ -275,6 +290,20 @@ func (q *Queries) BindVolume(ctx context.Context, arg BindVolumeParams) (Volume,
 		&i.ClonePending,
 	)
 	return i, err
+}
+
+const busyCloneSources = `-- name: BusyCloneSources :one
+SELECT EXISTS (
+    SELECT 1 FROM volumes WHERE clone_of = ANY($1::text[])
+      AND clone_pending AND deleted_at IS NULL
+)::boolean
+`
+
+func (q *Queries) BusyCloneSources(ctx context.Context, ids []string) (bool, error) {
+	row := q.db.QueryRow(ctx, busyCloneSources, ids)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const cancelArchive = `-- name: CancelArchive :one
@@ -1501,7 +1530,7 @@ type ReleaseParams struct {
 	WorkspaceID string
 }
 
-// A volume that is not shared stays the workspace's until it settles.
+// Even a shared volume cannot be archived until its last pod settles.
 func (q *Queries) Release(ctx context.Context, arg ReleaseParams) error {
 	_, err := q.db.Exec(ctx, release, arg.VolumeID, arg.WorkspaceID)
 	return err
@@ -1650,7 +1679,9 @@ func (q *Queries) SetCapacity(ctx context.Context, arg SetCapacityParams) error 
 }
 
 const settle = `-- name: Settle :exec
-DELETE FROM volume_releases WHERE workspace_id = $1
+DELETE FROM volume_releases r USING workspaces w
+WHERE r.workspace_id = $1 AND w.id = r.workspace_id
+  AND (NOT r.awaiting_unshare OR w.phase = 'stopped')
 `
 
 // The workspace was seen running or stopped without what it let go of.
@@ -1932,6 +1963,12 @@ WITH affected AS (
     DELETE FROM volume_mounts m USING affected a
     WHERE m.volume_id = $1 AND m.workspace_id = a.workspace_id AND NOT $5::boolean
     RETURNING m.workspace_id
+), releasing AS (
+    INSERT INTO volume_releases (volume_id, workspace_id, awaiting_unshare)
+    SELECT $1, w.id, true FROM workspaces w
+    WHERE w.id IN (SELECT workspace_id FROM gone)
+      AND (w.desired = 'running' OR w.phase <> 'stopped')
+    ON CONFLICT (volume_id, workspace_id) DO UPDATE SET awaiting_unshare = true
 ), limited AS (
     UPDATE volume_mounts m SET read_only = true FROM affected a
     WHERE m.volume_id = $1 AND m.workspace_id = a.workspace_id AND $5::boolean

@@ -169,7 +169,7 @@ INSERT INTO volume_mounts (volume_id, shared, workspace_id, mount_path, sub_path
 VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: Release :exec
--- A volume that is not shared stays the workspace's until it settles.
+-- Even a shared volume cannot be archived until its last pod settles.
 INSERT INTO volume_releases (volume_id, workspace_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 
 -- name: Unrelease :exec
@@ -181,7 +181,19 @@ SELECT EXISTS (SELECT 1 FROM volume_releases WHERE volume_id = $1 AND workspace_
 
 -- name: Settle :exec
 -- The workspace was seen running or stopped without what it let go of.
-DELETE FROM volume_releases WHERE workspace_id = $1;
+DELETE FROM volume_releases r USING workspaces w
+WHERE r.workspace_id = @workspace_id AND w.id = r.workspace_id
+  AND (NOT r.awaiting_unshare OR w.phase = 'stopped');
+
+-- name: AcknowledgeUnshare :exec
+UPDATE volume_releases SET awaiting_unshare = false
+WHERE volume_id = $1 AND workspace_id = $2 AND awaiting_unshare;
+
+-- name: BusyCloneSources :one
+SELECT EXISTS (
+    SELECT 1 FROM volumes WHERE clone_of = ANY(@ids::text[])
+      AND clone_pending AND deleted_at IS NULL
+)::boolean;
 
 -- name: BatchTeams :many
 SELECT DISTINCT team_id FROM volumes WHERE id = ANY(@ids::text[]);
@@ -355,6 +367,12 @@ WITH affected AS (
     DELETE FROM volume_mounts m USING affected a
     WHERE m.volume_id = @volume_id AND m.workspace_id = a.workspace_id AND NOT @read_only::boolean
     RETURNING m.workspace_id
+), releasing AS (
+    INSERT INTO volume_releases (volume_id, workspace_id, awaiting_unshare)
+    SELECT @volume_id, w.id, true FROM workspaces w
+    WHERE w.id IN (SELECT workspace_id FROM gone)
+      AND (w.desired = 'running' OR w.phase <> 'stopped')
+    ON CONFLICT (volume_id, workspace_id) DO UPDATE SET awaiting_unshare = true
 ), limited AS (
     UPDATE volume_mounts m SET read_only = true FROM affected a
     WHERE m.volume_id = @volume_id AND m.workspace_id = a.workspace_id AND @read_only::boolean

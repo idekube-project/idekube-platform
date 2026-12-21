@@ -2524,7 +2524,7 @@ export default {
       '只有支持多工作空间同时挂载的存储卷才能以只读或读写方式共享，该存储卷请使用“克隆挂载”。',
     volume_shared_read_only: '这个存储卷以只读方式共享给本团队。',
     volume_class_incompatible: '目标位置上的该存储卷类别具有不同的共享模式，无法兼容。',
-    volume_clone_busy: '该存储卷正被运行中的工作空间挂载，暂时无法克隆。请先停止该工作空间。',
+    volume_clone_busy: '该存储卷正在使用。克隆前请先停止挂载它的工作空间，或等待当前复制完成。',
     volume_empty: '这个存储卷还没有任何内容可以克隆。',
     volume_external: '外部纳管存储卷不支持该操作，请直接在 Kubernetes 中管理底层 PVC。',
     volume_external_claim_taken: '该工作节点上已纳管同名的外部 PVC。',

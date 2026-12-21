@@ -407,11 +407,20 @@ func TestWorkspaces_VolumeSharedWithTeam(t *testing.T) {
 	expect(t, mount(at(false)).status, http.StatusOK)
 	expect(t, e.POST("/v1/workspaces/"+ws+"/start", bob, nil).status, http.StatusOK)
 	e.reconcile()
+	e.bucket()
 	expect(t, e.DELETE("/v1/volumes/"+data+"/shares/"+lab, alice).status, http.StatusNoContent)
+	// An old generation can still be observed before the unshare event runs.
+	e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", ws)
+	e.reconcile()
+	archive := func() response { return e.POST("/v1/volumes/"+data+"/archive", alice, nil) }
+	expect(t, archive().get("code"), any("volume_in_use"))
 	e.work()
+	expect(t, archive().get("code"), any("volume_in_use"))
 	expect(t, len(e.GET("/v1/volumes/"+data, alice).get("mounts").([]any)), 0)
 	expect(t, e.GET("/v1/workspaces/"+ws, bob).get("phase").(string), "starting")
 	expect(t, e.GET("/v1/volumes/"+data, bob).status, http.StatusNotFound)
+	e.reconcile()
+	expect(t, archive().status, http.StatusOK)
 }
 
 // A volume is cloned into a team of the cloner's: a new volume on its

@@ -833,10 +833,8 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 			}
 			if !stillMounted && !slices.Contains(fullyUnmounted, m.VolumeID) {
 				fullyUnmounted = append(fullyUnmounted, m.VolumeID)
-				if !volumes[m.VolumeID].Shared {
-					if err := q.Release(ctx, store.ReleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
-						return nil, nil, err
-					}
+				if err := q.Release(ctx, store.ReleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+					return nil, nil, err
 				}
 			}
 		}
@@ -910,9 +908,12 @@ func (v *Volumes) Remount(ctx context.Context, tx *db.Tx, to Mounter, want []Mou
 				return nil, nil, apierr.Conflict("volume_releasing",
 					"volume %s is still in use by the workspace it was taken from; try again once that one restarted", m.VolumeID)
 			}
-			if err := q.Unrelease(ctx, store.UnreleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+			if err := checkCopying(ctx, q, []string{volume.ID}); err != nil {
 				return nil, nil, err
 			}
+		}
+		if err := q.Unrelease(ctx, store.UnreleaseParams{VolumeID: m.VolumeID, WorkspaceID: to.Workspace}); err != nil {
+			return nil, nil, err
 		}
 		if err := q.CreateMount(ctx, store.CreateMountParams{
 			VolumeID: m.VolumeID, Shared: volume.Shared, WorkspaceID: to.Workspace, MountPath: m.MountPath, SubPath: m.SubPath, ReadOnly: m.ReadOnly,
@@ -1006,6 +1007,12 @@ func (v *Volumes) bind(ctx context.Context, tx *db.Tx, volume store.Volume, on u
 // them is gone.
 func (v *Volumes) Settled(ctx context.Context, tx *db.Tx, workspace string) error {
 	return store.New(tx).Settle(ctx, workspace)
+}
+
+// AcknowledgeUnshare lets the next observation release a removed mount.
+// The caller locks the workspace and requests its new generation in this transaction.
+func AcknowledgeUnshare(ctx context.Context, tx *db.Tx, volume, workspace string) error {
+	return store.New(tx).AcknowledgeUnshare(ctx, store.AcknowledgeUnshareParams{VolumeID: volume, WorkspaceID: workspace})
 }
 
 // Leave lets go of the volumes of a workspace that is gone: those made with
@@ -1399,7 +1406,28 @@ func (v *Volumes) changed(ctx context.Context, tx *db.Tx, id, _, to string) erro
 // LockMounts serializes a workspace's admission with archive and clone requests.
 // Read the mounts again after locking since a share may have changed while waiting.
 func LockMounts(ctx context.Context, tx *db.Tx, workspace string) error {
-	_, err := store.New(tx).LockVolumes(ctx, store.LockVolumesParams{Ids: []string{}, WorkspaceID: workspace})
+	q := store.New(tx)
+	locked, err := q.LockVolumes(ctx, store.LockVolumesParams{Ids: []string{}, WorkspaceID: workspace})
+	if err != nil {
+		return err
+	}
+	var exclusive []string
+	for _, volume := range locked {
+		if !volume.Shared {
+			exclusive = append(exclusive, volume.ID)
+		}
+	}
+	return checkCopying(ctx, q, exclusive)
+}
+
+func checkCopying(ctx context.Context, q *store.Queries, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	busy, err := q.BusyCloneSources(ctx, ids)
+	if err == nil && busy {
+		return apierr.Conflict("volume_clone_busy", "wait for the copy of the volume to finish")
+	}
 	return err
 }
 

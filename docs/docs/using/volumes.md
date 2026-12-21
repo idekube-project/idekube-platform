@@ -54,6 +54,8 @@ Cloning a shared volume requires at least the **Member** role on a team with acc
 
 **Clone** on the Volumes page makes a new volume on the same worker, filled with a copy of what a ready volume holds: one of your team's, or one shared with it. Choose the team it belongs to, which is charged for it, and its size, at least the original's. It is pending while it is copied, and a volume like any other once ready; what happens to the original afterwards does not touch it. A copy keeps files, directories and symbolic links with their modes and times, and makes everything owned by the workspaces' user.
 
+While an ordinary volume is being copied, wait for cloning to finish before starting a workspace that mounts the source. After a volume is detached, archiving waits until the old pod releases it.
+
 ## Phases
 
 | Phase | Meaning |

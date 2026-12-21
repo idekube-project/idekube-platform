@@ -2666,7 +2666,7 @@ export default {
     volume_class_incompatible:
       'The target location offers this volume class with a different sharing mode.',
     volume_clone_busy:
-      'This volume is mounted by a running workspace and cannot be cloned right now. Stop that workspace first.',
+      'This volume is in use. Stop any workspace using it before cloning, or wait for the current copy to finish.',
     volume_empty: 'The volume holds nothing yet to clone.',
     volume_external:
       'This operation is not supported for an adopted external volume; manage its PVC directly in Kubernetes.',

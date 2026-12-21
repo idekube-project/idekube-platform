@@ -376,6 +376,9 @@ func (v *Volumes) archive(ctx context.Context, tx *db.Tx, volume store.Volume) (
 	if used {
 		return volume, apierr.Conflict("volume_in_use", "stop the workspaces that mount the volume first")
 	}
+	if err := checkCopying(ctx, q, []string{volume.ID}); err != nil {
+		return volume, err
+	}
 	archiving, err := q.Archive(ctx, store.ArchiveParams{ID: volume.ID, TransferID: new(uuid.New())})
 	if db.IsNotFound(err) {
 		return volume, apierr.Conflict("volume_not_ready", "only a ready volume is archived")
