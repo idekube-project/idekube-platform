@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestLoadOpsAndOTLPDefaults(t *testing.T) {
 	cfg, err := Load()
@@ -75,6 +79,28 @@ func TestOpsAddrFormatting(t *testing.T) {
 		cfg := Config{OpsHost: tc.host, OpsPort: tc.port}
 		if got := cfg.OpsAddr(); got != tc.want {
 			t.Errorf("OpsAddr(%q, %q) = %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
+
+func TestRotationKeys(t *testing.T) {
+	previous := []string{strings.Repeat("a", 32), strings.Repeat("b", 32)}
+	t.Setenv("IDEKUBE_SECRET_KEY", strings.Repeat("c", 32))
+	t.Setenv("IDEKUBE_PREVIOUS_SECRET_KEYS", ", "+previous[0]+",, "+previous[1]+" , ,")
+	cfg, err := Load()
+	if err != nil || !slices.Equal(cfg.PreviousSecretKeys, previous) {
+		t.Fatalf("rotation list was not normalized: %v", err)
+	}
+	oldVersion := Version
+	t.Cleanup(func() { Version = oldVersion })
+	Version = "release"
+	if err := cfg.ValidateSecretKey(); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{DefaultSecretKey, "short", ""} {
+		cfg.PreviousSecretKeys = []string{previous[0], invalid}
+		if err := cfg.ValidateSecretKey(); err == nil {
+			t.Fatal("weak rotation key accepted")
 		}
 	}
 }

@@ -68,6 +68,13 @@ func Load() (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	keys := cfg.PreviousSecretKeys[:0]
+	for _, raw := range cfg.PreviousSecretKeys {
+		if key := strings.TrimSpace(raw); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	cfg.PreviousSecretKeys = keys
 	if cfg.Replica == "" {
 		cfg.Replica, _ = os.Hostname()
 	}
@@ -78,7 +85,7 @@ func Load() (Config, error) {
 }
 
 // ValidateSecretKey refuses startup in release builds (Version != "dev") when
-// IDEKUBE_SECRET_KEY is still the development default or shorter than 32 bytes.
+// any signing key is still the development default or shorter than 32 bytes.
 func (c Config) ValidateSecretKey() error {
 	if Version == "dev" {
 		return nil
@@ -89,6 +96,12 @@ func (c Config) ValidateSecretKey() error {
 	}
 	if len(key) < MinSecretKeyLen {
 		return fmt.Errorf("IDEKUBE_SECRET_KEY must be at least %d bytes in release builds (got %d)", MinSecretKeyLen, len(key))
+	}
+	for i, raw := range c.PreviousSecretKeys {
+		key := strings.TrimSpace(raw)
+		if key == DefaultSecretKey || len(key) < MinSecretKeyLen {
+			return fmt.Errorf("IDEKUBE_PREVIOUS_SECRET_KEYS entry %d must be a non-default key of at least %d bytes", i+1, MinSecretKeyLen)
+		}
 	}
 	return nil
 }

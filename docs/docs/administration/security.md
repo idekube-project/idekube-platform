@@ -99,7 +99,7 @@ With workspace isolation enabled (the default), workspace `NetworkPolicy` rules 
 - Git plugin OAuth and personal access tokens (`git_accounts`);
 - Canvas plugin LTI private keys, API client secrets and OAuth tokens (`canvas_keys`, `canvas_platforms`, `canvas_tokens`).
 
-Release builds refuse to start with the development fallback key or a key shorter than 32 bytes. Generate a strong key with `openssl rand -base64 36` and back it up outside the cluster on day one: without it, sealed data in database [backups](backups.md) cannot be opened.
+Release builds check both the current key and all previous keys. Each must contain at least 32 bytes and differ from the development fallback. The list of previous keys ignores blank entries and trims surrounding whitespace. Generate a strong key with `openssl rand -base64 36` and back it up outside the cluster on day one: without it, sealed data in database [backups](backups.md) cannot be opened.
 
 To replace the key without downtime or data loss:
 

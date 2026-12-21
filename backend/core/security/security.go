@@ -149,8 +149,15 @@ type key struct {
 
 // NewSigner takes the current secret, then those it replaced.
 func NewSigner(current string, previous ...string) *Signer {
+	// Offline assembly (OpenAPI) may have no configured secret. Never use a blank key.
+	if strings.TrimSpace(current) == "" {
+		current = Token(32)
+	}
 	s := &Signer{}
 	for _, secret := range append([]string{current}, previous...) {
+		if strings.TrimSpace(secret) == "" {
+			continue
+		}
 		sealing := sha256.Sum256([]byte("idekube seal\x00" + secret))
 		block, err := aes.NewCipher(sealing[:])
 		if err != nil {
