@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bytes"
+	"container/heap"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -580,7 +582,51 @@ type sidecarEntry struct {
 	target       worker.SidecarTarget
 	inFlightLane pushLane
 	retry        pushBackoff
-	hasRetry     bool
+	ready        *list.Element
+	retryIndex   int
+}
+
+type retryHeap []*sidecarEntry
+
+func (h retryHeap) Len() int           { return len(h) }
+func (h retryHeap) Less(i, j int) bool { return h[i].retry.next.Before(h[j].retry.next) }
+func (h retryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].retryIndex, h[j].retryIndex = i, j
+}
+func (h *retryHeap) Push(x any) {
+	e := x.(*sidecarEntry)
+	e.retryIndex = len(*h)
+	*h = append(*h, e)
+}
+func (h *retryHeap) Pop() any {
+	items := *h
+	last := len(items) - 1
+	e := items[last]
+	items[last] = nil
+	*h = items[:last]
+	return e
+}
+
+type pushQueue struct {
+	ready    list.List
+	delayed  retryHeap
+	requeued int
+}
+
+func (p *pushQueue) depth() int {
+	return p.ready.Len() + len(p.delayed) + p.requeued
+}
+
+func (e *sidecarEntry) sameEndpoint(target worker.SidecarTarget) bool {
+	return e.target.Container == target.Container && e.target.Address == target.Address && e.target.AgentAddress == target.AgentAddress
+}
+
+func (e *sidecarEntry) lane() pushLane {
+	if e.target.Starting {
+		return laneStarting
+	}
+	return laneSteady
 }
 
 // sidecarQueue schedules per-workspace sidecar pushes across a fixed pool of
@@ -593,6 +639,7 @@ type sidecarQueue struct {
 	bgLimit    int
 	bgInFlight int
 	entries    map[string]*sidecarEntry
+	lanes      [2]pushQueue
 	wake       chan struct{}
 	metrics    *sidecarMetrics
 }
@@ -610,28 +657,14 @@ func newSidecarQueue(pushers int, metrics *sidecarMetrics) *sidecarQueue {
 	return q
 }
 
-func (q *sidecarQueue) countsLocked() (high, low int) {
-	for _, e := range q.entries {
-		if e.state == entryQueued || e.state == entryInFlightRequeued {
-			if e.target.Starting {
-				high++
-			} else {
-				low++
-			}
-		}
-	}
-	return high, low
-}
-
 func (q *sidecarQueue) recordDepthLocked() {
-	high, low := q.countsLocked()
-	q.metrics.setQueueDepth(high, low)
+	q.metrics.setQueueDepth(q.lanes[laneStarting].depth(), q.lanes[laneSteady].depth())
 }
 
 func (q *sidecarQueue) wakeCountLocked() int {
-	high, low := q.countsLocked()
+	high, low := &q.lanes[laneStarting], &q.lanes[laneSteady]
 	availBg := max(q.bgLimit-q.bgInFlight, 0)
-	return high + min(low, availBg)
+	return high.ready.Len() + len(high.delayed) + min(low.ready.Len()+len(low.delayed), availBg)
 }
 
 func (q *sidecarQueue) notify(n int) {
@@ -644,56 +677,71 @@ func (q *sidecarQueue) notify(n int) {
 	}
 }
 
-func (q *sidecarQueue) upsertLocked(target worker.SidecarTarget, needsPush bool) {
-	id := target.Workspace
-	e, ok := q.entries[id]
-	if !ok {
-		e = &sidecarEntry{}
-		q.entries[id] = e
-	}
-	prevContainer := e.target.Container
-	hadActive := e.active
-	e.active = true
-	e.target = target
-	if !needsPush {
-		e.hasRetry = false
-		e.retry = pushBackoff{}
-		switch e.state {
-		case entryQueued:
-			e.state = entryIdle
-		case entryInFlightRequeued:
-			e.state = entryInFlight
+// unqueueLocked and queueLocked keep only dispatchable entries in the lane
+// indexes. A push that arrives in flight counts toward depth but waits for done.
+func (q *sidecarQueue) unqueueLocked(e *sidecarEntry) {
+	p := &q.lanes[e.lane()]
+	switch e.state {
+	case entryQueued:
+		if e.ready != nil {
+			p.ready.Remove(e.ready)
+			e.ready = nil
+		} else {
+			heap.Remove(&p.delayed, e.retryIndex)
 		}
+		e.state = entryIdle
+	case entryInFlightRequeued:
+		p.requeued--
+		e.state = entryInFlight
+	}
+}
+
+func (q *sidecarQueue) queueLocked(e *sidecarEntry) {
+	p := &q.lanes[e.lane()]
+	if e.state == entryInFlight {
+		p.requeued++
+		e.state = entryInFlightRequeued
 		return
 	}
-	// A fresh container resets any prior failure backoff, even while an
-	// earlier push for the replaced container is still in flight.
-	if hadActive && prevContainer != "" && prevContainer != target.Container {
-		e.hasRetry = false
+	e.state = entryQueued
+	if e.retry.next.IsZero() {
+		e.ready = p.ready.PushBack(e)
+	} else {
+		heap.Push(&p.delayed, e)
+	}
+}
+
+func (q *sidecarQueue) upsertLocked(target worker.SidecarTarget, needsPush bool) {
+	e := q.entries[target.Workspace]
+	if e == nil {
+		e = &sidecarEntry{}
+		q.entries[target.Workspace] = e
+	}
+	changed := !e.sameEndpoint(target)
+	if needsPush && !changed && e.target.Starting == target.Starting && (e.state == entryQueued || e.state == entryInFlightRequeued) {
+		e.target = target
+		return
+	}
+	q.unqueueLocked(e)
+	e.active = true
+	e.target = target
+	if !needsPush || changed {
 		e.retry = pushBackoff{}
 	}
-	switch e.state {
-	case entryIdle:
-		e.state = entryQueued
-	case entryInFlight:
-		e.state = entryInFlightRequeued
-	case entryQueued, entryInFlightRequeued:
+	if needsPush {
+		q.queueLocked(e)
 	}
 }
 
 func (q *sidecarQueue) removeLocked(id string) {
-	e, ok := q.entries[id]
-	if !ok {
+	e := q.entries[id]
+	if e == nil {
 		return
 	}
+	q.unqueueLocked(e)
 	e.active = false
-	e.hasRetry = false
 	e.retry = pushBackoff{}
-	switch e.state {
-	case entryInFlight, entryInFlightRequeued:
-		// Keep the record strictly until done() accounts for inFlightLane/bgInFlight.
-		e.state = entryInFlight
-	default:
+	if e.state != entryInFlight {
 		delete(q.entries, id)
 	}
 }
@@ -765,55 +813,47 @@ func (q *sidecarQueue) pop(now time.Time) (target worker.SidecarTarget, wait tim
 }
 
 func (q *sidecarQueue) popLaneLocked(lane pushLane, now time.Time) (target worker.SidecarTarget, wait time.Duration, ok bool) {
-	wantStarting := lane == laneStarting
-	for _, e := range q.entries {
-		if e.state != entryQueued || e.target.Starting != wantStarting {
-			continue
+	p := &q.lanes[lane]
+	var e *sidecarEntry
+	if len(p.delayed) > 0 && !now.Before(p.delayed[0].retry.next) {
+		e = p.delayed[0]
+	} else if first := p.ready.Front(); first != nil {
+		e = first.Value.(*sidecarEntry)
+	} else {
+		if len(p.delayed) > 0 {
+			wait = p.delayed[0].retry.next.Sub(now)
 		}
-		if e.hasRetry && now.Before(e.retry.next) {
-			rem := e.retry.next.Sub(now)
-			if wait == 0 || rem < wait {
-				wait = rem
-			}
-			continue
-		}
-		e.state = entryInFlight
-		e.inFlightLane = lane
-		return e.target, 0, true
+		return worker.SidecarTarget{}, wait, false
 	}
-	return worker.SidecarTarget{}, wait, false
+	q.unqueueLocked(e)
+	e.state = entryInFlight
+	e.inFlightLane = lane
+	return e.target, 0, true
 }
 
 func (q *sidecarQueue) done(target worker.SidecarTarget, err error, now time.Time) {
 	q.mu.Lock()
-	e, ok := q.entries[target.Workspace]
-	if ok && (e.state == entryInFlight || e.state == entryInFlightRequeued) {
+	e := q.entries[target.Workspace]
+	if e != nil && (e.state == entryInFlight || e.state == entryInFlightRequeued) {
 		if e.inFlightLane == laneSteady {
 			q.bgInFlight--
 		}
 		requeued := e.state == entryInFlightRequeued
+		q.unqueueLocked(e)
+		e.state = entryIdle
 		if !e.active {
 			delete(q.entries, target.Workspace)
-		} else if err == nil {
-			e.hasRetry = false
-			e.retry = pushBackoff{}
-			if requeued {
-				e.state = entryQueued
-			} else {
-				e.state = entryIdle
-			}
 		} else {
-			cur := e.target
-			if cur.Container == target.Container && cur.Address == target.Address && cur.AgentAddress == target.AgentAddress {
+			if err != nil && e.sameEndpoint(target) {
 				e.retry.attempts++
 				delay := min(pushRetryMin<<min(e.retry.attempts-1, 4), pushRetryMax)
 				e.retry.next = now.Add(delay)
-				e.hasRetry = true
 			} else {
-				e.hasRetry = false
 				e.retry = pushBackoff{}
 			}
-			e.state = entryQueued
+			if err != nil || requeued {
+				q.queueLocked(e)
+			}
 		}
 	}
 	q.recordDepthLocked()
