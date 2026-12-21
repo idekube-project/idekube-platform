@@ -53,7 +53,7 @@ The worker needs no route from the control plane to it: authorization, like ever
 | `controlPlane.url` | required | Where the agent reaches the control plane. |
 | `controlPlane.caBundle` | `""` | PEM bundle to trust, for a control plane whose certificate comes from a private CA: only its certificates are then trusted. |
 | `controlPlane.existingCASecret` | `""` | Existing Secret in the release namespace holding `ca.crt` for a private control plane CA. |
-| `controlPlane.insecure` | `false` | Allows an `http://` URL, which sends the token in the clear; only for a control plane reached inside the cluster. The agent refuses plain http otherwise. |
+| `controlPlane.insecure` | `false` | The agent requires `https://` or `wss://` and refuses redirects. For development only, allow `http://` or `ws://`, which expose the token and all worker traffic. |
 | `token` or `existingSecret` | required | The worker's token, or a Secret holding it under the key `token`. |
 | `workspaces.namespace` | `<release>-workspaces` | Namespace workspaces run in, apart from the agent; created by the chart unless it is the release namespace. The agent may change objects there only. |
 | `workspaces.domain` | `""` | Workspaces are served on `<id>.<domain>`. Empty leaves them unreachable. |

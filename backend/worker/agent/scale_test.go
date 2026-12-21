@@ -257,7 +257,7 @@ func TestFollowerConnectSnapshotStaggersAndWakesOnLeadership(t *testing.T) {
 		defer srv.Close()
 
 		a := New(Options{
-			URL: srv.URL, Token: "tok", Cluster: cluster, HTTP: srv.Client(),
+			URL: srv.URL, Insecure: true, Token: "tok", Cluster: cluster, HTTP: srv.Client(),
 			Log: slog.New(slog.DiscardHandler),
 		})
 		a.followerSnapshotMin = 180 * time.Millisecond

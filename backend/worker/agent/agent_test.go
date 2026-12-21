@@ -742,6 +742,38 @@ func linkPair(t *testing.T, serve, client link.Handler) (*link.Conn, *link.Conn)
 	return far, dialed
 }
 
+func TestWorkerLinkRequiresSecureOriginAndRejectsRedirects(t *testing.T) {
+	for _, raw := range []string{"ws://local", "HTTP://local", "file://local", "//local", "https://user@host", "https://host/?token=invalid"} {
+		if _, err := ControlPlaneURL(raw, false); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	if base, err := ControlPlaneURL("WSS://host/prefix/", false); err != nil || base != "wss://host/prefix" {
+		t.Fatalf("normalized base = %q, %v", base, err)
+	}
+	var forwarded atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer target.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer secure.Close()
+	a := New(Options{Cluster: &extSyncCluster{}, URL: secure.URL, HTTP: secure.Client(), Token: "test", Log: slog.New(slog.DiscardHandler)})
+	if err := a.session(t.Context()); err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("redirect = %v", err)
+	}
+	a.URL = target.URL
+	if err := a.session(t.Context()); err == nil {
+		t.Fatal("accepted plaintext")
+	}
+	if forwarded.Load() != 0 {
+		t.Fatal("the plaintext host received a worker request")
+	}
+}
+
 func TestSyncExternalVolumesPaginatedAndUnsupported(t *testing.T) {
 	t.Run("paginated fetch, version change retry, and notice dedup", func(t *testing.T) {
 		cluster := &extSyncCluster{}

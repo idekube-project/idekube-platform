@@ -384,7 +384,7 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 	done := make(chan struct{})
 	journal := agent.NewJournal(slog.Default().Handler())
 	a := agent.New(agent.Options{
-		URL: e.server.URL, Token: token, Domain: domain, Scheme: "https",
+		URL: e.server.URL, Insecure: true, Token: token, Domain: domain, Scheme: "https",
 		Version: "test", Instance: instance, Cluster: cluster, Log: slog.New(journal), Journal: journal,
 	})
 	go func() {

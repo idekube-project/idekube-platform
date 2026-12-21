@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -124,8 +125,9 @@ type Cluster interface {
 
 type Options struct {
 	// Base URL of the control plane, e.g. https://idekube.example.org.
-	URL   string
-	Token string
+	URL      string
+	Insecure bool
+	Token    string
 	// Where the token is read from at every dial, when it is not given:
 	// a mounted Secret, which follows a rotation without a restart.
 	TokenFile string
@@ -610,11 +612,39 @@ func (a *Agent) attach(conn *link.Conn) {
 	a.signalSidecars()
 }
 
+// ControlPlaneURL accepts HTTP and WebSocket origins with an optional base
+// path. Plaintext requires an explicit development opt-in.
+func ControlPlaneURL(raw string, insecure bool) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("expected a control plane URL without credentials, query or fragment")
+	}
+	switch u.Scheme {
+	case "https", "wss":
+	case "http", "ws":
+		if !insecure {
+			return "", errors.New("the worker link requires https or wss unless IDEKUBE_INSECURE is set for development")
+		}
+	default:
+		return "", errors.New("unsupported control plane URL scheme")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 func (a *Agent) session(ctx context.Context) error {
+	base, err := ControlPlaneURL(a.URL, a.Insecure)
+	if err != nil {
+		return err
+	}
+	var client http.Client
+	if a.HTTP != nil {
+		client = *a.HTTP
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	// A replica that accepted the connection while it shut down may never answer.
 	handshake, cancel := context.WithTimeout(ctx, helloTimeout)
-	ws, response, err := websocket.Dial(handshake, strings.TrimRight(a.URL, "/")+"/v1/workers/connect", &websocket.DialOptions{
-		HTTPClient:      a.HTTP,
+	ws, response, err := websocket.Dial(handshake, base+"/v1/workers/connect", &websocket.DialOptions{
+		HTTPClient:      &client,
 		HTTPHeader:      http.Header{"Authorization": {"Bearer " + a.token()}},
 		CompressionMode: link.Compression,
 	})

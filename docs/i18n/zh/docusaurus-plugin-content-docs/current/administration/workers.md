@@ -53,7 +53,7 @@ title: 工作节点
 | `controlPlane.url` | 必填 | Agent 访问控制平面的地址。 |
 | `controlPlane.caBundle` | `""` | 要信任的 PEM 证书包，用于证书来自私有 CA 的控制平面：此后只信任其证书。 |
 | `controlPlane.existingCASecret` | `""` | 发布命名空间中已有的 Secret，以键 `ca.crt` 保存私有控制平面 CA 证书。 |
-| `controlPlane.insecure` | `false` | 允许使用 `http://` URL，这会以明文发送令牌；仅适用于在集群内部访问的控制平面。否则 Agent 会拒绝纯 HTTP。 |
+| `controlPlane.insecure` | `false` | Agent 要求使用 `https://` 或 `wss://`，并拒绝重定向。仅在开发环境下允许 `http://` 或 `ws://`，它们会以明文传输令牌及工作节点的所有通信内容。 |
 | `token` 或 `existingSecret` | 必填 | 工作节点的令牌，或在 `token` 键下保存该令牌的 Secret。 |
 | `workspaces.namespace` | `<release>-workspaces` | 工作空间运行的命名空间，与 Agent 分开；除非它就是发布命名空间，否则由 chart 创建。Agent 只能更改此命名空间中的对象。 |
 | `workspaces.domain` | `""` | 工作空间通过 `<id>.<domain>` 提供服务。留空会使其无法访问。 |
