@@ -366,7 +366,7 @@ func Register[I, O any](a *API, op Op, access Access,
 			subjectHeader = ctx.Header(HeaderSubject)
 			groupHeader = ctx.Header(HeaderGroup)
 			authCtx := ctx.Context()
-			// Mutating routes re-validate with WithFreshAuth inside r.Tx below, so the
+			// Mutating routes re-validate against the primary pool below, so the
 			// pre-body middleware check stays cached to block unauthenticated/wrong-scope
 			// callers before schema validation without opening a write transaction or
 			// hitting the primary twice.
@@ -400,7 +400,7 @@ func Register[I, O any](a *API, op Op, access Access,
 		st := ctx.Value(requestKey{}).(*requestState)
 		r := st.req
 		if access.authenticated && !isRead {
-			actor, err := a.authorizeRequest(WithFreshAuth(ctx), r.Tx, st.authHeader, st.subjectHeader, st.groupHeader, op.Method, op.Path, access)
+			actor, err := a.authorizeRequest(WithFreshAuth(ctx), a.pool, st.authHeader, st.subjectHeader, st.groupHeader, op.Method, op.Path, access)
 			if err != nil {
 				return nil, a.fail(ctx, err)
 			}
