@@ -2839,6 +2839,7 @@ func TestStuckTerminatingPodForceDeletedAfterStopTimeout(t *testing.T) {
 				Name:                       name,
 				Namespace:                  "workspaces",
 				UID:                        uid,
+				ResourceVersion:            "42",
 				Labels:                     map[string]string{WorkspaceLabel: id},
 				DeletionTimestamp:          &ts,
 				DeletionGracePeriodSeconds: grace,
@@ -2912,6 +2913,9 @@ func TestStuckTerminatingPodForceDeletedAfterStopTimeout(t *testing.T) {
 		if deleteOpts[0].Preconditions == nil || deleteOpts[0].Preconditions.UID == nil || *deleteOpts[0].Preconditions.UID != "uid-stuck-1" {
 			t.Fatalf("expected UID precondition uid-stuck-1, got %+v", deleteOpts[0].Preconditions)
 		}
+		if rv := deleteOpts[0].Preconditions.ResourceVersion; rv == nil || *rv != "42" {
+			t.Fatalf("missing resource version fence: %+v", rv)
+		}
 		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-stuck", metav1.GetOptions{}); err != nil {
 			t.Fatalf("NetworkPolicy must stay until pod absence is observed: %v", err)
 		}
@@ -2923,6 +2927,36 @@ func TestStuckTerminatingPodForceDeletedAfterStopTimeout(t *testing.T) {
 		}
 		if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, "ws-stuck", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("NetworkPolicy remained after pod gone: %v", err)
+		}
+	})
+
+	t.Run("an assigned pod blocks both cleanup and replacement even after timeout", func(t *testing.T) {
+		ctx := t.Context()
+		pod := makeStuckPod("ws-remote-0", "remote", "uid-remote", base.Add(-time.Hour), &grace30)
+		pod.Spec.NodeName = "partitioned"
+		pod.Status = corev1.PodStatus{Phase: corev1.PodUnknown, Reason: "NodeLost"}
+		meta := metav1.ObjectMeta{Name: "ws-remote", Namespace: "workspaces", Labels: pod.Labels}
+		client := fake.NewClientset(pod, &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Replicas: &zero}},
+			&networkingv1.NetworkPolicy{ObjectMeta: meta})
+		driver := WithClient(client, "workspaces", "http://agent:8081", Agent{})
+		driver.now = func() time.Time { return base }
+		for _, running := range []bool{false, true, false, true} {
+			seen, err := driver.ApplyWorkspace(ctx, &workerv1.WorkspaceSpec{Id: "remote", Running: running, Image: "good:v2"}, 2)
+			if err != nil || seen.Phase != workerv1.Phase_PHASE_PENDING || !strings.Contains(seen.Message, "confirm") {
+				t.Fatalf("running=%v: got %v, %v", running, seen, err)
+			}
+			sts, err := client.AppsV1().StatefulSets("workspaces").Get(ctx, meta.Name, metav1.GetOptions{})
+			if err != nil || replicas(sts) != 0 {
+				t.Fatalf("unsafe replacement: %v, %v", sts, err)
+			}
+			if _, err := client.NetworkingV1().NetworkPolicies("workspaces").Get(ctx, meta.Name, metav1.GetOptions{}); err != nil {
+				t.Fatalf("network policy removed: %v", err)
+			}
+		}
+		for _, action := range client.Actions() {
+			if action.Matches("delete", "pods") {
+				t.Fatal("deleted an assigned pod")
+			}
 		}
 	})
 

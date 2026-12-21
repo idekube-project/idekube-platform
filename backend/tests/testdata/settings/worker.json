@@ -389,7 +389,7 @@
         "x-advanced": true
       },
       "stop_timeout_s": {
-        "description": "How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes.",
+        "description": "Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable.",
         "maximum": 86400,
         "minimum": 0,
         "title": "Stop Timeout S",

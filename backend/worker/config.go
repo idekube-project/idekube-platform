@@ -242,7 +242,7 @@ type Config struct {
 	CPUOvercommit    float64            `json:"cpu_overcommit" minimum:"1" maximum:"100" doc:"How many times the cluster's CPU the limits of its workspaces may add up to: each requests its limit divided by this from the scheduler."`
 	MemoryOvercommit float64            `json:"memory_overcommit" minimum:"1" maximum:"100" doc:"Same, for memory. Past 1 a workspace may be killed for memory another one uses."`
 	Capacity         CapacityConfig     `json:"capacity" doc:"Logical resource limits for this worker, independent of the cluster's reported capacity (for workers sharing one physical cluster)."`
-	StopTimeoutS     int32              `json:"stop_timeout_s" unit:"seconds" minimum:"0" maximum:"86400" doc:"How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes."`
+	StopTimeoutS     int32              `json:"stop_timeout_s" unit:"seconds" minimum:"0" maximum:"86400" doc:"Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable."`
 	NodeSelector     map[string]string  `json:"node_selector" advanced:"true"`
 	Accelerators     []AcceleratorClass `json:"accelerators" doc:"Device classes templates may request."`
 	Runtimes         []string           `json:"runtimes" advanced:"true" doc:"RuntimeClasses templates may name, e.g. gvisor or kata."`

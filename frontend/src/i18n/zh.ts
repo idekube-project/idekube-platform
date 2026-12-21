@@ -1541,7 +1541,7 @@ export default {
         cpu_overcommit: 'CPU 超售比例',
         memory_overcommit: '内存超售比例',
         capacity: '逻辑容量上限',
-        stop_timeout_s: '强制停止超时',
+        stop_timeout_s: '未调度 Pod 强制停止超时',
         accelerators: '加速器类别',
         volume_classes: '存储卷类别',
         image_pull_policy: '镜像拉取策略',
@@ -1703,7 +1703,7 @@ export default {
         capacity:
           '限制该工作节点可分配的逻辑资源上限，不信任其上报的物理集群容量（适用于多个工作节点共享同一物理 Kubernetes 集群）。',
         stop_timeout_s:
-          '停止中的工作空间 Pod 卡在 Terminating 状态超过该时间后，Agent 将强制删除它；0 表示永不强删。',
+          '仅当终止中的 Pod 从未分配到节点时，Agent 才会在超时后强制删除它。设为 0 可禁用。',
         accelerators: '模板可以申请的设备类别。',
         volume_classes: '第一个为默认类别。',
         registry_mirrors: '仓库地址 → 镜像前缀，用于离线集群。',

@@ -1627,7 +1627,7 @@ export default {
         cpu_overcommit: 'CPU overcommit',
         memory_overcommit: 'Memory overcommit',
         capacity: 'Logical capacity limits',
-        stop_timeout_s: 'Force-stop pod after',
+        stop_timeout_s: 'Force-stop unscheduled pod after',
         accelerators: 'Accelerator classes',
         volume_classes: 'Volume classes',
         image_pull_policy: 'Image pull policy',
@@ -1793,7 +1793,7 @@ export default {
         capacity:
           'Cap the resources this worker may allocate regardless of what its cluster reports — useful when several workers share one physical Kubernetes cluster.',
         stop_timeout_s:
-          'How long a stopping workspace pod may stay terminating before the agent force-deletes it; 0 never force-deletes.',
+          'Time before the agent force-deletes a terminating pod that has never been assigned to a node. Set to 0 to disable.',
         accelerators: 'Device classes templates may request.',
         volume_classes: 'The first is the default.',
         registry_mirrors: 'Registry host → mirror prefix, for air-gapped clusters.',

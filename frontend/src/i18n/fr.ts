@@ -1658,7 +1658,7 @@ export default {
         cpu_overcommit: 'Surallocation du CPU',
         memory_overcommit: 'Surallocation de la mémoire',
         capacity: 'Plafonds de capacité logique',
-        stop_timeout_s: 'Forcer l’arrêt du pod après',
+        stop_timeout_s: 'Forcer l’arrêt du pod non affecté après',
         accelerators: 'Classes d’accélérateurs',
         volume_classes: 'Classes de volumes',
         image_pull_policy: 'Politique de téléchargement des images',
@@ -1827,7 +1827,7 @@ export default {
         capacity:
           'Plafonne les ressources que ce nœud peut allouer indépendamment de la capacité signalée par son cluster — utile lorsque plusieurs nœuds partagent un même cluster Kubernetes.',
         stop_timeout_s:
-          'Durée maximale pendant laquelle un pod en arrêt peut rester en terminaison avant que l’agent ne le supprime de force ; 0 ne force jamais.',
+          'Délai avant la suppression forcée d’un pod en arrêt qui n’a jamais été affecté à un nœud. 0 désactive cette option.',
         accelerators: 'Classes d’appareils que les modèles peuvent demander.',
         volume_classes: 'La première est celle par défaut.',
         registry_mirrors: 'Hôte du registre → préfixe du miroir, pour les grappes isolées.',

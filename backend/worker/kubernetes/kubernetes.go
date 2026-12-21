@@ -26,7 +26,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	appsv1ac "k8s.io/client-go/applyconfigurations/apps/v1"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -205,14 +204,14 @@ type podDrainResult uint8
 
 const (
 	podsGone                 podDrainResult = iota // zero pods remain
-	podsTerminating                                // pods are terminating within stop_timeout_s (or timeout disabled)
+	podsTerminating                                // waiting for Kubernetes to finish termination
 	podsForceDeleted                               // one or more stuck terminating pods were force-deleted
 	podsForceDeleteForbidden                       // agent lacks pods:delete RBAC to force-delete stuck pods
 	podsUnownedAlive                               // non-terminating pod still exists while workload is down
 )
 
 // drainWorkspacePods checks whether any pods remain for workspaceID and
-// force-deletes terminating pods past stop_timeout_s. When verifyLive is true
+// can force-delete only unscheduled pods past stop_timeout_s. When verifyLive is true
 // (or informers are not active), pods are listed directly from the API server.
 func (d *Driver) drainWorkspacePods(ctx context.Context, workspaceID string, verifyLive bool) (podDrainResult, string, error) {
 	v := d.views.Load()
@@ -248,9 +247,9 @@ func (d *Driver) drainWorkspacePods(ctx context.Context, workspaceID string, ver
 	return d.forceDeleteStuckPods(ctx, workspaceID, pods)
 }
 
-// forceDeleteStuckPods force-deletes pods of workspaceID that have been
-// terminating past the worker's configured stop_timeout_s. It never deletes
-// foreign pods and tolerates missing pods:delete RBAC on un-upgraded clusters.
+// A scheduled pod can still be writing to its volumes on a partitioned node.
+// Only an unassigned pod is safe to remove. Fence the scheduling decision by
+// resource version as well as UID.
 func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, pods []*corev1.Pod) (podDrainResult, string, error) {
 	for _, pod := range pods {
 		if d.foreignAgent(pod) {
@@ -283,11 +282,13 @@ func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, p
 		if elapsed < timeout {
 			continue
 		}
+		if pod.Spec.NodeName != "" || pod.UID == "" || pod.ResourceVersion == "" {
+			return podsTerminating, "waiting for Kubernetes to confirm workspace pod termination", nil
+		}
 		zero := int64(0)
-		opts := metav1.DeleteOptions{GracePeriodSeconds: &zero}
-		if pod.UID != "" {
-			uid := pod.UID
-			opts.Preconditions = &metav1.Preconditions{UID: &uid}
+		opts := metav1.DeleteOptions{
+			GracePeriodSeconds: &zero,
+			Preconditions:      &metav1.Preconditions{UID: &pod.UID, ResourceVersion: &pod.ResourceVersion},
 		}
 		err := d.client.CoreV1().Pods(d.namespace).Delete(ctx, pod.Name, opts)
 		switch {
@@ -299,7 +300,7 @@ func (d *Driver) forceDeleteStuckPods(ctx context.Context, workspaceID string, p
 				msg = "forcing unresponsive workspace pod to stop"
 			}
 		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
-			// Already removed or replaced by a pod with a different UID.
+			// Already removed, scheduled, or replaced.
 		case apierrors.IsForbidden(err):
 			logging.For("kubernetes").WarnContext(ctx, "cannot force-delete stuck terminating workspace pod; agent RBAC lacks pods delete permission",
 				"workspace", workspaceID, "pod", pod.Name, "elapsed", elapsed.Round(time.Second), "timeout", timeout)
@@ -503,7 +504,18 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if objects.NetworkPolicy != nil {
 		objects.NetworkPolicy.WithLabels(stamped)
 	}
-	// The policy comes first: the pod never runs without it.
+	start := classifyWorkspaceStart(current, objects.StatefulSet.Annotations[SpecAnnotation], annotations[GenerationAnnotation])
+	waitMsg, err := d.prepareStart(ctx, spec.Id, current, start)
+	if rejected(err) {
+		return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if waitMsg != "" {
+		return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), nil
+	}
+	// Keep the old policy and secret through drain. Install the new ones before the pod.
 	if objects.NetworkPolicy == nil {
 		if err = d.ensureSharedSidecarGuard(ctx); err == nil {
 			err = d.unrestrict(ctx, spec.Id)
@@ -542,18 +554,15 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 			}
 		}
 	}
-	set, waitMsg, err := d.run(ctx, spec.Id, current, objects.StatefulSet, annotations[GenerationAnnotation])
-	if rejected(err) {
-		return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if set == nil {
-		if waitMsg == "" {
-			waitMsg = "waiting for the previous instance to stop"
+	set := current
+	if start != startUpToDate {
+		set, err = client.AppsV1().StatefulSets(ns).Apply(ctx, objects.StatefulSet, applyOptions)
+		if rejected(err) {
+			return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
 		}
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), nil
+		if err != nil {
+			return nil, err
+		}
 	}
 	if objects.Secret != nil {
 		needsOwnerRef := !keepExistingSecret && (current == nil || current.UID != set.UID)
@@ -634,27 +643,17 @@ func (d *Driver) snapshotStatefulSet(ctx context.Context, id string) (*appsv1.St
 	return current, nil
 }
 
-// run brings a workspace's StatefulSet to desired, never with two pods at
-// once, as volumes are ReadWriteOnce: one of another spec is scaled to zero
-// first, and the new one starts only once the cluster holds no pod of the
-// workspace. Of the same spec, only what changed in its metadata is
-// applied, e.g. a new generation: its pod stays as it is, and what changed
-// since, the worker's settings or the agent itself, waits for the
-// workspace's next start. Nil while the previous pod is ending.
-func (d *Driver) run(ctx context.Context, id string, current *appsv1.StatefulSet, desired *appsv1ac.StatefulSetApplyConfiguration, generation string,
-) (*appsv1.StatefulSet, string, error) {
-	sets := d.client.AppsV1().StatefulSets(d.namespace)
-	name := WorkspaceName(id)
-	switch classifyWorkspaceStart(current, desired.Annotations[SpecAnnotation], generation) {
-	case startUpToDate:
-		return current, "", nil
-	case startMetadataPatch:
-		applied, err := sets.Apply(ctx, desired, applyOptions)
-		return applied, "", err
+// prepareStart scales an old spec through zero before the next one can use its volumes.
+func (d *Driver) prepareStart(ctx context.Context, id string, current *appsv1.StatefulSet, start workspaceStartState) (string, error) {
+	const waiting = "waiting for the previous instance to stop"
+	switch start {
+	case startUpToDate, startMetadataPatch:
+		return "", nil
 	case startScaleDownOldSpec:
-		return nil, "", d.scaleToZero(ctx, id)
+		return waiting, d.scaleToZero(ctx, id)
 	case startDrainAndApply:
 	}
+	name := WorkspaceName(id)
 	// What an earlier release ran a workspace as goes first, skipping the
 	// DELETE completely when synced informers show no legacy Deployment.
 	v := d.views.Load()
@@ -663,12 +662,12 @@ func (d *Driver) run(ctx context.Context, id string, current *appsv1.StatefulSet
 		if _, err := v.deployments.Deployments(d.namespace).Get(name); err == nil {
 			legacyExists = true
 		} else if !apierrors.IsNotFound(err) {
-			return nil, "", err
+			return "", err
 		}
 	}
 	if legacyExists {
 		if err := ignoreNotFound(d.client.AppsV1().Deployments(d.namespace).Delete(ctx, name, metav1.DeleteOptions{})); err != nil {
-			return nil, "", err
+			return "", err
 		}
 	}
 	// On a brand-new start (no existing StatefulSet or legacy Deployment) with
@@ -678,13 +677,15 @@ func (d *Driver) run(ctx context.Context, id string, current *appsv1.StatefulSet
 	verifyLive := current != nil || legacyExists
 	res, msg, err := d.drainWorkspacePods(ctx, id, verifyLive)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	if res != podsGone {
-		return nil, msg, nil
+		if msg != "" {
+			return msg, nil
+		}
+		return waiting, nil
 	}
-	applied, err := sets.Apply(ctx, desired, applyOptions)
-	return applied, "", err
+	return "", nil
 }
 
 func replicas(set *appsv1.StatefulSet) int32 {
