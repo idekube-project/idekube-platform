@@ -234,10 +234,10 @@ const storageQuotaLow = computed(
 
 const fixed = computed(() => {
   const current = volume.value
-  if (!id || !current) return
+  if (!id || !current) return undefined
   if (!meta.value?.worker.volume_classes.find(({ name }) => name === current.class)?.expandable)
     return t('volume.fixedSize')
-  if (current.resizable === false) return t('volume.resizeUnavailable')
+  return current.resizable === false ? t('volume.resizeUnavailable') : undefined
 })
 const submitDisabled = computed(
   () =>
