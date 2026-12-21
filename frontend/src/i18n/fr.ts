@@ -1554,6 +1554,7 @@ export default {
           display_name: 'Nom affiché',
           client_id: 'ID client',
           client_secret: 'Secret client',
+          allow_private_networks: 'Autoriser les réseaux privés',
           issuer: 'Émetteur',
           auto_create: 'Créer le compte à la première connexion',
           default_roles: 'Rôles des nouveaux comptes',
@@ -1753,6 +1754,8 @@ export default {
           'Qui peut modifier les réglages peut toujours se connecter par mot de passe.',
         refresh_token_ttl_s: 'Sans activité, dans un navigateur.',
         Provider: {
+          allow_private_networks:
+            'Autoriser les adresses privées pour la découverte, l’échange de jetons et les informations utilisateur de ce fournisseur.',
           issuer: 'Son document de découverte fournit les adresses laissées vides.',
           auto_create: 'Sinon, seuls les comptes existants ou liés peuvent se connecter.',
           userinfo_path: 'JSONPath dans la réponse des informations.',

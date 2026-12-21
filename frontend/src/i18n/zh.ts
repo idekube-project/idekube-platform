@@ -1437,6 +1437,7 @@ export default {
           display_name: '显示名称',
           client_id: '客户端 ID',
           client_secret: '客户端密钥',
+          allow_private_networks: '允许访问内网',
           issuer: '签发者（Issuer）',
           auto_create: '首次登录时创建账号',
           default_roles: '新账号的角色',
@@ -1633,6 +1634,7 @@ export default {
         password_login: '可修改设置的账号始终可以用密码登录。',
         refresh_token_ttl_s: '浏览器中无操作时保持登录的时长。',
         Provider: {
+          allow_private_networks: '允许此提供方的发现、令牌交换和用户信息请求访问内网地址。',
           issuer: '留空的地址会从它的发现文档中获取。',
           auto_create: '否则只有已存在或已关联的账号可以登录。',
           userinfo_path: '用户信息响应中的 JSONPath。',

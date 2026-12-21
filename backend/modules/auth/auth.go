@@ -41,23 +41,24 @@ var migrations embed.FS
 
 // Provider is an OpenID Connect or plain OAuth 2.0 identity provider.
 type Provider struct {
-	Name             string          `json:"name" required:"true" pattern:"^[a-z0-9][a-z0-9-]{0,31}$" patternDescription:"at most 32 lower-case letters, digits and dashes, starting with a letter or digit"`
-	DisplayName      string          `json:"display_name"`
-	ClientID         string          `json:"client_id" required:"true"`
-	ClientSecret     settings.Secret `json:"client_secret" required:"true"`
-	Issuer           string          `json:"issuer" doc:"OIDC issuer; its discovery document supplies any endpoint left empty below."`
-	AuthorizationURL string          `json:"authorization_url" advanced:"true"`
-	TokenURL         string          `json:"token_url" advanced:"true"`
-	UserinfoURL      string          `json:"userinfo_url" advanced:"true"`
-	Scopes           []string        `json:"scopes" advanced:"true"`
-	UserinfoPath     string          `json:"userinfo_path" advanced:"true" doc:"JSONPath expressions into the userinfo response."`
-	SubjectPath      string          `json:"subject_path" advanced:"true"`
-	UsernamePath     string          `json:"username_path" advanced:"true"`
-	EmailPath        string          `json:"email_path" advanced:"true"`
-	DisplayNamePath  string          `json:"display_name_path" advanced:"true"`
-	UserFilter       map[string]any  `json:"user_filter" advanced:"true" doc:"MongoDB-style query the userinfo must match for the sign-in to be accepted."`
-	AutoCreate       bool            `json:"auto_create" doc:"Create an account on a first sign-in; otherwise only accounts that exist or are linked may sign in."`
-	DefaultRoles     []string        `json:"default_roles" doc:"Roles of accounts created on a first sign-in."`
+	Name                 string          `json:"name" required:"true" pattern:"^[a-z0-9][a-z0-9-]{0,31}$" patternDescription:"at most 32 lower-case letters, digits and dashes, starting with a letter or digit"`
+	DisplayName          string          `json:"display_name"`
+	ClientID             string          `json:"client_id" required:"true"`
+	ClientSecret         settings.Secret `json:"client_secret" required:"true"`
+	AllowPrivateNetworks bool            `json:"allow_private_networks" advanced:"true" doc:"Allow this provider to use private network addresses for discovery, token exchange and user information."`
+	Issuer               string          `json:"issuer" doc:"OIDC issuer; its discovery document supplies any endpoint left empty below."`
+	AuthorizationURL     string          `json:"authorization_url" advanced:"true"`
+	TokenURL             string          `json:"token_url" advanced:"true"`
+	UserinfoURL          string          `json:"userinfo_url" advanced:"true"`
+	Scopes               []string        `json:"scopes" advanced:"true"`
+	UserinfoPath         string          `json:"userinfo_path" advanced:"true" doc:"JSONPath expressions into the userinfo response."`
+	SubjectPath          string          `json:"subject_path" advanced:"true"`
+	UsernamePath         string          `json:"username_path" advanced:"true"`
+	EmailPath            string          `json:"email_path" advanced:"true"`
+	DisplayNamePath      string          `json:"display_name_path" advanced:"true"`
+	UserFilter           map[string]any  `json:"user_filter" advanced:"true" doc:"MongoDB-style query the userinfo must match for the sign-in to be accepted."`
+	AutoCreate           bool            `json:"auto_create" doc:"Create an account on a first sign-in; otherwise only accounts that exist or are linked may sign in."`
+	DefaultRoles         []string        `json:"default_roles" doc:"Roles of accounts created on a first sign-in."`
 }
 
 func (Provider) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
@@ -129,7 +130,7 @@ func (s Settings) Validate() error {
 
 func validHTTPURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return errors.New("not an http(s) URL")
 	}
 	return nil
@@ -167,7 +168,8 @@ type Auth struct {
 	d     *module.Deps
 	users *user.Users
 	// For identity providers.
-	HTTP *http.Client
+	HTTP        *http.Client
+	privateHTTP *http.Client
 	// Verified when the account does not exist, so that the response time
 	// does not reveal it.
 	dummyHash func() (string, error)
@@ -175,7 +177,9 @@ type Auth struct {
 
 func New(d *module.Deps, users *user.Users) *Auth {
 	return &Auth{
-		d: d, users: users, HTTP: &http.Client{Timeout: 10 * time.Second, CheckRedirect: outbound.NoRedirect},
+		d: d, users: users,
+		HTTP:        outbound.NewClient(outbound.Options{Timeout: 10 * time.Second}),
+		privateHTTP: outbound.NewClient(outbound.Options{Timeout: 10 * time.Second, AllowPrivate: true}),
 		// Made on first use, with the cost of the hashes it stands for.
 		dummyHash: sync.OnceValues(func() (string, error) {
 			return d.Passwords.Hash(context.Background(), security.Token(16))

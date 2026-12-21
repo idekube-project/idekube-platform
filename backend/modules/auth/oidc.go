@@ -23,6 +23,7 @@ import (
 	"github.com/idekube-project/idekube-platform/backend/core/apierr"
 	"github.com/idekube-project/idekube-platform/backend/core/audit"
 	"github.com/idekube-project/idekube-platform/backend/core/db"
+	"github.com/idekube-project/idekube-platform/backend/core/outbound"
 	"github.com/idekube-project/idekube-platform/backend/core/platform"
 	"github.com/idekube-project/idekube-platform/backend/core/security"
 	"github.com/idekube-project/idekube-platform/backend/core/text"
@@ -49,6 +50,13 @@ func callbackURL(external string, p Provider) string {
 	return fmt.Sprintf("%s/v1/auth/oidc/%s/callback", external, p.Name)
 }
 
+func (a *Auth) providerClient(p Provider) *http.Client {
+	if p.AllowPrivateNetworks {
+		return a.privateHTTP
+	}
+	return a.HTTP
+}
+
 // endpoints are the provider's explicit URLs, completed from the issuer's
 // discovery document unless all of them are set.
 func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, userinfo string, err error) {
@@ -62,11 +70,25 @@ func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, use
 		Token         string `json:"token_endpoint"`
 		Userinfo      string `json:"userinfo_endpoint"`
 	}
-	if err := a.getJSON(ctx, strings.TrimRight(p.Issuer, "/")+"/.well-known/openid-configuration", "", &discovered); err != nil {
+	if err := getJSON(ctx, a.providerClient(p), strings.TrimRight(p.Issuer, "/")+"/.well-known/openid-configuration", "", &discovered); err != nil {
 		return "", "", "", err
 	}
 	if strings.TrimRight(discovered.Issuer, "/") != strings.TrimRight(p.Issuer, "/") {
 		return "", "", "", fmt.Errorf("OIDC discovery issuer %q does not match configured issuer %q", discovered.Issuer, p.Issuer)
+	}
+	issuer, err := url.Parse(p.Issuer)
+	if err != nil {
+		return "", "", "", err
+	}
+	for _, endpoint := range []struct{ explicit, discovered string }{
+		{p.TokenURL, discovered.Token}, {p.UserinfoURL, discovered.Userinfo},
+	} {
+		if endpoint.explicit == "" {
+			target, err := url.Parse(endpoint.discovered)
+			if err != nil || !outbound.SameOrigin(issuer, target) {
+				return "", "", "", errors.New("OIDC credential endpoints outside the issuer origin require explicit URLs")
+			}
+		}
 	}
 	authorize = cmp.Or(authorize, discovered.Authorization)
 	token = cmp.Or(token, discovered.Token)
@@ -82,7 +104,7 @@ func (a *Auth) endpoints(ctx context.Context, p Provider) (authorize, token, use
 	return authorize, token, userinfo, nil
 }
 
-func (a *Auth) getJSON(ctx context.Context, target, bearer string, into any) error {
+func getJSON(ctx context.Context, client *http.Client, target, bearer string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
@@ -90,7 +112,7 @@ func (a *Auth) getJSON(ctx context.Context, target, bearer string, into any) err
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := a.HTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -249,12 +271,13 @@ func (a *Auth) userinfo(ctx context.Context, p Provider, code, verifier string) 
 	if err != nil {
 		return nil, err
 	}
-	token, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, a.HTTP), code, oauth2.VerifierOption(verifier))
+	client := a.providerClient(p)
+	token, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, client), code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, err
 	}
 	var info any
-	if err := a.getJSON(ctx, userinfoURL, token.AccessToken, &info); err != nil {
+	if err := getJSON(ctx, client, userinfoURL, token.AccessToken, &info); err != nil {
 		return nil, err
 	}
 	document, err := pick(info, p.UserinfoPath)

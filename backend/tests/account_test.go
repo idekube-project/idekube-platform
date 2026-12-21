@@ -666,7 +666,7 @@ func TestAuth_ProvidersMayRefuseToCreateAccounts(t *testing.T) {
 	p := newIDP(t, e)
 	root := e.admin()
 	saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
-		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": p.server.URL,
+		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "allow_private_networks": true, "issuer": p.server.URL,
 		"userinfo_path": "entities[0]", "username_path": "account", "subject_path": "id", "auto_create": false,
 	}}})
 	expect(t, saved.status, 200, saved.body)

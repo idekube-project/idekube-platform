@@ -22,6 +22,7 @@ test(
           client_id: forge.clientID,
           client_secret: forge.clientSecret,
           issuer: forge.url,
+          allow_private_networks: true,
         },
       ],
     })

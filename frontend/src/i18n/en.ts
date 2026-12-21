@@ -1523,6 +1523,7 @@ export default {
           display_name: 'Shown as',
           client_id: 'Client ID',
           client_secret: 'Client secret',
+          allow_private_networks: 'Allow private networks',
           issuer: 'Issuer',
           auto_create: 'Create accounts on first sign-in',
           default_roles: 'Roles of new accounts',
@@ -1721,6 +1722,8 @@ export default {
         password_login: 'Those who may change settings can always sign in with a password.',
         refresh_token_ttl_s: 'Without activity, in a browser.',
         Provider: {
+          allow_private_networks:
+            'Allow discovery, token exchange and user information requests to private network addresses for this provider.',
           issuer: 'Its discovery document supplies the endpoints left empty.',
           auto_create: 'Otherwise only accounts that exist or are linked may sign in.',
           userinfo_path: 'JSONPath into the userinfo response.',

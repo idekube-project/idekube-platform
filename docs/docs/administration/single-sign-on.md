@@ -40,6 +40,7 @@ Providers can also be set in the chart's `settings.auth.providers`, but the depl
 | `name` | required | Identifier used in URLs: lower-case letters, digits and `-`, up to 32 characters. |
 | `display_name` | `""` | Label of the sign-in button. Falls back to `name`. |
 | `client_id`, `client_secret` | required | Client credentials. |
+| `allow_private_networks` | `false` | Opt in for a trusted provider that requires private network addresses. Discovery, token exchange and user information requests check the destination at connection time and never follow redirects. Discovered token and user information endpoints must share the issuer origin unless configured explicitly. |
 | `issuer` | `""` | OIDC issuer. Its discovery document (`/.well-known/openid-configuration`) supplies any endpoint left empty below. |
 | `authorization_url`, `token_url`, `userinfo_url` | `""` | Explicit endpoints. Set all three and leave `issuer` empty for a plain OAuth 2.0 provider. |
 | `scopes` | `["openid", "profile", "email"]` | Requested scopes. |

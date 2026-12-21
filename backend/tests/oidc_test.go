@@ -62,7 +62,7 @@ func newIDP(t *testing.T, e *env) *idp {
 	root := e.admin()
 	e.PATCH("/v1/settings/platform", root, map[string]any{"external_url": "https://idekube.example.org"})
 	saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
-		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": p.server.URL,
+		"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "allow_private_networks": true, "issuer": p.server.URL,
 		"userinfo_path": "entities[0]", "username_path": "account", "subject_path": "id",
 		"user_filter": map[string]any{"org.id": "26000"},
 	}}})
@@ -242,7 +242,7 @@ func TestAuth_OIDCTokenEndpointSupportsBasicAndPostAuth(t *testing.T) {
 			root := e.admin()
 			e.PATCH("/v1/settings/platform", root, map[string]any{"external_url": "https://idekube.example.org"})
 			saved := e.PATCH("/v1/settings/auth", root, map[string]any{"providers": []any{map[string]any{
-				"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "issuer": server.URL,
+				"name": "sso", "client_id": "idekube", "client_secret": "s3cret", "allow_private_networks": true, "issuer": server.URL,
 			}}})
 			expect(t, saved.status, http.StatusOK, saved.body)
 			path, landed := e.signIn("code-" + mode)

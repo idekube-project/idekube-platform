@@ -22,6 +22,7 @@ function providerMatches(existing: Json | undefined, desired: Record<string, unk
   return (
     existing.display_name === desired.display_name &&
     existing.issuer === desired.issuer &&
+    existing.allow_private_networks === desired.allow_private_networks &&
     existing.client_id === desired.client_id &&
     existing.auto_create === (desired.auto_create ?? true) &&
     JSON.stringify(existing.scopes ?? []) === JSON.stringify(desired.scopes ?? ['openid', 'profile', 'email']) &&

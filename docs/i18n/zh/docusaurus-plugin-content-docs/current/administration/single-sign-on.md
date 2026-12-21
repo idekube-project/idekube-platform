@@ -40,6 +40,7 @@ title: 单点登录
 | `name` | 必填 | URL 中使用的标识符：小写字母、数字和 `-`，最多 32 个字符。 |
 | `display_name` | `""` | 登录按钮的标签。留空时使用 `name`。 |
 | `client_id`、`client_secret` | 必填 | 客户端凭据。 |
+| `allow_private_networks` | `false` | 仅为需要访问内网的可信提供方启用。发现、令牌交换和用户信息请求在连接时检查目标地址，且不跟随重定向。发现文档返回的令牌和用户信息端点如与签发者不同源，必须显式指定。 |
 | `issuer` | `""` | OIDC 签发者。其发现文档（`/.well-known/openid-configuration`）会提供下方留空的端点。 |
 | `authorization_url`、`token_url`、`userinfo_url` | `""` | 显式指定的端点。对于纯 OAuth 2.0 提供方，设置全部三个端点并将 `issuer` 留空。 |
 | `scopes` | `["openid", "profile", "email"]` | 请求的权限范围。 |
