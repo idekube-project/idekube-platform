@@ -205,6 +205,10 @@ func TestTeams_LegacyWorkspaceWritersCloseUsage(t *testing.T) {
 		e.reconcile()
 		var open int
 		count := "SELECT count(*) FROM workspace_usage_sessions WHERE workspace_id=$1 AND stopped_at IS NULL"
+		e.exec("UPDATE workspaces SET phase = 'starting' WHERE id = $1", id)
+		e.scan(&open, count, id)
+		expect(t, open, 0)
+		e.exec("UPDATE workspaces SET phase = 'running' WHERE id = $1", id)
 		e.scan(&open, count, id)
 		expect(t, open, 1)
 		e.exec(change, id)
