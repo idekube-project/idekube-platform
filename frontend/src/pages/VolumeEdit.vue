@@ -232,14 +232,13 @@ const storageQuotaLow = computed(
   () => !id && !isExternal.value && freeStorage.value != null && freeStorage.value < FLOOR_MB,
 )
 
-const fixed = computed(
-  () =>
-    !!id &&
-    !!volume.value &&
-    (volume.value.resizable === false ||
-      !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)
-        ?.expandable),
-)
+const fixed = computed(() => {
+  const current = volume.value
+  if (!id || !current) return
+  if (!meta.value?.worker.volume_classes.find(({ name }) => name === current.class)?.expandable)
+    return t('volume.fixedSize')
+  if (current.resizable === false) return t('volume.resizeUnavailable')
+})
 const submitDisabled = computed(
   () =>
     !canManage.value ||
@@ -488,7 +487,7 @@ const saveErrors = computed(() => fieldErrors(save.error.value))
         :hint="
           volume?.managed
             ? t('volume.managed', { name: volume.managed.name })
-            : t(fixed ? 'volume.fixedSize' : 'volume.growOnly')
+            : (fixed ?? t('volume.growOnly'))
         "
       >
         <ResourceFields

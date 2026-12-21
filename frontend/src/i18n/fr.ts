@@ -727,7 +727,8 @@ export default {
     class: 'Classe',
     managed:
       'Ce volume est le répertoire personnel d’un nœud de {name} : il grandit avec la grappe.',
-    fixedSize: 'L’état ou la classe de stockage de ce volume empêche son redimensionnement.',
+    fixedSize: 'Les volumes de cette classe gardent leur taille.',
+    resizeUnavailable: 'L’état actuel de ce volume empêche son redimensionnement.',
     lastUsed: 'Dernière utilisation',
     shared: 'Partagé',
     external: 'Externe',
