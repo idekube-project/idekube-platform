@@ -325,6 +325,12 @@ func TestWorkers_StartupDiagnosticIsRestrictedAndTracksTheCurrentAttempt(t *test
 	expect(t, e.runOnce(r), 1)
 	want := strings.Repeat("界", 500)
 	expect(t, e.GET(path, root).get("startup_diagnostic"), any(want))
+	for _, phase := range []workerv1.Phase{workerv1.Phase_PHASE_FAILED, workerv1.Phase_PHASE_PENDING} {
+		e.driver.set(&workerv1.Observation{Phase: phase}, nil)
+		e.exec("UPDATE workspaces SET reconcile_at = now() WHERE id = $1", id)
+		expect(t, e.runOnce(r), 1)
+		expect(t, e.GET(path, root).get("startup_diagnostic"), any(want))
+	}
 	e.exec("UPDATE workspaces SET started_at = now() - interval '1 hour' WHERE id = $1", id)
 	e.run("workspace.give_up_starting")
 	e.driver.set(nil, nil)

@@ -295,7 +295,7 @@ func (s *Workspaces) changed(ctx context.Context, tx *db.Tx, id, from, to string
 // pod that mounted it is gone: it runs or stopped as it is asked now, and
 // it is only ever replaced through zero.
 func (s *Workspaces) recorded(ctx context.Context, tx *db.Tx, id, phase, diagnostic string) error {
-	if phase == string(PhaseStarting) || phase == string(PhaseFailed) || phase == string(PhaseRunning) {
+	if Phase(phase) == PhaseRunning || diagnostic != "" && (Phase(phase) == PhaseStarting || Phase(phase) == PhaseFailed) {
 		if err := store.New(tx).RecordStartupDiagnostic(ctx, store.RecordStartupDiagnosticParams{ID: id, StartupDiagnostic: diagnostic}); err != nil {
 			return err
 		}
