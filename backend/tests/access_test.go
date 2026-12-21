@@ -176,6 +176,10 @@ func TestAuth_WorkspaceCredentialsFollowParentAPIToken(t *testing.T) {
 	byToken := &workerv1.Authorize{Token: e.POST(path+"/token", client, nil).get("token").(string)}
 	authorize(byCookie, true)
 	authorize(byToken, true)
+	e.exec("UPDATE api_tokens SET scopes = ARRAY['workspaces:read'] WHERE id = $1", tokenID)
+	authorize(byCookie, false)
+	authorize(byToken, false)
+	e.exec("UPDATE api_tokens SET scopes = ARRAY['workspaces:write'] WHERE id = $1", tokenID)
 	blocked := &workerv1.Authorize{Ticket: ticket()}
 	// No replica invalidation. A warm account must not outlive a primary state change.
 	e.exec("UPDATE users SET status = 'disabled' WHERE id = $1", account)

@@ -488,6 +488,8 @@ func (a *Access) holder(workspaceID, token string) (held, bool) {
 	return held{account: id, expires: claims.Expires, meta: meta}, true
 }
 
+var writeScope = api.Scoped("workspaces:write", workspace.Manage)
+
 // Every gateway decision, including ticket exchange, applies the current
 // account, parent credential and workspace policy from the primary.
 func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bool, error) {
@@ -512,6 +514,9 @@ func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bo
 		}
 		if err != nil {
 			return false, err
+		}
+		if !principal.AllowsAnyScope(writeScope.Scopes()...) {
+			return false, nil
 		}
 	} else if a.sessions != nil {
 		active, err := a.sessions.Verify(ctx, h.account, h.meta.sessionID, version, &h.meta.credVersion, false)
@@ -725,7 +730,6 @@ func actorFromPrincipal(p *authz.Principal) *security.Actor {
 func (a *Access) routes(r *api.API) {
 	a.api.Store(r)
 	op := func(method, path, id string) api.Op { return api.Operation(method, path, id, "Workspaces") }
-	writeScope := api.Scoped("workspaces:write", workspace.Manage)
 
 	api.Register(r, op(http.MethodPost, "/v1/workspaces/{workspace_id}/session", "open_workspace"), writeScope,
 		func(ctx context.Context, r *api.Request, in *struct {

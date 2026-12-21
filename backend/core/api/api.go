@@ -147,7 +147,7 @@ func (a Access) WithScope(scopes ...string) Access {
 }
 
 // Fresh forces authentication to bypass in-memory auth caches and validate live
-// primary state in the request's transaction (always enabled for mutating
+// state directly on the primary pool (always enabled for mutating
 // operations and api.Personal).
 func (a Access) Fresh() Access {
 	a.authenticated = true
