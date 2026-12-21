@@ -303,6 +303,37 @@ func TestMeterReportMonotonicTrafficAndCrossWorkerIsolation(t *testing.T) {
 	}
 }
 
+func TestLegacyTrafficSaturatesAndSettlesAcrossPods(t *testing.T) {
+	pool, s, _ := setupWorkspaceLockDB(t)
+	ctx := t.Context()
+	on, owner := uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{"INSERT INTO teams (id, name) VALUES ($1, 'lab')", []any{owner}},
+		{"INSERT INTO workers (id, name) VALUES ($1, 'worker')", []any{on}},
+		{`INSERT INTO workspaces (id,team_id,name,worker_id,spec,cpu_m,memory_mb,desired,phase)
+		  VALUES ('meter', $1, 'meter', $2, '{}', 1000, 1024, 'running','running')`, []any{owner, on}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := TrafficSample{WorkspaceID: "meter", RxBytes: math.MaxInt64, TxBytes: math.MaxInt64}
+	for _, at := range []int64{1, 2} {
+		if err := s.RecordTraffic(ctx, on, at, []TrafficSample{row, row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []float64{2 * float64(math.MaxInt64), 0} {
+		got, err := store.New(pool).SettleTrafficMeters(ctx, owner)
+		if err != nil || got != want {
+			t.Fatalf("settlement = %v, %v, want %v", got, err, want)
+		}
+	}
+}
+
 func TestVersionOnSubjectPersistenceAndMetrics(t *testing.T) {
 	pool, s, _ := setupWorkspaceLockDB(t)
 	ctx := t.Context()

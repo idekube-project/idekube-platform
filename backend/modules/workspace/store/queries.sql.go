@@ -24,8 +24,8 @@ FROM jsonb_to_recordset($2::jsonb)
     AS u(id text, rx_bytes bigint, tx_bytes bigint)
 JOIN workspaces w ON w.id = u.id AND w.worker_id = $3
 ON CONFLICT (workspace_id, pod_uid) DO UPDATE SET
-    rx_bytes_total = workspace_traffic_meters.rx_bytes_total + excluded.rx_bytes_total,
-    tx_bytes_total = workspace_traffic_meters.tx_bytes_total + excluded.tx_bytes_total,
+    rx_bytes_total = least(workspace_traffic_meters.rx_bytes_total::numeric + excluded.rx_bytes_total, 9223372036854775807)::bigint,
+    tx_bytes_total = least(workspace_traffic_meters.tx_bytes_total::numeric + excluded.tx_bytes_total, 9223372036854775807)::bigint,
     last_sequence = excluded.last_sequence
 WHERE workspace_traffic_meters.last_sequence < excluded.last_sequence
 `
@@ -1789,13 +1789,13 @@ advanced AS (
     RETURNING greatest(u.rx_bytes_total - u.settled_rx_bytes, 0)::bigint AS delta_rx,
               greatest(u.tx_bytes_total - u.settled_tx_bytes, 0)::bigint AS delta_tx
 )
-SELECT coalesce(sum(delta_rx + delta_tx), 0)::bigint AS delta_bytes
+SELECT coalesce(sum(delta_rx::numeric + delta_tx), 0)::double precision AS delta_bytes
 FROM advanced
 `
 
-func (q *Queries) SettleTrafficMeters(ctx context.Context, teamID uuid.UUID) (int64, error) {
+func (q *Queries) SettleTrafficMeters(ctx context.Context, teamID uuid.UUID) (float64, error) {
 	row := q.db.QueryRow(ctx, settleTrafficMeters, teamID)
-	var delta_bytes int64
+	var delta_bytes float64
 	err := row.Scan(&delta_bytes)
 	return delta_bytes, err
 }
