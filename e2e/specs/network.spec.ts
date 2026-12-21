@@ -102,7 +102,9 @@ test('workspaces exchange what the network rules let through', { tag: ['@network
   await test.step('without isolation, workspaces are unrestricted again except on sidecar ports', async () => {
     await admin.patch('/v1/settings/network', { isolation: false })
     await until('the isolation policies lifted', () => isolatedPolicies().length === 0 || isolatedPolicies().length, 90)
-    expect(policies().map((p) => p.metadata?.name)).toEqual(['idekube-sidecar-guard'])
+    expect(policies().map((p) => p.metadata?.name)).toEqual([
+      expect.stringMatching(/^idekube-sidecar-guard-[a-f0-9]{16}$/),
+    ])
     await becomes('the outsider back in', outsider, podIP(web), 80, 'open')
     expect([
       reach(web, target.ip, target.port),

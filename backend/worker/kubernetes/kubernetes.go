@@ -395,6 +395,7 @@ func (d *Driver) Routines() []worker.Routine {
 		// A member's pod that is made again, e.g. after its node failed, finds
 		// the others there and goes at once.
 		{Name: worker.Gang.Name, Every: time.Minute, Do: d.Ungate},
+		{Name: "sidecar-guard", Every: time.Minute, Do: d.migrateSharedGuard},
 	}
 }
 
@@ -478,15 +479,21 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 		}
 		return worker.Seen(workerv1.Phase_PHASE_STOPPED, ""), nil
 	}
-	objects, err := BuildWorkspace(spec, d.settings(), ns, d.agentURL, d.agent.Owned())
-	if err == nil {
-		objects.NetworkPolicy, err = BuildNetworkPolicy(spec, ns, d.agent, d.settings().DNS)
-	}
-	if unoffered, ok := errors.AsType[Unoffered](err); ok {
-		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
-	}
+	cfg := d.settings()
+	policy, err := BuildNetworkPolicy(spec, ns, d.agent, cfg.DNS)
 	if err != nil {
+		if unoffered, ok := errors.AsType[Unoffered](err); ok {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
+		}
 		return nil, err
+	}
+	objects, buildErr := BuildWorkspace(spec, cfg, ns, d.agentURL, d.agent.Owned())
+	unoffered, unavailable := errors.AsType[Unoffered](buildErr)
+	if buildErr != nil && !unavailable {
+		return nil, buildErr
+	}
+	if unavailable && policy == nil {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
 	stamped, annotations := d.stamp(generation)
 	// Snapshot the StatefulSet once (confirming live when informers report nil
@@ -495,33 +502,37 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	if err != nil {
 		return nil, err
 	}
-	if current != nil {
-		if owner, foreign := d.foreignWorker(current); foreign {
-			return nil, fmt.Errorf("%w: workspace %s belongs to worker %s", worker.ErrForeignObject, spec.Id, owner)
+	if current != nil && d.foreignAgent(current) {
+		return nil, fmt.Errorf("%w: workspace %s belongs to another agent", worker.ErrForeignObject, spec.Id)
+	}
+	var start workspaceStartState
+	if unavailable {
+		if current == nil || replicas(current) == 0 {
+			return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
+		}
+	} else {
+		objects.StatefulSet.WithLabels(stamped).WithAnnotations(annotations)
+		start = classifyWorkspaceStart(current, objects.StatefulSet.Annotations[SpecAnnotation], annotations[GenerationAnnotation])
+		waitMsg, err := d.prepareStart(ctx, spec.Id, current, start)
+		if rejected(err) {
+			return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if waitMsg != "" {
+			return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), nil
 		}
 	}
-	objects.StatefulSet.WithLabels(stamped).WithAnnotations(annotations)
-	if objects.NetworkPolicy != nil {
-		objects.NetworkPolicy.WithLabels(stamped)
-	}
-	start := classifyWorkspaceStart(current, objects.StatefulSet.Annotations[SpecAnnotation], annotations[GenerationAnnotation])
-	waitMsg, err := d.prepareStart(ctx, spec.Id, current, start)
-	if rejected(err) {
-		return rejectedWorkspace("StatefulSet", "workspace configuration was rejected; contact an administrator", err), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if waitMsg != "" {
-		return worker.Seen(workerv1.Phase_PHASE_PENDING, waitMsg), nil
-	}
-	// Keep the old policy and secret through drain. Install the new ones before the pod.
-	if objects.NetworkPolicy == nil {
+	// An already running workspace still needs isolation when a worker
+	// stops offering its runtime. During a replacement keep the old policy through drain.
+	if policy == nil {
 		if err = d.ensureSharedSidecarGuard(ctx); err == nil {
 			err = d.unrestrict(ctx, spec.Id)
 		}
 	} else {
-		if err = d.applyNetworkPolicy(ctx, objects.NetworkPolicy); err == nil {
+		policy.WithLabels(stamped)
+		if err = d.applyNetworkPolicy(ctx, policy); err == nil {
 			err = d.removeSharedSidecarGuardIfCovered(ctx, spec.Id)
 		}
 	}
@@ -530,6 +541,9 @@ func (d *Driver) ApplyWorkspace(ctx context.Context, spec *workerv1.WorkspaceSpe
 	}
 	if err != nil {
 		return nil, err
+	}
+	if unavailable {
+		return worker.Seen(workerv1.Phase_PHASE_FAILED, unoffered.Error()), nil
 	}
 	var existingSecret *corev1.Secret
 	keepExistingSecret := false

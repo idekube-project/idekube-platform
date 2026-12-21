@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"time"
 
@@ -26,7 +27,7 @@ const (
 	// Deterministic SHA-256 hash of a NetworkPolicy's spec so unchanged
 	// policies skip Server-Side Apply completely.
 	NetworkSpecAnnotation = "idekube.io/network-spec"
-	// Shared namespace-wide policy guarding sidecar ports 7070..7071 for all
+	// Base name of each release's policy guarding sidecar ports 7070..7071 for its
 	// workspace pods when workspace network isolation is disabled.
 	SharedSidecarGuardPolicy = "idekube-sidecar-guard"
 )
@@ -198,20 +199,28 @@ func policySpecDigest(spec *networkingv1ac.NetworkPolicySpecApplyConfiguration) 
 	return hex.EncodeToString(sum[:16])
 }
 
-// BuildSharedSidecarGuardPolicy builds one shared namespace-wide NetworkPolicy
-// selecting all workspace pods (never netcheck probe pods) so sidecar ports
-// 7070..7071 remain restricted to agent pods when network isolation is off,
-// without creating N per-workspace NetworkPolicy objects.
+func (a Agent) guardName() string {
+	instance := a.Labels["app.kubernetes.io/instance"]
+	if instance == "" {
+		return SharedSidecarGuardPolicy
+	}
+	sum := sha256.Sum256([]byte(instance))
+	return SharedSidecarGuardPolicy + "-" + hex.EncodeToString(sum[:8])
+}
+
+// A guard allows non-sidecar ingress. Its selector must exclude every pod
+// of other agents, including when this agent runs without a release label.
 func BuildSharedSidecarGuardPolicy(namespace string, agent Agent) *networkingv1ac.NetworkPolicyApplyConfiguration {
 	if agent.Namespace == "" || len(agent.Labels) == 0 {
 		return nil
 	}
-	policy := networkingv1ac.NetworkPolicySpec().
-		WithPodSelector(metav1ac.LabelSelector().
-			WithMatchLabels(managedBy).
-			WithMatchExpressions(metav1ac.LabelSelectorRequirement().
-				WithKey(WorkspaceLabel).
-				WithOperator(metav1.LabelSelectorOpExists))).
+	owned := agent.Owned()
+	selector := metav1ac.LabelSelector().WithMatchLabels(owned).
+		WithMatchExpressions(metav1ac.LabelSelectorRequirement().WithKey(WorkspaceLabel).WithOperator(metav1.LabelSelectorOpExists))
+	if owned[AgentLabel] == "" {
+		selector.WithMatchExpressions(metav1ac.LabelSelectorRequirement().WithKey(AgentLabel).WithOperator(metav1.LabelSelectorOpDoesNotExist))
+	}
+	policy := networkingv1ac.NetworkPolicySpec().WithPodSelector(selector).
 		WithPolicyTypes(networkingv1.PolicyTypeIngress).
 		WithIngress(
 			networkingv1ac.NetworkPolicyIngressRule().
@@ -222,8 +231,8 @@ func BuildSharedSidecarGuardPolicy(namespace string, agent Agent) *networkingv1a
 			networkingv1ac.NetworkPolicyIngressRule().
 				WithPorts(ports(nonSidecarPorts())...),
 		)
-	return networkingv1ac.NetworkPolicy(SharedSidecarGuardPolicy, namespace).
-		WithLabels(agent.Owned()).
+	return networkingv1ac.NetworkPolicy(agent.guardName(), namespace).
+		WithLabels(owned).
 		WithAnnotations(map[string]string{NetworkSpecAnnotation: policySpecDigest(policy)}).
 		WithSpec(policy)
 }
@@ -303,38 +312,96 @@ const (
 	guardAbsent
 )
 
-func (d *Driver) probeSharedGuard(ctx context.Context) (sharedGuardState, error) {
+func (d *Driver) guard(ctx context.Context, name string) (*networkingv1.NetworkPolicy, error) {
+	var policy *networkingv1.NetworkPolicy
+	var err error
 	if v := d.views.Load(); v != nil {
-		if _, err := v.policies.NetworkPolicies(d.namespace).Get(SharedSidecarGuardPolicy); err != nil {
-			if apierrors.IsNotFound(err) {
-				d.guardState.Store(int32(guardAbsent))
-				return guardAbsent, nil
-			}
+		policy, err = v.policies.NetworkPolicies(d.namespace).Get(name)
+	} else {
+		policy, err = d.client.NetworkingV1().NetworkPolicies(d.namespace).Get(ctx, name, metav1.GetOptions{})
+	}
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return policy, err
+}
+
+func (d *Driver) ownsGuard(p *networkingv1.NetworkPolicy) bool {
+	return !d.foreignAgent(p) && d.owned().Matches(labels.Set(p.Labels))
+}
+
+func (d *Driver) probeSharedGuard(ctx context.Context) (sharedGuardState, error) {
+	if d.views.Load() == nil {
+		if state := sharedGuardState(d.guardState.Load()); state != guardUnknown {
+			return state, nil
+		}
+	}
+	p, err := d.guard(ctx, d.agent.guardName())
+	if err != nil {
+		return guardUnknown, err
+	}
+	// A scoped replacement can be newer than the informer. Confirm the
+	// live object before deciding there is no guard to retire.
+	if p == nil && sharedGuardState(d.guardState.Load()) == guardPresent {
+		p, err = d.client.NetworkingV1().NetworkPolicies(d.namespace).Get(ctx, d.agent.guardName(), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			p = nil
+		} else if err != nil {
 			return guardUnknown, err
 		}
-		d.guardState.Store(int32(guardPresent))
-		return guardPresent, nil
 	}
-	switch state := sharedGuardState(d.guardState.Load()); state {
-	case guardPresent, guardAbsent:
-		return state, nil
-	default:
-		if _, err := d.client.NetworkingV1().NetworkPolicies(d.namespace).Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{}); err != nil {
-			if apierrors.IsNotFound(err) {
-				d.guardState.Store(int32(guardAbsent))
-				return guardAbsent, nil
-			}
-			return guardUnknown, err
+	state := guardAbsent
+	if p != nil && d.ownsGuard(p) {
+		state = guardPresent
+	}
+	d.guardState.Store(int32(state))
+	return state, nil
+}
+
+func (d *Driver) deleteGuard(ctx context.Context, p *networkingv1.NetworkPolicy) error {
+	return ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, p.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &p.UID, ResourceVersion: &p.ResourceVersion},
+	}))
+}
+
+// A previous release may have left a broad guard in place. Keep coverage
+// while replacing it, including after an agent upgrade with no spec changes.
+func (d *Driver) migrateSharedGuard(ctx context.Context) error {
+	if d.views.Load() == nil || d.worker.Load() == nil || d.agent.Namespace == "" || len(d.agent.Labels) == 0 {
+		return nil
+	}
+	legacy, err := d.guard(ctx, SharedSidecarGuardPolicy)
+	if err != nil || legacy == nil || !d.ownsGuard(legacy) {
+		return err
+	}
+	if legacy.Name == d.agent.guardName() && legacy.Annotations[NetworkSpecAnnotation] == BuildSharedSidecarGuardPolicy(d.namespace, d.agent).Annotations[NetworkSpecAnnotation] {
+		return nil
+	}
+	if err := d.ensureSharedSidecarGuard(ctx); err != nil {
+		return err
+	}
+	if d.agent.guardName() != legacy.Name {
+		if err := d.deleteGuard(ctx, legacy); err != nil {
+			return err
 		}
-		d.guardState.Store(int32(guardPresent))
-		return guardPresent, nil
 	}
+	return d.removeSharedSidecarGuardIfCovered(ctx, "")
 }
 
 func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
 	guard := BuildSharedSidecarGuardPolicy(d.namespace, d.agent)
 	if guard == nil {
 		return nil
+	}
+	existing, err := d.guard(ctx, *guard.Name)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if !d.ownsGuard(existing) {
+			return fmt.Errorf("%w: shared guard belongs to another worker", worker.ErrForeignObject)
+		}
+		guard.WithResourceVersion(existing.ResourceVersion)
 	}
 	d.guardEnsureEpoch.Add(1)
 	if err := d.applyNetworkPolicy(ctx, guard); err != nil {
@@ -344,7 +411,7 @@ func (d *Driver) ensureSharedSidecarGuard(ctx context.Context) error {
 	return nil
 }
 
-// removeSharedSidecarGuardIfCovered keeps the namespace-wide idekube-sidecar-guard
+// removeSharedSidecarGuardIfCovered keeps the shared guard
 // policy intact throughout an isolation=false -> true transition so queued
 // workspaces never lose sidecar port 7070..7071 protection. Only once a live
 // API server check confirms every running owned workspace has its own
@@ -410,20 +477,25 @@ func (d *Driver) checkAndRemoveSharedSidecarGuard(ctx context.Context, covered m
 	if err != nil {
 		return false, err
 	}
+	var guard *networkingv1.NetworkPolicy
 	hasPolicy := make(map[string]bool, len(policies.Items)+len(covered))
 	for id := range covered {
 		hasPolicy[id] = true
 	}
+	guardName := d.agent.guardName()
 	for i := range policies.Items {
 		p := &policies.Items[i]
-		if _, foreign := d.foreignWorker(p); foreign {
+		if d.foreignAgent(p) {
 			continue
+		}
+		if p.Name == guardName && d.ownsGuard(p) {
+			guard = p
 		}
 		if id := p.Labels[WorkspaceLabel]; id != "" {
 			hasPolicy[id] = true
 		}
 	}
-	if len(hasPolicy) == 0 {
+	if guard == nil || len(hasPolicy) == 0 {
 		return false, nil
 	}
 	foreignWorkspaces := map[string]bool{}
@@ -457,7 +529,7 @@ func (d *Driver) checkAndRemoveSharedSidecarGuard(ctx context.Context, covered m
 	if d.guardEnsureEpoch.Load() != ensureEpoch {
 		return false, nil
 	}
-	if err := ignoreNotFound(d.client.NetworkingV1().NetworkPolicies(d.namespace).Delete(ctx, SharedSidecarGuardPolicy, metav1.DeleteOptions{})); err != nil {
+	if err := d.deleteGuard(ctx, guard); err != nil {
 		return false, err
 	}
 	d.guardState.Store(int32(guardAbsent))

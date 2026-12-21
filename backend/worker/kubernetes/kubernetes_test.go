@@ -1133,7 +1133,8 @@ func TestBuildNetworkPolicyCarvesSidecarPorts(t *testing.T) {
 		if !slices.Equal(got.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 			t.Fatalf("policyTypes = %v, want [Ingress]", got.Spec.PolicyTypes)
 		}
-		if len(got.Spec.PodSelector.MatchExpressions) != 1 || got.Spec.PodSelector.MatchExpressions[0].Key != WorkspaceLabel {
+		if len(got.Spec.PodSelector.MatchExpressions) != 2 || got.Spec.PodSelector.MatchExpressions[0].Key != WorkspaceLabel ||
+			got.Spec.PodSelector.MatchExpressions[1].Key != AgentLabel || got.Spec.PodSelector.MatchExpressions[1].Operator != metav1.LabelSelectorOpDoesNotExist {
 			t.Fatalf("shared guard podSelector must scope to workspace pods only: %+v", got.Spec.PodSelector)
 		}
 		if len(got.Spec.Ingress) != 2 {
@@ -1531,6 +1532,68 @@ func TestWatchedAndSingleRouteLookup(t *testing.T) {
 	})
 	if _, found, err := driver.Route("missing"); err != nil || found {
 		t.Fatalf("missing workspace got found=%v, err=%v", found, err)
+	}
+}
+
+func TestSidecarGuardsAreScopedAndUnofferedWorkspacesStayIsolated(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewClientset()
+	policies := client.NetworkingV1().NetworkPolicies("ws")
+	agent := func(instance string) *Driver {
+		a := Agent{Namespace: "system", Labels: map[string]string{"app.kubernetes.io/instance": instance}}
+		d := WithClient(client, "ws", "http://agent:8081", a)
+		d.Identify(instance)
+		return d
+	}
+	one, two := agent("first"), agent("second")
+	if one.agent.guardName() == two.agent.guardName() {
+		t.Fatal("guard names collide")
+	}
+	for _, d := range []*Driver{one, two} {
+		id := d.agent.Owned()[AgentLabel]
+		spec := &workerv1.WorkspaceSpec{Id: id, Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512}
+		if _, err := d.ApplyWorkspace(ctx, spec, 1); err != nil {
+			t.Fatal(err)
+		}
+		p, err := policies.Get(ctx, d.agent.guardName(), metav1.GetOptions{})
+		if err != nil || p.Spec.PodSelector.MatchLabels[AgentLabel] != id {
+			t.Fatalf("guard for agent %s: %+v, %v", id, p, err)
+		}
+	}
+	spec := &workerv1.WorkspaceSpec{Id: "first", Running: true, Image: "coder", Port: 80, CpuM: 500, MemoryMb: 512, Network: &workerv1.NetworkPolicy{}, Runtime: "removed"}
+	seen, err := one.ApplyWorkspace(ctx, spec, 2)
+	if err != nil || seen.Phase != workerv1.Phase_PHASE_FAILED {
+		t.Fatalf("unoffered workspace: %v, %v", seen, err)
+	}
+	if _, err := policies.Get(ctx, WorkspaceName(spec.Id), metav1.GetOptions{}); err != nil {
+		t.Fatalf("isolation missing: %v", err)
+	}
+	if _, err := policies.Get(ctx, one.agent.guardName(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("first guard still permits unrestricted ingress: %v", err)
+	}
+	if _, err := policies.Get(ctx, two.agent.guardName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("other guard removed: %v", err)
+	}
+
+	legacy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Name: SharedSidecarGuardPolicy, Namespace: "ws", Labels: two.agent.Owned(),
+	}}
+	if _, err := policies.Create(ctx, legacy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*Driver{one, two} {
+		go func() { _ = d.Watch(ctx, func(...*workerv1.Object) {}) }()
+		eventually(t, "informers synced", d.Watched)
+		if err := d.migrateSharedGuard(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, err := policies.Get(ctx, SharedSidecarGuardPolicy, metav1.GetOptions{})
+		if d == one && err != nil || d == two && !apierrors.IsNotFound(err) {
+			t.Fatalf("legacy policy must be removed only by its owner: %v", err)
+		}
+	}
+	if _, err := policies.Get(ctx, two.agent.guardName(), metav1.GetOptions{}); err != nil {
+		t.Fatalf("replacement guard missing: %v", err)
 	}
 }
 
