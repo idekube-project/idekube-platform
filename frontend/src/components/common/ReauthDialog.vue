@@ -24,6 +24,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { reauthRequest, type ReauthRequest } from '@/composables/reauth'
 import { errorText } from '@/i18n/errors'
+import { safeNext } from '@/router'
 
 // Asks who the user is again, the ways their account has: its password, a
 // code, a passkey, or its identity provider, which signs them in anew and
@@ -84,7 +85,9 @@ const submit = useMutation({
     const m = method.value
     if (m.startsWith('sso:')) {
       const { url } = await unwrap(
-        api.POST('/v1/auth/confirm/sso', { body: { provider: m.slice(4), next: route.fullPath } }),
+        api.POST('/v1/auth/confirm/sso', {
+          body: { provider: m.slice(4), next: safeNext(route.fullPath) },
+        }),
       )
       window.location.assign(url)
       return { req, confirmed: false }

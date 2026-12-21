@@ -4,12 +4,21 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
-import { clearTokens, refresh, sessionState, signedIn } from './api/auth'
+import {
+  clearTokens,
+  invitationToken,
+  refresh,
+  resetSessionState,
+  sessionState,
+  setTokens,
+  signedIn,
+} from './api/auth'
 import { api } from './api/client'
 import { meQuery } from './api/query'
 import App from './App.vue'
 import { locale } from './i18n'
 import en from './i18n/en'
+import { router as applicationRouter, safeNext } from './router'
 
 afterEach(() => {
   clearTokens()
@@ -298,4 +307,25 @@ describe('App locale sync', () => {
       host.remove()
     }
   })
+})
+
+test('invitation fragments stay in the current tab through login and are cleared on reset', async () => {
+  clearTokens()
+  await applicationRouter.push('/invitations?source=mail#private-token')
+  const login = applicationRouter.currentRoute.value
+  expect(login.name).toBe('login')
+  expect(login.fullPath).not.toContain('private-token')
+  expect(login.query.next).toBe('/invitations?source=mail')
+  expect(safeNext('/invitations#private-token')).toBe('/invitations')
+  expect(safeNext('/login#private-token')).toBe('/')
+  expect(invitationToken()).toBe('private-token')
+  setTokens({
+    access_token: 'access',
+    refresh_token: 'refresh',
+    token_type: 'bearer',
+    expires_in: 600,
+  })
+  expect(invitationToken()).toBe('private-token')
+  resetSessionState()
+  expect(invitationToken()).toBe('')
 })

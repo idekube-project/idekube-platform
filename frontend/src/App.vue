@@ -26,7 +26,7 @@ import { useModules } from './composables/modules'
 import { dark, paint, theme } from './composables/theme'
 import { toast } from './composables/toast'
 import { locale } from './i18n'
-import { checkRouteAccess } from './router'
+import { checkRouteAccess, safeNext } from './router'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -104,7 +104,7 @@ watch(
     if (!route.meta.public && status === 'signed_out') {
       const keepNext = signOutReason.value === 'expired' && route.fullPath !== '/'
       void router.replace(
-        keepNext ? { name: 'login', query: { next: route.fullPath } } : { name: 'login' },
+        keepNext ? { name: 'login', query: { next: safeNext(route.fullPath) } } : { name: 'login' },
       )
     }
   },

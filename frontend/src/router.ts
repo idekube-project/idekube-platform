@@ -14,7 +14,13 @@ import {
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { hasStoredSession, refresh, sessionRestoreError, signedIn } from './api/auth'
+import {
+  hasStoredSession,
+  refresh,
+  sessionRestoreError,
+  signedIn,
+  storeInvitation,
+} from './api/auth'
 import { meQuery, metaQuery, queryClient } from './api/query'
 import { allows, type PermissionRequirement } from './lib/permissions'
 import { modules } from './modules'
@@ -259,14 +265,21 @@ const hasControlOrBackslash = (s: string) => {
 const isLoginPath = (s: string) =>
   s === '/login' || s.startsWith('/login?') || s.startsWith('/login/')
 
-export const safeNext = (next: unknown) =>
-  typeof next === 'string' &&
-  next.startsWith('/') &&
-  !next.startsWith('//') &&
-  !hasControlOrBackslash(next) &&
-  !isLoginPath(next)
+export function safeNext(value: unknown) {
+  if (typeof value !== 'string') return '/'
+  const next = value.split('#', 1)[0]!
+  return next.startsWith('/') &&
+    !next.startsWith('//') &&
+    !hasControlOrBackslash(next) &&
+    !isLoginPath(next)
     ? next
     : '/'
+}
+
+function loginRedirect(to: { name?: unknown; hash: string; fullPath: string }) {
+  if (to.name === 'invitations' && to.hash) storeInvitation(to.hash.slice(1))
+  return { name: 'login', query: { next: safeNext(to.fullPath) } }
+}
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -342,7 +355,7 @@ router.beforeEach(async (to) => {
       // Preserve the current URL when a refresh token still exists and restoration
       // failed transiently; App.vue renders a retryable recovery screen.
       if (sessionRestoreError.value && hasStoredSession()) return
-      return { name: 'login', query: { next: to.fullPath } }
+      return loginRedirect(to)
     }
   }
   try {
@@ -350,7 +363,7 @@ router.beforeEach(async (to) => {
   } catch {
     if (!signedIn.value) {
       if (sessionRestoreError.value && hasStoredSession()) return
-      return { name: 'login', query: { next: to.fullPath } }
+      return loginRedirect(to)
     }
     // Leave transient meta/me failures to the mounted page's error state rather
     // than rejecting the navigation.

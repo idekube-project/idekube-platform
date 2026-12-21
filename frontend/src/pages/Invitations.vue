@@ -4,7 +4,7 @@ import { CircleAlert, Mail, UsersRound } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { onSessionReset } from '@/api/auth'
+import { invitationToken, onSessionReset, storeInvitation } from '@/api/auth'
 import { ApiError, api, unwrap, type Schemas } from '@/api/client'
 import { apiQuery } from '@/api/query'
 import State from '@/components/common/State.vue'
@@ -23,23 +23,6 @@ interface Entry {
   inAccount: boolean
 }
 
-const STORAGE_KEY = 'idekube.invitation.token'
-
-function readStoredToken(): string {
-  try {
-    return sessionStorage.getItem(STORAGE_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-function writeStoredToken(value: string) {
-  try {
-    if (value) sessionStorage.setItem(STORAGE_KEY, value)
-    else sessionStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // Storage may be unavailable in restricted iframe contexts.
-  }
-}
 function readHashToken(): string {
   const raw = window.location.hash.slice(1)
   if (!raw) return ''
@@ -70,7 +53,7 @@ let lookupSeq = 0
 function clearLink() {
   lookupSeq++
   linkState.value = { status: 'none' }
-  writeStoredToken('')
+  storeInvitation('')
 }
 
 const stopSessionListener = onSessionReset(clearLink)
@@ -93,7 +76,7 @@ async function lookupLink(tok: string) {
   } catch (failed) {
     if (seq !== lookupSeq) return
     const gone = failed instanceof ApiError && failed.code === 'invitation_gone'
-    if (gone) writeStoredToken('')
+    if (gone) storeInvitation('')
     linkState.value = { status: 'error', token: gone ? '' : tok, error: failed, retryable: !gone }
   }
 }
@@ -103,10 +86,10 @@ onMounted(() => {
   let tok: string
   if (fromHash) {
     tok = fromHash
-    writeStoredToken(fromHash)
+    storeInvitation(fromHash)
     history.replaceState(history.state, '', window.location.pathname + window.location.search)
   } else {
-    tok = readStoredToken()
+    tok = invitationToken()
   }
   if (tok) void lookupLink(tok)
 })

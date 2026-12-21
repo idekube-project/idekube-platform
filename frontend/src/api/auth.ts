@@ -13,6 +13,7 @@ const ACCOUNT_KEY = 'idekube.account'
 const ACCOUNTS_KEY = 'idekube.accounts'
 const ACCESS_KEY = 'idekube.access'
 const TEAM_KEY = 'idekube.team'
+const INVITATION_KEY = 'idekube.invitation.token'
 // Sentinel id used when parking a session whose account id is not yet known
 // (e.g. clicking "Add account" before /v1/users/me resolves with a non-JWT token).
 const PENDING_ACCOUNT = '__pending__'
@@ -67,6 +68,13 @@ function removeSession(key: string) {
   } catch {
     // Storage unavailable.
   }
+}
+
+export const invitationToken = () => readSession(INVITATION_KEY) ?? ''
+
+export function storeInvitation(token: string) {
+  if (token) writeSession(INVITATION_KEY, token)
+  else removeSession(INVITATION_KEY)
 }
 
 function jwtSubject(token: string | null): string | null {
@@ -166,6 +174,7 @@ export function onSessionReset(listener: () => void): () => void {
  * sidecar tokens, query cache, open confirmation/reauth dialogs, access cache).
  */
 export function resetSessionState() {
+  removeSession(INVITATION_KEY)
   removeLocal(TEAM_KEY)
   removeSession(ACCESS_KEY)
   for (const listener of resetListeners) {
@@ -328,9 +337,16 @@ restoreAccessCache()
 
 export const getAccessToken = () => accessToken
 
+// An email invitation opened while signed out belongs to this tab's next sign-in.
+function beginSession() {
+  const invitation = signedIn.value ? '' : invitationToken()
+  resetSessionState()
+  if (invitation) storeInvitation(invitation)
+}
+
 function applyTokens(tokens: Tokens, isNewSession: boolean) {
   const nextSubject = jwtSubject(tokens.access_token)
-  if (isNewSession) resetSessionState()
+  if (isNewSession) beginSession()
   accessToken = tokens.access_token
   accessExpiresAt = tokens.expires_in > 0 ? Date.now() + tokens.expires_in * 1000 : 0
   setStoredRefresh(tokens.refresh_token)
@@ -621,7 +637,7 @@ export function resumeAccount(id: string): Promise<'ok' | 'expired' | 'error'> {
       return 'error'
     }
     if (!tokens?.access_token || !tokens?.refresh_token) return 'error'
-    resetSessionState()
+    beginSession()
     const nextSubject = jwtSubject(tokens.access_token) ?? (id === PENDING_ACCOUNT ? null : id)
     accessToken = tokens.access_token
     accessExpiresAt = tokens.expires_in > 0 ? Date.now() + tokens.expires_in * 1000 : 0
