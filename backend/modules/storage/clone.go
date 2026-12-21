@@ -61,21 +61,13 @@ func (v *Volumes) clone(ctx context.Context, tx *db.Tx, actor *authz.Principal, 
 		return store.Volume{}, err
 	}
 	if err := team.Authorize(ctx, tx, actor, source.TeamID, source.CreatedBy, true, override); err != nil {
-		shared, serr := store.New(tx).SharedToMember(ctx, store.SharedToMemberParams{VolumeID: id, UserID: actor.ID})
+		shared, serr := store.New(tx).MayCloneShared(ctx, store.MayCloneSharedParams{VolumeID: id, UserID: actor.ID})
 		if serr != nil {
 			return source, serr
 		}
 		if !shared {
-			canSee := actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage)
-			if !canSee {
-				level, lerr := team.LevelOf(ctx, tx, actor, source.TeamID)
-				if lerr != nil {
-					return source, lerr
-				}
-				canSee = level >= team.Admin || (level != team.None && (source.CreatedBy == nil || *source.CreatedBy == actor.ID))
-			}
-			if !canSee {
-				return store.Volume{}, apierr.NotFound("not_found", "volume not found")
+			if _, err := v.Get(ctx, tx, actor, id, false); err != nil {
+				return store.Volume{}, err
 			}
 			return source, apierr.Forbidden("forbidden", "you may not clone this volume")
 		}

@@ -490,6 +490,38 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
 }
 
+func TestWorkspaces_SharedVolumeCloneRequiresMembershipAboveViewer(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.alice(), e.user("bob")
+	team := e.team(alice, "lab", map[string]string{"bob": "viewer"})
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "demo", "size_mb": 256, "worker_id": e.local.String(),
+	}).get("id").(string)
+	e.reconcile()
+	path := "/v1/volumes/" + id
+	expect(t, e.PUT(path+"/shares/"+team, alice, map[string]any{"access": "clone"}).status, http.StatusOK)
+	expect(t, e.GET(path, bob).status, http.StatusOK)
+	expect(t, e.POST(path+"/clone", bob, map[string]any{"name": "copy"}).status, http.StatusForbidden)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	expect(t, e.PATCH("/v1/teams/"+team+"/members/"+bobID, alice, map[string]any{"role": "member"}).status, http.StatusNoContent)
+	expect(t, e.POST(path+"/clone", bob, map[string]any{"name": "copy"}).status, http.StatusCreated)
+}
+
+func TestWorkspaces_MountMetadataRequiresCurrentMembership(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.alice(), e.user("bob")
+	team := e.team(alice, "lab", map[string]string{"bob": "member"})
+	ws := e.workspace(bob, e.template(), map[string]any{"team_id": team})["id"].(string)
+	path := "/v1/volumes?workspace_id=" + ws
+	expect(t, num(e.GET(path, bob).get("total")), 1)
+	bobID := e.GET("/v1/users/me", bob).get("id").(string)
+	expect(t, e.DELETE("/v1/teams/"+team+"/members/"+bobID, alice).status, http.StatusNoContent)
+	hidden := e.GET(path, bob)
+	expect(t, num(hidden.get("total")), 0)
+	expect(t, len(hidden.get("items").([]any)), 0)
+	expect(t, num(e.GET(path, alice).get("total")), 1)
+}
+
 func TestWorkspaces_TeamVolumePrivateAndSharedModes(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()

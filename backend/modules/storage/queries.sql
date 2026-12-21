@@ -15,10 +15,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
                  WHERE m.user_id = sqlc.narg('member'))
        OR (@workspace_id::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = sqlc.narg('member')
            WHERE m.workspace_id = @workspace_id
-             AND (w.created_by = sqlc.narg('member')
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = sqlc.narg('member') AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (sqlc.narg('shared_with')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
@@ -41,10 +40,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
                  WHERE m.user_id = sqlc.narg('member'))
        OR (@workspace_id::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = sqlc.narg('member')
            WHERE m.workspace_id = @workspace_id
-             AND (w.created_by = sqlc.narg('member')
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = sqlc.narg('member') AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND (sqlc.narg('team_id')::uuid IS NULL OR team_id = sqlc.narg('team_id'))
   AND (sqlc.narg('shared_with')::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = sqlc.narg('shared_with')))
@@ -370,6 +368,14 @@ ORDER BY v.name;
 SELECT EXISTS (
     SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
     WHERE s.volume_id = $1 AND m.user_id = $2
+)::bool;
+
+-- name: MayCloneShared :one
+SELECT EXISTS (
+    SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+    JOIN teams t ON t.id = m.team_id AND t.status = 'active'
+    WHERE s.volume_id = $1 AND m.user_id = $2 AND m.role IN ('member', 'admin', 'owner')
+    FOR SHARE OF m
 )::bool;
 
 -- name: Archive :one

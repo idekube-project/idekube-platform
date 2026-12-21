@@ -385,10 +385,9 @@ WHERE ($1::uuid IS NULL
                  WHERE m.user_id = $1)
        OR ($3::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = $1
            WHERE m.workspace_id = $3
-             AND (w.created_by = $1
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = $1 AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND ($4::uuid IS NULL OR team_id = $4)
   AND ($5::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $5))
@@ -1052,10 +1051,9 @@ WHERE ($1::uuid IS NULL
                  WHERE m.user_id = $1)
        OR ($3::text <> '' AND id IN (
            SELECT m.volume_id FROM volume_mounts m JOIN workspaces w ON w.id = m.workspace_id
+           JOIN team_members tm ON tm.team_id = w.team_id AND tm.user_id = $1
            WHERE m.workspace_id = $3
-             AND (w.created_by = $1
-                  OR w.team_id IN (SELECT tm.team_id FROM team_members tm
-                                   WHERE tm.user_id = $1 AND tm.role IN ('owner', 'admin'))))))
+             AND (w.created_by = tm.user_id OR tm.role IN ('owner', 'admin')))))
   AND ($4::uuid IS NULL OR team_id = $4)
   AND ($5::uuid IS NULL
        OR id IN (SELECT s.volume_id FROM volume_shares s WHERE s.team_id = $5))
@@ -1334,6 +1332,27 @@ func (q *Queries) MarkVolumeDeleted(ctx context.Context, id string) ([]*uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const mayCloneShared = `-- name: MayCloneShared :one
+SELECT EXISTS (
+    SELECT 1 FROM volume_shares s JOIN team_members m ON m.team_id = s.team_id
+    JOIN teams t ON t.id = m.team_id AND t.status = 'active'
+    WHERE s.volume_id = $1 AND m.user_id = $2 AND m.role IN ('member', 'admin', 'owner')
+    FOR SHARE OF m
+)::bool
+`
+
+type MayCloneSharedParams struct {
+	VolumeID string
+	UserID   uuid.UUID
+}
+
+func (q *Queries) MayCloneShared(ctx context.Context, arg MayCloneSharedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, mayCloneShared, arg.VolumeID, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const mountedBy = `-- name: MountedBy :many
