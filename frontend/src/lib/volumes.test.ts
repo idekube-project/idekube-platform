@@ -27,6 +27,7 @@ const baseVolume = (overrides: Partial<Volume> = {}): Volume => ({
   managed: null as unknown as Volume['managed'],
   phase: 'ready',
   mountable: true,
+  resizable: true,
   status_code: '',
   status_message: '',
   worker_id: 'worker-1',

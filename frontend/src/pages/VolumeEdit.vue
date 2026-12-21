@@ -232,12 +232,13 @@ const storageQuotaLow = computed(
   () => !id && !isExternal.value && freeStorage.value != null && freeStorage.value < FLOOR_MB,
 )
 
-// Volumes of a class whose storage cannot grow keep their size.
 const fixed = computed(
   () =>
     !!id &&
     !!volume.value &&
-    !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)?.expandable,
+    (volume.value.resizable === false ||
+      !meta.value?.worker.volume_classes.find(({ name }) => name === volume.value!.class)
+        ?.expandable),
 )
 const submitDisabled = computed(
   () =>

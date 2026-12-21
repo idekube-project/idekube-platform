@@ -67,6 +67,7 @@ func maintainOverride(actor *authz.Principal) team.Override {
 }
 
 type VolumeOut struct {
+	Resizable bool      `json:"resizable" doc:"Whether the volume lifecycle allows a size increase. Access, quota and storage class restrictions apply separately."`
 	Mountable bool      `json:"mountable" doc:"Whether the volume lifecycle allows a new mount. Access, exclusivity and placement are checked separately."`
 	ID        string    `json:"id"`
 	TeamID    uuid.UUID `json:"team_id"`
@@ -192,10 +193,10 @@ func (v *Volumes) out(ctx context.Context, q db.DBTX, actor *authz.Principal, vo
 	showExternal := actor != nil && (actor.Can(Read) || actor.Can(Maintain) || actor.Can(Manage))
 	out := make([]VolumeOut, len(volumes))
 	for i, vol := range volumes {
-		_, state := Classify(vol)
+		kind, state := Classify(vol)
 		out[i] = VolumeOut{
-			Mountable: CanMount(state),
-			ID:        vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
+			Mountable: CanMount(state), Resizable: CanResize(kind, state),
+			ID: vol.ID, TeamID: vol.TeamID, CreatedBy: vol.CreatedBy, Name: vol.Name, SizeMB: vol.SizeMB, CapacityMB: vol.CapacityMb,
 			Class: vol.Class, Shared: vol.Shared, External: vol.ExternalClaim != "",
 			Phase: vol.Phase, StatusCode: vol.StatusCode, StatusMessage: vol.StatusMessage, Mounts: mounts[vol.ID],
 			Archive: vol.Archive, ArchivedMB: vol.ArchivedMb, ArchivedAt: vol.ArchivedAt,
@@ -1378,7 +1379,12 @@ func (v *Volumes) ungrow(ctx context.Context, volume store.Volume, held int64, w
 		return v.d.Audit.Record(audit.WithTeam(ctx, volume.TeamID), tx, nil, "volume.update", volume.ID,
 			audit.Detail{"name": back.Name, "size_mb": back.SizeMB, "refused": why})
 	})
-	return reconcile.Outcome{Phase: "ready", Message: text.Clip("it could not grow: "+why, 500)}, err
+	message := text.Clip("it could not grow: "+why, 500)
+	// An older writer could have grown a claim before the initial copy ran.
+	if volume.ClonePending {
+		return reconcile.Outcome{Phase: "pending", Message: message, Requeue: reconcile.Retry}, err
+	}
+	return reconcile.Outcome{Phase: "ready", Message: message}, err
 }
 
 // A volume that held data and whose claim is gone from its worker's cluster.

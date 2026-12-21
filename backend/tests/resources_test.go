@@ -499,6 +499,33 @@ func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	expect(t, e.POST("/v1/volumes/"+priv+"/clone", mon, map[string]any{"name": "exfil-mon"}).status, http.StatusForbidden)
 }
 
+func TestWorkspaces_ResizeCannotSkipAPendingClone(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	id := e.POST("/v1/volumes", alice, map[string]any{
+		"name": "source", "size_mb": 256, "worker_id": e.local.String(),
+	}).get("id").(string)
+	e.reconcile()
+	clone := e.POST("/v1/volumes/"+id+"/clone", alice, map[string]any{"name": "copy"})
+	expect(t, clone.status, http.StatusCreated, clone.body)
+	copyID := clone.get("id").(string)
+	path := "/v1/volumes/" + copyID
+	expect(t, clone.get("resizable"), any(false))
+	expect(t, e.PATCH(path, alice, map[string]any{"size_mb": 512}).get("code"), any("volume_not_ready"))
+
+	e.exec("UPDATE volumes SET size_mb = 512 WHERE id = $1", copyID)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_FAILED, CapacityMb: 256}
+	e.reconcile()
+	after := e.GET(path, alice)
+	expect(t, after.get("phase"), any("pending"))
+	expect(t, num(after.get("size_mb")), 256)
+	e.driver.volumeSeen = nil
+	e.exec("UPDATE volumes SET reconcile_at = now() WHERE id = $1", copyID)
+	e.reconcile()
+	expect(t, e.driver.volume(copyID).GetCloneOf(), id)
+	expect(t, e.GET(path, alice).get("resizable"), any(true))
+}
+
 func TestWorkspaces_DeletingVolumeOwnerDetachesOtherTeams(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()

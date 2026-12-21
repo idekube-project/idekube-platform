@@ -727,7 +727,7 @@ export default {
     class: 'Classe',
     managed:
       'Ce volume est le répertoire personnel d’un nœud de {name} : il grandit avec la grappe.',
-    fixedSize: 'Les volumes de cette classe gardent leur taille.',
+    fixedSize: 'L’état ou la classe de stockage de ce volume empêche son redimensionnement.',
     lastUsed: 'Dernière utilisation',
     shared: 'Partagé',
     external: 'Externe',
@@ -2752,7 +2752,7 @@ export default {
     volume_in_use: 'Arrêtez d’abord les espaces qui montent le volume.',
     volume_not_archived: 'Seul un volume archivé peut être restauré.',
     volume_not_archiving: 'Aucun envoi ni aucune restauration échouée à annuler.',
-    volume_not_ready: 'Seul un volume prêt peut être archivé.',
+    volume_not_ready: 'Le volume n’est pas prêt pour cette opération.',
     volume_not_lost: 'Seul un volume perdu peut être recréé.',
     volume_fixed_size: 'Les volumes de cette classe ne peuvent pas grandir.',
     too_many_requests: 'Trop de requêtes. Patientez un instant puis réessayez.',

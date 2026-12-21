@@ -101,7 +101,7 @@ func CanResize(kind VolumeKind, state VolumeState) bool {
 		return false
 	}
 	switch state {
-	case StateUnbound, StatePending, StateCloning, StateReady:
+	case StateUnbound, StatePending, StateReady:
 		return true
 	default:
 		return false
