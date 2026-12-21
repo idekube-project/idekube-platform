@@ -208,8 +208,9 @@ wanted["courses"].each do |c|
   courses[c["code"]] = course.id
 end
 key = DeveloperKey.find_by(name: "IDEKube files") || DeveloperKey.create!(name: "IDEKube files", account: account,
-  redirect_uris: ["$platform/v1/canvas/oauth/callback"], require_scopes: false)
-key.update!(account: account, workflow_state: "active", redirect_uris: ["$platform/v1/canvas/oauth/callback"])
+  redirect_uris: ["$platform/v1/canvas/oauth/callback"])
+key.update!(account: account, workflow_state: "active", redirect_uris: ["$platform/v1/canvas/oauth/callback"],
+  require_scopes: true, scopes: %w[url:GET|/api/v1/courses/:course_id/folders url:GET|/api/v1/courses/:course_id/files url:GET|/api/v1/files/:id])
 binding = DeveloperKeyAccountBinding.find_or_initialize_by(developer_key: key, account: account)
 binding.update!(workflow_state: "on")
 puts({ courses: courses, api_client_id: key.global_id.to_s, api_client_secret: key.api_key }.to_json)

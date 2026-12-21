@@ -1024,8 +1024,6 @@ func (q *Queries) SaveCourse(ctx context.Context, arg SaveCourseParams) (CanvasC
 const savePlatform = `-- name: SavePlatform :one
 INSERT INTO canvas_platforms (title, issuer, client_id, base_url, auth_url, token_url, jwks_url)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (issuer, client_id) DO UPDATE SET
-    base_url = excluded.base_url, auth_url = excluded.auth_url, token_url = excluded.token_url, jwks_url = excluded.jwks_url
 RETURNING id, title, issuer, client_id, base_url, auth_url, token_url, jwks_url, api_client_id, api_client_secret, created_at
 `
 

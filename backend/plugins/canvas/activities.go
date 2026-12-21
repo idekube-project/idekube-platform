@@ -107,14 +107,14 @@ type ActivityOut struct {
 }
 
 // launchOf is what a launch said, while it is kept.
-func (c *Canvas) launchOf(ctx context.Context, id string) (Launch, store.CanvasPlatform, error) {
+func (c *Canvas) launchOf(ctx context.Context, q db.DBTX, id string) (Launch, store.CanvasPlatform, error) {
 	client := c.d.Bus.Client
 	raw, err := client.Do(ctx, client.B().Get().Key(c.launchedKey(id)).Build()).ToString()
 	var l Launch
 	if err != nil || json.Unmarshal([]byte(raw), &l) != nil {
 		return l, store.CanvasPlatform{}, apierr.NotFound("not_found", "the launch expired; start again from the LMS")
 	}
-	p, err := store.New(c.d.Pool).GetPlatform(ctx, l.Platform)
+	p, err := store.New(q).GetPlatform(ctx, l.Platform)
 	return l, p, err
 }
 
@@ -122,7 +122,7 @@ func (c *Canvas) launchOf(ctx context.Context, id string) (Launch, store.CanvasP
 // none until they do: the picker's link stands for them inside the LMS's
 // frame, where the platform's session does not reach.
 func (c *Canvas) placing(ctx context.Context, q db.DBTX, id string) (Launch, store.CanvasPlatform, *authz.Principal, error) {
-	l, p, err := c.launchOf(ctx, id)
+	l, p, err := c.launchOf(ctx, q, id)
 	if err == nil && l.kind() != LaunchDeepLink {
 		err = apierr.NotFound("not_found", "the launch expired; start again from the LMS")
 	}
@@ -402,7 +402,7 @@ func (c *Canvas) activityRoutes(a *api.API) {
 			if session.Data != "" {
 				response["https://purl.imsglobal.org/spec/lti-dl/claim/data"] = session.Data
 			}
-			signed, err := c.sign(ctx, response)
+			signed, err := c.sign(ctx, r.Tx, response)
 			if err != nil {
 				return nil, err
 			}

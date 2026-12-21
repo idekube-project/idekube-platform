@@ -56,8 +56,6 @@ SELECT * FROM canvas_platforms WHERE issuer = @issuer AND (@client_id::text = ''
 -- name: SavePlatform :one
 INSERT INTO canvas_platforms (title, issuer, client_id, base_url, auth_url, token_url, jwks_url)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (issuer, client_id) DO UPDATE SET
-    base_url = excluded.base_url, auth_url = excluded.auth_url, token_url = excluded.token_url, jwks_url = excluded.jwks_url
 RETURNING *;
 
 -- name: UpdatePlatform :one

@@ -232,9 +232,16 @@ func (c *Canvas) register(w http.ResponseWriter, r *http.Request) {
 	err := c.registered(r.Context(), query.Get("link"), query.Get("openid_configuration"), query.Get("registration_token"))
 	message := "The platform is registered. You may close this window."
 	if err != nil {
-		logging.For("canvas").WarnContext(r.Context(), "registering failed", "error", err)
-		message = "The platform could not be registered: " + err.Error()
-		w.WriteHeader(http.StatusBadRequest)
+		if db.IsUniqueViolation(err) {
+			message = "This LMS issuer and client ID are already registered."
+			w.WriteHeader(http.StatusConflict)
+		} else {
+			message = "The platform could not be registered."
+			if errors.Is(err, outbound.ErrNotPublic) {
+				message = errNotPublic.Error()
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	}
 	_ = closing.Execute(w, message)
 }

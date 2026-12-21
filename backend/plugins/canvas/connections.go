@@ -42,7 +42,7 @@ type ConnectionOut struct {
 
 // launchFor is a launch as the caller sees it.
 func (c *Canvas) launchFor(ctx context.Context, tx *db.Tx, caller uuid.UUID, id string) (Launch, store.CanvasPlatform, LaunchOut, error) {
-	l, p, err := c.launchOf(ctx, id)
+	l, p, err := c.launchOf(ctx, tx, id)
 	if err != nil {
 		return l, p, LaunchOut{}, err
 	}
