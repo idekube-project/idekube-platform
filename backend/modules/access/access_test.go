@@ -142,7 +142,7 @@ func TestResolveActivityBatchConnectedBeatsDisconnected(t *testing.T) {
 
 func TestAccessMetaEncodingAndSessionCookiePreservesBinding(t *testing.T) {
 	t.Parallel()
-	for _, bad := range []string{"", "v1|", "v1||jti", "invalid", "vnotnum|sid", "v1", "v1|sid|jti|extra"} {
+	for _, bad := range []string{"", "v1|", "v1||jti", "v1|api:invalid", "v1|api:00000000-0000-0000-0000-000000000000", "invalid", "vnotnum|sid", "v1", "v1|sid|jti|extra"} {
 		if _, ok := decodeAccessMeta(bad); ok {
 			t.Errorf("decodeAccessMeta(%q) unexpectedly succeeded", bad)
 		}

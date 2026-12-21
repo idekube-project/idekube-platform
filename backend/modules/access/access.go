@@ -310,6 +310,7 @@ type candidate struct {
 type accessMeta struct {
 	credVersion  int64
 	sessionID    string
+	tokenID      uuid.UUID
 	ticketID     string
 	impersonator *security.Actor
 }
@@ -341,6 +342,13 @@ func decodeAccessMeta(raw string) (accessMeta, bool) {
 		return accessMeta{}, false
 	}
 	meta := accessMeta{credVersion: ver, sessionID: parts[1]}
+	if rawID, ok := strings.CutPrefix(meta.sessionID, apiParent); ok {
+		id, err := uuid.Parse(rawID)
+		if err != nil || id == uuid.Nil {
+			return accessMeta{}, false
+		}
+		meta.tokenID = id
+	}
 	if len(parts) == 3 {
 		meta.ticketID = parts[2]
 	}
@@ -421,7 +429,7 @@ func (a *Access) decide(ctx context.Context, worker uuid.UUID, in *workerv1.Auth
 		}
 		// An API token can be deleted independently of its owner. Grant this
 		// request only, including on gateways that retain stale decisions.
-		if strings.HasPrefix(c.held.meta.sessionID, apiParent) {
+		if c.held.meta.tokenID != uuid.Nil {
 			expires = time.Now()
 		}
 		out := &workerv1.Authorized{Allowed: true, ExpiresAt: expires.UnixMilli()}
@@ -494,12 +502,11 @@ func (a *Access) admits(ctx context.Context, ws workspace.Workspace, h held) (bo
 	if version != h.meta.credVersion || h.meta.sessionID == "" {
 		return false, nil
 	}
-	if raw, ok := strings.CutPrefix(h.meta.sessionID, apiParent); ok {
-		id, err := uuid.Parse(raw)
-		if err != nil || h.meta.impersonator != nil {
+	if h.meta.tokenID != uuid.Nil {
+		if h.meta.impersonator != nil {
 			return false, nil
 		}
-		principal, err = user.ScopeToToken(ctx, pool, principal, id)
+		principal, err = user.ScopeToToken(ctx, pool, principal, h.meta.tokenID)
 		if db.IsNotFound(err) {
 			return false, nil
 		}
