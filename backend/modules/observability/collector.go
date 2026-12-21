@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -268,13 +269,22 @@ func shortHash(s string, hexLen int) string {
 	return encoded[:hexLen]
 }
 
+// Usage counters are nonnegative and may already be saturated by SQL.
+func usageSum(a, b int64) int64 {
+	return a + min(b, math.MaxInt64-a)
+}
+
+func percentThreshold(capacity, percent int64) int64 {
+	return capacity/100*percent + (capacity%100*percent+99)/100
+}
+
 // ClassifyActivityTier classifies a running workspace by fusing gateway activity,
 // pod network I/O, and CPU/GPU utilization. Mirrors WorkspaceActivityTiers in queries.sql.
 func ClassifyActivityTier(lastActiveAt time.Time, disconnectedAt *time.Time, rxBps, txBps, cpuM int64, gpuBusy int32, now time.Time) string {
 	if now.Sub(lastActiveAt) < activityInteractiveWindow && (disconnectedAt == nil || disconnectedAt.Before(lastActiveAt)) {
 		return TierInteractiveActive
 	}
-	if rxBps+txBps >= activityOutboundBps {
+	if usageSum(rxBps, txBps) >= activityOutboundBps {
 		return TierAgentOutboundActive
 	}
 	if cpuM >= activityComputeCPUm || gpuBusy >= activityComputeGPUPct {
@@ -305,16 +315,16 @@ func ShouldUpdateVolume(prevAt, nextAt time.Time, prevUsed, prevCap, nextUsed, n
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff*100 >= prevCap {
+		if diff >= percentThreshold(prevCap, 1) {
 			return true
 		}
 	}
 	if alertPct > 0 && nextCap > 0 {
 		clearPct := max(alertPct-5, 0)
-		if !alerted && nextUsed*100 >= nextCap*alertPct {
+		if !alerted && nextUsed >= percentThreshold(nextCap, alertPct) {
 			return true
 		}
-		if alerted && nextUsed*100 < nextCap*clearPct {
+		if alerted && nextUsed < percentThreshold(nextCap, clearPct) {
 			return true
 		}
 	}
@@ -347,12 +357,12 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 			agg = &WorkerMetrics{Worker: wk}
 			workerMap[wk] = agg
 		}
-		agg.Workspaces += w.Workspaces
-		agg.CPUm += w.CPUm
-		agg.MemoryMB += w.MemoryMB
-		agg.RxBps += w.RxBps
-		agg.TxBps += w.TxBps
-		agg.GPUMemMB += w.GPUMemMB
+		agg.Workspaces = usageSum(agg.Workspaces, w.Workspaces)
+		agg.CPUm = usageSum(agg.CPUm, w.CPUm)
+		agg.MemoryMB = usageSum(agg.MemoryMB, w.MemoryMB)
+		agg.RxBps = usageSum(agg.RxBps, w.RxBps)
+		agg.TxBps = usageSum(agg.TxBps, w.TxBps)
+		agg.GPUMemMB = usageSum(agg.GPUMemMB, w.GPUMemMB)
 	}
 	deriveWorkers := len(workerMap) == 0
 
@@ -370,12 +380,12 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 				agg = &WorkerMetrics{Worker: wk}
 				workerMap[wk] = agg
 			}
-			agg.Workspaces += t.Workspaces
-			agg.CPUm += t.CPUm
-			agg.MemoryMB += t.MemoryMB
-			agg.RxBps += t.RxBps
-			agg.TxBps += t.TxBps
-			agg.GPUMemMB += t.GPUMemMB
+			agg.Workspaces = usageSum(agg.Workspaces, t.Workspaces)
+			agg.CPUm = usageSum(agg.CPUm, t.CPUm)
+			agg.MemoryMB = usageSum(agg.MemoryMB, t.MemoryMB)
+			agg.RxBps = usageSum(agg.RxBps, t.RxBps)
+			agg.TxBps = usageSum(agg.TxBps, t.TxBps)
+			agg.GPUMemMB = usageSum(agg.GPUMemMB, t.GPUMemMB)
 		}
 		grp, ok := byWorker[wk]
 		if !ok {
@@ -518,9 +528,9 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 			agg = &StorageClassMetrics{Worker: wk, StorageClass: cls}
 			scMap[key] = agg
 		}
-		agg.NominalMB += s.NominalMB
-		agg.MountedMB += s.MountedMB
-		agg.UnmountedMB += s.UnmountedMB
+		agg.NominalMB = usageSum(agg.NominalMB, s.NominalMB)
+		agg.MountedMB = usageSum(agg.MountedMB, s.MountedMB)
+		agg.UnmountedMB = usageSum(agg.UnmountedMB, s.UnmountedMB)
 		if s.HasPhysical {
 			agg.HasPhysical = true
 			if s.Shared || agg.Shared {
@@ -528,8 +538,8 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 				agg.PhysicalUsedMB = max(agg.PhysicalUsedMB, s.PhysicalUsedMB)
 				agg.PhysicalCapacityMB = max(agg.PhysicalCapacityMB, s.PhysicalCapacityMB)
 			} else {
-				agg.PhysicalUsedMB += s.PhysicalUsedMB
-				agg.PhysicalCapacityMB += s.PhysicalCapacityMB
+				agg.PhysicalUsedMB = usageSum(agg.PhysicalUsedMB, s.PhysicalUsedMB)
+				agg.PhysicalCapacityMB = usageSum(agg.PhysicalCapacityMB, s.PhysicalCapacityMB)
 			}
 		}
 	}
@@ -543,8 +553,14 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 		}
 		return cmp.Compare(a.class, b.class)
 	})
+	classCounts := make(map[string]int)
 	out.Storage = make([]StorageClassMetrics, 0, len(scKeys))
 	for _, k := range scKeys {
+		if classCounts[k.worker] >= maxReportedClasses {
+			dropped["idekube_storage_bytes"]++
+			continue
+		}
+		classCounts[k.worker]++
 		out.Storage = append(out.Storage, *scMap[k])
 	}
 
@@ -558,8 +574,8 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 		a.Worker = SanitizeLabel(a.Worker, "w")
 		key := series{a.Worker, a.Tier}
 		if i, found := tierIndex[key]; found {
-			out.ActivityTiers[i].Workspaces += a.Workspaces
-			out.ActivityTiers[i].MemoryMB += a.MemoryMB
+			out.ActivityTiers[i].Workspaces = usageSum(out.ActivityTiers[i].Workspaces, a.Workspaces)
+			out.ActivityTiers[i].MemoryMB = usageSum(out.ActivityTiers[i].MemoryMB, a.MemoryMB)
 			continue
 		}
 		tierIndex[key] = len(out.ActivityTiers)
@@ -574,7 +590,7 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 		d.Worker = SanitizeLabel(d.Worker, "w")
 		key := series{d.Worker, d.Kind}
 		if i, found := driftIndex[key]; found {
-			out.Drift[i].Count += d.Count
+			out.Drift[i].Count = usageSum(out.Drift[i].Count, d.Count)
 			continue
 		}
 		driftIndex[key] = len(out.Drift)
@@ -658,21 +674,22 @@ func ApplyCaps(raw Snapshot, caps Caps) (Snapshot, map[string]int64) {
 }
 
 func mergeTeam(dst *TeamMetrics, src TeamMetrics) {
-	dst.Workspaces += src.Workspaces
-	dst.CPUm += src.CPUm
-	dst.MemoryMB += src.MemoryMB
-	dst.RxBps += src.RxBps
-	dst.TxBps += src.TxBps
-	dst.GPUMemMB += src.GPUMemMB
+	dst.Workspaces = usageSum(dst.Workspaces, src.Workspaces)
+	dst.CPUm = usageSum(dst.CPUm, src.CPUm)
+	dst.MemoryMB = usageSum(dst.MemoryMB, src.MemoryMB)
+	dst.RxBps = usageSum(dst.RxBps, src.RxBps)
+	dst.TxBps = usageSum(dst.TxBps, src.TxBps)
+	dst.GPUMemMB = usageSum(dst.GPUMemMB, src.GPUMemMB)
 	if src.HasVolume || src.VolUsedMB > 0 || src.VolCapMB > 0 {
 		dst.HasVolume = true
-		dst.VolUsedMB += src.VolUsedMB
-		dst.VolCapMB += src.VolCapMB
+		dst.VolUsedMB = usageSum(dst.VolUsedMB, src.VolUsedMB)
+		dst.VolCapMB = usageSum(dst.VolCapMB, src.VolCapMB)
 	}
 }
 
-func teamScore(t TeamMetrics) int64 {
-	return t.CPUm*10 + t.MemoryMB + t.Workspaces*1000 + t.VolUsedMB + (t.RxBps+t.TxBps)/1024 + t.GPUMemMB
+func teamScore(t TeamMetrics) float64 {
+	return float64(t.CPUm)*10 + float64(t.MemoryMB) + float64(t.Workspaces)*1000 + float64(t.VolUsedMB) +
+		(float64(t.RxBps)+float64(t.TxBps))/1024 + float64(t.GPUMemMB)
 }
 
 func assignUniqueTeamLabels(teams []*TeamMetrics) {
@@ -911,7 +928,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	for _, a := range snap.ActivityTiers {
 		ch <- prometheus.MustNewConstMetric(descs["activity_tier"][0], prometheus.GaugeValue, float64(a.Workspaces), a.Worker, a.Tier)
 		if a.Tier == TierIdleConnected || a.Tier == TierIdleZombie {
-			idleMemByWorker[a.Worker] += a.MemoryMB
+			idleMemByWorker[a.Worker] = usageSum(idleMemByWorker[a.Worker], a.MemoryMB)
 		} else if _, exists := idleMemByWorker[a.Worker]; !exists {
 			idleMemByWorker[a.Worker] = 0
 		}

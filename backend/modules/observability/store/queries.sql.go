@@ -40,7 +40,7 @@ func (q *Queries) AcquireLease(ctx context.Context, arg AcquireLeaseParams) (str
 
 const clearAlerted = `-- name: ClearAlerted :exec
 UPDATE observability_volumes SET alerted = false
-WHERE worker_id = $1 AND alerted AND used_mb * 100 < capacity_mb * $2::bigint
+WHERE worker_id = $1 AND alerted AND used_mb::numeric * 100 < capacity_mb::numeric * $2::bigint
 `
 
 type ClearAlertedParams struct {
@@ -98,7 +98,7 @@ SELECT o.volume_id, o.used_mb, o.capacity_mb, v.name, v.team_id, v.created_by
 FROM observability_volumes o
 JOIN volumes v ON v.id = o.volume_id
 WHERE o.worker_id = $1 AND NOT o.alerted AND o.capacity_mb > 0
-  AND o.used_mb * 100 >= o.capacity_mb * $2::bigint
+  AND o.used_mb::numeric * 100 >= o.capacity_mb::numeric * $2::bigint
 `
 
 type FillingParams struct {
@@ -188,11 +188,13 @@ func (q *Queries) ForgetWorkspaces(ctx context.Context, arg ForgetWorkspacesPara
 
 const freshNodesCapped = `-- name: FreshNodesCapped :many
 SELECT n.worker_id, n.name, n.at, n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb, n.fs_used_mb, n.fs_capacity_mb, n.gpu_count, n.gpu_used, n.gpu_busy_percent, n.gpu_memory_used_mb, n.gpu_memory_total_mb, k.name AS worker_name
-FROM observability_nodes n
-JOIN workers k ON k.id = n.worker_id
-WHERE n.at > now() - make_interval(secs => $1::double precision)
+FROM workers k
+JOIN LATERAL (
+    SELECT worker_id, name, at, cpu_m, memory_mb, allocatable_cpu_m, allocatable_memory_mb, fs_used_mb, fs_capacity_mb, gpu_count, gpu_used, gpu_busy_percent, gpu_memory_used_mb, gpu_memory_total_mb FROM observability_nodes
+    WHERE worker_id = k.id AND at > now() - make_interval(secs => $1::double precision)
+    ORDER BY name LIMIT $2
+) n ON true
 ORDER BY k.name, n.name
-LIMIT $2
 `
 
 type FreshNodesCappedParams struct {
@@ -386,7 +388,7 @@ FROM observability_volumes o
 JOIN volumes v ON v.id = o.volume_id
 JOIN teams t ON t.id = v.team_id
 JOIN workers k ON k.id = o.worker_id
-WHERE o.capacity_mb > 0 AND o.used_mb * 100 >= o.capacity_mb * $1::bigint
+WHERE o.capacity_mb > 0 AND o.used_mb::numeric * 100 >= o.capacity_mb::numeric * $1::bigint
 ORDER BY o.used_mb::double precision / o.capacity_mb DESC
 LIMIT $2
 `
@@ -444,11 +446,22 @@ func (q *Queries) FullVolumes(ctx context.Context, arg FullVolumesParams) ([]Ful
 	return items, nil
 }
 
+const lockUsage = `-- name: LockUsage :exec
+SELECT pg_advisory_xact_lock(hashtextextended('observability:usage:' || $1::text, 0))
+`
+
+// Cap and replace samples from concurrent agent replicas together.
+func (q *Queries) LockUsage(ctx context.Context, workerID string) error {
+	_, err := q.db.Exec(ctx, lockUsage, workerID)
+	return err
+}
+
 const nodes = `-- name: Nodes :many
 SELECT n.worker_id, n.name, n.at, n.cpu_m, n.memory_mb, n.allocatable_cpu_m, n.allocatable_memory_mb, n.fs_used_mb, n.fs_capacity_mb, n.gpu_count, n.gpu_used, n.gpu_busy_percent, n.gpu_memory_used_mb, n.gpu_memory_total_mb, w.name AS worker_name, w.title AS worker_title
 FROM observability_nodes n JOIN workers w ON w.id = n.worker_id
 WHERE n.at > now() - make_interval(secs => $1::double precision)
 ORDER BY w.name, n.name
+LIMIT 10000
 `
 
 type NodesRow struct {
@@ -521,7 +534,7 @@ ON CONFLICT (worker_id, name) DO UPDATE SET at = excluded.at, cpu_m = excluded.c
     fs_used_mb = excluded.fs_used_mb, fs_capacity_mb = excluded.fs_capacity_mb,
     gpu_count = excluded.gpu_count, gpu_used = excluded.gpu_used, gpu_busy_percent = excluded.gpu_busy_percent,
     gpu_memory_used_mb = excluded.gpu_memory_used_mb, gpu_memory_total_mb = excluded.gpu_memory_total_mb
-WHERE observability_nodes.at <= excluded.at
+WHERE observability_nodes.at <= excluded.at OR observability_nodes.at > now() + interval '1 minute'
 `
 
 type RecordNodesParams struct {
@@ -546,7 +559,7 @@ ON CONFLICT (worker_id, storage_class) DO UPDATE SET
     at = excluded.at,
     physical_used_mb = excluded.physical_used_mb,
     physical_capacity_mb = excluded.physical_capacity_mb
-WHERE observability_storage_classes.at <= excluded.at
+WHERE observability_storage_classes.at <= excluded.at OR observability_storage_classes.at > now() + interval '1 minute'
 `
 
 type RecordStorageClassesParams struct {
@@ -574,7 +587,8 @@ ON CONFLICT (volume_id) DO UPDATE SET
     capacity_mb = excluded.capacity_mb,
     storage_class = excluded.storage_class,
     shared = excluded.shared
-WHERE observability_volumes.at <= excluded.at
+WHERE observability_volumes.at > now() + interval '1 minute'
+   OR (observability_volumes.at <= excluded.at
   AND (
       observability_volumes.at < excluded.at - interval '4 minutes'
       OR observability_volumes.capacity_mb <> excluded.capacity_mb
@@ -583,18 +597,17 @@ WHERE observability_volumes.at <= excluded.at
       OR (
           observability_volumes.used_mb <> excluded.used_mb
           AND (
-              (observability_volumes.used_mb - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
-              OR (excluded.used_mb - observability_volumes.used_mb) * 100 >= observability_volumes.capacity_mb
+              abs(observability_volumes.used_mb::numeric - excluded.used_mb) * 100 >= observability_volumes.capacity_mb
           )
       )
       OR (
           $4::bigint > 0
           AND (
-              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 >= excluded.capacity_mb * $4::bigint)
-              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb * 100 < excluded.capacity_mb * $5::bigint)
+              (NOT observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb::numeric * 100 >= excluded.capacity_mb::numeric * $4::bigint)
+              OR (observability_volumes.alerted AND excluded.capacity_mb > 0 AND excluded.used_mb::numeric * 100 < excluded.capacity_mb::numeric * $5::bigint)
           )
       )
-  )
+  ))
 `
 
 type RecordVolumesParams struct {
@@ -628,7 +641,7 @@ JOIN workspaces w ON w.id = u.id AND w.worker_id = $3
 ON CONFLICT (workspace_id) DO UPDATE SET worker_id = excluded.worker_id, at = excluded.at, cpu_m = excluded.cpu_m,
     memory_mb = excluded.memory_mb, rx_bps = excluded.rx_bps, tx_bps = excluded.tx_bps,
     gpu_busy_percent = excluded.gpu_busy_percent, gpu_memory_mb = excluded.gpu_memory_mb
-WHERE observability_workspaces.at <= excluded.at
+WHERE observability_workspaces.at <= excluded.at OR observability_workspaces.at > now() + interval '1 minute'
 `
 
 type RecordWorkspacesParams struct {
@@ -810,8 +823,8 @@ fallback AS (
     SELECT k.name AS worker,
         coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
         bool_or(o.shared OR v.shared)::boolean AS shared,
-        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS physical_used_mb,
-        CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS physical_capacity_mb
+        least(CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END, 9223372036854775807)::bigint AS physical_used_mb,
+        least(CASE WHEN bool_or(o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END, 9223372036854775807)::bigint AS physical_capacity_mb
     FROM observability_volumes o
     JOIN volumes v ON v.id = o.volume_id
     JOIN workers k ON k.id = o.worker_id
@@ -871,8 +884,8 @@ WITH per_class AS (
         (t.personal_user_id IS NOT NULL)::boolean AS personal,
         coalesce(NULLIF(o.storage_class, ''), NULLIF(v.class, ''), 'default')::text AS storage_class,
         (o.shared OR v.shared) AS is_shared,
-        CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END::bigint AS used_mb,
-        CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END::bigint AS capacity_mb
+        least(CASE WHEN (o.shared OR v.shared) THEN max(o.used_mb) ELSE sum(o.used_mb) END, 9223372036854775807)::bigint AS used_mb,
+        least(CASE WHEN (o.shared OR v.shared) THEN max(o.capacity_mb) ELSE sum(o.capacity_mb) END, 9223372036854775807)::bigint AS capacity_mb
     FROM observability_volumes o
     JOIN volumes v ON v.id = o.volume_id
     JOIN teams t ON t.id = v.team_id
@@ -886,8 +899,8 @@ WITH per_class AS (
         (o.shared OR v.shared)
 )
 SELECT worker, team_key::text AS team_key, team_name::text AS team_name, personal,
-    coalesce(sum(used_mb), 0)::bigint AS used_mb,
-    coalesce(sum(capacity_mb), 0)::bigint AS capacity_mb
+    least(coalesce(sum(used_mb), 0), 9223372036854775807)::bigint AS used_mb,
+    least(coalesce(sum(capacity_mb), 0), 9223372036854775807)::bigint AS capacity_mb
 FROM per_class
 GROUP BY worker, team_key, team_name, personal
 `
@@ -936,11 +949,11 @@ SELECT k.name AS worker,
     (CASE WHEN t.personal_user_id IS NOT NULL THEN '__personal__' ELSE t.name::text END)::text AS team_name,
     (t.personal_user_id IS NOT NULL)::boolean AS personal,
     count(*)::bigint AS workspaces,
-    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
-    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
-    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
-    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
-    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+    least(coalesce(sum(o.cpu_m), 0), 9223372036854775807)::bigint AS cpu_m,
+    least(coalesce(sum(o.memory_mb), 0), 9223372036854775807)::bigint AS memory_mb,
+    least(coalesce(sum(o.rx_bps), 0), 9223372036854775807)::bigint AS rx_bps,
+    least(coalesce(sum(o.tx_bps), 0), 9223372036854775807)::bigint AS tx_bps,
+    least(coalesce(sum(o.gpu_memory_mb), 0), 9223372036854775807)::bigint AS gpu_memory_mb
 FROM observability_workspaces o
 JOIN workspaces w ON w.id = o.workspace_id
 JOIN teams t ON t.id = w.team_id
@@ -1076,6 +1089,40 @@ func (q *Queries) TopWorkspaces(ctx context.Context, arg TopWorkspacesParams) ([
 	return items, nil
 }
 
+const trimNodes = `-- name: TrimNodes :exec
+DELETE FROM observability_nodes t WHERE t.worker_id = $1::uuid AND t.name IN (
+    SELECT s.name FROM observability_nodes s WHERE s.worker_id = $1
+    ORDER BY s.at DESC, s.name OFFSET $2
+)
+`
+
+type TrimNodesParams struct {
+	WorkerID uuid.UUID
+	KeepRows int32
+}
+
+func (q *Queries) TrimNodes(ctx context.Context, arg TrimNodesParams) error {
+	_, err := q.db.Exec(ctx, trimNodes, arg.WorkerID, arg.KeepRows)
+	return err
+}
+
+const trimStorageClasses = `-- name: TrimStorageClasses :exec
+DELETE FROM observability_storage_classes t WHERE t.worker_id = $1::uuid AND t.storage_class IN (
+    SELECT s.storage_class FROM observability_storage_classes s WHERE s.worker_id = $1
+    ORDER BY s.at DESC, s.storage_class OFFSET $2
+)
+`
+
+type TrimStorageClassesParams struct {
+	WorkerID uuid.UUID
+	KeepRows int32
+}
+
+func (q *Queries) TrimStorageClasses(ctx context.Context, arg TrimStorageClassesParams) error {
+	_, err := q.db.Exec(ctx, trimStorageClasses, arg.WorkerID, arg.KeepRows)
+	return err
+}
+
 const volumeUsages = `-- name: VolumeUsages :many
 SELECT volume_id, worker_id, at, used_mb, capacity_mb, alerted, storage_class, shared FROM observability_volumes WHERE volume_id = ANY($1::text[])
 `
@@ -1112,11 +1159,11 @@ func (q *Queries) VolumeUsages(ctx context.Context, ids []string) ([]Observabili
 const workerWorkspaceAggregates = `-- name: WorkerWorkspaceAggregates :many
 SELECT k.name AS worker,
     count(*)::bigint AS workspaces,
-    coalesce(sum(o.cpu_m), 0)::bigint AS cpu_m,
-    coalesce(sum(o.memory_mb), 0)::bigint AS memory_mb,
-    coalesce(sum(o.rx_bps), 0)::bigint AS rx_bps,
-    coalesce(sum(o.tx_bps), 0)::bigint AS tx_bps,
-    coalesce(sum(o.gpu_memory_mb), 0)::bigint AS gpu_memory_mb
+    least(coalesce(sum(o.cpu_m), 0), 9223372036854775807)::bigint AS cpu_m,
+    least(coalesce(sum(o.memory_mb), 0), 9223372036854775807)::bigint AS memory_mb,
+    least(coalesce(sum(o.rx_bps), 0), 9223372036854775807)::bigint AS rx_bps,
+    least(coalesce(sum(o.tx_bps), 0), 9223372036854775807)::bigint AS tx_bps,
+    least(coalesce(sum(o.gpu_memory_mb), 0), 9223372036854775807)::bigint AS gpu_memory_mb
 FROM observability_workspaces o
 JOIN workspaces w ON w.id = o.workspace_id
 JOIN workers k ON k.id = o.worker_id
@@ -1202,7 +1249,7 @@ WITH classified AS (
             WHEN w.last_active_at > now() - interval '5 minutes'
                 AND (w.disconnected_at IS NULL OR w.disconnected_at < w.last_active_at)
                 THEN 'interactive_active'
-            WHEN coalesce(o.rx_bps, 0) + coalesce(o.tx_bps, 0) >= 1024
+            WHEN coalesce(o.rx_bps, 0)::numeric + coalesce(o.tx_bps, 0) >= 1024
                 THEN 'agent_outbound_active'
             WHEN coalesce(o.cpu_m, 0) >= 50 OR coalesce(o.gpu_busy_percent, 0) >= 5
                 THEN 'compute_active'
@@ -1220,7 +1267,7 @@ WITH classified AS (
 )
 SELECT worker, tier::text AS tier,
     count(*)::bigint AS workspaces,
-    coalesce(sum(mem_mb), 0)::bigint AS memory_mb
+    least(coalesce(sum(mem_mb), 0), 9223372036854775807)::bigint AS memory_mb
 FROM classified
 GROUP BY worker, tier
 `

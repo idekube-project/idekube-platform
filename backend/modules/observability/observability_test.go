@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -572,5 +575,56 @@ func TestTelemetrySummaryAndDuplicateRegistrationSafety(t *testing.T) {
 	}
 	if !summary.Leader || summary.WorkspacesByPhase["running"] != 5 || summary.Drift[DriftOrphanUnmountedPVC] != 4 || summary.IdleMemoryBytes != 2048*(1<<20) {
 		t.Fatalf("unexpected summary payload: %s", string(raw))
+	}
+}
+
+func TestSnapshotRefreshCoalescesUsage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var runs atomic.Int32
+		go runSnapshots(ctx, wake, func() { runs.Add(1) })
+		synctest.Wait()
+		for range 100 {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			synctest.Wait()
+		}
+		if runs := runs.Load(); runs != 1 {
+			t.Fatalf("usage notifications triggered %d initial snapshots", runs)
+		}
+		time.Sleep(minRefreshInterval)
+		synctest.Wait()
+		if runs := runs.Load(); runs != 2 {
+			t.Fatalf("got %d snapshots after coalescing, want 2", runs)
+		}
+		time.Sleep(snapshotInterval)
+		synctest.Wait()
+		if runs := runs.Load(); runs != 3 {
+			t.Fatalf("got %d snapshots including periodic refresh, want 3", runs)
+		}
+	})
+}
+
+func TestUsageConversionSaturates(t *testing.T) {
+	snap := Snapshot{
+		Workers: []WorkerMetrics{{Worker: "w", MemoryMB: math.MaxInt64}},
+		Storage: []StorageClassMetrics{{Worker: "w", PhysicalUsedMB: math.MaxInt64}},
+		ActivityTiers: []ActivityTierMetrics{
+			{Worker: "w", Tier: TierIdleConnected, MemoryMB: math.MaxInt64},
+			{Worker: "w", Tier: TierIdleZombie, MemoryMB: math.MaxInt64},
+		},
+	}
+	summary := buildTelemetrySummary(snap, "r", true, false)
+	if summary.Workers[0].MemoryBytes != math.MaxInt64 || summary.Storage[0].PhysicalUsedBytes != math.MaxInt64 ||
+		summary.IdleMemoryBytes != math.MaxInt64 || summary.Workers[0].IdleMemoryBytes != math.MaxInt64 {
+		t.Fatalf("telemetry overflow: %+v", summary)
+	}
+	now := time.Now()
+	if !ShouldUpdateVolume(now, now, 0, math.MaxInt64, math.MaxInt64, math.MaxInt64, "", "", false, false, false, 90) {
+		t.Fatal("full volume was filtered out")
 	}
 }

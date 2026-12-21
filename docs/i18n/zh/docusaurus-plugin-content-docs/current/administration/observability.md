@@ -150,6 +150,8 @@ Agent 为 Pod、StatefulSet、PVC（外部卷 Informer 使用 `app.kubernetes.io
 
 长度超过 48 个字符的 Prometheus 标签会被缩短并加上稳定的后缀，以区分相似名称。每次抓取中，相同指标和标签的组合只会出现一次。
 
+平台忽略超过五分钟的样本，并将未来时间戳限制为最多提前一分钟。每个工作节点最多保留 5,000 个节点名称和 256 个存储类别，分批上报也受此限制。`GET /v1/usage/nodes` 最多返回 10,000 个节点。用量上报触发的指标快照刷新每五秒最多执行一次。
+
 **指标**页面（`worker:read`）显示集群摘要面板、按节点划分的计量和历史图表（包括来自 `idekube_node_gpu_busy_percent` 或 `DCGM_FI_DEV_GPU_UTIL` 的 GPU 利用率）、资源占用最多的工作空间以及存储卷用量。领导 API 副本为 Prometheus 暴露低基数集群指标：
 
 | 指标 | 标签 | 含义 |

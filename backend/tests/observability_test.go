@@ -1,9 +1,12 @@
 package tests
 
 import (
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,4 +140,90 @@ func TestOps_WorkerUsageShownAndExposed(t *testing.T) {
 	expect(t, e.PATCH("/v1/settings/observability", admin, map[string]any{"workspace_metrics": true}).status, http.StatusOK)
 	detailed := metrics()
 	expect(t, strings.Contains(detailed, `idekube_volume_used_bytes{team=`), true, detailed)
+}
+
+func TestOps_UsageBoundsAcrossAgentPages(t *testing.T) {
+	e := setup(t)
+	admin, alice := e.admin(), e.alice()
+	tpl := e.template()
+	var workspaces []*workerv1.WorkspaceUsage
+	var volumes []*workerv1.VolumeUsage
+	for range 2 {
+		id := e.workspace(alice, tpl, nil)["id"].(string)
+		workspaces = append(workspaces, &workerv1.WorkspaceUsage{
+			Id: id, CpuM: math.MaxUint64, MemoryMb: math.MaxUint64,
+			NetworkRxBytes: math.MaxUint64, NetworkTxBytes: math.MaxUint64,
+			Accelerators: []*workerv1.AcceleratorUsage{{BusyPercent: math.MaxUint32, MemoryMb: math.MaxUint64}},
+		})
+		volumes = append(volumes, &workerv1.VolumeUsage{Id: e.homeOf(alice, id), UsedMb: math.MaxUint64, CapacityMb: math.MaxUint64})
+	}
+	e.reconcile()
+	tell := func(sample *workerv1.Usage) {
+		t.Helper()
+		if _, err := e.fleet.Ask(e.ctx, e.local, sample); err != nil {
+			t.Errorf("usage: %v", err)
+		}
+	}
+	tell(&workerv1.Usage{
+		At: math.MaxInt64, Last: true, Workspaces: append(workspaces, workspaces[0]), Volumes: append(volumes, volumes[0]),
+		Nodes: []*workerv1.NodeUsage{{Name: "node", GpuCount: math.MaxUint32, GpuBusyPercent: math.MaxUint32}, {Name: "node"}},
+	})
+	var meters int
+	e.scan(&meters, "SELECT count(*) FROM workspace_traffic_meters WHERE worker_id = $1", e.local)
+	expect(t, meters, 0)
+	var sampleOK bool
+	e.scan(&sampleOK, `SELECT bool_and(at <= now() + interval '1 minute' AND cpu_m BETWEEN 0 AND 1099511627776
+		AND memory_mb BETWEEN 0 AND 1099511627776 AND gpu_busy_percent = 100) FROM observability_workspaces`)
+	expect(t, sampleOK, true)
+	nodes := e.GET("/v1/usage/nodes", admin)
+	expect(t, nodes.status, http.StatusOK)
+	expect(t, len(nodes.body.([]any)), 1)
+	expect(t, num(nodes.get(0, "gpu_busy_percent")), 100)
+	// A previous writer may already have recorded large counters. Reading
+	// aggregates and calculating alert thresholds must still work.
+	e.exec("UPDATE observability_workspaces SET memory_mb = $1, cpu_m = $1, rx_bps = $1, tx_bps = $1", int64(math.MaxInt64))
+	e.exec("UPDATE observability_volumes SET used_mb = $1, capacity_mb = $1", int64(math.MaxInt64))
+	tell(&workerv1.Usage{At: time.Now().Unix(), Last: true})
+	full := e.GET("/v1/usage/volumes?percent=95", admin)
+	expect(t, full.status, http.StatusOK)
+	expect(t, len(full.body.([]any)), 2)
+	for _, path := range []string{"/metrics", "/internal/v1/telemetry/summary"} {
+		req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.ops.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		expect(t, res.StatusCode, http.StatusOK)
+	}
+
+}
+
+func TestOps_UsageBoundsConcurrentPages(t *testing.T) {
+	extended(t)
+	e := setup(t)
+	var concurrent sync.WaitGroup
+	for page := range 6 {
+		concurrent.Go(func() {
+			sample := &workerv1.Usage{At: time.Now().Unix()}
+			for i := range 1000 {
+				sample.Nodes = append(sample.Nodes, &workerv1.NodeUsage{Name: fmt.Sprintf("worker-%d-%d", page, i)})
+			}
+			for i := range 60 {
+				sample.StorageClasses = append(sample.StorageClasses, &workerv1.StorageClassUsage{StorageClass: fmt.Sprintf("sc-%d-%d", page, i)})
+			}
+			if _, err := e.fleet.Ask(e.ctx, e.local, sample); err != nil {
+				t.Errorf("usage: %v", err)
+			}
+		})
+	}
+	concurrent.Wait()
+	var count int
+	e.scan(&count, "SELECT count(*) FROM observability_nodes WHERE worker_id = $1", e.local)
+	expect(t, count, 5000)
+	e.scan(&count, "SELECT count(*) FROM observability_storage_classes WHERE worker_id = $1", e.local)
+	expect(t, count, 256)
 }
