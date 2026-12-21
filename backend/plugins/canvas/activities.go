@@ -712,10 +712,10 @@ func (c *Canvas) take(ctx context.Context, a store.CanvasActivity) error {
 		if f.Size < 0 {
 			return apierr.Permanent(fmt.Errorf("file %s has a negative size", f.ID))
 		}
+		if f.Size > limit-total {
+			return apierr.Invalid("the selected course files exceed the %d MiB limit", limit>>20)
+		}
 		total += f.Size
-	}
-	if total > limit {
-		return apierr.Invalid("the selected course files exceed the %d MiB limit", limit>>20)
 	}
 	token := ""
 	if len(chosen) > 0 {
@@ -843,17 +843,21 @@ func (c *Canvas) pack(ctx context.Context, p store.CanvasPlatform, token string,
 			return err
 		}
 		if size < 0 {
-			_ = body.Close()
-			return apierr.Permanent(fmt.Errorf("file %s reported negative size %d", f.ID, size))
+			size = f.Size
 		}
-		actualTotal += size
-		if actualTotal > maxBytes {
+		if size < 0 || size > maxBytes-actualTotal {
 			_ = body.Close()
 			return apierr.Invalid("the selected course files exceed the %d MiB limit", maxBytes>>20)
 		}
+		actualTotal += size
 		err = archive.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: size, ModTime: time.Now()})
 		if err == nil {
 			_, err = io.CopyN(archive, body, size)
+		}
+		if err == nil {
+			if _, end := io.CopyN(io.Discard, body, 1); !errors.Is(end, io.EOF) {
+				err = errors.New("course file exceeds its declared size or download did not finish")
+			}
 		}
 		_ = body.Close()
 		if err != nil {

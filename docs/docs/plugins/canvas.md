@@ -26,7 +26,7 @@ Teachers pick course files through the LMS's REST API, as themselves. This needs
 
 1. Go to **Admin → Developer Keys → + Developer Key → API Key**.
 2. Give it the redirect URI `<external_url>/v1/canvas/oauth/callback`.
-3. Enable **Enforce scopes**. Select only `url:GET|/api/v1/courses/:course_id/folders`, `url:GET|/api/v1/courses/:course_id/files` and `url:GET|/api/v1/files/:id`.
+3. Enable **Enforce scopes**. Select only `url:GET|/api/v1/courses/:course_id/folders`, `url:GET|/api/v1/courses/:course_id/files` and `url:GET|/api/v1/files/:id/public_url`.
 4. Turn the key on.
 5. On the **Canvas** page, edit the LMS and enter the key's client ID and secret.
 

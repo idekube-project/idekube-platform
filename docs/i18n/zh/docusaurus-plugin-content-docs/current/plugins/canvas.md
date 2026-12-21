@@ -26,7 +26,7 @@ Canvas 插件通过 LTI 1.3 将平台连接到学习管理系统：Canvas，以�
 
 1. 前往 **管理员 → 开发者密钥 → + 开发者密钥 → API 密钥**。
 2. 将重定向 URI 设为 `<external_url>/v1/canvas/oauth/callback`。
-3. 开启 **Enforce scopes**，只授权 `url:GET|/api/v1/courses/:course_id/folders`、`url:GET|/api/v1/courses/:course_id/files` 和 `url:GET|/api/v1/files/:id`。
+3. 开启 **Enforce scopes**，只授权 `url:GET|/api/v1/courses/:course_id/folders`、`url:GET|/api/v1/courses/:course_id/files` 和 `url:GET|/api/v1/files/:id/public_url`。
 4. 启用密钥。
 5. 在 **Canvas** 页面编辑 LMS，输入密钥的客户端 ID 和密钥。
 

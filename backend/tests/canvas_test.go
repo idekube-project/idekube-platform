@@ -49,6 +49,10 @@ func (e *env) lms() *lms {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == "/signed/big" {
+			w.Header().Set("Content-Length", "2097152")
+			return
+		}
 		_, _ = w.Write([]byte(files[strings.TrimPrefix(r.URL.Path, "/signed/")]))
 	}))
 	e.t.Cleanup(cdn.Close)
@@ -113,24 +117,26 @@ func (e *env) lms() *lms {
 			})
 		}
 	})
-	mux.HandleFunc("GET /api/v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v1/files/{id}/public_url", func(w http.ResponseWriter, r *http.Request) {
 		if authorized(w, r) {
 			id := r.PathValue("id")
 			if id == "12" {
-				reply(w, map[string]any{"url": cdn.URL + "/signed/12", "size": len(files["12"])})
+				reply(w, map[string]any{"public_url": cdn.URL + "/signed/12"})
 				return
 			}
 			if id == "big" {
-				reply(w, map[string]any{"url": cdn.URL + "/signed/12", "size": 2 << 20})
+				reply(w, map[string]any{"public_url": cdn.URL + "/signed/big"})
 				return
 			}
-			reply(w, map[string]any{"url": l.URL + "/files/" + id + "/download", "size": len(files[id])})
+			reply(w, map[string]any{"public_url": l.URL + "/files/" + id + "/download"})
 		}
 	})
 	mux.HandleFunc("GET /files/{id}/download", func(w http.ResponseWriter, r *http.Request) {
-		if authorized(w, r) {
-			_, _ = w.Write([]byte(files[r.PathValue("id")]))
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		_, _ = w.Write([]byte(files[r.PathValue("id")]))
 	})
 	l.Server = httptest.NewServer(mux)
 	e.t.Cleanup(l.Close)
@@ -355,7 +361,7 @@ func TestPlugins_CanvasTeacherPlacesActivityAndStudentWorks(t *testing.T) {
 	started := e.POST(session+"/authorize", nil, nil)
 	asked, _ := url.Parse(started.get("url").(string))
 	expect(t, asked.Path, "/login/oauth2/auth")
-	expect(t, asked.Query().Get("scope"), "url:GET|/api/v1/courses/:course_id/folders url:GET|/api/v1/courses/:course_id/files url:GET|/api/v1/files/:id")
+	expect(t, asked.Query().Get("scope"), "url:GET|/api/v1/courses/:course_id/folders url:GET|/api/v1/courses/:course_id/files url:GET|/api/v1/files/:id/public_url")
 	allowed := e.page("/v1/canvas/oauth/callback?state="+url.QueryEscape(asked.Query().Get("state"))+"&code=good", browser(started))
 	expect(t, strings.Contains(allowed.body.(string), "<p>Allowed."), true, allowed.body)
 	listed := e.GET(session+"/files", nil)

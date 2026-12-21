@@ -507,18 +507,18 @@ func TestCanvasDownloadSSRFAndRedirectCredentialStripping(t *testing.T) {
 
 	lmsSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/files/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"url": lmsSrv.URL + "/files/redirect-cdn", "size": 11})
-		case "/api/v1/files/2":
-			_ = json.NewEncoder(w).Encode(map[string]any{"url": lmsSrv.URL + "/files/redirect-bounce", "size": 6})
+		case "/api/v1/files/1/public_url":
+			_ = json.NewEncoder(w).Encode(map[string]any{"public_url": lmsSrv.URL + "/files/redirect-cdn", "size": 11})
+		case "/api/v1/files/2/public_url":
+			_ = json.NewEncoder(w).Encode(map[string]any{"public_url": lmsSrv.URL + "/files/redirect-bounce", "size": 6})
 		case "/files/redirect-cdn":
-			if r.Header.Get("Authorization") != "Bearer tok-secret" {
+			if r.Header.Get("Authorization") != "" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			http.Redirect(w, r, cdnSrv.URL+"/signed", http.StatusFound)
 		case "/files/redirect-bounce":
-			if r.Header.Get("Authorization") != "Bearer tok-secret" {
+			if r.Header.Get("Authorization") != "" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
