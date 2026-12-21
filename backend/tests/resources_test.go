@@ -417,6 +417,29 @@ func TestWorkspaces_VolumeSharedWithTeam(t *testing.T) {
 // A volume is cloned into a team of the cloner's: a new volume on its
 // worker, filled from it before it is ready, from one the cloner sees,
 // their team's or one shared with it.
+func TestWorkspaces_LegacyCloneWriters(t *testing.T) {
+	e := setup(t)
+	alice := e.alice()
+	source := e.POST("/v1/volumes", alice, map[string]any{"name": "data", "size_mb": 1024}).get("id").(string)
+	e.workspace(alice, e.template(), map[string]any{"volumes": []any{map[string]any{"volume_id": source, "mount_path": "/data"}}})
+	e.reconcile()
+	e.exec(`INSERT INTO volumes (id, team_id, created_by, name, size_mb, class, worker_id, phase, clone_of)
+		SELECT 'legacy-copy', team_id, created_by, 'copy', size_mb, class, worker_id, 'pending', id FROM volumes WHERE id = $1`, source)
+	e.driver.volumeSeen = &workerv1.Observation{Phase: workerv1.Phase_PHASE_PENDING}
+	e.reconcile()
+	expect(t, e.driver.volume("legacy-copy").GetCloneOf(), source)
+	e.exec("UPDATE volumes SET bound_at = now() WHERE id = 'legacy-copy' AND bound_at IS NULL")
+	var pending bool
+	e.scan(&pending, "SELECT clone_pending FROM volumes WHERE id = 'legacy-copy'")
+	expect(t, pending, false)
+	e.exec("UPDATE volumes SET bound_at = NULL, generation = generation + 1 WHERE id = 'legacy-copy'")
+	e.reconcile()
+	expect(t, e.driver.volume("legacy-copy").GetCloneOf(), "")
+	var provenance string
+	e.scan(&provenance, "SELECT clone_of FROM volumes WHERE id = 'legacy-copy'")
+	expect(t, provenance, source)
+}
+
 func TestWorkspaces_VolumeClonedFromOneClonerSees(t *testing.T) {
 	e := setup(t)
 	cfg := worker.DefaultConfig()
