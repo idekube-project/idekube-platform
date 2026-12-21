@@ -397,7 +397,9 @@ func (e *env) runAgent(token, instance, domain string, cluster *fakeCluster) (*a
 		<-done
 	})
 	e.t.Cleanup(stop)
-	e.eventually("the agent completes its initial snapshot", func() bool { return a.Connected() && cluster.inventoryReports.Load() > initial })
+	e.eventually("the agent completes its initial snapshot", func() bool {
+		return a.Connected() && cluster.config() != nil && cluster.inventoryReports.Load() > initial
+	})
 	return a, stop
 }
 
