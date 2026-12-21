@@ -182,12 +182,11 @@ func requirement(key string, op selection.Operator) labels.Requirement {
 // stripManagedFields drops verbose server-side-apply ManagedFields from cached
 // objects across all informers to keep agent watch-cache RAM low at high density.
 func stripManagedFields(obj any) (any, error) {
-	resource, ok := obj.(runtime.Object)
-	if !ok {
-		return obj, nil
-	}
-	accessor, err := meta.Accessor(resource)
-	if err != nil || accessor.GetManagedFields() == nil {
+	resource, ok := obj.(interface {
+		runtime.Object
+		metav1.Object
+	})
+	if !ok || resource.GetManagedFields() == nil {
 		return obj, nil
 	}
 	cloned := resource.DeepCopyObject()
