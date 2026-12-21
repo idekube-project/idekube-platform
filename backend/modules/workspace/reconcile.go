@@ -73,6 +73,10 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 	if err != nil {
 		return nil, err
 	}
+	tokens, err := s.tokens(w)
+	if err != nil {
+		return nil, err
+	}
 	// Only what never changes: anything else would restart the workspace when edited.
 	env := maps.Clone(spec.Env)
 	env["IDEKUBE_WORKSPACE_ID"], env["IDEKUBE_USER"] = w.ID, ws.CreatorName
@@ -81,8 +85,8 @@ func (s *Workspaces) workerSpec(ctx context.Context, ws Workspace) (*workerv1.Wo
 		Command: spec.Command, Args: spec.Args, Env: env, SidecarImage: workers.SidecarImage(w.SidecarImage, ws.Worker.AgentVersion),
 		CpuM: uint32(w.CPUm), MemoryMb: uint32(w.MemoryMB), ShmMb: uint32(w.ShmMB), BandwidthMbps: uint32(w.BandwidthMbps),
 		Runtime: spec.Runtime, Networks: spec.Networks, HealthPath: spec.Health, Host: host(w.ID, ws.Worker),
-		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: w.AccessToken,
-		SidecarToken: w.SidecarToken, RootTasks: spec.HasRootTasks(),
+		Labels: map[string]string{worker.TeamLabel: w.TeamID.String()}, AccessToken: tokens.Access,
+		SidecarToken: tokens.Sidecar, RootTasks: spec.HasRootTasks(),
 	}
 	devices := DecodeAccelerators(w.Accelerators, w.Accelerator, w.GPU)
 	switch len(devices) {

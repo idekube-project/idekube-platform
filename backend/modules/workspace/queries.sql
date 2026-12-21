@@ -85,9 +85,9 @@ WHERE (sqlc.narg('member')::uuid IS NULL
 -- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, accelerators, shm_mb, desired, phase, idle_timeout_s, started_at,
-                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys,
+                        worker_id, sealed_tokens, sidecar_image, auto_upgrade, bandwidth_mbps, ssh_keys,
                         end_user_subject, group_slug)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26);
 
 -- name: UpdateWorkspace :exec
 UPDATE workspaces
@@ -105,8 +105,18 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
     disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1,
-    startup_diagnostic = $29
+    startup_diagnostic = $29, sealed_tokens = $30
 WHERE id = $1;
+
+-- name: ListWorkspaceTokens :many
+SELECT id, access_token, sidecar_token, sealed_tokens FROM workspaces
+WHERE id > @after_id AND (sealed_tokens IS NOT NULL OR access_token <> '' OR sidecar_token <> '')
+ORDER BY id LIMIT 500;
+
+-- name: ResealWorkspaceTokens :execrows
+UPDATE workspaces SET access_token = '', sidecar_token = '', sealed_tokens = @sealed_tokens
+WHERE id = @id AND access_token = @access_token AND sidecar_token = @sidecar_token
+  AND sealed_tokens IS NOT DISTINCT FROM @previous;
 
 -- name: RecordStartupDiagnostic :exec
 UPDATE workspaces SET startup_diagnostic = $2

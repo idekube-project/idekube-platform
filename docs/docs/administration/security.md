@@ -87,6 +87,8 @@ When the [Git plugin](../plugins/git.md) is enabled, workspace credentials follo
 
 With workspace isolation enabled (the default), workspace `NetworkPolicy` rules block ingress from other workspaces and block default egress to private/internal networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), CGNAT and internal cluster ranges (`100.64.0.0/10`, which also covers Alibaba Cloud metadata at `100.100.100.200/32`), link-local ranges (`169.254.0.0/16`, including IPv4 cloud metadata at `169.254.169.254/32`, and `fe80::/10`), and AWS IPv6 instance metadata (`fd00:ec2::254/128`), while always allowing essential platform connectivity (the worker's agent on its control/transfer port and configured cluster DNS on port 53) and any explicit administrator `allow` rules. See [Network](network.md) for rule precedence and CNI enforcement checks.
 
+The platform seals workspace access and sidecar tokens with the installation key. When upgrading from plaintext storage, pause workspace creation and restarts until all API replicas have upgraded. Run `idekube reseal` to convert existing tokens before resuming. Earlier replicas cannot read newly sealed credentials.
+
 ## Rotating the secret key
 
 `IDEKUBE_SECRET_KEY` signs tokens (access tokens, workspace tickets and workspace session cookies) and seals sensitive database columns at rest:

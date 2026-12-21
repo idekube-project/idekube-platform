@@ -55,7 +55,9 @@ func (s *Workspaces) converge(ctx context.Context, tx *db.Tx, w *store.Workspace
 	if to == PhaseStarting {
 		w.StartupDiagnostic = ""
 	}
+	s.protectTokens(w)
 	if err := store.New(tx).ConvergeWorkspace(ctx, store.ConvergeWorkspaceParams{
+		SealedTokens:      w.SealedTokens,
 		StartupDiagnostic: w.StartupDiagnostic,
 		ID:                w.ID, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
@@ -382,12 +384,13 @@ func (s *Workspaces) made(ctx context.Context, tx *db.Tx, actor *authz.Principal
 	if start {
 		w.SidecarImage = on.Sidecar.Image
 	}
+	s.protectTokens(&w)
 	if err := store.New(tx).CreateWorkspace(ctx, store.CreateWorkspaceParams{
 		ID: w.ID, TeamID: w.TeamID, CreatedBy: w.CreatedBy, Name: w.Name, Description: w.Description, TemplateID: w.TemplateID,
 		TemplateRevision: w.TemplateRevision, Spec: w.Spec, CPUm: w.CPUm, MemoryMB: w.MemoryMB, GPU: w.GPU,
 		Accelerator: w.Accelerator, Accelerators: w.Accelerators, ShmMB: w.ShmMB, Desired: w.Desired, Phase: w.Phase,
-		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, WorkerID: w.WorkerID, AccessToken: w.AccessToken,
-		SidecarImage: w.SidecarImage, SidecarToken: w.SidecarToken, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade,
+		IdleTimeoutS: w.IdleTimeoutS, StartedAt: w.StartedAt, WorkerID: w.WorkerID, SealedTokens: w.SealedTokens,
+		SidecarImage: w.SidecarImage, AutoUpgrade: in.AutoUpgrade == nil || *in.AutoUpgrade,
 		BandwidthMbps: w.BandwidthMbps, SshKeys: w.SshKeys, EndUserSubject: w.EndUserSubject, GroupSlug: w.GroupSlug,
 	}); err != nil {
 		return Workspace{}, IdleOut{}, err

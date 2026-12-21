@@ -27,12 +27,19 @@ func (s *Workspaces) sidecar(ctx context.Context, worker uuid.UUID, in *workerv1
 	q := store.New(s.d.Pool)
 	ws, err := q.GetWorkspace(ctx, in.Workspace)
 	w := ws.Workspace
-	if db.IsNotFound(err) || err == nil && (w.WorkerID != worker || w.DeletedAt != nil || w.AccessToken == "" ||
-		subtle.ConstantTimeCompare([]byte(w.AccessToken), []byte(in.AccessToken)) != 1) {
-		return nil, errors.New("not the sidecar of a workspace of this worker")
+	denied := errors.New("not the sidecar of a workspace of this worker")
+	if db.IsNotFound(err) || err == nil && (w.WorkerID != worker || w.DeletedAt != nil) {
+		return nil, denied
 	}
 	if err != nil {
 		return nil, err
+	}
+	tokens, err := s.tokens(w)
+	if err != nil {
+		return nil, err
+	}
+	if tokens.Access == "" || subtle.ConstantTimeCompare([]byte(tokens.Access), []byte(in.AccessToken)) != 1 {
+		return nil, denied
 	}
 	out := &workerv1.SidecarConfig{Revision: w.ConfigRevision, Env: map[string]string{}}
 	spec, err := template.Decode(w.Spec)

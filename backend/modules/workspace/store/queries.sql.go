@@ -234,7 +234,7 @@ SET name = $2, description = $3, template_id = $4, template_revision = $5, spec 
     started_at = $15, last_active_at = $16, deleted_at = $17, phase = $18, status_message = $19, access_token = $20,
     sidecar_image = $21, sidecar_token = $22, auto_upgrade = $23, required_revision = $24, bandwidth_mbps = $25,
     disconnected_at = $26, ssh_keys = $27, stop_reason = $28, generation = generation + 1,
-    startup_diagnostic = $29
+    startup_diagnostic = $29, sealed_tokens = $30
 WHERE id = $1
 `
 
@@ -268,6 +268,7 @@ type ConvergeWorkspaceParams struct {
 	SshKeys           json.RawMessage
 	StopReason        string
 	StartupDiagnostic string
+	SealedTokens      []byte
 }
 
 func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspaceParams) error {
@@ -301,6 +302,7 @@ func (q *Queries) ConvergeWorkspace(ctx context.Context, arg ConvergeWorkspacePa
 		arg.SshKeys,
 		arg.StopReason,
 		arg.StartupDiagnostic,
+		arg.SealedTokens,
 	)
 	return err
 }
@@ -357,9 +359,9 @@ func (q *Queries) CountWorkspaces(ctx context.Context, arg CountWorkspacesParams
 const createWorkspace = `-- name: CreateWorkspace :exec
 INSERT INTO workspaces (id, team_id, created_by, name, description, template_id, template_revision, spec, cpu_m,
                         memory_mb, gpu, accelerator, accelerators, shm_mb, desired, phase, idle_timeout_s, started_at,
-                        worker_id, access_token, sidecar_image, sidecar_token, auto_upgrade, bandwidth_mbps, ssh_keys,
+                        worker_id, sealed_tokens, sidecar_image, auto_upgrade, bandwidth_mbps, ssh_keys,
                         end_user_subject, group_slug)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 `
 
 type CreateWorkspaceParams struct {
@@ -382,9 +384,8 @@ type CreateWorkspaceParams struct {
 	IdleTimeoutS     int32
 	StartedAt        *time.Time
 	WorkerID         uuid.UUID
-	AccessToken      string
+	SealedTokens     []byte
 	SidecarImage     string
-	SidecarToken     string
 	AutoUpgrade      bool
 	BandwidthMbps    int32
 	SshKeys          json.RawMessage
@@ -413,9 +414,8 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.IdleTimeoutS,
 		arg.StartedAt,
 		arg.WorkerID,
-		arg.AccessToken,
+		arg.SealedTokens,
 		arg.SidecarImage,
-		arg.SidecarToken,
 		arg.AutoUpgrade,
 		arg.BandwidthMbps,
 		arg.SshKeys,
@@ -528,7 +528,7 @@ func (q *Queries) FailedOnWorker(ctx context.Context, workerID uuid.UUID) (int64
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        -- Only there is it the creator's alone: anyone else who may open it
        -- could read what is handed to it for the creator. A disabled
@@ -602,6 +602,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 		&i.Workspace.StopReason,
 		&i.Workspace.StartupDiagnostic,
 		&i.Workspace.StartingAt,
+		&i.Workspace.SealedTokens,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -643,7 +644,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (GetWorkspaceRow,
 }
 
 const getWorkspacesByIDs = `-- name: GetWorkspacesByIDs :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -721,6 +722,7 @@ func (q *Queries) GetWorkspacesByIDs(ctx context.Context, ids []string) ([]GetWo
 			&i.Workspace.StopReason,
 			&i.Workspace.StartupDiagnostic,
 			&i.Workspace.StartingAt,
+			&i.Workspace.SealedTokens,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -920,6 +922,44 @@ func (q *Queries) ListRunningWorkspaces(ctx context.Context, teamID uuid.UUID) (
 	return items, nil
 }
 
+const listWorkspaceTokens = `-- name: ListWorkspaceTokens :many
+SELECT id, access_token, sidecar_token, sealed_tokens FROM workspaces
+WHERE id > $1 AND (sealed_tokens IS NOT NULL OR access_token <> '' OR sidecar_token <> '')
+ORDER BY id LIMIT 500
+`
+
+type ListWorkspaceTokensRow struct {
+	ID           string
+	AccessToken  string
+	SidecarToken string
+	SealedTokens []byte
+}
+
+func (q *Queries) ListWorkspaceTokens(ctx context.Context, afterID string) ([]ListWorkspaceTokensRow, error) {
+	rows, err := q.db.Query(ctx, listWorkspaceTokens, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkspaceTokensRow
+	for rows.Next() {
+		var i ListWorkspaceTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccessToken,
+			&i.SidecarToken,
+			&i.SealedTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceUsageSessions = `-- name: ListWorkspaceUsageSessions :many
 SELECT id, workspace_id, team_id, started_at, checkpoint_at, stopped_at, close_reason, cpu_m, memory_mb, gpu_count, accelerators, end_user_subject, idempotency_key, created_at, updated_at FROM workspace_usage_sessions
 WHERE workspace_id = $1
@@ -963,7 +1003,7 @@ func (q *Queries) ListWorkspaceUsageSessions(ctx context.Context, workspaceID st
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -1082,6 +1122,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 			&i.Workspace.StopReason,
 			&i.Workspace.StartupDiagnostic,
 			&i.Workspace.StartingAt,
+			&i.Workspace.SealedTokens,
 			&i.CreatorName,
 			&i.TeamName,
 			&i.Personal,
@@ -1242,7 +1283,7 @@ func (q *Queries) LockMaxRuntime(ctx context.Context, lim int32) ([]string, erro
 }
 
 const lockWorkspace = `-- name: LockWorkspace :one
-SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
+SELECT w.id, w.name, w.description, w.template_id, w.spec, w.cpu_m, w.memory_mb, w.gpu, w.desired, w.idle_timeout_s, w.last_active_at, w.started_at, w.created_at, w.updated_at, w.generation, w.observed_generation, w.reconcile_at, w.deleted_at, w.phase, w.status_message, w.team_id, w.created_by, w.template_revision, w.accelerator, w.shm_mb, w.worker_id, w.access_token, w.config_revision, w.sidecar_image, w.lease_until, w.claims, w.failures, w.status_code, w.sidecar_token, w.auto_upgrade, w.required_revision, w.bandwidth_mbps, w.accelerators, w.disconnected_at, w.ssh_keys, w.end_user_subject, w.group_slug, w.stop_reason, w.startup_diagnostic, w.starting_at, w.sealed_tokens, coalesce(u.username, '')::text AS creator_name, t.name AS team_name,
        (t.personal_user_id IS NOT NULL)::boolean AS personal,
        coalesce(t.personal_user_id = w.created_by AND u.status = 'active', false)::boolean AS creators_own,
        coalesce(u.status = 'active', false)::boolean AS creator_active, k.id, k.name, k.title, k.state, k.weight, k.token_digest, k.token_prefix, k.overrides, k.domain, k.scheme, k.agent_version, k.inventory, k.seen_at, k.created_at, k.updated_at, k.maintenance_reason, k.resumed_at, k.previous_token_digest, k.previous_token_until, k.strangers, k.offline_told_at, k.shortfall, k.drain_status, k.ca_cert, k.ca_key, k.prev_ca_cert, k.resumed_restore_id, k.max_agent_epoch, k.install_config,
@@ -1314,6 +1355,7 @@ func (q *Queries) LockWorkspace(ctx context.Context, id string) (LockWorkspaceRo
 		&i.Workspace.StopReason,
 		&i.Workspace.StartupDiagnostic,
 		&i.Workspace.StartingAt,
+		&i.Workspace.SealedTokens,
 		&i.CreatorName,
 		&i.TeamName,
 		&i.Personal,
@@ -1637,6 +1679,34 @@ func (q *Queries) RequireRevision(ctx context.Context, arg RequireRevisionParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const resealWorkspaceTokens = `-- name: ResealWorkspaceTokens :execrows
+UPDATE workspaces SET access_token = '', sidecar_token = '', sealed_tokens = $1
+WHERE id = $2 AND access_token = $3 AND sidecar_token = $4
+  AND sealed_tokens IS NOT DISTINCT FROM $5
+`
+
+type ResealWorkspaceTokensParams struct {
+	SealedTokens []byte
+	ID           string
+	AccessToken  string
+	SidecarToken string
+	Previous     []byte
+}
+
+func (q *Queries) ResealWorkspaceTokens(ctx context.Context, arg ResealWorkspaceTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resealWorkspaceTokens,
+		arg.SealedTokens,
+		arg.ID,
+		arg.AccessToken,
+		arg.SidecarToken,
+		arg.Previous,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revisions = `-- name: Revisions :many

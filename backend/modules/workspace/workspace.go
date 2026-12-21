@@ -224,6 +224,7 @@ func (s *Workspaces) Module() *module.Module {
 			{Name: "workspace.mark_unreachable", Every: time.Minute, Run: s.markUnreachable},
 			{Name: "workspace.give_up_starting", Every: time.Minute, Priority: jobs.PriorityHigh, Run: s.giveUpStarting},
 		},
+		Reseal:   s.resealTokens,
 		Usage:    usage,
 		Billable: billable,
 		Settle:   s.settle,
