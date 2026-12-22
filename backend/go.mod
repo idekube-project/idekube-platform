@@ -27,8 +27,8 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/theory/jsonpath v0.12.3
-	github.com/valkey-io/valkey-go v1.0.80
-	github.com/valkey-io/valkey-go/valkeylimiter v1.0.80
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeylimiter v1.0.81
 	github.com/wneessen/go-mail v0.8.2
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
